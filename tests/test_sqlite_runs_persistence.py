@@ -10,6 +10,8 @@ import sys
 import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))           # the in-process tests import board (python -I adds no folder)
 
 
 def _run_board(data: Path, code: str) -> None:
@@ -200,7 +202,7 @@ def test_guard_versioning_and_db_copy_paste_portability_and_cloud_observation(tm
 
 
 def test_normal_saves_write_zero_bytes_to_state_json_and_existing_v1_db_gains_runs_table(tmp_path: Path) -> None:
-    """Opening a pre-T913 user_version=1 board.db adds runs idempotently without bumping user_version, and saves never touch state.json."""
+    """Opening a pre-T913 user_version=1 board.db adds runs idempotently and upgrades thread identities, and saves never touch state.json."""
     db_path = tmp_path / "board.db"
     # Build a legacy user_version=1 database without the runs table (matching pre-T913 #801 DBs).
     with sqlite3.connect(db_path) as con:
@@ -236,7 +238,7 @@ def test_normal_saves_write_zero_bytes_to_state_json_and_existing_v1_db_gains_ru
         cloudturns.claim({"thread": "T1", "message": "m1", "run": "r1", "request_guard": str(cloudturns.guard("T1"))})
         assert cloudturns.has_guard("T1")
         with sqlite3.connect(config.DATA / "board.db") as con:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 3
             assert con.execute("SELECT COUNT(*) FROM runs WHERE kind='guard' AND state='active'").fetchone()[0] == 1
     """)
 
@@ -288,7 +290,13 @@ def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_close
     outside = tmp_path / "outside-archive"
     outside.mkdir()
     ab_link = cr / "abandoned" / f"{_h('T_F')}-{_h('r_f')}"
-    ab_link.symlink_to(outside, target_is_directory=True)
+    try:
+        ab_link.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(ab_link))
 
     # Also seed a native launch receipt for T_B / r_b so we verify legacy_receipt stays blocked when released.json is torn.
     run_dir = src_data / "runs" / "T_B-r_b"
@@ -345,7 +353,9 @@ def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_close
     assert (ab_torn_only / "request.json").exists()
     assert ab_empty.exists()
     assert (col_dir / f"{_h('T_E')}-{_h('m_e')}.json").exists()
-    assert ab_link.is_symlink()
+    # a junction (made above where symlinks need a privilege) is a reparse point; Path.is_junction is Python 3.12+ only
+    reparse = bool(getattr(os.lstat(ab_link), "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
+    assert ab_link.is_symlink() or reparse
 
     # Copy ONLY board.db to a clean machine (no cloud-requests/ directory) and verify replay blocks survive inside board.db.
     src_con = sqlite3.connect(src_data / "board.db")

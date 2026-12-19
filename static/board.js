@@ -99,7 +99,7 @@
   // its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
   // a thread the board moved to another engine because its account ran out (board/continuity.py row_note)
-  const movedLine=t=>{ const m=t&&t.movedFrom; return m&&m.from&&m.to ? `<div class="row-snooze" title="${esc((m.at||"")+(m.when?" · resets "+m.when:""))}">moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||"")}</div>` : ""; };
+  const movedLine=t=>{ const m=t&&t.movedFrom; return m&&m.from&&m.to ? `<div class="row-snooze" title="${esc((m.at||"")+(m.when?" · resets "+m.when:""))}">${m.note ? esc(m.note) : `moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||"")}`}</div>` : ""; };
   // what a parked thread waits for, in its note's own words; "" when that is just its LEFT line (shown on the row anyway)
   const parkOwn=t=>{ const n=((t.parked||{}).note||"").trim(); return n&&n!==(t.left||"").trim() ? n : ""; };
   // the same, or the plain words when it has no note of its own
@@ -512,6 +512,7 @@
     const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
+    syncWaitingBar();
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
     if(!threads.length) return;
@@ -535,7 +536,7 @@
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
-      <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
+      <td><div class="row-id">${esc(t.displayId||t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
@@ -620,7 +621,8 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held?["queued"]:[])].includes(m.state)));
+  const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -637,7 +639,8 @@
   const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
   // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
   const stopAsked=new Map();
-  const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
+  const markStopping=tid=>{ const t=S.threads[tid]||{}; stopAsked.set(tid,{at:Date.now(),runId:String(t.runId||"")}); };
+  const stopping=tid=>{ const t=S.threads[tid]; if(t&&t.stopping) return true; const s=stopAsked.get(tid); if(!s) return false; if(!t||t.run!=="running"||Date.now()-s.at>=30000||(s.runId&&t.runId&&String(t.runId)!==s.runId)){ stopAsked.delete(tid); return false; } return true; };
   // Every thread belongs to one of needs you, working, waiting or done.
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
@@ -666,6 +669,29 @@
     return "need";
   };
   const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting";
+  const isWaitingDep=t=>waitingEligible(t)&&!!(t.startWhen||t.waitFor);
+  const isWaitingHeld=t=>waitingEligible(t)&&!t.startWhen&&!t.waitFor&&!!(t.held||onHold(t));
+  const isWaitingRunnable=t=>{
+    if(!waitingEligible(t)) return false;
+    if(t.held||onHold(t)||t.startWhen||t.waitFor) return true;
+    if(t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return false;
+    return true;
+  };
+  const waitingHeldThreads=()=>threads.filter(isWaitingHeld);
+  const waitingDepThreads=()=>threads.filter(isWaitingDep);
+  const waitingRunnableThreads=()=>threads.filter(isWaitingRunnable);
+  let waitingBusy=false;
+  function syncWaitingBar(){
+    const bar=$("waiting-bar"), rel=$("waiting-release-hold"), run=$("waiting-run-all");
+    if(!bar||!rel||!run) return;
+    bar.hidden=filter!=="waiting";
+    const heldN=waitingHeldThreads().length, runN=waitingRunnableThreads().length;
+    rel.textContent=heldN?`Release Hold (${heldN})`:"Release Hold";
+    rel.disabled=waitingBusy||!heldN;
+    run.textContent=runN?`Run All (${runN})`:"Run All";
+    run.disabled=waitingBusy||!runN;
+  }
   async function ensureTabLoaded(tab){
     if(tab!=="done"&&tab!=="all") return;
     if(loadedTabs.has("all")||loadedTabs.has(tab)) return;
@@ -682,12 +708,19 @@
   }
   async function hydrateThread(tid){
     if(!tid||hydrating.has(tid)) return;
-    hydrating.add(tid);
+    const requested=tid;
+    hydrating.add(requested);
     try{
       const r=await fetchWithin("/api/threads?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT);
       if(r.status===404&&S.threads&&tid in S.threads){ const th={...S.threads}; delete th[tid]; S={...S,threads:th}; return; }
       if(!r.ok) return;
       const d=await r.json();
+      const code=Object.keys(d.threads||{}).find(k=>d.threads[k].uuid===tid.toLowerCase());
+      if(code){
+        if(sel===tid) sel=code;
+        if(scrPin===tid) scrPin=code;
+        tid=code;
+      }
       const t=(d.threads||{})[tid];
       if(!t) return;
       const wasMissing=!(S.threads&&tid in S.threads)||Boolean(S.threads[tid]&&S.threads[tid].lazyStub);
@@ -697,7 +730,7 @@
       (d.permissions||[]).forEach(x=>byP.set(String(x.id),x));
       S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()], ...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
       if(wasMissing&&view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
-    }catch(_){} finally{ hydrating.delete(tid); render(); }
+    }catch(_){} finally{ hydrating.delete(requested); render(); }
   }
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
@@ -1130,6 +1163,8 @@
     finally{ clearTimeout(timer); }
   }
   async function post(path, body, wait=POST_WAIT){
+    const uid=body?.thread&&S.threads?.[body.thread]?.uuid;
+    if(uid) body={...body,thread:uid};
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
     let r, j;
     try{
@@ -1155,6 +1190,58 @@
     finally{ renderTable(); }
   });
 
+  { const relBtn=$("waiting-release-hold"), runBtn=$("waiting-run-all"), dlg=$("run-all-confirm"),
+          desc=$("run-all-desc"), detail=$("run-all-detail"), cancelBtn=$("run-all-cancel"),
+          closeBtn=$("run-all-x"), goBtn=$("run-all-go");
+    const fmtIds=list=>{ const ids=list.map(t=>t.id); return ids.length>8?ids.slice(0,8).join(", ")+` (+${ids.length-8} more)`:ids.join(", "); };
+    if(relBtn) relBtn.addEventListener("click",async()=>{
+      if(waitingBusy) return;
+      if(!waitingHeldThreads().length) return status("No held threads on the Waiting tab.");
+      waitingBusy=true; syncWaitingBar();
+      try{
+        const res=await post("/api/waiting/release-hold",{},SLOW_WAIT);
+        const r=res.released||[];
+        status(r.length?`Released hold on ${r.length} thread(s): ${r.join(", ")}.`:"No held threads on the Waiting tab.");
+        render();
+      }catch(err){ status(err.message,true); }
+      finally{ waitingBusy=false; renderTable(); }
+    });
+    const shutConfirm=()=>{ if(dlg&&dlg.open) dlg.close(); };
+    if(runBtn&&dlg) runBtn.addEventListener("click",()=>{
+      if(waitingBusy) return;
+      const runnable=waitingRunnableThreads(), deps=waitingDepThreads(), held=waitingHeldThreads();
+      if(!runnable.length) return status("No waiting threads to run.");
+      desc.textContent=deps.length
+        ? `Warning: continuing will also force-start ${deps.length} thread${deps.length===1?"":"s"} waiting on startWhen or upstream dependencies before their conditions are met.`
+        : "Warning: Run All force-starts every runnable thread on the Waiting tab, including any threads waiting on startWhen or upstream dependencies.";
+      const parts=[];
+      if(deps.length) parts.push(`startWhen / dependency (${deps.length}): ${fmtIds(deps)}`);
+      if(held.length) parts.push(`held (${held.length}): ${fmtIds(held)}`);
+      const other=runnable.filter(t=>!isWaitingDep(t)&&!isWaitingHeld(t));
+      if(other.length) parts.push(`other waiting (${other.length}): ${fmtIds(other)}`);
+      detail.textContent=parts.join(" · ");
+      detail.hidden=!parts.length;
+      if(goBtn) goBtn.disabled=false;
+      if(!dlg.open) dlg.showModal();
+      if(cancelBtn) cancelBtn.focus();
+    });
+    if(cancelBtn) cancelBtn.addEventListener("click",shutConfirm);
+    if(closeBtn) closeBtn.addEventListener("click",shutConfirm);
+    if(dlg) dlg.addEventListener("click",e=>{ if(e.target===dlg) shutConfirm(); });
+    if(goBtn) goBtn.addEventListener("click",async()=>{
+      if(waitingBusy) return;
+      waitingBusy=true; goBtn.disabled=true; syncWaitingBar();
+      try{
+        const res=await post("/api/waiting/run-all",{confirm:true},SLOW_WAIT);
+        shutConfirm();
+        const s=res.started||[];
+        status(s.length?`Started ${s.length} waiting thread(s): ${s.join(", ")}.`:"No waiting threads to run.");
+        render();
+      }catch(err){ status(err.message,true); }
+      finally{ waitingBusy=false; if(goBtn) goBtn.disabled=false; renderTable(); }
+    });
+  }
+
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
   const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
   const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
@@ -1178,7 +1265,7 @@
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
         if(!n){ say("no agent is running."); return; }
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); say(`stopping: ${(j.stopped||[]).join(", ")||"none"}. they stay on hold: what waits in their queues starts when you write to them.`); }catch(err){ say(err.message); }
+        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); const stopped=j.stopped||[], held=stopped.filter(id=>id!=="ORCH"); stopped.forEach(id=>markStopping(id)); render(); say(`stopping: ${stopped.join(", ")||"none"}.${held.length?" work threads stay on hold until you write to them.":""}${stopped.includes("ORCH")?" ORCH stays ready for your next message.":""}`); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="update"){
         // the board's folder takes main now (a fast-forward) and restarts when Python code changed
@@ -1224,6 +1311,12 @@
   const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
+  function envOverrideHtml(it){
+    const ov=it&&it.env_override;
+    if(!ov) return "";
+    const eff=ov.effective===0?"off":`${ov.effective} min`;
+    return `Overridden by <code>${esc(ov.var)}=${esc(ov.value)}</code> (effective: ${esc(eff)}). Saved value applies when unset.`;
+  }
   function settingField(it){
     const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
     let input;
@@ -1232,7 +1325,9 @@
     else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
     else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
     else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
-    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
+    const envHtml=envOverrideHtml(it);
+    const hintHtml=envHtml?`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${envHtml}</p>`:"";
+    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}${hintHtml}</div>`;
   }
 
   function renderDecisionSettings(){
@@ -1308,7 +1403,7 @@
     $("settings-stop-all").onclick=async()=>{
       const n=Object.values(S.threads).filter(t=>t.run==="running").length;
       if(!n){ $("settings-status").textContent="No agent is running right now."; return; }
-      try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); $("settings-status").textContent=`Stopped ${(j.stopped||[]).length} agent(s): ${(j.stopped||[]).join(", ")||"none"}.`; }
+      try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>markStopping(id)); render(); $("settings-status").textContent=`Stopped ${(j.stopped||[]).length} agent(s): ${(j.stopped||[]).join(", ")||"none"}.`; }
       catch(e){ $("settings-status").textContent=e.message; }
     };
     $("settings-resume-held").onclick=async()=>{
@@ -1357,7 +1452,7 @@
         else if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
         else if(it.type==="mapping")value=JSON.parse(value);
         else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
-        else if(["int","number"].includes(it.type))value=Number(value);
+        else if(["int","number"].includes(it.type))value=String(value).trim()===""?"":Number(value);
         if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
       if(latest&&latest.groups){
@@ -1368,6 +1463,10 @@
           else if(it.type==="order") el.value=Array.isArray(it.value)?it.value.join(" → "):String(it.value||"");
           else if(it.type==="mapping") el.value=JSON.stringify(it.value,null,2);
           else if(it.type!=="routes") el.value=String(it.value??"");
+          const hintEl=document.querySelector(`[data-env-override="${it.key}"]`);
+          const hintHtml=envOverrideHtml(it);
+          if(hintEl){ if(hintHtml) hintEl.innerHTML=hintHtml; else hintEl.remove(); }
+          else if(hintHtml&&el.closest(".settings-field")) el.closest(".settings-field").insertAdjacentHTML("beforeend",`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${hintHtml}</p>`);
         }
         renderDecisionSettings();
       }
@@ -1650,7 +1749,10 @@
       if(Array.isArray(cached?.messages)) cached.messages.push(j.message);
     }
     // A probe can return the new work thread's ID instead of a snapshot.
-    if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+    if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]){
+      Object.assign(S.threads[tid],j.thread);
+      if("hold" in j.thread && !j.thread.hold) delete S.threads[tid].hold;
+    }
   }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
@@ -1852,7 +1954,11 @@
     else if(!S.threads[tid]&&S.tabCounts) hydrateThread(tid);
     if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
     render(); }
-  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&(S.threads[h]||(/^T\d+$/.test(h)&&S.tabCounts))){ selectThread(h); } }
+  function hashThread(){
+    const h=decodeURIComponent(location.hash.slice(1));
+    return Object.values(S.threads).find(t=>t.uuid===h.toLowerCase())?.id||h;
+  }
+  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -1870,7 +1976,7 @@
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await scrPost(as.dataset.thread,"/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
-    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
+    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; markStopping(tid); renderTable();
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
@@ -2396,7 +2502,7 @@
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^T\d+$/.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;

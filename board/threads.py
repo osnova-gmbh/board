@@ -72,8 +72,11 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
         from . import cloud
         cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
     if t.get("engine") != engine:
-        t.pop(ENGINE_SID[engine], None)              # never resume an older conversation of that engine: start fresh
+        sid_field = ENGINE_SID.get(engine) or engines.caps(engine).sid_field
+        if sid_field:
+            t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
+    _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
         from . import cloud
         if old_engine != engine:
@@ -84,6 +87,37 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
     store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
     return ""
+
+
+def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
+    """A usage-limit wait belongs to the account of the engine whose run hit it: after a move to another account it
+    would only keep the thread waiting (18 Dec: T1013 kept 'until 2026-12-22' after it moved to Claude, and the limit
+    kept its timed wake from firing). The wait goes; its message runs on the new engine, at once, or after that
+    engine's own reset when the board knows it is out (runs.start_run's guard). A rest of the board's own and the
+    decision engine's limit stay. Under the lock."""
+    from . import continuity, limits
+    lim = t.get("limit")
+    if not isinstance(lim, dict) or lim.get("rest") or lim.get("what") != "run":
+        return
+    owner = continuity.account(str(lim.get("engine") or old_engine or ""))
+    new = continuity.account(continuity.engine_of(t))
+    if not owner or owner == new:
+        return
+    t.pop("limit", None)
+    msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
+    if msg and msg.get("state") in ("failed", "queued"):
+        store.preserve_finished(msg, carry_authority=True)
+        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+            msg.pop(key, None)
+        msg.update(state="queued", now=True)
+        back = continuity.back_at(new)
+        if back:                                 # the new engine is out too: its own reset, not the old one's
+            t["limit"] = {"until": limits._stamp(continuity._secs(back) + limits.MARGIN_SECS), "when": "",
+                          "msg": msg.get("id"), "what": "run", "at": store.now(), "engine": new, "prestart": True}
+    if isinstance(t.get("parked"), dict) and t["parked"].get("on") == "outside":
+        t.pop("parked", None)
+    store.log_decision({"thread": tid, "decision": "limit-dropped", "source": "rule", "engine": new, "was": owner,
+                        "until": lim.get("until"), "reason": f"the wait was for {owner}'s reset; the thread runs on {new} now"})
 
 
 ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
@@ -359,7 +393,7 @@ def ensure_orch() -> bool:
             return False
     engine = agents.own_engine("orch")
     orch_t: dict[str, Any] = {
-        "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
+        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
@@ -472,8 +506,9 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     with store.lock:
         if eligible and not eligible():
             return ""
-        nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
-        tid = f"T{max(nums or [0]) + 1:02d}"
+        nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
+        width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
+        tid = f"T{max(nums or [0]) + 1:0{width}d}"
         where = " ".join(str(where or cwd).split())
         store.state["threads"][tid] = {
             "id": tid, "title": title[:80], "goal": goal, "where": where, "whereShort": pathlib.Path(cwd).name,
@@ -483,7 +518,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
             "effort": "high", "tier": "ultrafast", "steering": True,
-            "created": store.now(), **extra,
+            "created": store.now(), **extra, "uuid": str(uuid.uuid4()), "displayId": tid,
         }
         if callable(first):
             first = first(tid)
@@ -507,7 +542,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         if admission:
             repository, seq = admission
             try:
-                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid})
+                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid, "uuid": th["uuid"], "displayId": tid})
             except OSError:
                 store.state["messages"].remove(msg)
                 del store.state["threads"][tid]

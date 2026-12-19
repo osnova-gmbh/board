@@ -86,7 +86,8 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         t.pop("cutOff", None)
         return False
     return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
-                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid))
+                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid)
+                or store.ts(t.get("snoozeUntil")) > time.time())
 
 
 def continue_cut_off() -> list[str]:
@@ -152,6 +153,9 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
     """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
     across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
     threads_map = state.get("threads") or {}
+    orch_thread = threads_map.get("ORCH")
+    if isinstance(orch_thread, dict) and holds.hold_of(orch_thread):
+        holds.lift(orch_thread, "board")
     messages = state.get("messages") or []
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):
@@ -203,6 +207,8 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
+    from . import federation
+    federation.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
         try:
@@ -292,6 +298,7 @@ def main() -> None:
                     and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
                 _t["status"] = "need"
     summaries.recheck_complete_at_start()
+    decisions.reconcile_complete_threads()
     with store.lock:                             # there is no "waiting" state: a parked thread shows what is open
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
@@ -319,6 +326,7 @@ def main() -> None:
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
+    orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
@@ -349,6 +357,8 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
+        from . import federation
+        federation.start_if_enabled()
     quiet.STARTED.set()
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()

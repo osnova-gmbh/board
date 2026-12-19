@@ -596,6 +596,8 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--row);}
 .settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--btn-line); border-radius:4px; background:var(--field); color:var(--ink); font:inherit;}
 .settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:var(--green); cursor:pointer;}
+.settings-field .settings-env-hint {grid-column:1 / -1; margin:-6px 0 0; font-size:12px; color:var(--muted);}
+.settings-field .settings-env-hint code {text-transform:none; font-family:var(--mono); font-size:11px;}
 .decisions-presets {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:4px 0 16px;}
 .decisions-preset {text-align:left; background:var(--btn); color:var(--ink); border:1px solid var(--btn-line); border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
 .decisions-preset:hover {background:var(--btn-hover);}
@@ -807,3 +809,23 @@ html.dark .dash-tab th,html.dark .dash-tab td{overflow-wrap:normal}
 html.dark .sc-grid>details{background:var(--paper);color:var(--ink);border-color:var(--line)}
 html.dark .sc-grid strong{color:var(--green)}
 html.dark .sc-grid small{color:var(--muted)}
+
+/* Waiting tab actions (Release Hold and warned Run All) and Run All confirmation dialog. */
+.waiting-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+.waiting-bar[hidden],body.in-dash .waiting-bar{display:none}
+.waiting-btn{flex:none;min-height:34px;padding:0 12px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px;white-space:nowrap}
+.waiting-btn:hover:not(:disabled){background:var(--btn-hover)}
+.waiting-btn-warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-ink)}
+.waiting-btn-warn:hover:not(:disabled){background:color-mix(in srgb,var(--orange) 16%,var(--warn-bg));border-color:var(--orange)}
+@media (max-width:1280px){.waiting-btn{min-height:32px;padding:0 10px;font-size:12px}}
+dialog.confirm-dlg{width:min(480px,calc(100vw - 24px));gap:10px}
+.confirm-body{border-top:1px solid var(--rule);padding:10px 0 4px;display:flex;flex-direction:column;gap:8px}
+.confirm-warn{margin:0;padding:10px 12px;border:1px solid var(--warn-line);border-radius:5px;background:var(--warn-bg);color:var(--warn-ink);font-size:13px;line-height:1.55;text-transform:none}
+.confirm-detail{margin:0;font:400 11px/1.55 var(--mono);color:var(--muted);text-transform:none;overflow-wrap:anywhere}
+.confirm-detail[hidden]{display:none}
+.confirm-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:8px;border-top:1px solid var(--line)}
+.confirm-dlg .confirm-foot .button{min-height:36px;padding:0 14px;font-size:13px;border-radius:6px}
+.confirm-dlg .confirm-foot .confirm-go{background:var(--orange);border-color:var(--orange-dark);color:var(--paper)}
+.confirm-dlg .confirm-foot .confirm-go:hover:not(:disabled){background:var(--orange-dark)}
+html.dark .confirm-dlg .confirm-foot .confirm-go{color:var(--table)}
+

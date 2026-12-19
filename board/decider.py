@@ -4,7 +4,7 @@ import subprocess
 from typing import Any
 from collections.abc import Callable
 from . import agents, brakes, config, continuity, engines, limits, store, textrules
-from .engines import antigravity, claude, codex, oneshot, pi
+from .engines import antigravity, claude, codex, fixture_agent, oneshot, pi
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -33,10 +33,14 @@ def git_facts(cwd: str) -> str:
 
 
 def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """One read-only Codex, Claude, or Antigravity run. Returns (final text, info). Tests replace ENGINE with a fake."""
+    """One read-only Codex, Claude, Antigravity, or fixture-agent run. Returns (final text, info). Tests replace ENGINE with a fake."""
     if limited := known_limit():
         return "", limited
+    if os.environ.get("BOARD_DECIDER_MODE", "").strip().lower() in ("fixture", "stub") and agents.fixture_enabled():
+        return run_engine_fixture(prompt, cwd)
     engine = agents.own_engine("decider")
+    if engine == engines.FIXTURE:
+        return run_engine_fixture(prompt, cwd)
     if engine == engines.CLAUDE:
         return run_engine_claude(prompt, cwd)
     if engine == engines.ANTIGRAVITY:
@@ -88,14 +92,20 @@ def run_engine_antigravity(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return antigravity.ENGINE.ask(prompt, cwd, summary_thread="decider")
 
 
+def run_engine_fixture(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """Deterministic zero-cost decider on fixture-agent (subprocess or stub mode, board/engines/fixture_agent.py)."""
+    return fixture_agent.ENGINE.ask(prompt, cwd, effort=effort())
+
+
 ENGINE = run_engine
 # when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
 ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
 # the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
 FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {
-    "codex": run_engine_codex,
-    "antigravity": run_engine_antigravity,
-    "pi": run_engine_pi,
+    engines.CODEX: run_engine_codex,
+    engines.ANTIGRAVITY: run_engine_antigravity,
+    engines.PI: run_engine_pi,
+    engines.FIXTURE: run_engine_fixture,
 }
 
 
@@ -132,7 +142,7 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
     with store.lock:
         if continuity.enabled():
             continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
-                                 "until": limits.until(when) if when else ""}, tid)
+                                 "until": limits.until(when, engine=failed) if when else ""}, tid)
         chain = continuity.decider_chain(failed)
     for name in chain:
         runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)

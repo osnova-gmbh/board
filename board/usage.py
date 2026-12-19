@@ -194,6 +194,9 @@ def model_of(t: dict[str, Any]) -> str:
         return config.pi_model(t)
     if e == engines.ANTIGRAVITY:
         return config.agy_model(t) or "antigravity (default)"
+    if e == engines.FIXTURE:
+        from .engines import fixture_agent
+        return fixture_agent.model_of(t)
     from . import agents
     return agents.claude_model(str(t.get("id") or ""), t)     # local Claude: its --model (agents.claude_args)
 
@@ -234,6 +237,8 @@ def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, st
         return {"engine": engines.CODEX, "model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
     a = [str(x) for x in (cfg.get("argv") or argv or [])]
     exe = pathlib.PurePath(a[0]).name.lower() if a else ""
+    if engine == engines.FIXTURE or (not engine and any("fixture_agent" in x for x in a)):
+        return {"engine": engines.FIXTURE, "model": flag(a, "--model") or "fixture-mixed", "effort": flag(a, "--effort") or "high"}
     if engine == engines.PI or (not engine and "--thinking" in a):
         return {"engine": engines.PI, "model": flag(a, "--model"), "effort": flag(a, "--thinking")}
     if engine == engines.ANTIGRAVITY or (not engine and exe.startswith("agy")):

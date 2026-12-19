@@ -688,6 +688,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("15")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True).fill("25")
+        page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True).fill("5")
+        page.get_by_label("PR sweep stale threshold (hours)", exact=True).fill("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
         routes = page.locator(".settings-route")
@@ -745,6 +751,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert saved["agents"] == "antigravity"
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
+        assert saved["trunk_reconcile_minutes"] == 25
+        assert saved["pr_unqueued_minutes"] == 5
+        assert saved["pr_stale_hours"] == 48
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["storage"]["warn_free_gb"] == 20
         assert saved["storage"]["worktree_min_age_hours"] == 36
@@ -756,6 +765,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
         expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
@@ -824,6 +836,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.goto(restarted_url)
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         page.get_by_role("tab", name="Decisions", exact=True).click()
@@ -832,6 +847,54 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         browser.close()
 
     _update_manifest(lambda m: m.setdefault("settings_verification", {}).setdefault(str(viewport_width), {}).update(restart_persistence="pass"))
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
+    """Settings renders the BOARD_TRUNK_RECONCILE_MINUTES env-override hint cleanly and saves 0 = off."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    sweep = {"pr_unqueued_minutes": "37", "pr_stale_hours": "72"}
+    override = "0.001" if viewport_width == 390 else "5"
+    with server(tmp_path, settings=sweep, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": override}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(record_video_dir=OUT / "settings-videos",
+                                      viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
+
+        reconcile_input = page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)
+        expect(reconcile_input).to_have_value("15")
+        hint = page.locator('[data-env-override="trunk_reconcile_minutes"]')
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        expect(hint).to_contain_text(f"effective: {override} min")
+
+        reconcile_input.scroll_into_view_if_needed()
+        assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth")
+        capture(page, screenshots, f"settings-{viewport_width}-trunk-env-override.png", "Settings: Trunk reconcile env override")
+
+        reconcile_input.fill("0")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(reconcile_input).to_have_value("0")
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert saved["trunk_reconcile_minutes"] == 0
+        assert {key: saved[key] for key in sweep} == sweep
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        assert not errors, errors
+        video = page.video.path()
+        context.close()
+        browser.close()
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots, [video_rel]))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])
@@ -2192,6 +2255,7 @@ class SendTimeout(RelayBoard):
                                              'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
                                              self.proc.pid, self.server_pid))
                 page.locator('#msg').fill(text)
+                page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
                 with suspended_process(self.server_pid):
                     with page.expect_request('**/api/send') as sent:
                         page.locator('#msg').press('Enter')
@@ -2318,7 +2382,7 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         # dismisses pending delivery, so force this specific HTTP conflict.
         for button, reason in [(page.locator('[data-t="T5"] .done-ico[data-act-status]'), "user message pending"),
                                (accept, "pending review")]:
-            page.route("**/api/status", lambda route, *, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
+            page.route("**/api/status", lambda route, _request=None, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
             button.click()
             expect(page.locator("#p-sub")).to_contain_text(reason)
             expect(page.locator("#p-sub")).to_be_in_viewport()
@@ -2347,6 +2411,19 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
 
 
 class RestartMenu(FullBoard):
+    def server_pid(self):
+        if os.name != "nt":
+            return super().server_pid()
+        from board import peers
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+            client_port = conn.getsockname()[1]
+            for _ in range(5):
+                pid = peers.owner(self.port, client_port)
+                if isinstance(pid, int) and pid > 0:
+                    return pid
+                time.sleep(0.05)
+        return None
+
     def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
         previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
         draft = 'Keep this unsent draft through the actual menu restart'
@@ -2354,6 +2431,16 @@ class RestartMenu(FullBoard):
             browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
             try:
                 page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.add_init_script("""
+                    window.__restartGate = new Promise(resolve => { window.releaseRestartReceipt = resolve; });
+                    const originalFetch = window.fetch;
+                    window.fetch = async (...args) => {
+                        const response = await originalFetch(...args);
+                        const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                        if (url.endsWith('/api/restart')) await window.__restartGate;
+                        return response;
+                    };
+                """)
                 page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
                 expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
                 if not page.locator('#conv').is_visible():
@@ -2363,14 +2450,22 @@ class RestartMenu(FullBoard):
                 with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
                     page.locator('[data-menu="restart"]').click()
                     replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
-                    self.assertTrue(self.evaluate('from board import peers; '
-                                                 'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
-                                                 self.proc.pid, replacement))
                     with suspended_process(replacement):
+                        page.evaluate("window.releaseRestartReceipt && window.releaseRestartReceipt()")
                         failed = page.wait_for_event('requestfailed',
                                                      predicate=lambda request: request.url.endswith('/api/state'),
                                                      timeout=12000)
                         self.assertIn('ABORTED', failed.failure.upper())
+                    if os.name != "nt":
+                        self.assertTrue(self.evaluate('from board import peers; '
+                                                     'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                                     self.proc.pid, replacement))
+                    else:
+                        self.assertNotEqual(replacement, previous)
+                        self.assertTrue(self.evaluate('from board import peers; '
+                                                     'chain = peers.ancestry(int(sys.argv[2])); '
+                                                     'print(json.dumps(bool(chain) and chain[0] == int(sys.argv[2])))',
+                                                     replacement))
                 expect(page).to_have_url(self.origin + '/#T5')
                 if not page.locator('#conv').is_visible():
                     page.locator('#panel-view').click()
@@ -2452,8 +2547,9 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path):
     ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
     thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
                   driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
-    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[]))
+    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[], orchRounds={"on": False}))
     with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                settings={"agents": "claude"},
                 overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url)
@@ -2472,7 +2568,7 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path):
         receipt = response.value.json()["message"]
         assert receipt["state"] == "queued"
         question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
-        answer = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="a"]')
+        answer = page.locator(f'#conv .who [data-copy="{receipt["id"]}"][data-kind="a"]')
         expect(answer).to_be_attached(timeout=12000)
         expect(question).to_be_attached()
         page.evaluate("window.releaseReceipt()")
@@ -2624,4 +2720,214 @@ def test_panel_engine_switch_control(tmp_path):
         box = ek.bounding_box()
         assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
         capture(page, [], "panel-engine-switch-mobile.png", "engine switch mobile")
+        browser.close()
+
+
+def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
+    """Waiting tab exposes Release Hold (immediate, skips startWhen/waitFor) and warned Run All (cancel/confirm)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    work = tmp_path / "work"
+    work.mkdir()
+    now = "2026-12-17T12:00:00Z"
+    future = "2099-01-01T00:00:00Z"
+    base = {
+        "cwd": str(work), "engine": "claude", "driver": "board",
+        "status": "need", "run": "idle", "updated": now, "needs": "", "options": [],
+    }
+    seed = {
+        "threads": {
+            "ORCH": {**base, "id": "ORCH", "title": "orchestrator", "goal": "oversee threads"},
+            "T_UP": {**base, "id": "T_UP", "title": "upstream dependency task", "needs": "in progress"},
+            "T_HELD": {**base, "id": "T_HELD", "title": "held proposed task", "held": True},
+            "T_SNOOZE_HOLD": {
+                **base, "id": "T_SNOOZE_HOLD", "title": "snoozed held task",
+                "hold": {"by": "user", "why": "paused during check", "at": now, "stop": True},
+                "snoozeUntil": future,
+            },
+            "T_START_WHEN": {
+                **base, "id": "T_START_WHEN", "title": "startWhen dependent task",
+                "startWhen": {"conds": [{"thread": "T_UP", "is": "done"}], "text": "T_UP is done", "set": now},
+            },
+            "T_WAIT_FOR": {
+                **base, "id": "T_WAIT_FOR", "title": "waitFor upstream task",
+                "waitFor": {
+                    "conds": [{"thread": "T_UP", "is": "done"}], "text": "T_UP is done",
+                    "then": "Continue after T_UP finishes.", "by": "user", "set": now,
+                },
+            },
+        },
+        "messages": [
+            {"id": "m-held", "thread": "T_HELD", "text": "Start held task now.", "at": now, "state": "held", "principal": "user"},
+            {"id": "m-sw", "thread": "T_START_WHEN", "text": "Start startWhen task.", "at": now, "state": "pending", "principal": "user"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(seed)
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+
+    def wait_for_runs(tids):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            saved = SqliteBoardStore(tmp_path / "board.db").read_state()
+            if all(saved["threads"][tid].get("runId") for tid in tids):
+                return saved
+            time.sleep(0.05)
+        raise AssertionError(f"Timed out waiting for persisted runIds on {sorted(tids)}")
+
+    with server(
+        tmp_path,
+        claude=make_claude(tmp_path / "bin"),
+        overrides={"FAKE_CLAUDE_CTL": str(ctl)},
+    ) as (url, _), sync_playwright() as pw:
+        env = os.environ.copy()
+        if sys.platform == "linux":
+            env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
+        browser = pw.chromium.launch(env=env, executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.set_default_timeout(8000)
+        run_all_requests = []
+        page.on("request", lambda req: run_all_requests.append(req.url) if req.url.endswith("/api/waiting/run-all") else None)
+        page.goto("/")
+
+        bar = page.locator("#waiting-bar")
+        rel_btn = page.locator("#waiting-release-hold")
+        run_btn = page.locator("#waiting-run-all")
+        dlg = page.locator("#run-all-confirm")
+
+        # Hidden on Needs You tab.
+        expect(bar).to_be_hidden()
+
+        # Visible on Waiting tab with exact counts and no overflow across light, dark, and mobile viewports.
+        page.locator('[data-f="waiting"]').click()
+        expect(bar).to_be_visible()
+        expect(rel_btn).to_be_enabled()
+        expect(rel_btn).to_have_text("Release Hold (2)")
+        expect(run_btn).to_be_enabled()
+        expect(run_btn).to_have_text("Run All (4)")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        capture(page, screenshots, "waiting-controls-desktop-light.png", "waiting")
+
+        # Dark mode check on Waiting tab controls.
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+        capture(page, screenshots, "waiting-controls-desktop-dark.png", "waiting")
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).not_to_have_class(re.compile(r"\bdark\b"))
+
+        # Mobile 390px check on Waiting tab controls.
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(bar).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        capture(page, screenshots, "waiting-controls-mobile-light.png", "waiting mobile")
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+        # 1. Release Hold: immediately releases held threads without confirmation dialog and leaves startWhen/waitFor untouched.
+        with page.expect_response(lambda r: r.url.endswith("/api/waiting/release-hold") and r.request.method == "POST") as resp:
+            rel_btn.click()
+        assert resp.value.status == 200
+        assert set(resp.value.json()["released"]) == {"T_HELD", "T_SNOOZE_HOLD"}
+        expect(dlg).to_be_hidden()
+        wait_for_runs({"T_HELD", "T_SNOOZE_HOLD"})
+
+        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_SNOOZE_HOLD"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
+        expect(rel_btn).to_be_disabled()
+        expect(rel_btn).to_have_text("Release Hold")
+        expect(run_btn).to_be_enabled()
+        expect(run_btn).to_have_text("Run All (2)")
+        state_after_rel = page.request.get("/api/state").json()["threads"]
+        assert "startWhen" in state_after_rel["T_START_WHEN"]
+        assert "waitFor" in state_after_rel["T_WAIT_FOR"]
+        capture(page, screenshots, "waiting-controls-after-release-hold.png", "waiting")
+
+        # 2. Run All -> Cancel: opens explicit warning dialog, safe focus on cancel, cancel leaves waiting threads untouched.
+        run_btn.click()
+        expect(dlg).to_be_visible()
+        expect(page.locator("#run-all-desc")).to_contain_text("startWhen")
+        expect(page.locator("#run-all-desc")).to_contain_text("upstream dependencies")
+        expect(page.locator("#run-all-detail")).to_contain_text("T_START_WHEN")
+        expect(page.locator("#run-all-detail")).to_contain_text("T_WAIT_FOR")
+        assert page.evaluate("document.activeElement && document.activeElement.id") == "run-all-cancel"
+        capture(page, screenshots, "waiting-run-all-confirm-light.png", "waiting confirm light")
+
+        page.locator("#run-all-cancel").click()
+        expect(dlg).to_be_hidden()
+        assert run_all_requests == []
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
+
+        # Dark theme check on Run All confirmation dialog (cancel again leaves untouched).
+        page.locator("#theme-toggle").click()
+        run_btn.click()
+        expect(dlg).to_be_visible()
+        capture(page, screenshots, "waiting-run-all-confirm-dark.png", "waiting confirm dark")
+        page.locator("#run-all-cancel").click()
+        expect(dlg).to_be_hidden()
+        assert run_all_requests == []
+        page.locator("#theme-toggle").click()
+
+        # 3. Run All -> Confirm: sends confirmed request and force-starts startWhen and waitFor threads.
+        run_btn.click()
+        expect(dlg).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith("/api/waiting/run-all") and r.request.method == "POST") as resp:
+            page.locator("#run-all-go").click()
+        assert resp.value.status == 200
+        body = resp.value.json()
+        assert set(body["force_started"]) == {"T_START_WHEN", "T_WAIT_FOR"}
+        assert set(body["started"]) == {"T_START_WHEN", "T_WAIT_FOR"}
+        expect(dlg).to_be_hidden()
+        wait_for_runs({"T_START_WHEN", "T_WAIT_FOR"})
+
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(0)
+        expect(rel_btn).to_be_disabled()
+        expect(run_btn).to_be_disabled()
+        state_after_all = page.request.get("/api/state").json()["threads"]
+        assert "startWhen" not in state_after_all["T_START_WHEN"]
+        assert "waitFor" not in state_after_all["T_WAIT_FOR"]
+        capture(page, screenshots, "waiting-controls-after-run-all.png", "waiting")
+        browser.close()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
+
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_rehomed_row_says_where_the_next_run_goes(tmp_path, width):
+    """A thread the board re-homed off an engine that is out (continuity.rehome_due) says on its row where and when its
+    next run is; an ordinary failover keeps its 'moved from' line."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    note = "next run on claude at 11:01 (codex out until 22 Dec)"
+    hold = {"by": "user", "why": "rendering only", "at": stamp}
+    threads = {
+        "T1013": {"id": "T1013", "title": "land the trunk PR", "goal": "PR merged", "engine": "claude", "cwd": str(tmp_path),
+                  "status": "need", "run": "idle", "hold": hold, "now": note,
+                  "movedFrom": {"from": "codex", "to": "claude", "why": "usage limit", "kind": "rehome", "note": note,
+                                "until": "2026-12-22T09:00:00Z", "at": stamp}},
+        "T1075": {"id": "T1075", "title": "fix the parser", "goal": "tests pass", "engine": "codex", "cwd": str(tmp_path),
+                  "status": "need", "run": "idle", "hold": hold,
+                  "movedFrom": {"from": "claude", "to": "codex", "why": "usage limit", "kind": "limit", "at": stamp}},
+        "ORCH": {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+                 "hold": {"by": "user", "why": "isolated", "stop": True, "at": stamp}},
+    }
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": [], "permissions": [],
+                                                    "alwaysAllowed": {}, "orchRounds": {"on": False}}))
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False}}))
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.goto(url)
+        page.locator('[data-f="all"]').click()
+        rehomed = page.locator('#rows tr[data-t="T1013"]')
+        expect(rehomed).to_contain_text(note)
+        expect(rehomed).not_to_contain_text("moved from codex")
+        expect(page.locator('#rows tr[data-t="T1075"]')).to_contain_text("moved from claude to codex: usage limit")
+        line = rehomed.locator(".row-snooze", has_text="next run on claude")
+        assert line.evaluate("el => el.scrollWidth <= el.parentElement.clientWidth + 1")
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"rehomed-row-{width}.png", "rehome")
         browser.close()

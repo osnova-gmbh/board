@@ -1,11 +1,15 @@
 name: checks
 
 on:
-  # Trunk Merge Queue tests speculative commits via temporary draft PRs on
-  # trunk-merge/** (pull_request). Skip on.push for main so Trunk-tested
-  # merges do not re-run the entire suite post-merge; nightly workflows and
-  # workflow_dispatch cover main.
+  # Run required CI checks on pull_request and push for both staging and main:
+  # - feature/fix PRs target staging and merge directly; push runs on staging
+  #   verify commits before board-staging auto-updates from origin/staging.
+  # - explicit staging -> main promotion PRs go through Trunk (temporary
+  #   trunk-merge/** draft PRs trigger pull_request, not push).
   pull_request:
+    branches: [main, staging]
+  push:
+    branches: [main, staging]
   merge_group:
   workflow_dispatch:
 
@@ -172,6 +176,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          prune-cache: false
           cache-dependency-glob: pyproject.toml
           cache-suffix: windows-tests
       - name: Windows smoke tests

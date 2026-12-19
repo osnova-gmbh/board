@@ -54,16 +54,44 @@ SKIP_PROD_DIRS = frozenset({
     "prompts",
 })
 UI_ROOT_MODULES = frozenset({"board.web", "board.pagefiles", "board.payload"})
+STRICT_TELEMETRY_TEST = "tests/test_signals_telemetry_review_wave5b.py"
+STRICT_TELEMETRY_TRIGGER_FILES = frozenset({
+    "AGENTS.md",
+    "CLAUDE.md",
+    "board/policy.py",
+    "board/agents.py",
+    "policy_hook.py",
+    STRICT_TELEMETRY_TEST,
+})
+ENCODING_CHECK_PREFIXES = ("static/", "board/", "prompts/", "scripts/")
+TEST_QUALITY_PREFIXES = ("board/", "static/", "tests/")
+HIGH_FANOUT_IMPORTER_THRESHOLD = 10
 GENERIC_FILENAMES = frozenset({
     "__init__.py",
     "conftest.py",
     "README.md",
+    "SKILL.md",
+    "LICENSE",
+    ".gitignore",
+    ".gitattributes",
     "index.html",
+    "prototype.html",
+    "comparison.svg",
     "package.json",
     "pyproject.toml",
 })
+GENERIC_SYMBOLS = frozenset({
+    "main", "init", "setup", "teardown", "setUp", "tearDown", "setUpClass", "tearDownClass",
+    "run", "start", "stop", "open", "close", "load", "save", "read", "write", "send", "post",
+    "get", "put", "delete", "update", "check", "parse", "format", "render", "build", "create",
+    "remove", "clean", "cleanup", "reset", "clear", "handle", "helper", "wrapper", "inner",
+    "outer", "value", "values", "items", "state", "status", "error", "errors", "result",
+    "results", "config", "store", "thread", "threads", "message", "messages", "client",
+    "server", "request", "response", "handler", "do_GET", "do_POST", "do_HEAD", "do_OPTIONS",
+})
 ROUTE_RE = re.compile(r"/(?:api|webhooks)/[A-Za-z0-9_./-]+")
 HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+CAMEL_RE = re.compile(r"[a-z][A-Z]")
 MYPY_PIN_RE = re.compile(r"\bmypy==([0-9][0-9A-Za-z._-]*)")
 DEFAULT_MAX_TESTS = 0
 MAX_CALL_HOPS = 2
@@ -81,6 +109,7 @@ class DiscoveryResult:
     modules: list[str]
     routes: list[str]
     symbols: list[str]
+    functional_files: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -89,6 +118,7 @@ class DiffSignals:
     symbols: set[str]
     module_symbols: dict[str, set[str]]
     module_level_edits: set[str]
+    propagate_symbols: dict[str, set[str]] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -142,7 +172,29 @@ def pinned_mypy_version(root: Path = ROOT) -> str:
 
 
 def resolve_base(root: Path, base: str | None = None) -> tuple[str, str]:
-    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against origin/main (or fallback)."""
+    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against its base branch.
+
+    With no --base (the pre-push hook passes none): the branch's base is whichever of origin/staging and origin/main
+    HEAD has the fewest own commits on top of (a tie goes to origin/main). Feature branches target staging first, and
+    a hook that always compared against origin/main missed the pass cache recorded with --base origin/staging and
+    re-ran a different, larger test set (~35 min) before every push."""
+    if not base:
+        best: tuple[int, int, str, str] | None = None
+        for rank, ref in enumerate(("origin/main", "origin/staging")):
+            if _run_git(root, "rev-parse", "--verify", f"{ref}^{{commit}}", check=False).returncode != 0:
+                continue
+            mb = _run_git(root, "merge-base", ref, "HEAD", check=False)
+            if mb.returncode != 0 or not mb.stdout.strip():
+                continue
+            ahead = _run_git(root, "rev-list", "--count", f"{mb.stdout.strip()}..HEAD", check=False)
+            try:
+                count = int(ahead.stdout.strip())
+            except ValueError:
+                continue
+            if best is None or (count, rank) < (best[0], best[1]):
+                best = (count, rank, ref, mb.stdout.strip())
+        if best is not None:
+            return best[2], best[3]
     candidates = [base] if base else ["origin/main", "main", "HEAD~1"]
     for ref in candidates:
         if not ref:
@@ -170,11 +222,23 @@ def head_shas(root: Path) -> tuple[str, str]:
     return head, tree
 
 
-CACHE_DIR_PARTS = frozenset({".mypy_cache", ".ruff_cache", ".pytest_cache", "__pycache__"})
+CACHE_DIR_PARTS = frozenset({
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    "__pycache__",
+    "test-results",
+    "playwright-report",
+    "htmlcov",
+})
 
 
 def _is_cache_path(rel_path: str) -> bool:
-    return any(part in CACHE_DIR_PARTS for part in Path(rel_path).parts)
+    path = Path(rel_path)
+    if any(part in CACHE_DIR_PARTS for part in path.parts):
+        return True
+    name = path.name
+    return name == ".coverage" or name.startswith(".coverage.") or name.endswith((".pyc", ".pyo"))
 
 
 def working_tree_clean(root: Path) -> bool:
@@ -182,11 +246,13 @@ def working_tree_clean(root: Path) -> bool:
     for line in out.splitlines():
         if not line.strip():
             continue
+        is_untracked = line.startswith("?? ")
         rel = line[3:].strip().strip('"').replace("\\", "/")
         if " -> " in rel:
             rel = rel.split(" -> ", 1)[1]
-        if not _is_cache_path(rel):
-            return False
+        if is_untracked and _is_cache_path(rel):
+            continue
+        return False
     return True
 
 
@@ -222,6 +288,7 @@ def write_pass_cache(
     mypy_version: str,
     tests: list[str],
     browser: bool,
+    browser_tests: list[str] | None = None,
 ) -> Path:
     path = pass_cache_path(root)
     payload = {
@@ -231,6 +298,7 @@ def write_pass_cache(
         "mypy_version": mypy_version,
         "tests": tests,
         "browser": browser,
+        "browser_tests": sorted(browser_tests) if browser_tests else [],
         "passed_at": datetime.datetime.now(datetime.UTC).isoformat(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -245,6 +313,7 @@ def cache_is_valid(
     base_sha: str,
     mypy_version: str,
     require_browser: bool = False,
+    required_browser_tests: list[str] | None = None,
 ) -> bool:
     if not working_tree_clean(root):
         return False
@@ -257,7 +326,15 @@ def cache_is_valid(
         return False
     if cached.get("mypy_version") != mypy_version:
         return False
-    return not (require_browser and not cached.get("browser"))
+    if require_browser and not cached.get("browser"):
+        cached_browser_tests = cached.get("browser_tests")
+        if (
+            not required_browser_tests
+            or not isinstance(cached_browser_tests, list)
+            or not set(required_browser_tests).issubset(set(cached_browser_tests))
+        ):
+            return False
+    return True
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -345,16 +422,11 @@ def _is_active_recursive_invocation(root: Path) -> bool:
 
 def collect_changed_files(root: Path, merge_base: str) -> list[str]:
     paths: set[str] = set()
-    committed = _run_git(
-        root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", merge_base, "HEAD", check=False
+    net = _run_git(
+        root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", merge_base, check=False
     )
-    if committed.returncode == 0:
-        paths.update(p for p in committed.stdout.split("\0") if p)
-    dirty = _run_git(
-        root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", check=False
-    )
-    if dirty.returncode == 0:
-        paths.update(p for p in dirty.stdout.split("\0") if p)
+    if net.returncode == 0:
+        paths.update(p for p in net.stdout.split("\0") if p and not _is_cache_path(p))
     untracked = _run_git(root, "ls-files", "--others", "--exclude-standard", "-z", check=False)
     if untracked.returncode == 0:
         paths.update(p for p in untracked.stdout.split("\0") if p and not _is_cache_path(p))
@@ -362,18 +434,17 @@ def collect_changed_files(root: Path, merge_base: str) -> list[str]:
 
 
 def collect_diff_text(root: Path, merge_base: str) -> str:
-    parts: list[str] = []
-    committed = _run_git(
-        root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U5", merge_base, "HEAD", check=False
+    net = _run_git(
+        root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U5", merge_base, check=False
     )
-    if committed.returncode == 0 and committed.stdout:
-        parts.append(committed.stdout)
-    dirty = _run_git(
-        root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U5", "HEAD", check=False
-    )
-    if dirty.returncode == 0 and dirty.stdout:
-        parts.append(dirty.stdout)
-    return "\n".join(parts)
+    return net.stdout if net.returncode == 0 and net.stdout else ""
+
+
+def _git_show_file(root: Path, rev: str, rel_path: str) -> str | None:
+    if not rev or rev == EMPTY_TREE:
+        return None
+    proc = _run_git(root, "show", f"{rev}:{rel_path}", check=False)
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def all_unit_test_files(root: Path) -> list[str]:
@@ -740,46 +811,466 @@ def _analyze_python_file(
 
 def _is_compound_symbol(name: str) -> bool:
     """True for compound multi-word symbols safe for bare text fallback outside AST call-site matching."""
-    if len(name) < 6 or name.startswith("_"):
+    if len(name) < 6 or name.startswith("_") or name in GENERIC_SYMBOLS:
         return False
     has_sep = "_" in name
-    is_camel = any(c.isupper() for c in name) and any(c.islower() for c in name)
+    is_camel = bool(CAMEL_RE.search(name))
     return has_sep or is_camel
 
 
-def extract_diff_targets(root: Path, diff: str) -> DiffSignals:
+_is_distinctive_symbol = _is_compound_symbol
+
+
+def _strip_docstrings(tree: ast.AST) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                if len(node.body) == 1:
+                    node.body[0] = ast.Pass()
+                else:
+                    node.body.pop(0)
+
+
+def _ast_referenced_names(node: ast.AST, top_def_names: set[str]) -> set[str]:
+    names: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name):
+            names.add(sub.id)
+        elif isinstance(sub, ast.Attribute):
+            names.add(sub.attr)
+        elif isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value in top_def_names:
+            names.add(sub.value)
+    return names
+
+
+def _has_non_constant_defaults(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for default in [*fn.args.defaults, *fn.args.kw_defaults]:
+        if default is not None and not isinstance(default, ast.Constant):
+            return True
+    return False
+
+
+def _python_change_summary(old_src: str, new_src: str) -> tuple[str, set[str]]:
+    """Classify a Python file edit as 'non_functional', ('isolated_defs', closure), or 'module'."""
+    try:
+        old_tree = ast.parse(old_src)
+        new_tree = ast.parse(new_src)
+    except SyntaxError:
+        return "module", set()
+
+    _strip_docstrings(old_tree)
+    _strip_docstrings(new_tree)
+
+    if ast.dump(old_tree, include_attributes=False) == ast.dump(new_tree, include_attributes=False):
+        return "non_functional", set()
+
+    old_funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    old_other: list[str] = []
+    for stmt in old_tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if stmt.name in old_funcs:
+                return "module", set()
+            old_funcs[stmt.name] = stmt
+        else:
+            old_other.append(ast.dump(stmt, include_attributes=False))
+
+    new_funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    new_classes: dict[str, ast.ClassDef] = {}
+    new_other_nodes: list[ast.stmt] = []
+    new_other: list[str] = []
+    for stmt in new_tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if stmt.name in new_funcs:
+                return "module", set()
+            new_funcs[stmt.name] = stmt
+        else:
+            new_other.append(ast.dump(stmt, include_attributes=False))
+            new_other_nodes.append(stmt)
+            if isinstance(stmt, ast.ClassDef):
+                new_classes[stmt.name] = stmt
+
+    if old_other != new_other:
+        return "module", set()
+    if any(name not in new_funcs for name in old_funcs):
+        return "module", set()
+
+    changed_defs: set[str] = set()
+    for name, new_fn in new_funcs.items():
+        old_fn = old_funcs.get(name)
+        if old_fn is None:
+            if new_fn.decorator_list or _has_non_constant_defaults(new_fn):
+                return "module", set()
+            changed_defs.add(name)
+            continue
+        if ast.dump(old_fn, include_attributes=False) == ast.dump(new_fn, include_attributes=False):
+            continue
+        old_decs = [ast.dump(d, include_attributes=False) for d in old_fn.decorator_list]
+        new_decs = [ast.dump(d, include_attributes=False) for d in new_fn.decorator_list]
+        old_defs = [ast.dump(d, include_attributes=False) for d in old_fn.args.defaults]
+        new_defs = [ast.dump(d, include_attributes=False) for d in new_fn.args.defaults]
+        old_kw = [ast.dump(d, include_attributes=False) if d is not None else "None" for d in old_fn.args.kw_defaults]
+        new_kw = [ast.dump(d, include_attributes=False) if d is not None else "None" for d in new_fn.args.kw_defaults]
+        if old_decs != new_decs or old_defs != new_defs or old_kw != new_kw:
+            return "module", set()
+        changed_defs.add(name)
+
+    if not changed_defs:
+        return "non_functional", set()
+
+    top_def_names = set(new_funcs)
+    mod_level_names: set[str] = set()
+    for stmt in new_other_nodes:
+        if isinstance(stmt, ast.ClassDef):
+            for dec in stmt.decorator_list:
+                mod_level_names.update(_ast_referenced_names(dec, top_def_names))
+            for base in stmt.bases:
+                mod_level_names.update(_ast_referenced_names(base, top_def_names))
+        else:
+            mod_level_names.update(_ast_referenced_names(stmt, top_def_names))
+    for fn in new_funcs.values():
+        for dec in fn.decorator_list:
+            mod_level_names.update(_ast_referenced_names(dec, top_def_names))
+        for d in [*fn.args.defaults, *fn.args.kw_defaults]:
+            if d is not None:
+                mod_level_names.update(_ast_referenced_names(d, top_def_names))
+
+    class_refs = {cname: _ast_referenced_names(cnode, top_def_names) for cname, cnode in new_classes.items()}
+    func_refs = {fname: _ast_referenced_names(fnode, top_def_names) for fname, fnode in new_funcs.items()}
+
+    closure = set(changed_defs)
+    while True:
+        if closure & mod_level_names:
+            return "module", set()
+        if any(closure & refs for refs in class_refs.values()):
+            return "module", set()
+        added = {fname for fname, refs in func_refs.items() if fname not in closure and (closure & refs)}
+        if not added:
+            break
+        closure.update(added)
+
+    return "isolated_defs", closure
+
+
+def _strip_css_comments_ws(src: str) -> str:
+    """Strip CSS /* ... */ comments and collapse non-string whitespace."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    in_space = False
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(src[i])
+                    i += 1
+                elif c == quote:
+                    break
+            in_space = False
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            if end < 0:
+                return src
+            i = end + 2
+            if not in_space:
+                out.append(" ")
+                in_space = True
+            continue
+        if ch.isspace():
+            if not in_space:
+                out.append(" ")
+                in_space = True
+            i += 1
+            continue
+        out.append(ch)
+        in_space = False
+        i += 1
+    return "".join(out).strip()
+
+
+_JS_REGEX_PREV = frozenset("=([{,:;!&|?+-*%^~<>")
+_JS_REGEX_KEYWORDS = frozenset({"return", "case", "throw", "typeof", "in", "of", "delete", "void", "new", "else", "do"})
+
+
+def _strip_js_comments_ws(src: str) -> str:
+    """Conservatively strip JS comments and blank lines outside strings, templates, and regex literals."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    prev_sig = ""
+    prev_word = ""
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            closed = False
+            while i < n:
+                c = src[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(src[i])
+                    i += 1
+                elif c == quote:
+                    closed = True
+                    break
+            if not closed:
+                return src
+            prev_sig = quote
+            prev_word = ""
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i + 2)
+            i = n if nl < 0 else nl
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            if end < 0:
+                return src
+            out.append(" ")
+            i = end + 2
+            continue
+        if ch == "/" and (not prev_sig or prev_sig in _JS_REGEX_PREV or prev_word in _JS_REGEX_KEYWORDS):
+            j = i + 1
+            in_class = False
+            closed = False
+            while j < n:
+                c = src[j]
+                if c == "\n":
+                    break
+                if c == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    j += 1
+                    closed = True
+                    break
+                j += 1
+            if closed:
+                out.append(src[i:j])
+                i = j
+                prev_sig = "/"
+                prev_word = ""
+                continue
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] in ("_", "$")):
+                j += 1
+            word = src[i:j]
+            out.append(word)
+            prev_sig = word[-1]
+            prev_word = word
+            i = j
+            continue
+        out.append(ch)
+        if not ch.isspace():
+            prev_sig = ch
+            prev_word = ""
+        i += 1
+    lines = [" ".join(line.split()) for line in "".join(out).splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def _strip_html_comments_ws(src: str) -> str:
+    """Strip HTML comments outside script/style/pre/textarea blocks and ignore blank lines."""
+    lower = src.lower()
+    if any(tag in lower for tag in ("<script", "<style", "<pre", "<textarea")):
+        parts = re.split(
+            r"(<(?:script|style|pre|textarea)\b[^>]*>.*?</(?:script|style|pre|textarea)>)",
+            src,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        cleaned = [p if idx % 2 == 1 else _HTML_COMMENT_RE.sub("", p) for idx, p in enumerate(parts)]
+        src_no_comments = "".join(cleaned)
+    else:
+        src_no_comments = _HTML_COMMENT_RE.sub("", src)
+    return "\n".join(line.strip() for line in src_no_comments.splitlines() if line.strip())
+
+
+def _split_diff_by_file(diff: str) -> dict[str, list[str]]:
+    by_file: dict[str, list[str]] = {}
+    current = ""
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            parts = line.split()
+            current = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else ""
+            continue
+        if line.startswith("+++ b/"):
+            current = line[6:].strip()
+            continue
+        if current and line.startswith(("+", "-")) and not line.startswith(("+++ ", "--- ")):
+            by_file.setdefault(current, []).append(line[1:])
+    return by_file
+
+
+def _diff_lines_are_comment_only(rel_path: str, changed_lines: list[str]) -> bool:
+    if not changed_lines:
+        return False
+    if rel_path.endswith(".py"):
+        return all((not body.strip()) or body.lstrip().startswith("#") for body in changed_lines)
+    if rel_path.endswith((".js", ".mjs", ".ts")):
+        return all(
+            (not body.strip()) or body.lstrip().startswith("//") or (body.strip().startswith("/*") and body.strip().endswith("*/"))
+            for body in changed_lines
+        )
+    if rel_path.endswith(".css"):
+        return all((not body.strip()) or (body.strip().startswith("/*") and body.strip().endswith("*/")) for body in changed_lines)
+    if rel_path.endswith((".html", ".htm")):
+        return all(
+            (not body.strip()) or (body.strip().startswith("<!--") and body.strip().endswith("-->"))
+            for body in changed_lines
+        )
+    return False
+
+
+def _classify_file_change(
+    root: Path,
+    merge_base: str,
+    rel_path: str,
+    *,
+    synthetic_diff: bool,
+    diff_lines_by_file: dict[str, list[str]],
+) -> tuple[str, set[str]]:
+    """Classify a changed file as 'non_functional', ('isolated_defs', closure), or 'functional'."""
+    if synthetic_diff:
+        lines = diff_lines_by_file.get(rel_path)
+        if lines and _diff_lines_are_comment_only(rel_path, lines):
+            return "non_functional", set()
+        return "functional", set()
+
+    file_path = root / rel_path
+    if not file_path.is_file():
+        return "functional", set()
+    old_src = _git_show_file(root, merge_base, rel_path)
+    if old_src is None:
+        return "functional", set()
+    try:
+        new_src = file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "functional", set()
+
+    if rel_path.endswith(".py"):
+        kind, closure = _python_change_summary(old_src, new_src)
+        return ("functional", set()) if kind == "module" else (kind, closure)
+    if rel_path.endswith((".js", ".mjs", ".ts")):
+        if _strip_js_comments_ws(old_src) == _strip_js_comments_ws(new_src):
+            return "non_functional", set()
+        return "functional", set()
+    if rel_path.endswith(".css"):
+        if _strip_css_comments_ws(old_src) == _strip_css_comments_ws(new_src):
+            return "non_functional", set()
+        return "functional", set()
+    if rel_path.endswith((".html", ".htm")):
+        if _strip_html_comments_ws(old_src) == _strip_html_comments_ws(new_src):
+            return "non_functional", set()
+        return "functional", set()
+    return "functional", set()
+
+
+def _ambiguous_repo_filenames(root: Path) -> set[str]:
+    """Return basenames that appear in more than one tracked/present non-test file in the repository."""
+    counts: dict[str, int] = {}
+    tracked = _run_git(root, "ls-files", "-z", check=False)
+    if tracked.returncode == 0 and tracked.stdout:
+        paths = [p for p in tracked.stdout.split("\0") if p]
+    else:
+        paths = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and ".git" not in p.parts]
+    for p in paths:
+        if p.startswith("tests/"):
+            continue
+        name = Path(p).name
+        counts[name] = counts.get(name, 0) + 1
+    return {name for name, cnt in counts.items() if cnt > 1}
+
+
+def _repo_anchored_path_pattern(rel_path: str) -> re.Pattern[str]:
+    """Match explicit repo-root references like (ROOT / 'README.md') or (HERE / 'server.py')."""
+    escaped = re.escape(rel_path)
+    return re.compile(
+        rf"(?:\b(?:ROOT|HERE|REPO)\b|parents\[\d+\]|parent)\s*/\s*['\"]{escaped}['\"]"
+        rf"|os\.path\.join\([^)\n]*['\"]{escaped}['\"]"
+    )
+
+
+def _nested_path_join_pattern(rel_path: str) -> re.Pattern[str] | None:
+    """Match Path-join segments like (HERE / 'board' / 'engines' / 'cloud.py') without matching bare basename."""
+    parts = Path(rel_path).parts
+    if len(parts) < 2:
+        return None
+    parent, name = re.escape(parts[-2]), re.escape(parts[-1])
+    return re.compile(rf"['\"]{parent}['\"]\s*(?:/|,)\s*['\"]{name}['\"]")
+
+
+def extract_diff_targets(
+    root: Path,
+    diff: str,
+    *,
+    skip_files: set[str] | None = None,
+) -> DiffSignals:
     """Extract routes, symbols, and per-module edited symbols from unified diff hunks using Python AST."""
     routes: set[str] = set()
     symbols: set[str] = set()
     module_symbols: dict[str, set[str]] = defaultdict(set)
+    propagate_symbols: dict[str, set[str]] = defaultdict(set)
     module_level_edits: set[str] = set()
 
     current_file = ""
     scan_file = False
     cur_new_line = 0
     changed_lines_by_file: dict[str, set[int]] = defaultdict(set)
+    hunk_header_ctx = ""
+    hunk_has_code = False
+
+    def flush_hunk_routes() -> None:
+        if hunk_header_ctx and hunk_has_code:
+            for route in ROUTE_RE.findall(hunk_header_ctx):
+                cleaned = _clean_route(route)
+                if cleaned:
+                    routes.add(cleaned)
 
     for line in diff.splitlines():
         if line.startswith("diff --git "):
+            flush_hunk_routes()
+            hunk_header_ctx = ""
+            hunk_has_code = False
             parts = line.split()
             current_file = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else ""
-            scan_file = _is_app_source(current_file)
+            scan_file = _is_app_source(current_file) and (not skip_files or current_file not in skip_files)
             cur_new_line = 0
             continue
         if line.startswith("+++ b/"):
             current_file = line[6:].strip()
-            scan_file = _is_app_source(current_file)
+            scan_file = _is_app_source(current_file) and (not skip_files or current_file not in skip_files)
             continue
         if not scan_file or not current_file:
             continue
         hunk = HUNK_HEADER_RE.match(line)
         if hunk:
+            flush_hunk_routes()
             cur_new_line = int(hunk.group(1))
-            header_ctx = hunk.group(2).strip()
-            for route in ROUTE_RE.findall(header_ctx):
-                cleaned = _clean_route(route)
-                if cleaned:
-                    routes.add(cleaned)
+            hunk_header_ctx = hunk.group(2).strip()
+            hunk_has_code = False
             continue
         if line.startswith(("+++ ", "--- ")):
             continue
@@ -789,17 +1280,26 @@ def extract_diff_targets(root: Path, diff: str) -> DiffSignals:
             continue
         if not line.startswith(("+", "-")):
             continue
-        if current_file.endswith(".py") and cur_new_line > 0:
-            changed_lines_by_file[current_file].add(cur_new_line)
+        line_no = cur_new_line
         body = line[1:]
         if line.startswith("+") and cur_new_line:
             cur_new_line += 1
-        if body.lstrip().startswith("#"):
+        stripped = body.lstrip()
+        if not stripped or stripped.startswith("#"):
             continue
+        if current_file.endswith((".js", ".mjs", ".ts")) and (
+            stripped.startswith("//") or (stripped.startswith("/*") and stripped.endswith("*/"))
+        ):
+            continue
+        hunk_has_code = True
+        if current_file.endswith(".py") and line_no > 0:
+            changed_lines_by_file[current_file].add(line_no)
         for route in ROUTE_RE.findall(body):
             cleaned = _clean_route(route)
             if cleaned:
                 routes.add(cleaned)
+
+    flush_hunk_routes()
 
     for rel_path, line_nos in changed_lines_by_file.items():
         tree = _parse_python_file(root / rel_path)
@@ -816,6 +1316,8 @@ def extract_diff_targets(root: Path, diff: str) -> DiffSignals:
             symbols.update(enc_syms)
             if mod:
                 module_symbols[mod].update(enc_syms)
+                if not enc_routes:
+                    propagate_symbols[mod].update(enc_syms)
                 if is_mod_level:
                     module_level_edits.add(mod)
 
@@ -824,12 +1326,18 @@ def extract_diff_targets(root: Path, diff: str) -> DiffSignals:
         symbols=symbols,
         module_symbols=dict(module_symbols),
         module_level_edits=module_level_edits,
+        propagate_symbols=dict(propagate_symbols),
     )
 
 
-def extract_diff_signals(root: Path, diff: str) -> tuple[set[str], set[str]]:
+def extract_diff_signals(
+    root: Path,
+    diff: str,
+    *,
+    skip_files: set[str] | None = None,
+) -> tuple[set[str], set[str]]:
     """Extract (routes, symbols) from unified diff hunks in runtime application source files."""
-    signals = extract_diff_targets(root, diff)
+    signals = extract_diff_targets(root, diff, skip_files=skip_files)
     return signals.routes, signals.symbols
 
 
@@ -888,6 +1396,7 @@ def discover_affected_tests(
     diff: str | None = None,
     ui_only: bool = False,
 ) -> DiscoveryResult:
+    synthetic_diff = diff is not None
     changed_list = sorted(set(changed if changed is not None else collect_changed_files(root, merge_base)))
     if not changed_list:
         return DiscoveryResult(
@@ -899,8 +1408,40 @@ def discover_affected_tests(
             modules=[],
             routes=[],
             symbols=[],
+            functional_files=[],
         )
     diff_str = diff if diff is not None else collect_diff_text(root, merge_base)
+    diff_lines_by_file = _split_diff_by_file(diff_str) if synthetic_diff else {}
+
+    file_kinds: dict[str, tuple[str, set[str]]] = {}
+    non_functional_files: set[str] = set()
+    functional_files: list[str] = []
+    for path in changed_list:
+        kind, closure = _classify_file_change(
+            root,
+            merge_base,
+            path,
+            synthetic_diff=synthetic_diff,
+            diff_lines_by_file=diff_lines_by_file,
+        )
+        file_kinds[path] = (kind, closure)
+        if kind == "non_functional":
+            non_functional_files.add(path)
+        else:
+            functional_files.append(path)
+
+    if not functional_files:
+        return DiscoveryResult(
+            changed_files=changed_list,
+            test_files=[],
+            browser_tests=[],
+            ui_changed=False,
+            reasons={},
+            modules=[],
+            routes=[],
+            symbols=[],
+            functional_files=[],
+        )
 
     unit_candidates = all_unit_test_files(root)
     unit_candidate_set = set(unit_candidates)
@@ -929,57 +1470,167 @@ def discover_affected_tests(
         if reason not in bucket:
             bucket.append(reason)
 
-    # 1. Directly changed test files and test helpers.
+    # 1. Directly changed functional test files and test helpers.
     changed_test_helpers: set[str] = set()
-    for path in changed_list:
+    browser_shared_changed = False
+    for path in functional_files:
         if path in unit_candidate_set:
             add_reason(path, "changed test file")
         elif path in browser_candidate_set:
             browser_selected.add(path)
+        elif path.startswith("tests/browser/"):
+            browser_shared_changed = True
+            if path.endswith(".py"):
+                changed_test_helpers.add(path)
         elif path.startswith("tests/") and path.endswith(".py"):
             changed_test_helpers.add(path)
 
-    # 2. Build AST production module graph.
-    prod_paths = all_production_python_files(root)
-    known_mods = set(prod_paths)
+    has_non_test_functional = any(not p.startswith("tests/") for p in functional_files)
+    has_prod_py_functional = any(p.endswith(".py") and not p.startswith("tests/") for p in functional_files)
+    has_test_functional = any(p.startswith("tests/") for p in functional_files)
+
+    # 2. Build AST production module graph (only when functional production Python files changed).
     prod_info: dict[str, FileAstInfo] = {}
+    known_mods: set[str] = set()
     fwd_imports: dict[str, set[str]] = defaultdict(set)
     rev_imports: dict[str, set[str]] = defaultdict(set)
-    for mod, fpath in prod_paths.items():
-        rel = fpath.relative_to(root).as_posix()
-        info = _analyze_python_file(fpath, rel, known_mods, test_stem_to_rel, parse_embedded_snippets=False)
-        prod_info[mod] = info
-        deps = info.imported_modules - {mod}
-        fwd_imports[mod] = deps
-        for dep in deps:
-            rev_imports[dep].add(mod)
+    if has_prod_py_functional:
+        prod_paths = all_production_python_files(root)
+        known_mods = set(prod_paths)
+        for mod, fpath in prod_paths.items():
+            rel = fpath.relative_to(root).as_posix()
+            info = _analyze_python_file(fpath, rel, known_mods, test_stem_to_rel, parse_embedded_snippets=False)
+            prod_info[mod] = info
+            deps = info.imported_modules - {mod}
+            fwd_imports[mod] = deps
+            for dep in deps:
+                rev_imports[dep].add(mod)
 
-    # 3. Collect changed production modules, paths, filenames, and AST diff targets.
-    target_modules: set[str] = set()
-    target_paths: set[str] = set()
-    target_filenames: set[str] = set()
-    for path in changed_list:
-        if path.startswith("tests/"):
-            continue
-        target_paths.add(path)
-        fname = Path(path).name
-        if fname not in GENERIC_FILENAMES:
-            target_filenames.add(fname)
-        target_mod = module_name_for_path(path)
-        if target_mod:
-            target_modules.add(target_mod)
+    # Pre-analyze test Python files when needed for Python module/helper discovery or isolated-def fanout checks.
+    need_test_ast = has_prod_py_functional or bool(changed_test_helpers) or has_test_functional
+    test_info: dict[str, FileAstInfo] = {}
+    test_texts: dict[str, str] = {}
+    test_rev_imports: dict[str, set[str]] = defaultdict(set)
+    effective_test_mods: dict[str, set[str]] = {}
+    importer_counts: dict[str, int] = defaultdict(int)
 
-    diff_signals = extract_diff_targets(root, diff_str)
+    def ensure_test_analysis() -> None:
+        if test_texts or (not has_non_test_functional and not need_test_ast):
+            return
+        targets = all_test_py if need_test_ast else unit_candidates
+        for rel in targets:
+            fpath = root / rel
+            try:
+                test_texts[rel] = fpath.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                test_texts[rel] = ""
+                continue
+            if need_test_ast:
+                info = _analyze_python_file(fpath, rel, known_mods, test_stem_to_rel, parse_embedded_snippets=True)
+                test_info[rel] = info
+                for dep_test in info.imported_test_files:
+                    if dep_test != rel:
+                        test_rev_imports[dep_test].add(rel)
+        if need_test_ast:
+            for rel in [*unit_candidates, *browser_candidates]:
+                eff_mods: set[str] = set()
+                q_t: deque[str] = deque([rel])
+                seen_t: set[str] = {rel}
+                while q_t:
+                    cur_t = q_t.popleft()
+                    info_t = test_info.get(cur_t)
+                    if not info_t:
+                        continue
+                    eff_mods.update(info_t.imported_modules)
+                    for dep_t in info_t.imported_test_files:
+                        if dep_t not in seen_t:
+                            seen_t.add(dep_t)
+                            q_t.append(dep_t)
+                effective_test_mods[rel] = eff_mods
+                if rel in unit_candidate_set:
+                    for mod_name in eff_mods:
+                        importer_counts[mod_name] += 1
+
+    # 3. Collect changed production modules, isolated helpers, paths, filenames, and AST diff targets.
+    diff_signals = extract_diff_targets(root, diff_str, skip_files=non_functional_files)
     routes: set[str] = set(diff_signals.routes)
     direct_mod_symbols: set[tuple[str, str]] = {
         (mod, sym) for mod, syms in diff_signals.module_symbols.items() for sym in syms
     }
+    propagate_mod_symbols: set[tuple[str, str]] = {
+        (mod, sym) for mod, syms in diff_signals.propagate_symbols.items() for sym in syms
+    }
+
+    ambiguous_names = _ambiguous_repo_filenames(root) if has_non_test_functional else set()
+    target_modules: set[str] = set()
+    target_paths: set[str] = set()
+    anchored_paths: set[str] = set()
+    path_join_patterns: dict[str, re.Pattern[str]] = {}
+    target_filenames: set[str] = set()
+    isolated_public_symbols: set[str] = set()
+    isolated_scoped_symbols: dict[str, set[str]] = {}
+
+    if any(kind == "isolated_defs" for kind, _ in file_kinds.values()):
+        ensure_test_analysis()
+
+    for path in functional_files:
+        if path.startswith("tests/"):
+            continue
+
+        kind, closure = file_kinds[path]
+        target_mod = module_name_for_path(path)
+
+        # Narrow isolated top-level helper edits in high-fan-out or UI-root modules without dropping callers.
+        mod_importers = importer_counts.get(target_mod, 0) if target_mod else 0
+        if kind == "isolated_defs" and target_mod and (
+            mod_importers >= HIGH_FANOUT_IMPORTER_THRESHOLD or target_mod in UI_ROOT_MODULES
+        ):
+            callers = {
+                imp
+                for imp in rev_imports.get(target_mod, ())
+                if any((target_mod, sym) in prod_info[imp].sym_refs for sym in closure)
+            }
+            caller_fanout = len({t for t in unit_candidates if effective_test_mods.get(t, set()) & callers})
+            has_unsafe_sym = any(
+                (sym in GENERIC_SYMBOLS or len(sym) < 4)
+                and not (sym.startswith("_") and not callers)
+                for sym in closure
+            )
+            if not has_unsafe_sym and (caller_fanout < mod_importers or (not callers and target_mod in UI_ROOT_MODULES)):
+                for sym in closure:
+                    direct_mod_symbols.add((target_mod, sym))
+                    propagate_mod_symbols.add((target_mod, sym))
+                    if _is_compound_symbol(sym) or (sym.startswith("_") and len(sym) >= 6 and "_" in sym[1:]):
+                        isolated_public_symbols.add(sym)
+                    else:
+                        isolated_scoped_symbols.setdefault(target_mod, set()).add(sym)
+                dedicated = f"tests/test_{Path(path).stem}.py"
+                if dedicated in unit_candidate_set and target_mod in effective_test_mods.get(dedicated, set()):
+                    add_reason(dedicated, f"imports {target_mod}")
+                continue
+
+        fname = Path(path).name
+        is_top_level = "/" not in path
+        if is_top_level and (fname in GENERIC_FILENAMES or fname in {"server.py", "skills.py"}):
+            anchored_paths.add(path)
+        else:
+            target_paths.add(path)
+            join_pat = _nested_path_join_pattern(path)
+            if join_pat is not None:
+                path_join_patterns[path] = join_pat
+            if fname not in GENERIC_FILENAMES and fname not in ambiguous_names:
+                target_filenames.add(fname)
+            if path.startswith("board-skills/"):
+                target_paths.add("board-skills")
+
+        if target_mod:
+            target_modules.add(target_mod)
 
     # 4. Propagate edited symbols through the production AST call graph (intra-file + cross-module).
     propagated_mod_symbols: dict[tuple[str, str], str] = {}
     symbol_caller_mods: dict[str, set[str]] = defaultdict(set)  # caller_mod -> set of originating edited mods
     frontier: deque[tuple[str, str, int, str]] = deque(
-        (mod, sym, 0, mod) for mod, sym in sorted(direct_mod_symbols)
+        (mod, sym, 0, mod) for mod, sym in sorted(propagate_mod_symbols)
     )
     seen_sym_nodes: set[tuple[str, str]] = set(direct_mod_symbols)
 
@@ -1035,7 +1686,7 @@ def discover_affected_tests(
     for ui_root in UI_ROOT_MODULES:
         ui_direct_deps.update(fwd_imports.get(ui_root, ()))
 
-    ui_changed = any(p.startswith(("static/", "tests/browser/")) for p in changed_list)
+    ui_changed = browser_shared_changed or any(p.startswith("static/") for p in functional_files)
     if not ui_changed and (
         bool(target_modules & ui_direct_deps)
         or bool(set(symbol_caller_mods) & ui_direct_deps)
@@ -1043,36 +1694,22 @@ def discover_affected_tests(
     ):
         ui_changed = True
 
-    if ui_only and ui_changed:
+    if ui_only and (ui_changed or bool(browser_selected)):
         return DiscoveryResult(
             changed_files=changed_list,
             test_files=[],
-            browser_tests=browser_candidates,
+            browser_tests=browser_candidates if ui_changed else sorted(browser_selected),
             ui_changed=True,
             reasons={},
             modules=sorted(target_modules),
             routes=sorted(routes),
-            symbols=sorted(diff_signals.symbols),
+            symbols=sorted(diff_signals.symbols | isolated_public_symbols),
+            functional_files=functional_files,
         )
 
-    # 6. Analyze all test Python files (including test helpers & embedded subprocess Python snippets).
-    test_info: dict[str, FileAstInfo] = {}
-    test_texts: dict[str, str] = {}
-    test_rev_imports: dict[str, set[str]] = defaultdict(set)
-    for rel in all_test_py:
-        fpath = root / rel
-        try:
-            test_texts[rel] = fpath.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            test_texts[rel] = ""
-            continue
-        info = _analyze_python_file(fpath, rel, known_mods, test_stem_to_rel, parse_embedded_snippets=True)
-        test_info[rel] = info
-        for dep_test in info.imported_test_files:
-            if dep_test != rel:
-                test_rev_imports[dep_test].add(rel)
+    # 6. Analyze test files (lazy) and propagate test-helper dependencies.
+    ensure_test_analysis()
 
-    # Propagate changes in test helpers (tests/http_board.py, tests/conftest.py, tests/test_relay_live.py, etc.).
     if "tests/conftest.py" in changed_test_helpers:
         for test_rel in unit_candidates:
             add_reason(test_rel, "helper tests/conftest.py")
@@ -1080,7 +1717,7 @@ def discover_affected_tests(
         ui_changed = True
         browser_selected.update(browser_candidates)
 
-    helper_seeds = changed_test_helpers | {p for p in changed_list if p in unit_candidate_set or p in browser_candidate_set}
+    helper_seeds = changed_test_helpers | {p for p in functional_files if p in unit_candidate_set or p in browser_candidate_set}
     helper_queue: deque[tuple[str, str]] = deque((h, h) for h in sorted(helper_seeds))
     seen_helper_edges: set[tuple[str, str]] = set()
     while helper_queue:
@@ -1095,28 +1732,11 @@ def discover_affected_tests(
                 browser_selected.add(dependent)
             helper_queue.append((dependent, origin_helper))
 
-    # Effective production imports per test file (including transitive imports from imported test helpers).
-    effective_test_mods: dict[str, set[str]] = {}
-    for rel in [*unit_candidates, *browser_candidates]:
-        eff_mods: set[str] = set()
-        q_t: deque[str] = deque([rel])
-        seen_t: set[str] = {rel}
-        while q_t:
-            cur_t = q_t.popleft()
-            info_t = test_info.get(cur_t)
-            if not info_t:
-                continue
-            eff_mods.update(info_t.imported_modules)
-            for dep_t in info_t.imported_test_files:
-                if dep_t not in seen_t:
-                    seen_t.add(dep_t)
-                    q_t.append(dep_t)
-        effective_test_mods[rel] = eff_mods
-
-    # Build match patterns.
+    # Build match patterns. Restrict plain-text module regex to dotted/compound module names (not bare 'server'/'skills').
     mod_patterns = {
         mod: re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(mod)}(?![A-Za-z0-9_])")
         for mod in sorted(target_modules)
+        if "." in mod or "_" in mod
     }
     route_patterns = {
         route: re.compile(rf"{re.escape(route)}(?![A-Za-z0-9_-])")
@@ -1126,10 +1746,20 @@ def discover_affected_tests(
         (mod, sym): re.compile(rf"\b{re.escape(mod.rsplit('.', 1)[-1])}\.{re.escape(sym)}\b")
         for mod, sym in sorted(direct_mod_symbols)
     }
-    compound_symbols = sorted(sym for sym in diff_signals.symbols if _is_compound_symbol(sym))
+    compound_symbols = sorted(
+        {sym for sym in diff_signals.symbols if _is_compound_symbol(sym)} | isolated_public_symbols
+    )
     compound_sym_patterns = {
         sym: re.compile(rf"\b{re.escape(sym)}\b")
         for sym in compound_symbols
+    }
+    scoped_symbol_patterns = {
+        mod: {sym: re.compile(rf"\b{re.escape(sym)}\b") for sym in sorted(syms)}
+        for mod, syms in isolated_scoped_symbols.items()
+    }
+    anchored_path_patterns = {
+        rel_path: _repo_anchored_path_pattern(rel_path)
+        for rel_path in sorted(anchored_paths)
     }
     filename_patterns = {
         fname: re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(fname)}(?![A-Za-z0-9_.-])")
@@ -1138,9 +1768,12 @@ def discover_affected_tests(
 
     caller_mod_set = set(symbol_caller_mods)
     reverse_mod_set = set(reverse_importer_mods)
+    hit_weights: dict[str, int] = defaultdict(int)
 
     for test_rel in unit_candidates:
-        text = test_texts.get(test_rel, "")
+        test_text = test_texts.get(test_rel)
+        if test_text is None:
+            continue
         test_file_info = test_info.get(test_rel)
         direct_imports = test_file_info.imported_modules if test_file_info else set()
         eff_imports = effective_test_mods.get(test_rel, direct_imports)
@@ -1149,28 +1782,51 @@ def discover_affected_tests(
         # Direct edited-symbol AST / qualified matches (Priority 1).
         matched_syms: set[str] = set()
         for mod, sym in sorted(direct_mod_symbols):
-            if (mod, sym) in sym_refs or qualified_sym_patterns[(mod, sym)].search(text):
+            ref_lines = sym_refs.get((mod, sym))
+            if ref_lines:
                 add_reason(test_rel, f"symbol {mod}.{sym}")
                 matched_syms.add(sym)
+                hit_weights[test_rel] += len(ref_lines)
+            else:
+                q_hits = qualified_sym_patterns[(mod, sym)].findall(test_text)
+                if q_hits:
+                    add_reason(test_rel, f"symbol {mod}.{sym}")
+                    matched_syms.add(sym)
+                    hit_weights[test_rel] += len(q_hits)
         for (mod, sym), origin in sorted(propagated_mod_symbols.items()):
-            if (mod, sym) in sym_refs:
+            ref_lines = sym_refs.get((mod, sym))
+            if ref_lines:
                 add_reason(test_rel, f"symbol {mod}.{sym} (calls {origin})")
                 matched_syms.add(sym)
+                hit_weights[test_rel] += len(ref_lines)
         for sym, pat in compound_sym_patterns.items():
-            if sym not in matched_syms and pat.search(text):
-                add_reason(test_rel, f"symbol {sym}")
+            if sym not in matched_syms:
+                c_hits = pat.findall(test_text)
+                if c_hits:
+                    add_reason(test_rel, f"symbol {sym}")
+                    hit_weights[test_rel] += len(c_hits)
+        for mod, sym_map in scoped_symbol_patterns.items():
+            if mod in eff_imports:
+                for sym, pat in sym_map.items():
+                    if sym not in matched_syms:
+                        s_hits = pat.findall(test_text)
+                        if s_hits:
+                            add_reason(test_rel, f"symbol {mod}.{sym}")
+                            hit_weights[test_rel] += len(s_hits)
 
         # HTTP route matches (direct or caller-propagated, Priority 1).
         for route, pat in route_patterns.items():
-            if pat.search(text):
+            r_hits = pat.findall(test_text)
+            if r_hits:
                 add_reason(test_rel, f"route {route}")
+                hit_weights[test_rel] += len(r_hits)
 
         # Direct module imports & references (Priority 2 / 3).
         if target_modules:
             for mod in sorted(eff_imports & target_modules):
                 add_reason(test_rel, f"imports {mod}")
             for mod, pat in mod_patterns.items():
-                if mod not in eff_imports and pat.search(text):
+                if mod not in eff_imports and pat.search(test_text):
                     add_reason(test_rel, f"references {mod}")
 
         # Verified AST symbol-caller modules & bounded direct reverse-importer modules (Priority 3).
@@ -1185,14 +1841,21 @@ def discover_affected_tests(
 
         # Path & filename references (Priority 2).
         for rel_path in sorted(target_paths):
-            if rel_path in text:
+            if rel_path in test_text:
+                add_reason(test_rel, f"path {rel_path}")
+            else:
+                jpat = path_join_patterns.get(rel_path)
+                if jpat is not None and jpat.search(test_text):
+                    add_reason(test_rel, f"path {rel_path}")
+        for rel_path, pat in anchored_path_patterns.items():
+            if pat.search(test_text):
                 add_reason(test_rel, f"path {rel_path}")
         for fname, pat in filename_patterns.items():
-            if pat.search(text):
+            if pat.search(test_text):
                 add_reason(test_rel, f"file {fname}")
 
     # Also check browser tests directly against routes/modules/symbols so browser-only regressions trigger ui_changed.
-    if not ui_changed:
+    if not ui_changed and has_non_test_functional:
         for b_rel in browser_candidates:
             b_text = test_texts.get(b_rel, "")
             b_info = test_info.get(b_rel)
@@ -1209,8 +1872,11 @@ def discover_affected_tests(
     if ui_changed:
         browser_selected.update(browser_candidates)
 
-    ordered = sorted(selected, key=lambda p: (*_reason_priority(reasons.get(p, [])), p))
-    all_symbols = sorted(diff_signals.symbols)
+    ordered = sorted(
+        selected,
+        key=lambda p: (*_reason_priority(reasons.get(p, [])), -hit_weights.get(p, 0), p),
+    )
+    all_symbols = sorted(diff_signals.symbols | isolated_public_symbols)
     return DiscoveryResult(
         changed_files=changed_list,
         test_files=ordered,
@@ -1220,6 +1886,7 @@ def discover_affected_tests(
         modules=sorted(target_modules),
         routes=sorted(routes),
         symbols=all_symbols,
+        functional_files=functional_files,
     )
 
 
@@ -1229,12 +1896,17 @@ def _python_has_modules(*modules: str) -> bool:
 
 def _pytest_command(include_playwright: bool = False, parallel: bool = False) -> tuple[list[str], bool]:
     """Return (pytest_argv_prefix, xdist_available)."""
-    needed = ("pytest", "pydantic", "playwright") if include_playwright else ("pytest", "pydantic")
+    needed = ("pytest", "pydantic", "cryptography", "playwright") if include_playwright else ("pytest", "pydantic", "cryptography")
     if _python_has_modules(*needed):
         has_xdist = parallel and _python_has_modules("xdist")
-        return [sys.executable, "-m", "pytest"], has_xdist
+        if has_xdist or not parallel or not shutil.which("uv"):
+            if parallel and not has_xdist:
+                print("[pre-pr-check] WARNING: pytest-xdist is not installed for this Python and uv is not on PATH: "
+                      "tests run one at a time (pip install pytest-xdist)", flush=True)
+            return [sys.executable, "-m", "pytest"], has_xdist
+        # this Python has pytest but not xdist: a serial run takes ~50 min where a parallel one takes minutes
     if shutil.which("uv"):
-        cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
+        cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "cryptography", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
         if parallel:
             cmd.extend(["--with", "pytest-xdist"])
         if include_playwright:
@@ -1306,8 +1978,40 @@ def _eslint_command(root: Path) -> list[str] | None:
     return None
 
 
+# Repository-locating variables git exports to hooks. Tests must never inherit them, or their own
+# git commands act on the pushing repository instead of their temporary ones.
+_GIT_REPO_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_QUARANTINE_PATH",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_PUSH_OPTION_COUNT",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    }
+)
+
+
 def _child_env(root: Path, extra: dict[str, str] | None = None, active_token: str | None = None) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in _GIT_REPO_ENV and not k.upper().startswith(("GIT_PUSH_OPTION_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
     if extra:
         env.update(extra)
     active = [p for p in env.get("BOARD_PRE_PR_ROOT", "").split(os.pathsep) if p]
@@ -1376,33 +2080,60 @@ def _static_check_steps(
     mypy_version: str,
     *,
     active_token: str | None = None,
+    discovery: DiscoveryResult | None = None,
+    full: bool = False,
 ) -> list[tuple[str, list[str], dict[str, str]]]:
     base_env = _child_env(root, active_token=active_token)
     steps: list[tuple[str, list[str], dict[str, str]]] = []
-    steps.append(("ruff", _ruff_command(), base_env))
-    for label, cmd in _mypy_commands(root, mypy_version):
-        steps.append((label, cmd, base_env))
-    if (root / "static" / "board.js").is_file():
+
+    scoped = (not full) and (discovery is not None) and bool(discovery.changed_files)
+    changed = discovery.changed_files if discovery is not None else []
+    functional = set(discovery.functional_files) if discovery is not None else set(changed)
+
+    need_py = (not scoped) or any(
+        p.endswith(".py") or p in {"pyproject.toml", ".github/workflows/checks.yml"} for p in changed
+    )
+    need_js = (not scoped) or ("static/board.js" in changed)
+    need_encoding = (not scoped) or any(p.startswith(ENCODING_CHECK_PREFIXES) for p in changed)
+    need_test_quality = (not scoped) or any(
+        p.startswith(TEST_QUALITY_PREFIXES) or p == "scripts/check_test_quality.py" for p in changed
+    )
+    if full or discovery is None:
+        need_strict_telemetry = True
+    else:
+        need_strict_telemetry = (
+            STRICT_TELEMETRY_TEST in discovery.test_files
+            or bool(functional & STRICT_TELEMETRY_TRIGGER_FILES)
+        )
+
+    if need_py:
+        steps.append(("ruff", _ruff_command(), base_env))
+        for label, cmd in _mypy_commands(root, mypy_version):
+            steps.append((label, cmd, base_env))
+    if need_js and (root / "static" / "board.js").is_file():
         steps.append(("node --check static/board.js", ["node", "--check", "static/board.js"], base_env))
         eslint_cmd = _eslint_command(root)
         if eslint_cmd is not None:
             steps.append(("eslint static/board.js", eslint_cmd, base_env))
-    if (root / "scripts" / "check_encoding.py").is_file():
+    if need_encoding and (root / "scripts" / "check_encoding.py").is_file():
         steps.append(("check_encoding.py", [sys.executable, "-I", "scripts/check_encoding.py"], base_env))
-    if (root / "scripts" / "check_test_quality.py").is_file():
+    if need_test_quality and (root / "scripts" / "check_test_quality.py").is_file():
         quality_cmd = [sys.executable, "-I", "scripts/check_test_quality.py", base_ref, "HEAD"]
         if not working_tree_clean(root):
             quality_cmd.insert(3, "--working-tree")
         steps.append(("check_test_quality.py", quality_cmd, base_env))
-    if (root / "tests" / "test_signals_telemetry_review_wave5b.py").is_file():
+    if need_strict_telemetry and (root / STRICT_TELEMETRY_TEST).is_file():
         steps.append(
             (
                 "strict telemetry (wave5b)",
-                [sys.executable, "-I", "tests/test_signals_telemetry_review_wave5b.py"],
+                [sys.executable, "-I", STRICT_TELEMETRY_TEST],
                 _child_env(root, {"BOARD_POLICY": "strict"}, active_token=active_token),
             )
         )
     return steps
+
+
+select_static_checks = _static_check_steps
 
 
 def run_static_checks(
@@ -1411,9 +2142,19 @@ def run_static_checks(
     mypy_version: str,
     *,
     active_token: str | None = None,
+    discovery: DiscoveryResult | None = None,
+    full: bool = False,
 ) -> int:
-    steps = _static_check_steps(root, base_ref, mypy_version, active_token=active_token)
+    steps = _static_check_steps(
+        root,
+        base_ref,
+        mypy_version,
+        active_token=active_token,
+        discovery=discovery,
+        full=full,
+    )
     if not steps:
+        print("[pre-pr-check] No static checks needed for changed files.", flush=True)
         return 0
     started = time.monotonic()
     print(f"[pre-pr-check] Running {len(steps)} static check(s) concurrently...", flush=True)
@@ -1583,7 +2324,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if discovery.ui_changed else 1
 
     discovery = discover_affected_tests(root, merge_base)
-    require_browser = bool(args.browser or (discovery.ui_changed and bool(discovery.browser_tests)))
+    require_browser = bool(args.browser or discovery.browser_tests)
+    required_browser_tests = None if args.browser else (discovery.browser_tests or None)
 
     if (
         use_cache
@@ -1595,6 +2337,7 @@ def main(argv: list[str] | None = None) -> int:
             base_sha=merge_base,
             mypy_version=mypy_ver,
             require_browser=require_browser,
+            required_browser_tests=required_browser_tests,
         )
     ):
         print(f"[pre-pr-check] Pass cache hit for tree {current_tree[:12]} (skipping re-run).", flush=True)
@@ -1643,22 +2386,46 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     active_token, marker_path = _register_active_run(root)
+    ran_browser = False
+    ran_browser_tests: list[str] = []
     try:
-        rc = run_static_checks(root, base_ref, mypy_ver, active_token=active_token)
+        static_steps = _static_check_steps(
+            root,
+            base_ref,
+            mypy_ver,
+            active_token=active_token,
+            discovery=discovery,
+            full=args.full,
+        )
+        ran_strict_telemetry = any(label == "strict telemetry (wave5b)" for label, _, _ in static_steps)
+        rc = run_static_checks(
+            root,
+            base_ref,
+            mypy_ver,
+            active_token=active_token,
+            discovery=discovery,
+            full=args.full,
+        )
         if rc != 0:
             return rc
 
-        rc = run_pytest_batches(root, tests_to_run, batch_size=args.batch_size, active_token=active_token)
+        pytest_targets = (
+            [t for t in tests_to_run if t != STRICT_TELEMETRY_TEST]
+            if ran_strict_telemetry and not args.full
+            else tests_to_run
+        )
+        rc = run_pytest_batches(root, pytest_targets, batch_size=args.batch_size, active_token=active_token)
         if rc != 0:
             return rc
 
-        ran_browser = False
         if require_browser:
-            browser_targets = discovery.browser_tests or all_browser_test_files(root)
+            all_browser = all_browser_test_files(root)
+            browser_targets = all_browser if args.browser else (discovery.browser_tests or all_browser)
             rc = run_browser_tests(root, browser_targets, explicit=args.browser, active_token=active_token)
             if rc != 0:
                 return rc
-            ran_browser = bool(browser_targets)
+            ran_browser_tests = list(browser_targets)
+            ran_browser = bool(browser_targets) and set(browser_targets) >= set(all_browser)
     finally:
         marker_path.unlink(missing_ok=True)
 
@@ -1673,6 +2440,7 @@ def main(argv: list[str] | None = None) -> int:
             mypy_version=mypy_ver,
             tests=tests_to_run,
             browser=ran_browser,
+            browser_tests=ran_browser_tests,
         )
         print(f"[pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at {cache_file} for tree {current_tree[:12]}.", flush=True)
     else:

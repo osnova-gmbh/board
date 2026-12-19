@@ -301,3 +301,26 @@ Cross-referencing all 74 routes in `board/web.py` against all 229 test files:
     - Drive concurrent HTTP writes in `server.py` alongside parallel child processes executing `cloudturns.claim`/`receipt` and WAL checkpoints, asserting zero `database is locked` errors and zero lost committed rows.
 14. **Verify Windows-only restart, Job Object, ACL, and `restart-when-idle.ps1` flows on Windows staging:**
     - Execute `tests/test_restart_jobs.py`, `tests/test_windows_codex_restart.py`, `tests/test_windows_browser_profile_lifecycle.py`, `tests/test_windows_staging_verify.py`, and `tests/test_dual_environment_workflow.py` on Windows to clear the Linux-VM verification gap noted in Scope.
+
+## Addendum — Status Re-check at `1cd2cc8` (2026-12-19)
+
+The report above was merged in #939 (`851dddd`). Main has since gained 19 commits. Each finding was re-checked by static inspection against `origin/main` @ `1cd2cc8`:
+
+| Finding / task | Status at `1cd2cc8` | Evidence |
+|---|---|---|
+| F-01 / P0-1 `run_tmp` not imported by `conftest.py` | **Open** | `tests/conftest.py:12` still calls `tempfile.mkdtemp` at import with no `run_tmp` import; `run_tmp` is referenced only by `tests/test_self_cleanup.py`, `tests/test_settings.py`. |
+| F-02 / P0-3 partial env restoration | **Open** | `_restore_gate_environment` (`tests/conftest.py:71-83`) still snapshots a fixed key list. |
+| F-03 / P0-2 undeclared PyYAML | **Open** | `tests/test_trunk_mergequeue_wave6b.py:13` `import yaml`; no `yaml` in `pyproject.toml`. |
+| F-05 / P0-4 `test_mobile_auth.py` teardown | **Open** | `tests/test_mobile_auth.py:58` still `serve_forever` with the default 0.5 s poll. |
+| F-06 / P0-5 timer/sleep races | **Open** | `tests/test_restart_keeps_timers.py` still calls `stamp(+14)` twice and `time.sleep(25)`; `tests/test_steering.py:290` (`0.8 s`) and `tests/test_live_saves_coalesce.py:39,42` unchanged. |
+| F-04 / P1-6 `_free_port()` TOCTOU | **Open, changed set** (12 → 7 files) | Now: `test_board_skills_marketplace`, `test_decisions_presets_and_env`, `test_dual_environment_workflow`, `test_fixture_agent` (new, #961), `test_restart_continue_engines`, `test_waiting_tab_controls_http`, `test_windows_codex_restart`. |
+| F-08 / P1-7 `BOARD_STRICT_SKIPS` in CI | **Open** | No workflow under `.github/workflows/` sets it. |
+| P2-8 live Main + Staging | **Partly addressed** | #985 added `tests/test_staging_branch_workflow.py` (staging-branch flow, real git) and extended `test_dual_environment_workflow.py`; still no test booting two live `server.py` processes or exercising `promote/update_staging(restart=True)`. |
+| P2-9 ORCH steering / handover | **Partly addressed** | #953 added `tests/test_orch_holds_and_steering.py` incl. a real `steer_runner.py` subprocess stop-file test (`:460-476`); no real-HTTP `POST /api/send` → `steer_runner` → SQLite/SSE end-to-end, no quota-failover handover test. |
+| P2-10 watchdog + cleanup under live server | **Open** | `test_storage_cleanup.py` gained unit cases (#985) only. |
+| P2-11 uncovered routes / webhook / self-update | **Open** | No new real-socket coverage for the 13 routes, Svix → `startwhen`, or `/api/update-now` → restart. |
+| P3-12 `FakeRequest` harness replacement | **Open** | — |
+| P3-13 multi-process SQLite WAL contention | **Partly addressed** | #961 `tests/test_fixture_agent.py:242+` boots real `server.py` + HTTP + SSE + SQLite WAL with chaos; it does not yet run parallel child-process `cloudturns.claim`/`receipt` writers asserting zero `database is locked`. (It also introduces a new `_free_port()` use — see F-04.) |
+| P3-14 Windows-only verification | **Open** | Needs a Windows staging run. |
+
+**Net:** all P0 and P1 items remain open and are the cheapest, highest-value fixes; P2/P3 have partial progress from #953, #961, #985.

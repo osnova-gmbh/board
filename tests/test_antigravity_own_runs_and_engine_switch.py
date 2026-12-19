@@ -55,6 +55,10 @@ def _make_fake_agy(tmp_path: pathlib.Path, response_json: dict, exit_code: int =
         f"sys.exit({exit_code})\n",
         encoding="utf-8",
     )
+    if os.name == "nt":
+        cmd = tmp_path / "fake_agy.cmd"
+        cmd.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        return cmd
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return script
 
