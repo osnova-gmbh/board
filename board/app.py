@@ -303,7 +303,7 @@ def main() -> None:
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
-        rounds.reconcile_handoffs(time.time())
+        rounds.reconcile_handoffs(time.time())  # no cloud probe here: it would hold up startup (watchdog has one)
         status.surface_stagnant_at_start()
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
@@ -312,6 +312,8 @@ def main() -> None:
             store.log_decision({"thread": _tid, "decision": "go-ahead-taken-back", "source": "rule", "classes": _gone,
                                 "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
                                           "it out or ask about it"})
+    from . import parked
+    parked.recover(probe=False, start=False)     # before the watches: the parked threads' old endings, today's handling
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
     for _tid, _m, _pid, _log in store.REATTACH:  # runs an older board started: their bridge still writes request files
         _t = store.state["threads"].get(_tid) or {}
@@ -326,6 +328,7 @@ def main() -> None:
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
+    orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
@@ -342,6 +345,8 @@ def main() -> None:
     orch.WATCHES.append(cloudobserve.tick)
     orch.WATCHES.append(watchdog.tick)
     orch.WATCHES.append(cleanup.disk_pressure_tick)
+    # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
+    threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()

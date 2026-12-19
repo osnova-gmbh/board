@@ -81,8 +81,10 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     approvals = t.get("approvals") or []
     # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
     # prompt), and the decisions about the course of this thread from the last day (not renames, settings or steps)
+    with store.lock:                     # a snapshot: another thread adding one mid-iteration raised RuntimeError (19 Dec)
+        threads = list(store.state["threads"].items())
     others = "; ".join(f"{k}: {textrules.short(v.get('title', ''), 60)} ({v.get('status', '')})"
-                       for k, v in store.state["threads"].items() if k not in (tid, "ORCH") and v.get("status") != "done")
+                       for k, v in threads if k not in (tid, "ORCH") and v.get("status") != "done")
     cut = time.time() - PAST_HOURS * 3600
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
                      f"(why: {textrules.short(d.get('reason'), 120)})"

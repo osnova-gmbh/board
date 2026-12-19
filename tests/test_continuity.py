@@ -20,8 +20,9 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, cloud, config, continuity, decider, decisions, events, limits, ownbranches, probes, reviews, runs, stats,
+from board import (agents, cloud, cloudturns, config, continuity, decider, decisions, events, limits, ownbranches, probes, reviews, runs, stats,
                    store, summaries, threads, usage)
+from board import status as status_mod
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
@@ -1245,6 +1246,593 @@ class AgentsPrecedenceAndDeciderFallback(unittest.TestCase):
 
     def test_decider_fallbacks_include_antigravity(self):
         self.assertIn("antigravity", decider.FALLBACKS)
+
+
+class ReHome(Base):
+    """18 Dec 2026, replayed: Antigravity out until 23 Dec, Codex until 22 Dec, Claude until 19 Dec 10:01:30Z. A Codex
+    thread that ran out while Claude was out too waited for Codex's own reset; when Claude came back nothing moved it.
+    (Relative times: the same days apart from now.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["order"]["work"] = ["codex", "claude", "antigravity"]
+        self.sent = []
+        self.addCleanup(setattr, events, "record_event", events.record_event)
+        events.record_event = lambda tid, kind, line, level=None, **kw: self.sent.append((tid, kind, line)) or True
+        self.slot = []
+        self.addCleanup(setattr, runs, "waits_for_slot", runs.waits_for_slot)
+        runs.waits_for_slot = lambda tid, msg: self.slot.append((tid, msg["id"], store.state["threads"][tid]["engine"])) or True
+        with store.lock:
+            continuity.mark_out({"engine": "antigravity", "kind": "limit", "until": stamp(4.5 * 86400), "when": ""})
+            continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(2 * 3600), "when": "11am"})
+
+    def codex_ran_out(self, tid="T1013"):
+        t = self.thread(tid, engine="codex")
+        msg = self.message(tid, text="Land the PR.")
+        reset = time.strftime("%b %d, %Y %I:%M %p", time.localtime(time.time() + 3.5 * 86400))
+        self.run_ends(msg, f"You've hit your usage limit. Upgrade to Pro or try again at {reset}.", tid=tid)
+        return t, msg
+
+    def test_a_thread_that_waited_for_its_own_reset_moves_when_another_engine_is_back_sooner(self):
+        t, _ = self.codex_ran_out()
+        # what the board did on 18 Dec: every engine out, so the thread waits for Codex's reset, days away
+        self.assertEqual(t["engine"], "codex")
+        self.assertEqual(t["limit"]["engine"], "codex")
+        self.assertGreater(t["limit"]["until"], stamp(3 * 86400))
+        self.assertEqual(self.started, [])
+        claude_back = store.state["accounts"]["claude"]["until"]
+        self.assertEqual(continuity.rehome_due(), ["T1013"])
+        self.assertEqual(t["engine"], "claude")
+        # the wait is now Claude's reset plus the margin, no longer Codex's
+        self.assertEqual(t["limit"]["until"], limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS))
+        self.assertEqual(t["limit"]["engine"], "claude")
+        self.assertEqual(self.started, [])                    # Claude is not back yet: nothing starts
+        at = time.strftime("%H:%M", time.localtime(continuity._secs(claude_back)))
+        self.assertRegex(t["now"], rf"^next run on claude at {at} \(codex out until \d{{1,2}} \w{{3}}\)$")
+        self.assertEqual(continuity.row_note(t), t["now"])
+        self.assertIn("codex ended at its usage limit", t["handoverNote"])
+        self.assertIn("rehome", self.decisions("T1013"))
+        queued = next(m for m in store.state["messages"] if m["thread"] == "T1013" and m["state"] == "queued")
+        self.assertEqual((queued["text"], queued["failoverFrom"]), ("Land the PR.", "codex"))
+        self.assertTrue(any("moved to claude" in line for _, _, line in self.sent), self.sent)
+        # again: it is on claude now, nothing moves twice
+        self.assertEqual(continuity.rehome_due(), [])
+        # Claude is back: the limit wait is over and the same message starts there
+        self.assertEqual(limits.resume_due(now=limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS + 1)),
+                         ["T1013"])
+        self.assertEqual([(tid, m["id"]) for tid, m in self.started], [("T1013", queued["id"])])
+
+    def test_claude_back_moves_every_waiting_thread_and_the_orchestrator_hears_it_once(self):
+        moved = []
+        for tid in ("T1013", "T1075", "T1009"):
+            moved.append(self.codex_ran_out(tid)[0])
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = stamp(-30)   # 19 Dec 10:01:30Z has passed
+        self.assertEqual(sorted(continuity.rehome_due()), ["T1009", "T1013", "T1075"])
+        self.assertEqual([t["engine"] for t in moved], ["claude"] * 3)
+        self.assertTrue(all("limit" not in t for t in moved))
+        self.assertEqual(sorted(tid for tid, _ in self.started), ["T1009", "T1013", "T1075"])
+        back = [line for _, _, line in self.sent if "claude is back: 3 threads moved to it" in line]
+        self.assertEqual(len(back), 1, self.sent)
+        self.assertTrue(all(t["now"].startswith("next run on claude at ") for t in moved))
+
+    def test_what_stays_where_it_is(self):
+        held, _ = self.codex_ran_out("THELD")
+        held["held"] = True
+        adopted, _ = self.codex_ran_out("TPR")
+        adopted["adoptedPr"] = {"number": 7}
+        done, _ = self.codex_ran_out("TDONE")
+        done["status"] = "done"
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = stamp(-30)
+        self.assertEqual(continuity.rehome_due(), [])
+        self.assertEqual([held["engine"], adopted["engine"], done["engine"]], ["codex"] * 3)
+        # continuity off: nothing moves at all
+        self.cfg["enabled"] = False
+        self.codex_ran_out("TOFF")
+        self.assertEqual(continuity.rehome_due(), [])
+
+    def test_a_reset_within_the_wait_is_waited_for_not_rehomed(self):
+        self.cfg["wait_minutes"] = 45
+        t = self.thread("TSOON", engine="codex", run="idle")
+        msg = self.message("TSOON", state="failed", limit="in 10m")
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(600), "when": "in 10m"})
+            store.state["accounts"]["claude"]["until"] = stamp(-30)
+            limits.hold("TSOON", t, msg, "run", "in 10m")
+        self.assertEqual(continuity.rehome_due(), [])
+        self.assertEqual(t["engine"], "codex")
+
+    def test_a_cloud_thread_never_moves_onto_pi(self):
+        self.cfg["order"]["work"] = ["claude", "pi"]
+        t = self.thread("T988", engine="claude", cloud=True, cloudProvider="claude", run="idle")
+        self.message("T988", state="queued")
+        self.assertEqual(continuity.rehome_due(), [])
+        self.assertEqual((t["engine"], t["cloudProvider"]), ("claude", "claude"))
+
+    def test_no_run_starts_on_an_engine_known_out(self):
+        # 18 Dec 12:48: T988/T953/T961 switched to Claude started Claude runs at once, which failed on the weekly limit
+        self.cfg["enabled"] = False
+        t = self.thread("T953", engine="claude", run="idle")
+        msg = self.message("T953", state="queued")
+        REAL_START("T953", msg)
+        self.assertEqual(self.slot, [])                         # it never got as far as a start
+        self.assertEqual(msg["state"], "queued")
+        claude_back = store.state["accounts"]["claude"]["until"]
+        self.assertEqual(t["limit"], {**t["limit"], "msg": msg["id"], "what": "run", "engine": "claude", "prestart": True,
+                                      "until": limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS)})
+        self.assertIn("start-held", self.decisions("T953"))
+        self.assertTrue(t["now"].startswith("waits for claude: out until "))
+        # the wait holds with the message queued (stranded() skips it), and runs it once Claude is back
+        with store.lock:
+            self.assertEqual(limits.due(), [])
+            self.assertEqual(runs.stranded(), [])
+        self.assertEqual(limits.resume_due(now=limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS + 1)),
+                         ["T953"])
+        self.assertEqual([(tid, m["id"]) for tid, m in self.started], [("T953", msg["id"])])
+
+    def test_the_start_guard_rehomes_when_another_engine_is_in(self):
+        t = self.thread("T961", engine="claude", run="idle")
+        msg = self.message("T961", state="queued")
+        REAL_START("T961", msg)
+        self.assertEqual(t["engine"], "codex")                  # (Codex is in: the next of the order after claude)
+        self.assertNotIn("limit", t)
+        self.assertEqual(self.slot, [("T961", msg["id"], "codex")])   # the start went on, on codex
+        self.assertTrue(t["now"].startswith("next run on codex at "))
+
+    def test_with_every_engine_out_the_start_guard_spawns_nothing(self):
+        # 18 Dec, continuity on: antigravity, codex and claude all out. A queued message on codex moves to claude (back
+        # soonest) and waits for ITS reset; one already on claude waits for claude's reset. No run starts either way
+        spawned = []
+        self.addCleanup(setattr, runs, "spawn", runs.spawn)
+        runs.spawn = lambda *a, **kw: spawned.append(a) or (_ for _ in ()).throw(AssertionError("spawned"))
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(3.5 * 86400), "when": ""})
+        claude_back = store.state["accounts"]["claude"]["until"]
+        want = limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS)
+        on_codex = self.thread("T1075", engine="codex", run="idle")
+        m1 = self.message("T1075", state="queued")
+        REAL_START("T1075", m1)
+        self.assertEqual(on_codex["engine"], "claude")
+        self.assertEqual((on_codex["limit"]["until"], on_codex["limit"]["engine"], on_codex["limit"]["msg"]),
+                         (want, "claude", m1["id"]))
+        self.assertTrue(on_codex["now"].startswith("next run on claude at "))
+        on_claude = self.thread("T988", engine="claude", run="idle")
+        m2 = self.message("T988", state="queued")
+        REAL_START("T988", m2)
+        self.assertEqual(on_claude["engine"], "claude")                # nothing is back sooner than claude itself
+        self.assertEqual((on_claude["limit"]["until"], on_claude["limit"]["engine"]), (want, "claude"))
+        self.assertEqual((m1["state"], m2["state"]), ("queued", "queued"))
+        self.assertEqual((spawned, self.slot, self.started), ([], [], []))
+        self.assertEqual(continuity.rehome_due(), [])                  # and the loop starts nothing either
+
+    def test_changing_the_engine_drops_the_old_engines_wait(self):
+        t, msg = self.codex_ran_out()
+        t["run"] = "idle"
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = stamp(-30)
+            self.assertEqual(threads.change_engine("T1013", "claude", ""), "")
+        self.assertNotIn("limit", t)                        # (T1013 kept 'until 2026-12-22' after its move to Claude)
+        self.assertEqual(msg["state"], "queued")
+        self.assertIn("limit-dropped", self.decisions("T1013"))
+
+    def test_changing_to_an_engine_that_is_out_waits_for_ITS_reset(self):
+        t, msg = self.codex_ran_out()
+        t["run"] = "idle"
+        t["limit"].pop("engine")                              # a wait from before the field: it is the old engine's
+        claude_back = store.state["accounts"]["claude"]["until"]
+        with store.lock:
+            self.assertEqual(threads.change_engine("T1013", "claude", ""), "")
+        self.assertEqual(t["limit"]["until"], limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS))
+        self.assertEqual((t["limit"]["engine"], t["limit"]["msg"]), ("claude", msg["id"]))
+
+    def test_a_board_rest_survives_an_engine_change(self):
+        t = self.thread("TREST", engine="codex", run="idle")
+        msg = self.message("TREST", state="failed")
+        t["limit"] = {"until": stamp(600), "msg": msg["id"], "what": "retry", "rest": "retry", "at": store.now()}
+        with store.lock:
+            threads.change_engine("TREST", "claude", "")
+        self.assertEqual(t["limit"]["rest"], "retry")
+
+    def test_a_notice_with_no_usable_time_never_shortens_a_known_reset(self):
+        # scratch board, 19 Dec: codex out until 22 Dec; the decision engine on codex ended at 'usage limit' with
+        # 'Dec 22' (a date, no time), read as 30 minutes, and mark_out cut codex's reset down to that
+        codex_back = stamp(3 * 86400)
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "until": codex_back, "when": "Dec 22"})
+        want = limits._stamp(continuity._secs(codex_back) + limits.MARGIN_SECS)
+        for when in ("Dec 22", "soon", "the 22nd"):
+            with self.subTest(when=when):
+                self.assertGreaterEqual(limits.until(when, engine="codex"), want)
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "when": "Dec 22",
+                                 "until": limits.until("Dec 22", engine="codex")}, "T1")
+        self.assertGreaterEqual(store.state["accounts"]["codex"]["until"], codex_back)
+        self.assertEqual(limits.until("Dec 22", engine="claude"),          # claude's own reset, 2h out, is used for claude
+                         limits._stamp(continuity._secs(store.state["accounts"]["claude"]["until"]) + limits.MARGIN_SECS))
+
+    def test_a_passed_time_of_day_uses_the_accounts_known_reset(self):
+        lt = time.localtime()
+        now = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 13, 48, 0, 0, 0, -1))
+        back = now + 20 * 3600 + 90 * 60                      # the next morning, as the account's notice said
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = limits._stamp(back)
+        when = "11am (Europe/Berlin)"
+        self.assertEqual(limits.until(when, now), limits._stamp(now + limits.RETRY_SECS))     # as before, with no engine
+        self.assertEqual(limits.until(when, now, engine="claude"), limits._stamp(back + limits.MARGIN_SECS))
+        self.assertEqual(limits.until(when, now, engine="cloud:claude"), limits._stamp(back + limits.MARGIN_SECS))
+        self.assertEqual(limits.until(when, now, engine="codex"), limits._stamp(now + limits.RETRY_SECS))  # codex is in
+
+
+LOST = "the run ended with an error: Session not found: ab3ac6ad-3f3e-4504-a645-7e849facb273"
+
+
+class FallbackBudget(Checked):
+    """19 Dec: every decision first went through the engine out for ~4 days; runs whose session was gone rested and
+    resumed it again and again; a failing chain went on by itself. Each is now one pass, then one question."""
+
+    def setUp(self):
+        super().setUp()
+        store.DECISIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        self.mark = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+
+    def decisions(self, tid="T1"):
+        """Only what this test logged (the file is shared by the whole module)."""
+        with open(store.DECISIONS_LOG, "rb") as f:
+            f.seek(self.mark)
+            rows = [json.loads(x) for x in f.read().decode("utf-8").splitlines() if x.strip()]
+        return [r["decision"] for r in rows if r.get("thread") == tid]
+
+    def test_a_decider_engine_marked_out_is_not_called_and_logs_no_retry(self):
+        self.cfg["order"]["decider"] = ["codex", "claude"]
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "codex"
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(4 * 86400)})
+        calls = []
+        self.addCleanup(setattr, decider, "run_engine_codex", decider.run_engine_codex)
+        decider.run_engine_codex = lambda prompt, cwd: calls.append("codex") or ("", {"error": "should not run"})
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        decider.ENGINE = decider.run_engine
+        counter = TMP / "claude-calls.txt"
+        counter.unlink(missing_ok=True)
+
+        def claude_process(prompt, cwd):         # a real engine process: it counts its own starts on disk
+            out = subprocess.run([sys.executable, "-I", "-c",
+                                  "import sys,pathlib; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text()+'x' "
+                                  "if p.exists() else 'x'); print(sys.argv[2])", str(counter), GOOD],
+                                 capture_output=True, text=True, timeout=60)
+            return out.stdout.strip(), {"secs": 0.1}
+        self.addCleanup(setattr, decider, "ENGINE_FALLBACK", decider.ENGINE_FALLBACK)
+        decider.ENGINE_FALLBACK = claude_process
+        for _ in range(3):
+            dec, _info, why, _ = decider.ask_engine("T1", self.message(), "decide", str(TMP), store.now())
+            self.assertEqual((why, dec.get("decision")), ("", "continue"))
+        self.assertEqual(calls, [])
+        self.assertEqual(counter.read_text(), "xxx")
+        kinds = self.decisions()
+        self.assertNotIn("engine-retry", kinds)
+        self.assertEqual(kinds.count("engine-fallback"), 3)
+
+    def test_a_limit_with_no_reset_is_out_for_wait_minutes(self):
+        self.cfg["wait_minutes"] = 45
+        until = continuity.unknown_until()
+        self.assertGreater(store.ts(until) - time.time(), 44 * 60)
+        self.assertLess(store.ts(until) - time.time(), 46 * 60)
+
+    def test_a_lost_session_moves_the_thread_to_the_next_engine_and_keeps_the_account_in(self):
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        msg = self.message()
+        self.run_ends(msg, LOST)
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertFalse(continuity.is_out("claude"))      # the conversation was gone, not the account
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+        self.assertNotIn("rest", self.decisions())
+        self.assertIn("failover", self.decisions())
+
+    def test_a_chain_exhausted_by_a_refused_model_lands_in_need_and_stays_there_after_a_restart(self):
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        first = self.message()
+        self.run_ends(first, LOST)
+        self.assertEqual(self.t["engine"], "codex")
+        first.update(state="failed", answer=LOST)        # its restart on codex ran (the start is stubbed here)
+        self.started.clear()
+        self.t["run"] = "running"
+        second = self.message(text="Fix the parser, again.")
+        self.run_ends(second, fixtures()["codex-model"]["text"])
+        self.assertEqual(self.t["engine"], "codex")         # no second pass along the order
+        self.assertEqual((self.t["status"], self.t["run"]), ("need", "idle"))
+        self.assertTrue(self.t.get("chainExhausted"))
+        self.assertIn("Retry it, or move it to done?", self.t["needs"])
+        self.assertFalse(self.t.get("autoContinue") or self.t.get("limit") or self.t.get("rest"))
+        self.assertEqual(self.started, [])                  # nothing starts it again by itself
+        kinds = self.decisions()
+        self.assertEqual(kinds.count("failover-exhausted"), 1)
+        self.assertNotIn("rest", kinds)
+        self.assertNotIn("outage-wait", kinds)
+        store.flush(cache=False)
+        code = (f"import json,sys; sys.path.insert(0, {str(HERE)!r})\n"
+                "from board import limits, runs, store\n"
+                "runs.sweep_queue()\n"
+                "limits.resume_due()\n"
+                "t = store.state['threads']['T1']\n"
+                "print(json.dumps([t['status'], bool(t.get('chainExhausted')), sorted(store.procs), runs.stranded()]))")
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120,
+                             env=dict(os.environ, BOARD_DATA=str(TMP)), cwd=str(HERE))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), ["need", True, [], []])
+
+    def test_the_decision_prompt_survives_threads_added_while_it_is_built(self):
+        import threading
+        for i in range(400):
+            self.thread(f"T{100 + i}", status="need")
+        stop = threading.Event()
+
+        def churn():
+            n = 1000
+            while not stop.is_set():
+                with store.lock:
+                    store.state["threads"][f"T{n}"] = {"title": "x", "status": "need"}
+                    store.state["threads"].pop(f"T{n - 50}", None)
+                n += 1
+        worker = threading.Thread(target=churn, daemon=True)
+        worker.start()
+        try:
+            msg = self.message(state="answered", answer="DONE: x")
+            for _ in range(200):
+                decisions.engine_prompt("T1", self.t, msg, {}, store.state["messages"], [])
+        finally:
+            stop.set()
+            worker.join(5)
+
+
+CAPACITY = ("the run ended with an error: Antigravity Remote Agents reached its running-environment limit; "
+            "stop an unused cloud environment and retry.")
+
+
+class OtherEndings(Checked):
+    """19 Dec: 181 needs-you threads, none switched engine: Antigravity's cap on running environments was not read as
+    an account notice, and a handoff the orchestrator gave up on went straight to the user."""
+
+    def setUp(self):
+        super().setUp()
+        store.DECISIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        self.mark = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+
+    decisions = FallbackBudget.decisions
+
+    def test_antigravitys_environment_cap_moves_the_thread_and_puts_antigravity_out_for_a_while(self):
+        self.cfg["order"]["work"] = ["antigravity", "claude"]
+        self.t["engine"] = "antigravity"
+        msg = self.message()
+        self.run_ends(msg, CAPACITY)
+        self.assertEqual(self.t["engine"], "claude")
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+        self.assertTrue(continuity.is_out("antigravity"))
+        until = store.ts(store.state["accounts"][continuity.account("antigravity")]["until"])
+        self.assertLess(until - time.time(), 16 * 60)      # environments free up: tried again soon, not in hours
+        self.assertNotIn("rest", self.decisions())
+
+    def round_msg(self):
+        """The orchestrator's round that listed the handoff, answered without acting on it."""
+        return self.message(tid="ORCH", text="round", state="answered", answer="Checked.")["id"]
+
+    def gave_up(self, misses=2, **kw):
+        from board import rounds
+        msg = self.message(state="failed", answer="the run broke off")
+        self.t.update(run="idle", status="working", handoff={"item": "the run broke off 4 times in a row",
+                      "why": "the board's automatic retries are used up", "msg": msg["id"], "at": store.now(),
+                      "fromAgent": False}, **kw)
+        with store.lock:
+            rounds.box()["seen"]["T1"] = {"misses": misses, "handoff": dict(self.t["handoff"]), "msg": self.round_msg()}
+            changed = rounds.reconcile_handoffs(time.time(), available_cloud=frozenset())
+        return msg, changed
+
+    def test_a_handoff_the_orchestrator_gave_up_on_moves_to_the_next_engine(self):
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        msg, changed = self.gave_up()
+        self.assertTrue(changed)
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertNotIn("handoff", self.t)
+        self.assertNotEqual(self.t["status"], "need")
+        self.assertEqual((msg["state"], msg.get("now")), ("queued", True))   # the sweep starts it on codex
+        self.assertIn("claude", self.t.get("handoverNote", ""))
+        self.assertFalse(continuity.is_out("claude"))      # the thread's trouble, not the account's
+        self.assertEqual(self.decisions().count("handoff-failover"), 1)
+
+    def test_with_no_engine_left_the_given_up_handoff_still_asks_the_user(self):
+        self.cfg["order"]["work"] = ["claude"]
+        msg, _ = self.gave_up()
+        self.assertEqual((self.t["engine"], self.t["status"]), ("claude", "need"))
+        self.assertIn("unresolved after three review rounds", self.t["needs"])
+        self.assertEqual(msg["state"], "failed")
+
+    def test_with_continuity_off_the_given_up_handoff_asks_the_user_as_before(self):
+        self.cfg["enabled"] = False
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        self.gave_up()
+        self.assertEqual((self.t["engine"], self.t["status"]), ("claude", "need"))
+
+    def test_a_cloud_thread_without_a_provider_probe_is_not_moved(self):
+        from board import rounds
+        self.cfg["order"]["work"] = ["antigravity", "claude"]
+        msg = self.message(state="failed")
+        self.t.update(run="idle", cloud=True, cloudProvider="antigravity", engine="antigravity",
+                      handoff={"item": "x", "why": "y", "msg": msg["id"], "at": store.now(), "fromAgent": False})
+        with store.lock:
+            rounds.box()["seen"]["T1"] = {"misses": 2, "handoff": dict(self.t["handoff"]), "msg": self.round_msg()}
+            rounds.reconcile_handoffs(time.time())
+        self.assertEqual(self.t["status"], "need")
+
+
+
+class OutageResume(Checked):
+    """19 Dec: ~170 threads whose chain ran out on usage limits and lost sessions stayed in needs-you after the accounts
+    came back. A chain spent on an outage waits for an engine of the order to be in again, then the same message starts
+    again once, by itself; a few times, then it asks."""
+
+    def setUp(self):
+        super().setUp()
+        store.DECISIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        self.mark = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        store.state["accounts"] = {}
+
+    decisions = FallbackBudget.decisions
+
+    def after_floor(self, extra=5):
+        return stamp(continuity.RESUME_FLOOR_SECS + extra)
+
+    def both_signed_out(self):
+        """Claude's sign-in fails, the thread moves to Codex, whose sign-in fails too: both out for hours."""
+        msg = self.message()
+        self.run_ends(msg, fixtures()["claude-auth"]["text"])
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+        self.started.clear()
+        msg["state"], self.t["run"] = "running", "running"         # its restart on codex runs (the start is stubbed)
+        self.run_ends(msg, fixtures()["codex-auth"]["text"])
+        return msg
+
+    def assert_waits(self, msg):
+        self.assertFalse(self.t.get("chainExhausted"))
+        self.assertNotIn("Retry it", self.t.get("needs") or "")
+        self.assertEqual(self.t["run"], "idle")
+        self.assertTrue(status_mod.is_outside_limit(self.t))       # the same wait a usage limit is
+        self.assertEqual((self.t.get("parked") or {}).get("on"), "outside")
+        self.assertFalse(status_mod.asks_user("T1", self.t))
+        self.assertEqual(self.t["limit"]["msg"], msg["id"])
+        self.assertEqual(msg["state"], "failed")
+        self.assertEqual(self.started, [])                          # nothing restarted yet
+        self.assertIn("outage-wait", self.decisions())
+        self.assertNotIn("failover-exhausted", self.decisions())
+
+    def test_a_chain_spent_on_an_outage_waits_instead_of_asking(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        self.assertEqual(limits.resume_due(self.after_floor()), [])   # both still out
+        self.assertEqual(self.started, [])
+
+    def test_the_same_message_starts_again_once_when_an_engine_is_marked_in(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        with store.lock:
+            continuity.clear("codex")                             # a run elsewhere worked on codex again
+        self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
+        self.assertEqual(limits.resume_due(self.after_floor()), [])
+        self.assertEqual([(tid, m["id"]) for tid, m in self.started], [("T1", msg["id"])])
+        self.assertEqual(msg["state"], "queued")
+        self.assertNotIn("limit", self.t)
+        self.assertEqual(len(self.t["outageResumes"]), 1)
+        self.assertEqual(self.decisions().count("outage-resume"), 1)
+
+    def test_the_same_message_starts_again_once_when_the_reset_passes(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        later = stamp(continuity.OUT_SECS["auth"] + 120)
+        self.assertEqual(limits.resume_due(later), ["T1"])
+        self.assertEqual(limits.resume_due(later), [])
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+
+    def test_the_wait_and_the_restart_survive_a_board_restart(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        store.flush(cache=False)
+        code = (f"import json,sys; sys.path.insert(0, {str(HERE)!r})\n"
+                "from board import continuity, limits, runs, store\n"
+                "started = []\n"
+                "runs.start_run = lambda tid, m: started.append([tid, m['text'], m['state']])\n"   # no engine runs here
+                "runs.sweep_queue()\n"
+                "after = sys.argv[1]\n"
+                "first = limits.resume_due(after)\n"
+                "with store.lock:\n"
+                "    continuity.clear('codex')\n"
+                "second = limits.resume_due(after)\n"
+                "third = limits.resume_due(after)\n"
+                "t = store.state['threads']['T1']\n"
+                "print(json.dumps([first, second, third, started, len(t.get('outageResumes') or []), 'limit' in t]))")
+        out = subprocess.run([sys.executable, "-I", "-c", code, self.after_floor()], capture_output=True, text=True,
+                             timeout=120, env=dict(os.environ, BOARD_DATA=str(TMP)), cwd=str(HERE))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]),
+                         [[], ["T1"], [], [["T1", msg["text"], "queued"]], 1, False])
+
+    def test_a_lost_session_waits_then_starts_fresh_on_the_same_message(self):
+        first = self.message()
+        self.run_ends(first, LOST)
+        self.assertEqual(self.t["engine"], "codex")
+        self.started.clear()
+        self.t.update(run="running", codex_sid="gone-thread-id")
+        first["state"] = "running"
+        self.run_ends(first, LOST)
+        self.assert_waits(first)
+        self.assertNotIn("codex_sid", self.t)                     # the conversation is gone: a fresh one, with a hand-over
+        self.assertIn("session lost", self.t.get("handoverNote", ""))
+        self.assertEqual(limits.resume_due(stamp(10)), [])          # not at once: a short pause first
+        self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
+        self.assertEqual([m["id"] for _, m in self.started], [first["id"]])
+
+    def test_after_the_restarts_are_used_up_the_next_outage_asks(self):
+        msg = self.both_signed_out()
+        for _ in range(continuity.RESUMES_MAX):
+            self.assert_waits(msg)
+            with store.lock:
+                continuity.clear("codex")
+            self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
+            self.assertEqual(len(self.started), 1)
+            self.started.clear()
+            msg["state"], self.t["run"] = "running", "running"
+            self.run_ends(msg, fixtures()["codex-auth"]["text"])
+        self.assertTrue(self.t.get("chainExhausted"))
+        self.assertEqual(self.t["status"], "need")
+        self.assertIn("Retry it, or move it to done?", self.t["needs"])
+        self.assertNotIn("limit", self.t)
+        self.assertEqual(limits.resume_due(stamp(continuity.OUT_SECS["auth"] + 120)), [])
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.decisions().count("outage-resume"), continuity.RESUMES_MAX)
+        self.assertEqual(self.decisions().count("failover-exhausted"), 1)
+
+
+
+class ParkedOnStart(Checked):
+    """board/parked.py in this process, for what the board-start check (tests/test_parked_recovery.py) cannot run without
+    a real cloud engine: a Codex cloud thread left at "Cloud request unresolved"."""
+
+    def setUp(self):
+        super().setUp()
+        Cloud._stub_cloud_providers(self, codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["codex", "claude"]
+        store.state["accounts"] = {}
+        self.t.update(run="idle", status="need", engine="codex", cloud=True, cloudProvider="codex",
+                      needs=cloudturns.WAIT)
+        self.msg = self.message(state="failed", answer="the run ended")
+
+    def test_with_its_guard_retired_the_cloud_thread_moves_to_the_next_cloud_engine_once(self):
+        from board import parked
+        self.assertEqual(parked.recover(start=False), ["T1"])
+        self.assertEqual((self.t["cloudProvider"], self.t["engine"]), ("claude", "claude"))
+        self.assertEqual((self.msg["state"], self.msg.get("now")), ("queued", True))
+        self.assertEqual(self.t["parkedRecovered"]["ending"], "cloud")
+        self.assertEqual(parked.recover(start=False), [])                 # a second pass changes nothing
+
+    def test_with_its_guard_still_held_it_is_left_alone(self):
+        from board import parked
+        cloudturns.guard("T1").mkdir(parents=True)                          # a legacy guard folder: active, fail closed
+        self.addCleanup(shutil.rmtree, cloudturns.guard("T1"), ignore_errors=True)
+        self.assertEqual(parked.recover(start=False), [])
+        self.assertEqual((self.t["engine"], self.t["needs"], self.msg["state"]), ("codex", cloudturns.WAIT, "failed"))
+        self.assertTrue(cloudturns.has_guard("T1"))                         # never retired here
+        self.assertNotIn("parkedRecovered", self.t)
+
+    def test_a_chain_exhausted_on_a_refused_model_is_left_asking(self):
+        from board import parked
+        self.t.update(cloud=False, needs="Every engine in your work order failed. Retry it, or move it to done?",
+                      chainExhausted={"at": store.now(), "msg": self.msg["id"],
+                                      "why": "every engine in your work order failed within 6 h, the last with model "
+                                             "refused on codex"})
+        self.t.pop("cloudProvider")
+        self.msg["account"] = "model"
+        self.assertEqual(parked.recover(start=False), [])
+        self.assertTrue(self.t.get("chainExhausted"))
 
 
 if __name__ == "__main__":
