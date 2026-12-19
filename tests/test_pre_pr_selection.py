@@ -563,12 +563,13 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
     kind_comment, _ = pre_pr_check._python_change_summary(cfg_src, cfg_src + "\n# trailing comment\n")
     assert kind_comment == "non_functional"
     payload_src = (ROOT / "board" / "payload.py").read_text(encoding="utf-8")
-    if "The live updates:" in payload_src:
-        kind_payload_doc, _ = pre_pr_check._python_change_summary(
-            payload_src,
-            payload_src.replace("The live updates:", "The current live updates:", 1),
-        )
-        assert kind_payload_doc == "non_functional"
+    # The T952 evidence edit: fail loudly if the docstring text moves instead of silently skipping the check.
+    assert "The live updates:" in payload_src, "board/payload.py no longer has the T952 'The live updates:' docstring"
+    kind_payload_doc, _ = pre_pr_check._python_change_summary(
+        payload_src,
+        payload_src.replace("The live updates:", "The current live updates:", 1),
+    )
+    assert kind_payload_doc == "non_functional"
 
 
 @pytest.mark.parametrize("rel", ["eslint.config.mjs", "package.json", "package-lock.json", "static/board.js"])
@@ -586,3 +587,49 @@ def test_docs_only_edit_runs_no_js_checks() -> None:
     res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
     labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
     assert "node --check static/board.js" not in labels, labels
+
+
+def _js_repo(tmp_path: pathlib.Path, *, with_eslint: bool) -> pathlib.Path:
+    root = tmp_path / "repo"
+    (root / "static").mkdir(parents=True)
+    shutil.copyfile(ROOT / "static" / "board.js", root / "static" / "board.js")
+    shutil.copyfile(ROOT / "eslint.config.mjs", root / "eslint.config.mjs")
+    if with_eslint:
+        fake = root / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+        fake.parent.mkdir(parents=True)
+        fake.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+    return root
+
+
+def _config_only_discovery() -> object:
+    rel = "eslint.config.mjs"
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+export const strict = true;\n"
+    return pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+
+
+def test_eslint_step_selected_with_installed_eslint_for_config_only_edit(tmp_path: pathlib.Path) -> None:
+    root = _js_repo(tmp_path, with_eslint=True)
+    res = _config_only_discovery()
+    steps = {label: cmd for label, cmd, _env in pre_pr_check._static_check_steps(root, "HEAD", "2.5.0", discovery=res)}
+    assert "eslint static/board.js" in steps, sorted(steps)
+    assert pathlib.Path(steps["eslint static/board.js"][0]).parent == root / "node_modules" / ".bin"
+    assert steps["eslint static/board.js"][1:] == ["static/board.js"]
+    assert pre_pr_check.eslint_missing_note(root, res) is None
+    # The fake binary really runs as the selected step would.
+    proc = subprocess.run(steps["eslint static/board.js"], cwd=root, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("rel", ["eslint.config.mjs", "package.json", "package-lock.json", "static/board.js"])
+def test_eslint_missing_note_fires_whenever_eslint_step_is_selected(tmp_path: pathlib.Path, rel: str) -> None:
+    root = _js_repo(tmp_path, with_eslint=False)
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+const changed = 1;\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    note = pre_pr_check.eslint_missing_note(root, res)
+    assert note is not None and rel in note and "not installed" in note, note
+    docs = pre_pr_check.discover_affected_tests(
+        ROOT, "HEAD", changed=["docs/engines.md"],
+        diff="diff --git a/docs/engines.md b/docs/engines.md\n--- a/docs/engines.md\n+++ b/docs/engines.md\n@@ -1,1 +1,2 @@\n+x\n",
+    )
+    assert pre_pr_check.eslint_missing_note(root, docs) is None
