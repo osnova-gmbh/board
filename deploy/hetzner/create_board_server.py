@@ -4,7 +4,7 @@ Ubuntu 24.04, the owner's SSH key, and a firewall that lets in SSH from one addr
 direct-connection port and ping. The board itself is never reachable from the internet: it listens on 127.0.0.1 and
 reaches the owner's devices through Tailscale (deploy/linux/enable-tailnet.sh).
 
-  python -I deploy/hetzner/create_board_server.py --name board-1 --type ccx43 --location fsn1,nbg1 \\
+  python -I deploy/hetzner/create_board_server.py --name board-1 --type cx23 --location fsn1,nbg1 \\
       --ssh-key ~/.ssh/id_board.pub --admin-ip 203.0.113.7
 
 The API token comes from HCLOUD_TOKEN in the environment only (hcloud reads it there): never on the command line or
@@ -51,7 +51,7 @@ def rules(admin_ip: str) -> list[dict]:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default="board-1")
-    ap.add_argument("--type", default="ccx43")
+    ap.add_argument("--type", default="cx23", help="cx23 is the smallest that runs a board and an agent")
     ap.add_argument("--location", default="fsn1,nbg1,hel1", help="locations to try, in order")
     ap.add_argument("--ssh-key", required=True, help="the owner's public key file")
     ap.add_argument("--admin-ip", required=True, help="the IPv4 address SSH may come from")
