@@ -172,7 +172,29 @@ def pinned_mypy_version(root: Path = ROOT) -> str:
 
 
 def resolve_base(root: Path, base: str | None = None) -> tuple[str, str]:
-    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against origin/main (or fallback)."""
+    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against its base branch.
+
+    With no --base (the pre-push hook passes none): the branch's base is whichever of origin/staging and origin/main
+    HEAD has the fewest own commits on top of (a tie goes to origin/main). Feature branches target staging first, and
+    a hook that always compared against origin/main missed the pass cache recorded with --base origin/staging and
+    re-ran a different, larger test set (~35 min) before every push."""
+    if not base:
+        best: tuple[int, int, str, str] | None = None
+        for rank, ref in enumerate(("origin/main", "origin/staging")):
+            if _run_git(root, "rev-parse", "--verify", f"{ref}^{{commit}}", check=False).returncode != 0:
+                continue
+            mb = _run_git(root, "merge-base", ref, "HEAD", check=False)
+            if mb.returncode != 0 or not mb.stdout.strip():
+                continue
+            ahead = _run_git(root, "rev-list", "--count", f"{mb.stdout.strip()}..HEAD", check=False)
+            try:
+                count = int(ahead.stdout.strip())
+            except ValueError:
+                continue
+            if best is None or (count, rank) < (best[0], best[1]):
+                best = (count, rank, ref, mb.stdout.strip())
+        if best is not None:
+            return best[2], best[3]
     candidates = [base] if base else ["origin/main", "main", "HEAD~1"]
     for ref in candidates:
         if not ref:
@@ -1951,8 +1973,40 @@ def _eslint_command(root: Path) -> list[str] | None:
     return None
 
 
+# Repository-locating variables git exports to hooks. Tests must never inherit them, or their own
+# git commands act on the pushing repository instead of their temporary ones.
+_GIT_REPO_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_QUARANTINE_PATH",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_PUSH_OPTION_COUNT",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    }
+)
+
+
 def _child_env(root: Path, extra: dict[str, str] | None = None, active_token: str | None = None) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in _GIT_REPO_ENV and not k.upper().startswith(("GIT_PUSH_OPTION_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
     if extra:
         env.update(extra)
     active = [p for p in env.get("BOARD_PRE_PR_ROOT", "").split(os.pathsep) if p]

@@ -263,6 +263,9 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
             FIXTURES=f"http://127.0.0.1:{server.server_port}",
             PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
             SWEEP_SCENARIO="cloud_blocked_and_drafts",
+            # The repair thread is a cloud thread that never starts agy, but its engine is chosen only if agy is on the PC
+            # (a developer PC has it, a cloud sandbox doesn't): point the board at an existing program so both agree.
+            BOARD_AGY=sys.executable,
         )
         subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
     finally:
@@ -284,9 +287,11 @@ def _run_cloud_blocked_and_drafts_scenario():
         "agents": "antigravity",
         "continuity": {"enabled": True, "order": {"work": ["antigravity", "codex", "claude"]}},
     }))
-    # Pin which engine CLIs "exist" for the whole scenario so it doesn't depend on the host's installed programs
-    # (a VM with only `claude` on PATH would otherwise route the repair thread to claude instead of antigravity).
+    # the scenario's engines are installed whatever this machine has (a cloud VM has no Antigravity CLI): the stub
+    # stays for the whole scenario, so the repair thread is placed by settings, not by this PC's programs
+    from board.engines import antigravity_cloud
     agents.engine_missing = lambda e: "" if e in ("antigravity", "claude") else "missing"
+    antigravity_cloud.missing = lambda: ""
     assert pr_sweep._repair_engine() == ("antigravity", "antigravity")
     assert pr_sweep._repair_engine(exclude={"antigravity"})[0] == "claude"
 

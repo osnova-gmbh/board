@@ -248,7 +248,7 @@ def test_standalone_mode_disabled_by_default_and_identical_schema(tmp_path, monk
         m_tables = {r[0] for r in mcon.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         v_tables = {r[0] for r in vcon.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert m_tables == v_tables
-        assert mcon.execute("PRAGMA user_version").fetchone()[0] == vcon.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert mcon.execute("PRAGMA user_version").fetchone()[0] == vcon.execute("PRAGMA user_version").fetchone()[0] == 3
         # Standalone saves do not populate federation tables when federation is disabled.
         assert mcon.execute("SELECT COUNT(*) FROM changes").fetchone()[0] == 0
         assert mcon.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
