@@ -369,6 +369,32 @@ for _k in INHERITED_AGENT_ENV:
         os.environ.pop(_k, None)
 
 
+TEST_WORKERS = 6        # pytest workers for local checks: -n auto meant 32 on the owner's PC, ~10 GB a run
+# Git Bash rewrites an argument that starts with / into a Windows path ("/trunk merge" -> "C:/Program Files/Git/trunk
+# merge" in a PR comment): these prefixes are left alone in every agent the board starts
+MSYS_KEEP = ("/trunk", "/api/")
+
+
+def test_workers() -> int:
+    """How many pytest workers local checks use: BOARD_TEST_WORKERS (the OS env or .env), else board-settings.json
+    "test_workers" (the Settings sheet), else TEST_WORKERS. Always 1..64."""
+    raw = os.environ.get("BOARD_TEST_WORKERS") or setting("test_workers", TEST_WORKERS)
+    try:
+        return max(1, min(64, int(raw)))
+    except (TypeError, ValueError):
+        return TEST_WORKERS
+
+
+def agent_defaults(env: dict[str, str]) -> dict[str, str]:
+    """What every agent the board starts gets, whatever the user's own environment holds: its test worker count and
+    the Git Bash prefixes kept as written."""
+    n = str(test_workers())
+    env["BOARD_TEST_WORKERS"] = env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = n
+    have = [x for x in (env.get("MSYS2_ARG_CONV_EXCL") or "").split(";") if x]
+    env["MSYS2_ARG_CONV_EXCL"] = ";".join(have + [k for k in MSYS_KEEP if k not in have])
+    return env
+
+
 def clean_env(base: Mapping[str, str] | None = None, *, strip_session: bool = False, **extra: str) -> dict[str, str]:
     """Copy an environment without parent agent/desktop sandbox markers (and optionally Board session secrets)."""
     env = dict(os.environ if base is None else base)

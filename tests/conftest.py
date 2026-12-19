@@ -19,6 +19,8 @@ for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 os.environ.setdefault("BOARD_POLICY", "strict")
 # the suite's many cloud runs start their sessions 0.25 s apart, not the live board's one by one (cloud_runner.LAUNCH_GAP)
 os.environ.setdefault("BOARD_CLOUD_LAUNCH_GAP", "0.25")
+# a test that calls app.continue_cut_off twice needs no 20 s between them (a test of the spacing sets app.RELAUNCH_GAP)
+os.environ.setdefault("BOARD_RELAUNCH_GAP_S", "0")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")

@@ -1,5 +1,5 @@
-"""A restart relaunches every cloud thread at once. The board starts their sessions one by one, and a session whose
-sandbox the cloud refused ("Too many tasks at once") never gets the task: a new one is made after a wait."""
+"""A session whose sandbox the cloud refused ("Too many tasks at once") never gets the task: a new one is made after a
+wait that is this run's own, never the board's other runs'."""
 import json
 import os
 import pathlib
@@ -41,15 +41,15 @@ class RefusedSandbox(unittest.TestCase):
         self.assertTrue(sends, "the task never went into a session")
         self.assertEqual({s.get("session") for s in sends}, {started[0]})
         self.assertTrue(any(e.get("type") == "board.waiting" and e.get("why") == "too many tasks" for e in events))
-        # the other runs of the board held their new sessions back for the wait as well
-        self.assertGreater(json.loads(launch.read_text(encoding="utf-8")).get("limited", 0), 0)
+        # the wait was this run's own: the board's other runs may still create sessions at once
+        self.assertEqual(json.loads(launch.read_text(encoding="utf-8")).get("limited", 0), 0)
 
-    def test_the_live_board_spaces_new_sessions_seconds_apart(self):
+    def test_new_sessions_are_created_at_once_not_queued_board_wide(self):
         env = {k: v for k, v in os.environ.items() if k != "BOARD_CLOUD_LAUNCH_GAP"}
         code = "import sys; sys.argv=['x']; import cloud_runner, board.cloud as c; print(cloud_runner.LAUNCH_GAP, c.LAUNCH_GAP)"
         p = subprocess.run([sys.executable, "-c", code], cwd=HERE, capture_output=True, text=True, env=env, timeout=60)
         runner, board = (float(x) for x in p.stdout.split())
-        self.assertGreaterEqual(runner, 10)
+        self.assertLess(runner, 1)
         self.assertEqual(runner, board)
 
 

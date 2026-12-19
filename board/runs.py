@@ -89,7 +89,7 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 
 def agent_env(**extra):
-    return config.clean_env(strip_session=True, **extra)
+    return config.agent_defaults(config.clean_env(strip_session=True, **extra))
 
 
 def fail_start(tid, msg, why):

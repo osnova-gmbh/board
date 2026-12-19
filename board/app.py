@@ -90,8 +90,19 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
                 or store.ts(t.get("snoozeUntil")) > time.time())
 
 
+# A restart cuts off every running thread at once. They go on a few at a time, not in one round: 19 Dec 21:04, ~40
+# cloud threads went on together and the cloud refused them ("Too many tasks at once"); 18:50, the same herd
+RELAUNCH_PER_ROUND = int(os.environ.get("BOARD_RELAUNCH_PER_ROUND") or 2)
+RELAUNCH_GAP = float(os.environ.get("BOARD_RELAUNCH_GAP_S") or 20)    # seconds at least between two such rounds
+_relaunched_at = 0.0
+
+
 def continue_cut_off() -> list[str]:
-    """Retry temporary refusals each round. Consume the marker with the queued continuation."""
+    """Retry temporary refusals each round. Consume the marker with the queued continuation. At most
+    RELAUNCH_PER_ROUND threads go on per round, RELAUNCH_GAP seconds apart; the rest keep their marker for later."""
+    global _relaunched_at
+    if time.time() - _relaunched_at < RELAUNCH_GAP:
+        return []
     with store.lock:
         candidates = [(tid, t, t["cutOff"], dict(t)) for tid, t in store.state["threads"].items()
                       if t.get("cutOff")]
@@ -99,8 +110,11 @@ def continue_cut_off() -> list[str]:
     unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.reason(tid, t_snap)]
     with store.lock:
         todo = [(tid, t, cut) for tid, t, cut in unblocked if _resume_ready(tid, t, cut, check_cloud=False)]
-    continued = []
+    continued: list[str] = []
+    todo.sort(key=lambda x: x[0] != "ORCH")              # the orchestrator first, then in the board's order
     for tid, t, cut in todo:
+        if len(continued) >= RELAUNCH_PER_ROUND:
+            break
         msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True,
                               eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
                               on_admit=partial(t.pop, "cutOff", None))
@@ -108,6 +122,8 @@ def continue_cut_off() -> list[str]:
             continued.append(tid)
             store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
                                 "reason": "its run ended while the board was down: it goes on where it stopped"})
+    if continued:
+        _relaunched_at = time.time()
     return continued
 
 

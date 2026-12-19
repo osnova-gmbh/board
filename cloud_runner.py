@@ -96,10 +96,9 @@ BUSY = re.compile(r"too many tasks", re.I)
 BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
 BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
 BUSY_FIRST = float(os.environ.get("BOARD_CLOUD_BUSY_WAIT_S") or 60)   # the first such wait (it doubles, jittered)
-# seconds between two session creations across the whole board. A lone dispatch still starts at once; a burst (a
-# restart relaunches every cloud thread) goes out one by one. 19 Dec: ~40 runs created sessions within seconds of
-# Main's restart, the cloud refused the sandboxes ("Too many tasks at once"), and the runs sent into dead sessions
-LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 15)
+# seconds between two session creations: burst smoothing only, never a queue (the owner: dispatch starts at once).
+# A restart's relaunch is spread out where it starts, in board/app.py continue_cut_off
+LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 0.25)
 START_POLL = float(os.environ.get("BOARD_CLOUD_START_POLL_S") or 20)   # how often a new session is looked for
 READY_POLL = float(os.environ.get("BOARD_CLOUD_READY_POLL_S") or 10)   # how often its "ready" is looked for
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
@@ -604,7 +603,7 @@ def start(cfg):
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
         wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
-        rate_limited(cfg.get("launch_file"), wait)     # the board's other runs hold their new sessions back as well
+        # this run's own wait: a refusal never holds the board's other runs back (as with a 429)
         say(f"· the cloud refused the new session ({refused[:120]}); a new one is made in {round(wait)} s")
         until = clock() + wait
         while (left := until - clock()) > 0:         # reported, so the board never takes this wait for silence
