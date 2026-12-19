@@ -374,12 +374,12 @@ class HotPathScaleLatencyTests(unittest.TestCase):
         # Every bound below is wall-clock time on a possibly shared machine. A real regression (work or lock hold
         # that grows with threads x messages) misses its bound on every attempt; a scheduler hiccup does not, so
         # the scenario passes when any of a few fresh attempts meets all of its bounds.
-        failures: list[AssertionError] = []
+        failures: list[BaseException] = []
         for _ in range(self.SCENARIO_ATTEMPTS):
             try:
                 self._scale_scenario()
                 return
-            except AssertionError as exc:
+            except (AssertionError, TimeoutError) as exc:  # a request starved past its socket timeout is the same noise
                 failures.append(exc)
         raise AssertionError("; ".join(f"attempt {i + 1}: {exc}" for i, exc in enumerate(failures)))
 
