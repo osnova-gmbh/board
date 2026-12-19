@@ -10,7 +10,7 @@ import tempfile
 
 # First, before any mkdtemp below and before pytest imports the test files (each makes a module-level folder): every
 # temp folder of the run goes into the one folder run_tmp makes and removes when the run ends, however it was started.
-import run_tmp
+import run_tmp  # noqa: F401 (the import is the point)
 
 # Git hooks (pre-push, pre-commit) export variables that point git at the repository being pushed. A test that runs
 # `git init` or `git config user.name test` in a temporary folder then writes into that real repository instead: the

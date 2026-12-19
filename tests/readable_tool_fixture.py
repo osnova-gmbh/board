@@ -47,7 +47,7 @@ class ReadableToolFixture(unittest.TestCase):
         host, origin = f"127.0.0.1:{port}", f"http://127.0.0.1:{port}"
         web.HOSTS.add(host); web.ORIGINS.add(origin)
         self.addCleanup(web.HOSTS.discard, host); self.addCleanup(web.ORIGINS.discard, origin)
-        worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, kwargs={"poll_interval": 0.02})
+        worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
         worker.start()
         self.addCleanup(worker.join); self.addCleanup(self.server.shutdown)
         self.spec = json.loads(agents.pi_gate("TEST", "synthetic")["BOARD_PI_GATE"])
