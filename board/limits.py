@@ -48,10 +48,23 @@ def notice(text: str | None) -> str:
     return (when.group("when").strip(" .·∙,;") if when else "") or "unknown time"
 
 
-def until(when: str | None, now: float | None = None) -> str:
+def until(when: str | None, now: float | None = None, engine: str = "") -> str:
     """When the board tries again, as the board stamps time: the notice's time of day on this PC's clock plus a small
-    margin; RETRY_SECS from now when it names no time, or one that has passed."""
+    margin; RETRY_SECS from now when it names no time, or one that has passed. A time of day that has passed while
+    the engine's account is known out until later (state["accounts"]): that reset plus the margin, not RETRY_SECS
+    (18 Dec: 'resets 11am' read at 13:48 retried every 30 minutes until the next morning)."""
     now = time.time() if now is None else now
+    at = reset_at(when, now)
+    if not at and engine and (CLOCK.search(when or "") or CLOCK24.search(when or "")):
+        from . import continuity
+        back = continuity.back_at(engine, _stamp(now))
+        if back:
+            at = continuity._secs(back)
+    return _stamp(at + MARGIN_SECS if at else now + RETRY_SECS)
+
+
+def reset_at(when: str | None, now: float) -> float:
+    """The reset the notice names, in seconds since the epoch; 0 when it names none, or one that has passed."""
     at = exact(when or "", now)
     m = None if at else CLOCK.search(when or "") or CLOCK24.search(when or "")
     if m:
@@ -70,7 +83,7 @@ def until(when: str | None, now: float | None = None) -> str:
                     at = now                         # it has only just passed: the limit is over, or will be in a moment
                 elif at <= now:
                     at = at + 86400 if at + 86400 - now <= NEAR_SECS else 0.0
-    return _stamp(at + MARGIN_SECS if at else now + RETRY_SECS)
+    return at
 
 
 def exact(when: str, now: float) -> float:
@@ -108,7 +121,10 @@ def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str
     """The thread waits for the reset. what: 'run' (msg's run ended at the limit) or 'decision' (the engine did while
     deciding msg's answer). also: what else went wrong, for the record. Under the lock."""
     when = when or str(msg.get("limit") or "") or "unknown time"
-    t["limit"] = {"until": until(when), "when": when, "msg": msg.get("id"), "what": what, "at": store.now()}
+    from . import continuity
+    eng = continuity.account(continuity.engine_of(t)) if what == "run" else ""
+    t["limit"] = {"until": until(when, engine=eng), "when": when, "msg": msg.get("id"), "what": what, "at": store.now(),
+                  **({"engine": eng} if eng else {})}     # whose account the wait is for (threads.change_engine)
     if what == "decision":
         t["limit"]["decisionRevision"] = t.get("decisionRevision", 0)
     status.park(tid, t, msg, "the usage limit to reset" + ("" if when == "unknown time" else f" ({when})"),
@@ -289,8 +305,11 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
         at = next((i for i, m in enumerate(mine) if m.get("id") == lim.get("msg")), -1)
         # what is queued behind the message waits its turn; anything else after it means somebody went on
+        # a wait set before the run started (runs.start_run's known-out guard, continuity.rehome_one) keeps its
+        # message queued; one set when the run ended keeps it failed
+        expect = ("answered",) if lim.get("what") == "decision" else ("failed", "queued") if lim.get("prestart") else ("failed",)
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
-                    or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+                    or t.get("held") or mine[at].get("state") not in expect)
         if lim.get("what") == "decision" and lim.get("decisionRevision", 0) != t.get("decisionRevision", 0):
             moved_on = True
         if at >= 0 and mine[at].get("review") and mine[at].get("reviewRevision", 0) != t.get("decisionRevision", 0):
