@@ -93,7 +93,7 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
         env["BOARD_CLAUDE"] = str(claude)
     env.update(overrides or {})
     if reset or not (data / "settings.json").exists():
-        (data / "settings.json").write_text(json.dumps({"ci_watch": False, **(settings or {})}), encoding="utf-8")
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, **(settings or {})}), encoding="utf-8")
     if reset or not (data / "policy.json").exists():
         (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     log = data / "stderr.log"
@@ -1014,7 +1014,7 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
             "hold": {"by": "user", "why": "isolated paid-cap trial", "stop": True, "at": stamp}}
     (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread, "ORCH": orch}, "messages": [message],
                                                     "permissions": [], "alwaysAllowed": {}, "orchRounds": {"on": False}}))
-    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "continuity": {"enabled": False,
         "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
     (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
         "engine": "pi", "cost": 5 if cap_kind == "per_thread" else 10, "at": time.time()}) + "\n"
@@ -1135,7 +1135,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
 
 def test_orch_lost_receipt(tmp_path):
     """Drop the reply after real admission, then replay after a terminal launch failure."""
-    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "agents": "claude"}), encoding="utf-8")
     with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page()
@@ -2073,7 +2073,7 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
         "permissions": [],
     }
     (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "agents": "claude"}), encoding="utf-8")
 
     with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
@@ -2951,7 +2951,7 @@ def test_rehomed_row_says_where_the_next_run_goes(tmp_path, width):
     }
     (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": [], "permissions": [],
                                                     "alwaysAllowed": {}, "orchRounds": {"on": False}}))
-    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False}}))
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "continuity": {"enabled": False}}))
     with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(viewport={"width": width, "height": 900})

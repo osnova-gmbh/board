@@ -171,7 +171,7 @@ def _seed_state(data: Path) -> None:
     digest = lambda value: hashlib.sha256(value.encode()).hexdigest()
     database.claim_cloud_guard("T108", digest("T108"), "cloud-pending", digest("cloud-pending"),
                                "m108", digest("m108"), {"provider": "codex", "thread": "T108", "run": "cloud-pending"})
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "agents": "claude"}), encoding="utf-8")
 
 
 def _launch_live_run(page, url: str, tid: str = "T104") -> None:
