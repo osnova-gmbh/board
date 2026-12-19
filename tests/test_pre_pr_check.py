@@ -825,3 +825,40 @@ def test_check_test_quality_working_tree_catches_uncommitted_source_grep_test(tm
     assert ok_proc.returncode == 0, ok_proc.stdout + ok_proc.stderr
 
 
+
+def test_child_env_drops_the_git_variables_a_hook_exports(monkeypatch, tmp_path):
+    # pre-push from a linked worktree exports GIT_DIR & co.; inherited, they point every test's own temporary
+    # repository at the pushing one (`git worktree add` exits 255 only when run from the hook)
+    for name in pre_pr_check.GIT_HOOK_ENV:
+        monkeypatch.setenv(name, str(tmp_path / name))
+    monkeypatch.setenv("BOARD_KEEP_ME", "1")
+    env = pre_pr_check._child_env(tmp_path)
+    assert not set(pre_pr_check.GIT_HOOK_ENV) & set(env)
+    assert env["BOARD_KEEP_ME"] == "1"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"],
+                   check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "mine", str(tmp_path / "mine")], check=True, env=env)
+    assert (tmp_path / "mine" / ".git").exists()
+
+def test_resolve_base_without_base_picks_the_branch_it_was_cut_from(tmp_path):
+    # the pre-push hook passes no --base: a branch cut from staging must compare against origin/staging (where its
+    # pass cache was recorded), one cut from main against origin/main, a tie against origin/main
+    env = {k: v for k, v in os.environ.items() if k not in pre_pr_check.GIT_HOOK_ENV}
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                              check=True, capture_output=True, text=True, env=env).stdout.strip()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    git("commit", "-q", "--allow-empty", "-m", "m1")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert pre_pr_check.resolve_base(repo)[0] == "origin/main"            # staging missing: main
+    git("update-ref", "refs/remotes/origin/staging", "HEAD")
+    assert pre_pr_check.resolve_base(repo)[0] == "origin/main"            # tie: main
+    git("commit", "-q", "--allow-empty", "-m", "s1")
+    git("update-ref", "refs/remotes/origin/staging", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "feature")
+    ref, mb = pre_pr_check.resolve_base(repo)
+    assert ref == "origin/staging" and mb == git("rev-parse", "origin/staging")
+    assert pre_pr_check.resolve_base(repo, "origin/main")[0] == "origin/main"   # an explicit --base wins
