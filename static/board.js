@@ -1311,6 +1311,12 @@
   const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
+  function envOverrideHtml(it){
+    const ov=it&&it.env_override;
+    if(!ov) return "";
+    const eff=ov.effective===0?"off":`${ov.effective} min`;
+    return `Overridden by <code>${esc(ov.var)}=${esc(ov.value)}</code> (effective: ${esc(eff)}). Saved value applies when unset.`;
+  }
   function settingField(it){
     const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
     let input;
@@ -1319,7 +1325,9 @@
     else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
     else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
     else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
-    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
+    const envHtml=envOverrideHtml(it);
+    const hintHtml=envHtml?`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${envHtml}</p>`:"";
+    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}${hintHtml}</div>`;
   }
 
   function renderDecisionSettings(){
@@ -1444,7 +1452,7 @@
         else if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
         else if(it.type==="mapping")value=JSON.parse(value);
         else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
-        else if(["int","number"].includes(it.type))value=Number(value);
+        else if(["int","number"].includes(it.type))value=String(value).trim()===""?"":Number(value);
         if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
       if(latest&&latest.groups){
@@ -1455,6 +1463,10 @@
           else if(it.type==="order") el.value=Array.isArray(it.value)?it.value.join(" → "):String(it.value||"");
           else if(it.type==="mapping") el.value=JSON.stringify(it.value,null,2);
           else if(it.type!=="routes") el.value=String(it.value??"");
+          const hintEl=document.querySelector(`[data-env-override="${it.key}"]`);
+          const hintHtml=envOverrideHtml(it);
+          if(hintEl){ if(hintHtml) hintEl.innerHTML=hintHtml; else hintEl.remove(); }
+          else if(hintHtml&&el.closest(".settings-field")) el.closest(".settings-field").insertAdjacentHTML("beforeend",`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${hintHtml}</p>`);
         }
         renderDecisionSettings();
       }

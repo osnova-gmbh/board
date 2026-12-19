@@ -93,6 +93,10 @@
  "trunk_reconcile_minutes": 15,
  "_trunk_reconcile_minutes": "How often (minutes) the offline safety-net reconciler queries GitHub for tracked open Trunk-queued PRs (0 disables periodic reconciliation). Also configurable via BOARD_TRUNK_RECONCILE_MINUTES.",
  "_trunk_webhook_secret": "Optional Svix signing secret (whsec_...) for POST /webhooks/trunk. Prefer env BOARD_TRUNK_WEBHOOK_SECRET; fails closed with 401 when unset.",
+ "pr_unqueued_minutes": 10,
+ "_pr_unqueued_minutes": "Minutes a green, mergeable own-org PR may sit unqueued before standing PR recovery queues it.",
+ "pr_stale_hours": 24,
+ "_pr_stale_hours": "Hours of inactivity after which an open own-org PR is classified as stale by standing PR recovery.",
  "windows_staging_verify": {
   "enabled": false,
   "staging_dir": "",
