@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board Tabs &amp; Contextual Primary Actions — Interactive Prototype (Options A / B / C)</title>
+<style>
+  @font-face{font-family:"DM Sans";src:url("../../../static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000;font-display:swap}
+  @font-face{font-family:"JetBrains Mono";src:url("../../../static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800;font-display:swap}
+  @font-face{font-family:Newsreader;src:url("../../../static/fonts/newsreader.ttf") format("truetype");font-weight:200 800;font-display:swap}
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px 22px 28px;background:#eceae2;color:#292d27;font:14px/1.5 "DM Sans",system-ui,sans-serif}
+  header{max-width:1440px;margin:0 0 12px}
+  h1{margin:0 0 4px;font:400 24px/1.2 Newsreader,Georgia,serif;letter-spacing:-0.4px}
+  .lead{margin:0 0 12px;max-width:96ch;color:#595c53;font-size:13px}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+  .controls button{padding:7px 12px;border:1px solid #879277;border-radius:6px;background:#fbfaf5;color:#292d27;font:500 13px/1.2 "DM Sans",system-ui,sans-serif;cursor:pointer}
+  .controls button:hover{background:#dfe6d3}
+  .controls button[aria-pressed="true"]{background:#3b5948;border-color:#2f493a;color:#fbfaf5}
+  .sep{width:1px;height:24px;background:#bbb8ab;margin:0 2px}
+  .meta-line{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:0 0 10px;font:400 12px/1.4 "JetBrains Mono",ui-monospace,monospace;color:#595c53}
+  .meta-line strong{color:#292d27}
+  .stage{display:inline-block;border:1px solid #879277;border-radius:8px;overflow:hidden;background:#f4f2eb;box-shadow:0 6px 22px rgba(41,45,39,.12)}
+  iframe{display:block;border:0;height:860px;background:#f4f2eb}
+</style>
+</head>
+<body>
+<header>
+  <h1>T988 · Dedicated Paused Tab &amp; Contextual Per-Tab Primary Actions</h1>
+  <p class="lead">
+    Three structurally distinct layouts separating held/stopped threads into <strong>Paused</strong>, keeping <strong>Waiting</strong> strictly for scheduled (<code>startWhen</code>), dependency, cloud-slot (<code>cloud_runs_max</code>), and snoozed threads, removing <code>Resume held</code> from table chrome, and switching the terracotta primary button per tab (none on Done / All). All interactions are simulated locally; no production APIs are called.
+  </p>
+  <nav class="controls" aria-label="Prototype presentation controls">
+    <button type="button" data-opt="A" aria-pressed="true">Option A · Single-row anchored toolbar (recommended)</button>
+    <button type="button" data-opt="B" aria-pressed="false">Option B · Split toolbar + table-cap bar</button>
+    <button type="button" data-opt="C" aria-pressed="false">Option C · Grouped tabs + action-header button</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-width="1440" aria-pressed="true">Desktop (1440px)</button>
+    <button type="button" data-width="390" aria-pressed="false">Phone (390px)</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-theme="light" aria-pressed="true">Light theme</button>
+    <button type="button" data-theme="dark" aria-pressed="false">Dark theme</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="reset-btn">Reset demo state</button>
+  </nav>
+  <div class="meta-line">
+    <span id="status-bar"><strong>Option A</strong> · 1440px · light · simulated state</span>
+    <span id="sim-log">Simulated action log: ready (click tabs, rows, or orange bulk actions)</span>
+  </div>
+</header>
+
+<div class="stage">
+  <iframe id="viewport" title="Board interactive prototype viewport" width="1440" height="860"></iframe>
+</div>
+
+<script>
+const INNER_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>board</title>
+<style>
+@font-face{font-family:"DM Sans";src:url("../../../static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("../../../static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800;font-display:swap}
+@font-face{font-family:Newsreader;src:url("../../../static/fonts/newsreader.ttf") format("truetype");font-weight:200 800;font-display:swap}
+:root{
+  --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
+  --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
+  --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed; --user:#5c6653;
+  --orch:#eef0e6;
+  --sans:"DM Sans",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace; --brandf:"JetBrains Mono",ui-monospace,monospace;
+  color-scheme:light;
+}
+html.dark{
+  color-scheme:dark;
+  --table:#090b09; --paper:#0d0f0d; --ink:#f3f2ec; --muted:#b5bbaf; --line:#363e34; --row:#2c342a; --head:#bdc9b2; --rule:#65735b;
+  --green:#9bc9ac; --green-dark:#b5dfc2; --wash:#1d2b22; --btn:#222c24; --btn-hover:#304234; --btn-line:#718268;
+  --orange:#e0855f; --orange-dark:#ec9d7c; --warn-bg:#291e17; --warn-line:#92634d; --warn-ink:#f0b395; --mark:#65735b; --field:#171d18; --user:#c1d0b5;
+  --orch:#1d2b22;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--table);color:var(--ink);font-family:var(--sans);font-size:14px;text-transform:lowercase}
+button,textarea{font:inherit;color:inherit;text-transform:lowercase}
+button{cursor:pointer;border:0;background:none}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #91ad89;outline-offset:3px}
+html.dark :focus-visible{outline-color:var(--green)}
+.mono{font-family:var(--mono)}
+.marked{position:relative;border:1.7px solid var(--mark);border-radius:11px 7px 13px 6px/6px 13px 7px 10px}
+.marked::after{content:"";pointer-events:none;position:absolute;inset:3px;border:1px solid #565c4b33;border-radius:8px 4px 10px 3px/3px 10px 4px 7px}
+html.dark .marked::after{border-color:var(--line)}
+
+.frame{display:grid;grid-template-columns:342px minmax(0,1fr);gap:22px;padding:23px;min-height:100dvh}
+.panel{background:var(--paper);display:flex;flex-direction:column;padding:24px 22px 10px;height:calc(100dvh - 46px);position:sticky;top:23px;min-width:0}
+.brand{display:flex;align-items:center;gap:6px;margin-bottom:12px}
+.brand strong{font:700 24px/1.2 var(--brandf);letter-spacing:-.7px}
+.conn{display:flex;align-items:center;gap:6px;flex:1;min-width:0;margin-left:8px}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px #3b594822;display:inline-block}
+html.dark .live i{box-shadow:0 0 0 3px var(--wash)}
+.key{width:34px;height:34px;display:grid;place-items:center;background:var(--btn);border:1.2px solid var(--btn-line);border-radius:5px 4px 6px 3px;flex:none;padding:0}
+.key:hover:not(:disabled){background:var(--btn-hover)}
+.key svg{width:15px;height:15px;fill:none;stroke:var(--green);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.key.clean svg{stroke:var(--orange-dark)}
+.key.compact svg{stroke:var(--muted)}
+html.dark .key.compact svg{stroke:var(--green)}
+.panel-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 6px}
+.panel-thread{font:500 11px var(--mono);color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}
+.panel-engine{font:400 10.5px var(--mono);padding:2px 7px;background:var(--btn);border:1px solid var(--btn-line);border-radius:4px;white-space:nowrap;text-transform:none}
+.panel-sub{font-size:12px;color:var(--muted);line-height:1.5;margin:0 0 10px}
+.conversation{flex:1;min-height:60px;overflow-y:auto;padding:10px 0 6px;border-top:1px solid var(--line)}
+.message{line-height:1.6;font-size:13px;padding:0 0 14px;text-transform:none}
+.message .who{display:block;color:var(--muted);font:400 10px var(--mono);letter-spacing:.9px;margin-bottom:4px}
+.message .quick{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.panel-foot{flex:none;display:flex;flex-direction:column}
+.composer{height:62px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;margin-top:6px}
+.composer textarea{width:100%;height:62px;resize:none;padding:12px;background:var(--field);border:1.2px solid var(--green);border-radius:5px 7px 4px 6px;font-size:12px;line-height:1.45;text-transform:none}
+.orb{width:50px;height:50px;border:2px solid var(--green);border-radius:49% 52% 48% 51%;display:grid;place-items:center;position:relative;background:var(--wash);box-shadow:0 3px 0 var(--row)}
+.orb::before{content:"";position:absolute;inset:3px -3px -2px 2px;border:1px solid #78846977;border-radius:51% 48% 53% 47%;pointer-events:none}
+.orb-dot{width:15px;height:15px;background:var(--green);border-radius:51% 46% 51% 48%}
+.orb[data-mode="stop"] .orb-dot{background:var(--orange);border-radius:3px;width:13px;height:13px}
+
+/* Workspace & toolbar */
+.workspace{min-width:0;padding-top:2px}
+.sim-toast{padding:8px 12px;margin-bottom:10px;border:1px solid var(--btn-line);border-radius:6px;background:var(--wash);color:var(--ink);font:400 11.5px var(--mono);text-transform:none;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.sim-toast[hidden]{display:none}
+.sim-toast button{font:500 11px var(--sans);color:var(--green);text-decoration:underline}
+
+.toolbar{display:flex;align-items:flex-end;gap:8px;margin-bottom:3px;min-width:0}
+.tabs{display:flex;flex:1 1 auto;min-width:0;align-items:flex-end;gap:clamp(4px,0.85vw,10px);overflow-x:auto;padding:4px 0 7px;scrollbar-width:thin}
+.tabs>button{flex:none}
+.tab-divider{flex:none;width:1px;height:24px;align-self:center;background:var(--rule);opacity:.55;margin:0 4px}
+.tab{min-height:42px;padding:10px 6px 12px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:16px;padding:9px 18px 11px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
+.tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
+.tab .n{font:400 11px var(--mono);margin-left:5px;opacity:.85}
+
+.toolbar-right{display:flex;align-items:center;gap:6px;flex:none;align-self:center;padding-bottom:3px}
+.util-btn{min-height:38px;padding:0 12px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px;white-space:nowrap}
+.util-btn:hover{background:var(--btn-hover)}
+.icon-btn{min-height:38px;min-width:38px;display:inline-grid;place-items:center;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:17px}
+.icon-btn:hover{background:var(--btn-hover)}
+.icon-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#theme-btn .sun,html.dark #theme-btn .moon{display:none}
+html.dark #theme-btn .sun{display:block}
+
+/* Contextual terracotta orange primary action button */
+.tab-primary{
+  flex:none;min-height:38px;padding:0 14px;
+  font-size:13px;font-weight:500;text-transform:lowercase;white-space:nowrap;
+  color:var(--paper);background:var(--orange);border:1px solid var(--orange-dark);border-radius:6px;
+}
+.tab-primary:hover:not(:disabled){background:var(--orange-dark)}
+html.dark .tab-primary{color:var(--table)}
+.tab-primary[hidden]{display:none}
+
+/* Option A phone compact sub-row (only visible on narrow screens in Option A) */
+.opt-a-phone-bar{display:none}
+
+/* Option B table-cap action bar */
+.table-cap{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:7px 12px;background:var(--field);border-bottom:1px solid var(--line);
+}
+.table-cap[hidden]{display:none}
+.cap-summary{font:400 11px/1.45 var(--mono);color:var(--muted);min-width:0;overflow-wrap:anywhere;text-transform:none}
+.cap-summary b{color:var(--ink);font-weight:500}
+.table-cap .tab-primary{min-height:32px;padding:0 12px;font-size:12px}
+
+/* Option C action column header button */
+th.action-th .tab-primary{min-height:28px;padding:0 10px;font-size:11.5px;border-radius:5px;letter-spacing:0}
+
+/* Inline confirmation bar for destructive bulk Stop */
+.confirm-inline{display:inline-flex;align-items:center;gap:6px;background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:6px;padding:3px 6px 3px 9px;font:400 11.5px var(--sans);color:var(--warn-ink)}
+.confirm-inline[hidden]{display:none}
+.confirm-inline button{padding:3px 8px;border-radius:4px;font-size:11.5px}
+.confirm-inline .do-stop{background:var(--orange);color:var(--paper);font-weight:500}
+html.dark .confirm-inline .do-stop{color:var(--table)}
+.confirm-inline .cancel-stop{background:var(--btn);border:1px solid var(--btn-line);color:var(--ink)}
+
+/* Table */
+.table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:64px}
+html.dark .table-container{background:var(--paper)}
+table{border-collapse:collapse;width:100%;table-layout:fixed}
+th{position:relative;padding:12px 12px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+td{padding:13px 12px;border-bottom:1px solid var(--row);font-size:11.5px;vertical-align:top;overflow-wrap:anywhere}
+th:nth-child(1){width:64px} th:nth-child(2){width:auto} th:nth-child(3){width:27%} th:nth-child(4){width:21%} th:nth-child(5){width:86px;text-align:right} td:nth-child(5){text-align:right}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:var(--orch)}
+tbody tr[aria-selected="true"]{background:var(--wash)}
+html.dark tbody tr[aria-selected="true"]{background:var(--btn-hover)}
+tbody tr[aria-selected="true"] td:first-child{box-shadow:inset 3px 0 var(--green)}
+tbody tr.orch{background:var(--orch)}
+tbody tr.orch .row-id{color:var(--green);text-transform:uppercase}
+tbody tr.snoozed td{opacity:.62}
+html.dark tbody tr.snoozed td{opacity:.84}
+
+.row-id{font:500 12px var(--mono)}
+.row-name{font-size:12.5px;font-weight:600;line-height:1.38}
+.row-meta{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;margin-top:5px}
+.pill{display:inline-block;font:400 10px var(--mono);padding:2px 7px;border:1px solid currentColor;border-radius:5px 4px 6px 3px}
+.pill.need{color:var(--orange-dark);background:var(--warn-bg)}
+.pill.working{color:var(--green);background:var(--paper)}
+.pill.paused{color:var(--warn-ink);background:var(--field)}
+.pill.parked{color:var(--muted);background:var(--field)}
+.pill.done{color:var(--green);background:var(--wash)}
+.row-where{font:400 10px var(--mono);color:var(--muted);text-transform:none}
+.row-now{color:var(--muted);margin-top:5px;line-height:1.5;text-transform:none}
+.row-wait{color:var(--warn-ink);line-height:1.5;text-transform:none}
+.row-dim{color:var(--muted);line-height:1.5;text-transform:none}
+.row-dim b,.row-wait b{font:500 10px var(--mono);margin-right:4px;text-transform:lowercase}
+.row-dim b{color:var(--ink)}
+.row-next-mobile{display:none}
+.acts{display:flex;flex-wrap:wrap;gap:5px}
+.act{font:400 11px var(--sans);line-height:1.35;color:var(--ink);background:var(--btn);border:1px solid var(--btn-line);border-radius:5px 4px 6px 3px;padding:3px 8px;text-transform:none}
+.act:hover:not(:disabled){background:var(--btn-hover)}
+.act.primary{background:var(--green);border-color:var(--green-dark);color:var(--paper)}
+.act.primary:hover:not(:disabled){background:var(--green-dark)}
+html.dark .act.primary{color:var(--paper)}
+.number{font:400 11px var(--mono);color:var(--muted);white-space:nowrap}
+.empty{text-align:center;color:var(--muted);padding:52px 24px}
+.empty strong{display:block;font-size:17px;color:var(--head);font-weight:500;margin-bottom:6px}
+.table-footer{display:flex;justify-content:space-between;padding:12px 0;font:400 10px var(--mono);color:var(--muted)}
+
+/* Narrow desktop (1120px) */
+@media (max-width:1180px){
+  .tab{padding:9px 4px 11px;font-size:12px}
+  .tab[aria-selected="true"]{font-size:14px;padding:8px 11px 10px}
+  .util-btn,.tab-primary{min-height:34px;padding:0 9px;font-size:12px}
+  .icon-btn{min-height:34px;min-width:34px;font-size:15px}
+}
+
+/* Phone (390px) */
+@media (max-width:820px){
+  .frame{display:flex;flex-direction:column;gap:14px;padding:10px 12px 92px}
+  .panel{position:static;height:auto;padding:14px 14px 12px}
+  .conversation{max-height:110px;padding:8px 0 4px}
+  .panel-foot{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--paper);border-top:1px solid var(--line);padding:8px 12px 10px;box-shadow:0 -4px 12px rgba(41,45,39,.12)}
+  .composer{height:52px;margin-top:0}
+  .composer textarea{height:52px;padding:9px 10px}
+  .orb{width:44px;height:44px}
+  .row-next-mobile{display:block;margin-top:4px;font-size:11px;color:var(--muted);text-transform:none}
+  .row-next-mobile b{font:500 10px var(--mono);color:var(--ink);margin-right:3px;text-transform:lowercase}
+  th:nth-child(3),td:nth-child(3){display:none}
+  th:nth-child(1){width:48px} th:nth-child(2){width:auto} th:nth-child(4){width:28%} th:nth-child(5){width:58px}
+  td:nth-child(5) .number{white-space:normal;overflow-wrap:anywhere;font-size:10px;line-height:1.3}
+  th,td{padding:10px 7px}
+  .toolbar{gap:6px;align-items:center}
+  .tabs{gap:4px;padding:2px 0 6px}
+  .tab{min-height:36px;padding:8px 4px 10px;font-size:12px}
+  .tab[aria-selected="true"]{font-size:13.5px;padding:7px 11px 9px}
+  .toolbar-right .util-btn{display:none}
+  .toolbar-right .tab-primary{display:none}
+  .toolbar-right .confirm-inline{display:none}
+  /* Option A phone: show compact 2nd bar with new thread, stats, and always-visible contextual orange action */
+  body.opt-A .opt-a-phone-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 8px}
+  .opt-a-phone-left{display:flex;align-items:center;gap:6px}
+  .opt-a-phone-bar .util-btn{min-height:32px;padding:0 9px;font-size:12px}
+  .opt-a-phone-bar .tab-primary{min-height:32px;padding:0 11px;font-size:12px}
+  /* Option B phone: table cap stays crisp */
+  .table-cap{padding:7px 8px;gap:8px}
+  .cap-summary{font-size:10px}
+  .table-cap .tab-primary{min-height:30px;padding:0 10px;font-size:11.5px}
+  /* Option C phone: action header button fits 31% column cleanly */
+  th.action-th{padding:8px 6px}
+  th.action-th .tab-primary{min-height:26px;padding:0 8px;font-size:11px;max-width:100%}
+}
+</style>
+</head>
+<body class="opt-A">
+<div class="frame">
+  <aside class="panel marked" aria-label="conversation with selected thread">
+    <div class="brand">
+      <strong>board</strong>
+      <span class="conn"><span class="live"><i></i></span></span>
+      <button class="key" type="button" title="screens" aria-label="screens"><svg viewBox="0 0 24 24"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle cx="12" cy="16.8" r="1.4" fill="currentColor" stroke="none"/></svg></button>
+      <button class="key clean" type="button" title="clean history" aria-label="clean history"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
+      <button class="key compact" type="button" title="compact" aria-label="compact"><svg viewBox="0 0 24 24"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button>
+      <button class="key" type="button" id="panel-run" title="run" aria-label="run"><svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg></button>
+    </div>
+    <div class="panel-meta">
+      <span class="panel-thread" id="panel-thread">T972 · mobile auth token refresh</span>
+      <span class="panel-engine" id="panel-engine">codex ▾</span>
+    </div>
+    <p class="panel-sub" id="panel-sub">held by you · paused until you resume or write.</p>
+    <div class="conversation" id="conv"></div>
+    <div class="panel-foot">
+      <div class="composer">
+        <textarea id="composer-input" placeholder="type here"></textarea>
+        <button class="orb" id="orb" type="button" aria-label="send" data-mode="idle"><span class="orb-dot"></span></button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="workspace">
+    <div class="sim-toast" id="sim-toast" hidden><span id="sim-toast-text"></span><button type="button" id="sim-toast-close">dismiss</button></div>
+
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="filter threads" id="tablist"></div>
+      <div class="toolbar-right" id="toolbar-right">
+        <span class="confirm-inline" id="confirm-desktop" hidden>
+          <span id="confirm-desktop-msg">stop 2 running?</span>
+          <button type="button" class="do-stop" data-confirm-stop="1">confirm stop</button>
+          <button type="button" class="cancel-stop" data-cancel-stop="1">cancel</button>
+        </span>
+        <button type="button" class="tab-primary" id="primary-desktop" hidden></button>
+        <button type="button" class="util-btn" id="btn-stats">stats</button>
+        <button type="button" class="util-btn" id="btn-new">new thread</button>
+        <button type="button" class="icon-btn" id="theme-btn" aria-label="Switch theme" title="Switch theme">
+          <svg class="moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.44.402.784a6.25 6.25 0 0 0 8.268 8.268c.344-.215.806-.004.803.42"/></svg>
+          <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btn-gear" aria-label="board settings" title="board settings">⚙</button>
+      </div>
+    </div>
+
+    <!-- Option A mobile second row -->
+    <div class="opt-a-phone-bar" id="opt-a-phone-bar">
+      <div class="opt-a-phone-left">
+        <button type="button" class="util-btn" data-sim-btn="new thread">new thread</button>
+        <button type="button" class="util-btn" data-sim-btn="stats">stats</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="confirm-inline" id="confirm-phone" hidden>
+          <span id="confirm-phone-msg">stop?</span>
+          <button type="button" class="do-stop" data-confirm-stop="1">stop</button>
+          <button type="button" class="cancel-stop" data-cancel-stop="1">✕</button>
+        </span>
+        <button type="button" class="tab-primary" id="primary-phone" hidden></button>
+      </div>
+    </div>
+
+    <div class="table-container">
+      <!-- Option B table-cap action bar -->
+      <div class="table-cap" id="table-cap" hidden>
+        <span class="cap-summary" id="cap-summary"></span>
+        <div style="display:flex;align-items:center;gap:6px;flex:none">
+          <span class="confirm-inline" id="confirm-cap" hidden>
+            <span id="confirm-cap-msg">stop running?</span>
+            <button type="button" class="do-stop" data-confirm-stop="1">confirm stop</button>
+            <button type="button" class="cancel-stop" data-cancel-stop="1">cancel</button>
+          </span>
+          <button type="button" class="tab-primary" id="primary-cap" hidden></button>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>thread</th>
+            <th>goal · where it stands</th>
+            <th>next</th>
+            <th class="action-th" id="action-th">action</th>
+            <th>updated</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="table-footer"><span>simulated prototype</span><span>enter sends · shift+enter new line</span></div>
+  </main>
+</div>
+
+<script>
+const INITIAL_THREADS = [
+  { id:"ORCH", title:"orchestrator", where:"board", engine:"claude", status:"need", now:"watching active threads and merge queue", next:"left: review T987 once webhook tests finish", updated:"2 min ago", orch:true, chat:"Monitoring 2 running agents, 3 paused holds, and 4 waiting threads." },
+  // Needs you (3): 2 accept-eligible complete + 1 permission card
+  { id:"T981", title:"ci watcher dedupe", where:"board", engine:"codex", status:"need", complete:true, now:"deduplicated red-check notifications and verified pytest", next:"you: goal reached; accept", updated:"6 min ago", chat:"All 14 CI watcher unit and HTTP tests pass. Ready to accept." },
+  { id:"T984", title:"sqlite migration checksum", where:"board", engine:"agy", status:"need", complete:true, now:"added schema checksum guard and migration test", next:"you: goal reached; accept", updated:"19 min ago", chat:"Migration checksum verified on legacy and fresh DBs. Ready to accept." },
+  { id:"T986", title:"staging deploy script", where:"ops-scripts", engine:"claude", status:"need", perm:"wants to run command: ./deploy-staging.sh --dry-run", now:"waiting for your answer on the step below", next:"you: wants to run command: ./deploy-staging.sh", updated:"11 min ago", chat:"Needs your approval before running staging dry-run deployment." },
+  // Working (2): running agents
+  { id:"T987", title:"pr recovery webhook retry", where:"board", engine:"codex", status:"working", run:"running", now:"working now… running pytest tests/test_pr_recovery.py", next:"left: verify idempotency on duplicate delivery", updated:"now", chat:"Running live webhook retry suite..." },
+  { id:"T989", title:"cloud codex quota monitor", where:"board", engine:"agy", status:"working", run:"running", now:"working now… updating usage telemetry parser", next:"left: add cooldown fallback assertion", updated:"1 min ago", chat:"Implementing quota telemetry parser..." },
+  // Paused (3): 2 user-held + 1 orchestrator-held
+  { id:"T972", title:"mobile auth token refresh", where:"board-app", engine:"codex", status:"need", hold:{by:"user", why:"stopped to inspect OAuth refresh logs"}, now:"paused mid-turn when you pressed stop", next:"held by you: stopped to inspect OAuth refresh logs", updated:"14 min ago", chat:"Paused mid-run when you pressed stop to inspect OAuth refresh logs." },
+  { id:"T976", title:"relay reconnect backoff", where:"board", engine:"claude", status:"need", hold:{by:"user", why:"you stopped every agent (stop all agents)"}, now:"stopped cleanly with queued follow-up preserved", next:"held by you: you stopped every agent", updated:"38 min ago", chat:"Stopped via Stop all agents. Queued work waits until you resume." },
+  { id:"T979", title:"night benchmark sweep", where:"board", engine:"agy", status:"need", hold:{by:"orchestrator", why:"waiting for staging judge result"}, now:"held by orchestrator until staging judge lands", next:"held by orchestrator: waiting for staging judge", updated:"2 h ago", chat:"Held by orchestrator while staging judge completes. You can still continue manually." },
+  // Waiting (4): 2 startWhen + 1 cloud_runs_max slotWait + 1 snoozed
+  { id:"T990", title:"release notes draft", where:"board", engine:"claude", status:"need", startWhen:{text:"after T987 is done"}, now:"queued to start once T987 completes", next:"waiting to start: after T987 is done", updated:"22 min ago", chat:"Scheduled with startWhen: starts automatically after T987 is done." },
+  { id:"T991", title:"follow-up schema cleanup", where:"board", engine:"codex", status:"need", startWhen:{text:"tomorrow 09:00"}, now:"scheduled for morning maintenance window", next:"waiting to start: tomorrow 09:00", updated:"1 h ago", chat:"Scheduled with startWhen: tomorrow 09:00." },
+  { id:"T992", title:"browser screenshot audit", where:"board", engine:"agy", status:"working", slotWait:{text:"waits for a free cloud slot (2 running · cloud_runs_max=2)"}, now:"queued behind active cloud runs", next:"waits for a free cloud slot (2 running)", updated:"8 min ago", chat:"Waiting for a free Antigravity cloud slot (cloud_runs_max=2)." },
+  { id:"T993", title:"billing copy tweak", where:"shop-web", engine:"claude", status:"need", snoozed:true, snoozeText:"Thu 14:00", now:"low-priority copy review snoozed until Thursday", next:"snoozed until Thu 14:00 · back in needs you then", updated:"3 h ago", chat:"Snoozed until Thu 14:00." },
+  // Done (4)
+  { id:"T960", title:"lazy state hydration", where:"board", engine:"codex", status:"done", now:"merged #903 · initial payload cut by 74%", next:"—", updated:"5 h ago", chat:"Merged in PR #903 and verified." },
+  { id:"T964", title:"storage telemetry cleanup", where:"board", engine:"claude", status:"done", now:"merged #913 · bounded cleanup guard live", next:"—", updated:"7 h ago", chat:"Merged in PR #913." },
+  { id:"T968", title:"antigravity quota cooldown", where:"board", engine:"agy", status:"done", now:"merged #922 · generation-safe cooldowns", next:"—", updated:"9 h ago", chat:"Merged in PR #922." },
+  { id:"T970", title:"windows staging helper", where:"board", engine:"codex", status:"done", now:"merged #907 · detached worktree verifier", next:"—", updated:"1 d ago", chat:"Merged in PR #907." },
+];
+
+let state = {
+  opt: "A",
+  filter: "paused",
+  sel: "T972",
+  confirmStop: false,
+  threads: structuredClone(INITIAL_THREADS),
+};
+
+function tabOf(t){
+  if(t.orch) return "orch";
+  if(t.perm) return t.snoozed ? "waiting" : "need";
+  if(t.run === "running") return "working";
+  if(t.status === "done") return "done";
+  if(t.snoozed) return "waiting";
+  if(t.hold || t.held) return "paused";
+  if(t.startWhen || t.waitFor || t.slotWait) return "waiting";
+  return "need";
+}
+
+function primarySpec(tab){
+  const nonOrch = state.threads.filter(t => !t.orch);
+  if(tab === "need"){
+    const targets = nonOrch.filter(t => tabOf(t)==="need" && t.complete && !t.perm);
+    const permN = nonOrch.filter(t => tabOf(t)==="need" && t.perm).length;
+    return {
+      show: true,
+      label: targets.length ? "accept ("+targets.length+")" : "accept",
+      disabled: !targets.length,
+      title: "Close "+targets.length+" completed thread(s) ready to accept",
+      summary: "<b>"+targets.length+" ready to accept</b>" + (permN ? " · "+permN+" permission card" : ""),
+      targets,
+      kind: "accept",
+    };
+  }
+  if(tab === "working"){
+    const targets = nonOrch.filter(t => tabOf(t)==="working" && t.run==="running");
+    return {
+      show: true,
+      label: targets.length ? "stop ("+targets.length+")" : "stop",
+      disabled: !targets.length,
+      title: "Stop "+targets.length+" running agent(s) and move them to Paused",
+      summary: "<b>"+targets.length+" running</b> · stopped threads move to Paused",
+      targets,
+      kind: "stop",
+    };
+  }
+  if(tab === "paused"){
+    const userHeld = nonOrch.filter(t => tabOf(t)==="paused" && ((t.hold && t.hold.by==="user") || t.held));
+    const orchHeld = nonOrch.filter(t => tabOf(t)==="paused" && t.hold && t.hold.by!=="user").length;
+    return {
+      show: true,
+      label: userHeld.length ? "resume ("+userHeld.length+")" : "resume",
+      disabled: !userHeld.length,
+      title: "Lift user hold and resume "+userHeld.length+" paused thread(s)",
+      summary: "<b>"+userHeld.length+" held by you</b>" + (orchHeld ? " · "+orchHeld+" held by orchestrator (stays held)" : ""),
+      targets: userHeld,
+      kind: "resume",
+    };
+  }
+  if(tab === "waiting"){
+    const sw = nonOrch.filter(t => tabOf(t)==="waiting" && t.startWhen);
+    const sn = nonOrch.filter(t => tabOf(t)==="waiting" && t.snoozed);
+    const slot = nonOrch.filter(t => tabOf(t)==="waiting" && t.slotWait).length;
+    const targets = [...sw, ...sn];
+    const parts = [];
+    if(sw.length) parts.push("<b>"+sw.length+" scheduled</b>");
+    if(slot) parts.push(slot+" cloud slot");
+    if(sn.length) parts.push("<b>"+sn.length+" snoozed</b>");
+    return {
+      show: true,
+      label: targets.length ? "start ("+targets.length+")" : "start",
+      disabled: !targets.length,
+      title: "Start "+sw.length+" scheduled startWhen & wake "+sn.length+" snoozed (leaves cloud-slot waits queued safely)",
+      summary: parts.length ? parts.join(" · ") + (slot ? " (slot waits stay queued)" : "") : "no waiting threads",
+      targets,
+      kind: "start",
+    };
+  }
+  return { show: false, label: "", disabled: true, title: "", summary: "", targets: [], kind: "" };
+}
+
+function logSim(msg){
+  const toast = document.getElementById("sim-toast");
+  document.getElementById("sim-toast-text").textContent = "Simulated: " + msg;
+  toast.hidden = false;
+  window.parent.postMessage({ type: "sim-log", msg }, "*");
+}
+
+function runPrimary(confirmed){
+  const spec = primarySpec(state.filter);
+  if(!spec.show || spec.disabled) return;
+  if(spec.kind === "stop" && !confirmed){
+    state.confirmStop = true;
+    render();
+    return;
+  }
+  state.confirmStop = false;
+  const ids = spec.targets.map(t => t.id);
+  if(spec.kind === "accept"){
+    spec.targets.forEach(t => { t.status="done"; t.complete=false; t.now="accepted as done"; t.next="—"; t.updated="just now"; });
+    logSim("Accepted "+ids.join(", ")+" → moved to Done.");
+  } else if(spec.kind === "stop"){
+    spec.targets.forEach(t => {
+      t.run = null; t.status = "need";
+      t.hold = { by:"user", why:"stopped from Working tab" };
+      t.now = "stopped by you · moved to Paused";
+      t.next = "held by you: stopped from Working tab";
+      t.updated = "just now";
+    });
+    logSim("Stopped "+ids.join(", ")+" → moved to Paused.");
+  } else if(spec.kind === "resume"){
+    spec.targets.forEach(t => {
+      delete t.hold; delete t.held;
+      t.status = "working"; t.run = "running";
+      t.now = "working now… resumed from Paused";
+      t.next = "left: continuing from checkpoint";
+      t.updated = "just now";
+    });
+    logSim("Resumed "+ids.join(", ")+" → moved to Working (orchestrator holds left untouched).");
+  } else if(spec.kind === "start"){
+    const started = [], woken = [];
+    spec.targets.forEach(t => {
+      if(t.startWhen){
+        delete t.startWhen; t.status="working"; t.run="running";
+        t.now = "working now… started early from Waiting";
+        t.next = "left: running initial task";
+        t.updated = "just now";
+        started.push(t.id);
+      } else if(t.snoozed){
+        t.snoozed = false;
+        t.now = "woke from snooze";
+        t.next = "you: review copy tweak";
+        t.updated = "just now";
+        woken.push(t.id);
+      }
+    });
+    const bits = [];
+    if(started.length) bits.push("started "+started.join(", ")+" (startWhen)");
+    if(woken.length) bits.push("woke "+woken.join(", ")+" (snoozed)");
+    logSim(bits.join("; ")+" · cloud-slot wait stayed safely queued.");
+  }
+  render();
+}
+
+function rowAction(id, act){
+  const t = state.threads.find(x => x.id === id);
+  if(!t) return;
+  if(act === "accept"){ t.status="done"; t.complete=false; t.now="accepted as done"; t.next="—"; t.updated="just now"; logSim("Accepted "+id+" → Done."); }
+  else if(act === "allow" || act === "deny"){ delete t.perm; t.status="working"; t.run="running"; t.now="working now… permission "+(act==="allow"?"allowed":"denied"); t.next="left: continuing after decision"; t.updated="just now"; logSim((act==="allow"?"Allowed ":"Denied ")+id+" → Working."); }
+  else if(act === "stop"){ t.run=null; t.status="need"; t.hold={by:"user", why:"stopped by you"}; t.now="stopped by you · moved to Paused"; t.next="held by you: stopped by you"; t.updated="just now"; logSim("Stopped "+id+" → moved to Paused."); }
+  else if(act === "continue"){ delete t.hold; delete t.held; t.status="working"; t.run="running"; t.now="working now… hold lifted"; t.next="left: resuming where stopped"; t.updated="just now"; logSim("Lifted hold on "+id+" → Working."); }
+  else if(act === "start-now"){ delete t.startWhen; t.status="working"; t.run="running"; t.now="working now… started early"; t.next="left: running initial task"; t.updated="just now"; logSim("Started "+id+" early (startWhen cleared) → Working."); }
+  else if(act === "wake"){ t.snoozed=false; t.now="woke from snooze"; t.next="you: ready for review"; t.updated="just now"; logSim("Woke "+id+" → returned to Needs you."); }
+  else if(act === "reopen"){ t.status="need"; t.now="reopened by you"; t.next="you: what should it do next?"; t.updated="just now"; logSim("Reopened "+id+" → Needs you."); }
+  render();
+}
+
+function render(){
+  document.body.className = "opt-" + state.opt;
+  const counts = { need:0, working:0, paused:0, waiting:0, done:0, all:0 };
+  state.threads.filter(t => !t.orch).forEach(t => { counts[tabOf(t)]++; counts.all++; });
+
+  const tabDefs = [
+    ["need","needs you"], ["working","working"], ["paused","paused"],
+    ["waiting","waiting"], ["done","done"], ["all","all"],
+  ];
+  const tl = document.getElementById("tablist");
+  tl.innerHTML = tabDefs.map(([k, lbl], idx) => {
+    const div = (state.opt === "C" && idx === 3) ? '<span class="tab-divider" aria-hidden="true"></span>' : "";
+    return div + '<button type="button" class="tab" role="tab" data-f="'+k+'" aria-selected="'+(state.filter===k)+'">'+lbl+'<span class="n" id="n-'+k+'">'+counts[k]+'</span></button>';
+  }).join("");
+
+  const spec = primarySpec(state.filter);
+  const pDesk = document.getElementById("primary-desktop");
+  const pPhone = document.getElementById("primary-phone");
+  const pCap = document.getElementById("primary-cap");
+  const cap = document.getElementById("table-cap");
+  const actionTh = document.getElementById("action-th");
+
+  // Reset all 3 placements
+  pDesk.hidden = true; pPhone.hidden = true; pCap.hidden = true; cap.hidden = true;
+  document.getElementById("confirm-desktop").hidden = true;
+  document.getElementById("confirm-phone").hidden = true;
+  document.getElementById("confirm-cap").hidden = true;
+  actionTh.innerHTML = "action";
+
+  if(spec.show){
+    if(state.opt === "A"){
+      if(state.confirmStop && spec.kind === "stop"){
+        document.getElementById("confirm-desktop-msg").textContent = "stop "+spec.targets.length+" running?";
+        document.getElementById("confirm-desktop").hidden = false;
+        document.getElementById("confirm-phone-msg").textContent = "stop "+spec.targets.length+"?";
+        document.getElementById("confirm-phone").hidden = false;
+      } else {
+        pDesk.hidden = false; pDesk.textContent = spec.label; pDesk.disabled = spec.disabled; pDesk.title = spec.title;
+        pPhone.hidden = false; pPhone.textContent = spec.label; pPhone.disabled = spec.disabled; pPhone.title = spec.title;
+      }
+    } else if(state.opt === "B"){
+      cap.hidden = false;
+      document.getElementById("cap-summary").innerHTML = spec.summary;
+      if(state.confirmStop && spec.kind === "stop"){
+        document.getElementById("confirm-cap-msg").textContent = "stop "+spec.targets.length+" running → Paused?";
+        document.getElementById("confirm-cap").hidden = false;
+      } else {
+        pCap.hidden = false; pCap.textContent = spec.label; pCap.disabled = spec.disabled; pCap.title = spec.title;
+      }
+    } else if(state.opt === "C"){
+      if(state.confirmStop && spec.kind === "stop"){
+        actionTh.innerHTML = '<span class="confirm-inline"><span>stop '+spec.targets.length+'?</span><button type="button" class="do-stop" data-confirm-stop="1">stop</button><button type="button" class="cancel-stop" data-cancel-stop="1">✕</button></span>';
+      } else {
+        actionTh.innerHTML = '<button type="button" class="tab-primary" id="primary-th" title="'+spec.title.replace(/"/g,"&quot;")+'"'+(spec.disabled?" disabled":"")+'>'+spec.label+'</button>';
+      }
+    }
+  }
+
+  // Rows
+  const visible = state.threads.filter(t => t.orch || state.filter === "all" || tabOf(t) === state.filter);
+  const tbody = document.getElementById("rows");
+  if(visible.length <= 1 && state.filter !== "all"){
+    tbody.innerHTML = visible.map(rowHtml).join("") + '<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in '+state.filter+' right now.</p></div></td></tr>';
+  } else {
+    tbody.innerHTML = visible.map(rowHtml).join("");
+  }
+
+  // Selected thread panel
+  const cur = state.threads.find(t => t.id === state.sel) || state.threads[0];
+  document.getElementById("panel-thread").textContent = cur.id + " · " + cur.title;
+  document.getElementById("panel-engine").textContent = cur.engine + " ▾";
+  document.getElementById("panel-sub").textContent = cur.hold ? ("held by "+(cur.hold.by==="user"?"you":cur.hold.by)+" · paused until resumed or messaged.") : cur.run==="running" ? "working now…" : cur.startWhen ? ("waiting to start: "+cur.startWhen.text) : cur.slotWait ? cur.slotWait.text : cur.snoozed ? ("snoozed until "+cur.snoozeText) : cur.status==="done" ? "closed as done." : "your messages go straight to this thread's agent.";
+  document.getElementById("orb").dataset.mode = cur.run === "running" ? "stop" : "idle";
+  document.getElementById("conv").innerHTML = '<div class="message"><span class="who">agent · '+cur.updated+'</span>'+cur.chat+'</div>';
+}
+
+function rowHtml(t){
+  const k = tabOf(t);
+  let pillCls = k, pillTxt = k === "need" ? (t.complete ? "complete · accept" : "needs you") : k;
+  if(t.orch){ pillCls = "need"; pillTxt = "needs you"; }
+  else if(t.hold){ pillCls = "paused"; pillTxt = t.hold.by === "user" ? "held by you" : "held by orchestrator"; }
+  else if(t.startWhen){ pillCls = "parked"; pillTxt = "waiting to start"; }
+  else if(t.slotWait){ pillCls = "parked"; pillTxt = "cloud slot wait"; }
+  else if(t.snoozed){ pillCls = "parked"; pillTxt = "snoozed"; }
+
+  let acts = "—";
+  if(t.orch) acts = "—";
+  else if(t.perm) acts = '<button type="button" class="act primary" data-row-act="allow" data-id="'+t.id+'">allow</button><button type="button" class="act" data-row-act="deny" data-id="'+t.id+'">deny</button>';
+  else if(t.run === "running") acts = '<button type="button" class="act" data-row-act="stop" data-id="'+t.id+'">stop</button>';
+  else if(t.hold || t.held) acts = '<button type="button" class="act" data-row-act="continue" data-id="'+t.id+'">continue here</button>';
+  else if(t.startWhen) acts = '<button type="button" class="act" data-row-act="start-now" data-id="'+t.id+'">start now</button>';
+  else if(t.snoozed) acts = '<button type="button" class="act" data-row-act="wake" data-id="'+t.id+'">wake now</button>';
+  else if(t.slotWait) acts = '<span class="number">queued (slot)</span>';
+  else if(t.status === "done") acts = '<button type="button" class="act" data-row-act="reopen" data-id="'+t.id+'">reopen</button>';
+  else if(t.complete) acts = '<button type="button" class="act primary" data-row-act="accept" data-id="'+t.id+'">accept</button>';
+
+  const nextCls = (t.perm || t.complete) ? "row-wait" : "row-dim";
+  return '<tr data-t="'+t.id+'" class="'+(t.orch?"orch ":"")+(t.snoozed?"snoozed ":"")+'" aria-selected="'+(state.sel===t.id)+'" tabindex="0">'
+    + '<td><div class="row-id">'+t.id+'</div></td>'
+    + '<td><div class="row-name">'+t.title+'</div><div class="row-meta"><span class="pill '+pillCls+'">'+pillTxt+'</span><span class="row-where">'+t.where+' · '+t.engine+'</span></div><div class="row-now">'+t.now+'</div><div class="row-next-mobile"><b>next</b> '+t.next+'</div></td>'
+    + '<td><div class="'+nextCls+'">'+t.next+'</div></td>'
+    + '<td><div class="acts">'+acts+'</div></td>'
+    + '<td><span class="number">'+t.updated+'</span></td></tr>';
+}
+
+document.addEventListener("click", e => {
+  const tab = e.target.closest(".tab[data-f]");
+  if(tab){ state.filter = tab.dataset.f; state.confirmStop = false; render(); return; }
+  if(e.target.closest("#primary-desktop,#primary-phone,#primary-cap,#primary-th")){ runPrimary(false); return; }
+  if(e.target.closest("[data-confirm-stop]")){ runPrimary(true); return; }
+  if(e.target.closest("[data-cancel-stop]")){ state.confirmStop = false; render(); return; }
+  const ra = e.target.closest("[data-row-act]");
+  if(ra){ e.stopPropagation(); rowAction(ra.dataset.id, ra.dataset.rowAct); return; }
+  const row = e.target.closest("tr[data-t]");
+  if(row){ state.sel = row.dataset.t; render(); return; }
+  if(e.target.closest("#theme-btn")){
+    const dark = document.documentElement.classList.toggle("dark");
+    window.parent.postMessage({ type: "theme-sync", theme: dark ? "dark" : "light" }, "*");
+    return;
+  }
+  if(e.target.closest("#sim-toast-close")){ document.getElementById("sim-toast").hidden = true; return; }
+  const sb = e.target.closest("#btn-stats,#btn-new,#btn-gear,[data-sim-btn]");
+  if(sb){ logSim("Clicked global '"+(sb.dataset.simBtn || sb.textContent.trim() || "settings")+"' (unchanged in T988)."); }
+});
+
+window.addEventListener("message", e => {
+  const d = e.data || {};
+  if(d.type === "set-opt"){ state.opt = d.opt; state.confirmStop = false; render(); }
+  if(d.type === "set-theme"){ document.documentElement.classList.toggle("dark", d.theme === "dark"); }
+  if(d.type === "set-tab"){ state.filter = d.tab; state.confirmStop = false; render(); }
+  if(d.type === "reset"){ state.threads = structuredClone(INITIAL_THREADS); state.filter = "paused"; state.sel = "T972"; state.confirmStop = false; document.getElementById("sim-toast").hidden = true; render(); }
+});
+
+render();
+<\/script>
+</body>
+</html>`;
+
+const frame = document.getElementById("viewport");
+const statusBar = document.getElementById("status-bar");
+const simLog = document.getElementById("sim-log");
+let curOpt = "A", curWidth = 1440, curTheme = "light";
+
+function syncMeta(){
+  statusBar.innerHTML = "<strong>Option " + curOpt + "</strong> · " + curWidth + "px · " + curTheme + " · simulated state";
+}
+
+function send(msg){
+  if(frame.contentWindow) frame.contentWindow.postMessage(msg, "*");
+}
+
+frame.srcdoc = INNER_HTML;
+frame.addEventListener("load", () => {
+  send({ type: "set-opt", opt: curOpt });
+  send({ type: "set-theme", theme: curTheme });
+});
+
+document.querySelectorAll("[data-opt]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    curOpt = btn.dataset.opt;
+    document.querySelectorAll("[data-opt]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+    send({ type: "set-opt", opt: curOpt });
+    syncMeta();
+  });
+});
+
+document.querySelectorAll("[data-width]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    curWidth = Number(btn.dataset.width);
+    frame.width = String(curWidth);
+    frame.style.width = curWidth + "px";
+    frame.height = curWidth <= 420 ? "844" : "860";
+    document.querySelectorAll("[data-width]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+    syncMeta();
+  });
+});
+
+document.querySelectorAll("[data-theme]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    curTheme = btn.dataset.theme;
+    document.querySelectorAll("[data-theme]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+    send({ type: "set-theme", theme: curTheme });
+    syncMeta();
+  });
+});
+
+document.getElementById("reset-btn").addEventListener("click", () => {
+  send({ type: "reset" });
+  simLog.textContent = "Simulated action log: state reset to initial demo threads";
+});
+
+window.addEventListener("message", e => {
+  const d = e.data || {};
+  if(d.type === "sim-log"){ simLog.textContent = "Simulated action log: " + d.msg; }
+  if(d.type === "theme-sync"){
+    curTheme = d.theme;
+    document.querySelectorAll("[data-theme]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.theme === curTheme)));
+    syncMeta();
+  }
+});
+</script>
+</body>
+</html>
