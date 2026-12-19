@@ -430,19 +430,23 @@ def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = N
     now = time.time() if now is None else now
     mine = day = 0.0
     for r in runs.values():
-        if r.get("engine") != engine or not isinstance(r.get("cost"), (int, float)):
+        # a paid engine's dollars are its reported cost; a subscription engine's are the API-equivalent estimate (spend)
+        amount = r.get("cost") if isinstance(r.get("cost"), (int, float)) else r.get("spend") if engine not in PAID else None
+        if r.get("engine") != engine or not isinstance(amount, (int, float)):
             continue
         if tid and r.get("budget_thread", r.get("thread")) == tid:
-            mine += float(r["cost"])
+            mine += float(amount)
         if isinstance(r.get("at"), (int, float)) and now - float(r["at"]) < 86400:
-            day += float(r["cost"])
+            day += float(amount)
     return mine, day
 
 
 def over_cap(engine: str, tid: str = "") -> str:
     """Why a paid engine may not take this thread ('' when it may): its cost cap for the thread or the day is reached."""
-    if engine not in PAID:
-        return ""
+    configured = (settings().get("cost_caps_usd") or {}).get(engine)
+    if engine not in PAID and not (isinstance(configured, dict) and any(isinstance(configured.get(k), (int, float)) and configured[k] > 0
+                                                                        for k in ("per_thread", "per_day"))):
+        return ""            # a subscription engine is capped only by a cap the user set (its dollars are API-equivalent estimates)
     caps = ((settings().get("cost_caps_usd") or {}).get(engine) or ({"per_thread": 5, "per_day": 20} if engine == engines.PI else {}))
     if not isinstance(caps, dict):
         return ""
@@ -454,7 +458,7 @@ def over_cap(engine: str, tid: str = "") -> str:
         return f"{engine} cannot start: its cost ledger could not be read"
     for key, have in (("per_thread", mine), ("per_day", day)):
         cap = caps.get(key)
-        if isinstance(cap, (int, float)) and have >= cap:
+        if isinstance(cap, (int, float)) and (cap > 0 or engine in PAID) and have >= cap:
             return f"{engine} reached its cost cap {key.replace('_', ' ')} (USD {have:.2f} of {cap:.2f})"
     return ""
 

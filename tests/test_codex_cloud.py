@@ -232,6 +232,20 @@ print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':2,'output_to
         self.assertFalse(any(e["type"] == "thread.started" for e in events))
         self.assertTrue(any(e.get("item", {}).get("text") == "finished" for e in events))
 
+    def test_cloud_turn_completed_usage_reaches_the_ledger_with_model_cache_and_reasoning(self):
+        args = self.fake("cloud-usage.py", f"""sys.stdin.read()
+print(json.dumps({{'type':'thread.started','thread_id':{SID!r}}}), flush=True)
+print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':1000,'cached_input_tokens':400,'output_tokens':50,'reasoning_output_tokens':20}}}}), flush=True)
+""")
+        result, events = self.run_relay(args, "task")
+        self.assertEqual(result, 0)
+        log = TMP / "cloud-usage.jsonl"
+        log.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        got = usage.log_tokens(log)
+        use = got["use"]["gpt-6.1-sol"]
+        self.assertEqual((use["in"], use["cr"], use["out"], use["re"]), (600, 400, 50, 20),
+                         "new input, cached input, output and reasoning, under the model the run asked for")
+
     def test_failed_cloud_start_is_an_error_and_is_not_retried_locally(self):
         args = self.fake("cloud-fail.py", "sys.stdin.read()\nprint('cloud login required', file=sys.stderr)\nraise SystemExit(3)\n")
         with mock.patch.object(relay.subprocess, "Popen", wraps=relay.subprocess.Popen) as start:
