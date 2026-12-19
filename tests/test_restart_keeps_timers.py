@@ -318,7 +318,10 @@ class SecondBoard(unittest.TestCase):
         after = self.state()["messages"]
         # (the agent program is missing, so the continues the second start made broke off too, and the board promised each
         # thread its next one: those fall due now and are kept once. Nothing else may come: no message sent a second time)
-        new = [m for m in after if m["id"] not in before]
+        # (the orchestrator's clock-driven review round, posted on ORCH at the top of a minute, is the board's schedule and
+        # not something the restart sent: it falls inside this 25 s window one start in a few, so it is not counted)
+        new = [m for m in after if m["id"] not in before
+               and not (m["thread"] == "ORCH" and m.get("orch_kind") == "review-round")]
         self.assertEqual([m for m in new if not m.get("autoRetry")], [], "the restart sent nothing of its own")
         self.assertEqual(len({m["thread"] for m in new}), len(new), "a promised continue was kept twice")
         # (the same words may go again as the next try: the try's number tells them apart)

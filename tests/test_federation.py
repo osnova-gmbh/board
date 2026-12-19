@@ -1497,6 +1497,10 @@ def test_strict_expiry_validation_and_cas_expiry_idempotency_conflict(tmp_path):
         vps_srv.server_close()
 
 
+# How long the deliberately slow peer sits on a request (its client timeout is 0.35 s).
+SLOW_PEER_DELAY_S = 8.0
+
+
 def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_path, monkeypatch):
     kid, priv, pub = generate_keypair(issuer="master")
 
@@ -1564,7 +1568,7 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
             size = int(self.headers.get("Content-Length", "0"))
             if size:
                 self.rfile.read(size)
-            time.sleep(1.5)
+            time.sleep(SLOW_PEER_DELAY_S)
             try:
                 self.send_response(200)
                 self.end_headers()
@@ -1590,7 +1594,9 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
         t_start = time.monotonic()
         drained = worker.drain_once()
         elapsed = time.monotonic() - t_start
-        assert elapsed < 1.2
+        # The slow peer would hold the drain for SLOW_PEER_DELAY_S if its 0.35 s timeout were not enforced; the budget sits
+        # far below that and far above what a loaded runner needs for the two healthy deliveries.
+        assert elapsed < SLOW_PEER_DELAY_S * 0.6, elapsed
         assert drained["vps-fast-1"][0]["outcome"] == "acked"
         assert drained["vps-fast-2"][0]["outcome"] == "acked"
         assert drained["vps-slow"][0]["outcome"] == "retry"
