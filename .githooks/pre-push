@@ -37,7 +37,7 @@ unset BOARD_PRE_PR_ROOT BOARD_PRE_PR_TOKEN || true
 
 # The board's own environment (.venv from pyproject.toml/uv.lock, with pytest-xdist) runs the checks, never whichever
 # Python comes first on PATH: one without pytest-xdist ran every test one at a time.
-if command -v uv >/dev/null 2>&1; then
+if [ -f "$ROOT/uv.lock" ] && command -v uv >/dev/null 2>&1; then
     (cd "$ROOT" && uv sync --locked --quiet) || { echo "[pre-push] Blocked push: uv sync --locked failed in $ROOT" >&2; exit 1; }
 fi
 VENV_PY="$ROOT/.venv/Scripts/python.exe"
