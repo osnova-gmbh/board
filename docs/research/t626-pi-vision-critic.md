@@ -16,7 +16,7 @@ so the findings carry over. What the mock cannot show is how well a real model r
 ## Live probe (real OpenRouter models, from the probe summary)
 
 Run on the user's PC (thread T1317) with Pi 1.6.1 and the OpenRouter key. The cloud VM had no key and cannot reach `openrouter.ai`.
-These results are quoted from the T1317 probe summary, not re-derived from its raw files (r1–r5, a1–a4, c1). Thread T1317 holds the raw files.
+These results are quoted from the T1317 probe summary, not re-derived from its raw files (r1–r5, a1–a4, c1). Thread T1317 holds the raw files; they are not copied into this report.
 Commands: `pi -p --no-session --no-extensions --no-context-files --no-skills --tools read --model openrouter/<slug> "Read shot.png …"`, and the `@shot.png` / `@clip.webm --no-tools` variants.
 
 | Case | Result |
@@ -51,7 +51,7 @@ The `images.blockImages` setting exists and defaults to false.
 - Local `models.json` entries need an explicit `input: ["text","image"]`. Without it Pi assumes text only.
 - `--list-models openrouter` returned nothing offline in the cloud VM. On the user's PC with the key set, the catalog `images` column matched the live probe (from the probe summary).
 - Suggested rule: before a UI review, resolve the model through `get_available_models`. If `images` is false, switch to a configured vision slug. Keep that slug in a Board setting (for example `pi_vision_model`) and never fall through to a silent text-only review. Any Gemini, Claude or GPT slug from OpenRouter qualifies once the catalog shows `images: yes`.
-- `--tools read` already fits `PI_READ_TOOLS` and keeps the critic read-only.
+- `PI_READ_TOOLS` in `board/engines/oneshot.py` is `read,grep,find,ls` (no shell, no edits), so Board's Pi runs are already read-only and include `read`. `--tools read` is the narrower set used in the tests here; either keeps the critic read-only.
 
 ## Plugin ecosystem (npm, `pi-package` keyword; metadata read, not run)
 
@@ -65,7 +65,7 @@ The `images.blockImages` setting exists and defaults to false.
 | `@artale/pi-watch` 1.0.1 (gitlab.com/artale93/pi-watch, MIT) | `/watch`: yt-dlp, `ffmpeg`, transcription | Aimed at URLs, a skill rather than a tool, last updated 2026-05. Skip |
 | `pi-agent-browser-native` 0.9.90 | Drives a browser | Not relevant: Board already produces the artifacts with Playwright |
 
-Security and maintenance: no package here was installed or run. Pi extensions run with full user privileges,
+Security and maintenance: no package here was installed or run, so the fit of `@nicknisi/pi-video`'s `contact_sheet` for WebM is untested; it is judged from package metadata only. The `ffmpeg` grid above was tested without any plugin. Pi extensions run with full user privileges,
 because Pi has no sandbox and Board's own gate is the only check (`pi_gate.ts`). A third-party extension is therefore
 arbitrary code. If one is adopted, pin the exact version, read its source first, and load it with `-e <path>`
 alongside `--no-extensions`, the same way Board loads `pi_gate.ts`. The recommended path below needs no plugin.
