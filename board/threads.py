@@ -361,7 +361,7 @@ def ensure_orch() -> bool:
             return False
     engine = agents.own_engine("orch")
     orch_t: dict[str, Any] = {
-        "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
+        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
@@ -474,8 +474,9 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     with store.lock:
         if eligible and not eligible():
             return ""
-        nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
-        tid = f"T{max(nums or [0]) + 1:02d}"
+        nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
+        width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
+        tid = f"T{max(nums or [0]) + 1:0{width}d}"
         where = " ".join(str(where or cwd).split())
         store.state["threads"][tid] = {
             "id": tid, "title": title[:80], "goal": goal, "where": where, "whereShort": pathlib.Path(cwd).name,
@@ -485,7 +486,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
             "effort": "high", "tier": "ultrafast", "steering": True,
-            "created": store.now(), **extra,
+            "created": store.now(), **extra, "uuid": str(uuid.uuid4()), "displayId": tid,
         }
         if callable(first):
             first = first(tid)
@@ -509,7 +510,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         if admission:
             repository, seq = admission
             try:
-                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid})
+                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid, "uuid": th["uuid"], "displayId": tid})
             except OSError:
                 store.state["messages"].remove(msg)
                 del store.state["threads"][tid]
