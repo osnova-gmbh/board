@@ -50,7 +50,7 @@ ACTIONS = {
     "manager": {"read", "send", "new-thread", "stop", "orchestrate"},
     "customer": {"read", "send", "new-thread"},
 }
-PAGE_ONLY = {"settings", "standing-approval", "card", "accept-done", "drivers"}
+PAGE_ONLY = {"settings", "standing-approval", "card", "accept-done", "start-waiting", "drivers"}
 
 _lock = threading.Lock()
 _seen: dict[str, float] = {}        # "<kid>:<nonce>" -> when it was used, for the replay check
