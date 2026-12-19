@@ -1,0 +1,68 @@
+name: Windows browser repro
+
+# Diagnostic only: runs the browser tests that fail on a Windows host, one file at a time and without
+# parallelism, and keeps the full traces, versions and screenshots. Not part of the normal checks.
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/staging-browser-tests, claude/windows-browser-repro-**]
+    paths: [.github/workflows/windows-browser-repro.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: browser tests (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      BOARD_UAT_OUT: uat-artifacts
+      BOARD_RECORD_UAT: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Versions
+        shell: bash
+        run: |
+          echo "checkout sha: $(git rev-parse HEAD)"
+          uv run --python 3.11 --with playwright python -c "import importlib.metadata as m,platform;print('playwright',m.version('playwright'),platform.platform())"
+      - name: Install Chromium
+        shell: bash
+        run: uv run --python 3.11 --with playwright python -m playwright install chromium
+      - name: Browser versions
+        shell: bash
+        run: |
+          uv run --python 3.11 --with playwright python -c "
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b=p.chromium.launch(); print('chromium',b.version, p.chromium.executable_path); b.close()"
+      - name: Failing tests, one at a time and in order
+        shell: bash
+        continue-on-error: true
+        run: |
+          mkdir -p repro-logs
+          PY="uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest -p no:cacheprovider -v --tb=long -o log_cli=false"
+          run() { name="$1"; shift; echo "=== $name"; $PY "$@" 2>&1 | tee "repro-logs/$name.log" | tail -60; }
+          run paused_tab tests/browser/test_paused_tab_ui.py
+          run theme tests/browser/test_ui_e2e.py -k test_theme_surfaces_and_persistence
+          run settings tests/browser/test_ui_e2e.py -k test_settings_four_tabs_persist
+          run live_markdown tests/browser/test_markdown.py
+          run senders tests/browser/test_senders.py
+          run offline_buttons tests/browser/test_local_worktree.py
+          run proposal_buttons tests/browser/test_ui_e2e.py -k test_proposal_buttons_and_left_hand_shortcuts
+          run send_timeout tests/browser/test_ui_e2e.py -k SendTimeout
+      - name: Full browser tier
+        shell: bash
+        continue-on-error: true
+        run: |
+          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest tests/browser -p no:cacheprovider -v --tb=long 2>&1 | tee repro-logs/full.log | tail -80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-browser-repro
+          path: |
+            repro-logs/
+            uat-artifacts/
+          retention-days: 7
