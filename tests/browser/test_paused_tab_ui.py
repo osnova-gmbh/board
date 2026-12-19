@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
 from board.db import SqliteBoardStore
 from test_ui_e2e import server, theme_contrast
@@ -74,7 +75,11 @@ def _make_provider(data: Path) -> Path:
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return script
+    if sys.platform != "win32":
+        return script
+    # Windows cannot start a .py file by its shebang and the board refuses .cmd files: give it a real .exe that runs the script.
+    from continuity.stand_in import make_python_cli
+    return Path(make_python_cli(data / "bin", script, name="claude"))
 
 
 def _seed_state(data: Path) -> None:
@@ -297,7 +302,7 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         _launch_live_run(page, url, "T104")
 
         # Observe the actual child, rather than treating status=working as process evidence.
-        calls = provider.with_suffix(".calls")
+        calls = tmp_path / "fake_claude.calls"  # the script writes it next to itself
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             entries = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
