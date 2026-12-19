@@ -41,9 +41,7 @@ class UpdateBoardTest(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
         self.tmp = tmp
-        git(ROOT, "rev-parse", "HEAD")
         subprocess.run(["git", "clone", "-q", "--bare", str(ROOT), str(tmp / "origin.git")], check=True)
-        branch = git(ROOT, "rev-parse", "--abbrev-ref", "HEAD")
         head = git(ROOT, "rev-parse", "HEAD")
         git(tmp / "origin.git", "update-ref", "refs/heads/main", head)
         git(tmp / "origin.git", "symbolic-ref", "HEAD", "refs/heads/main")
@@ -51,10 +49,6 @@ class UpdateBoardTest(unittest.TestCase):
         self.clone = tmp / "board"
         self.pusher = tmp / "pusher"
         subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(self.pusher)], check=True)
-        # the clone must carry this checkout's uncommitted script files too, so the test also works before a commit
-        for name in ("update-board.sh", "scripts/running_threads.py"):
-            shutil.copy2(ROOT / name, self.clone / name)
-        git(self.clone, "update-index", "--assume-unchanged", "update-board.sh", "scripts/running_threads.py")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
