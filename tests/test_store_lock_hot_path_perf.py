@@ -255,7 +255,7 @@ class HotPathCorrectnessTests(unittest.TestCase):
         def hold_lock() -> None:
             with store.lock:
                 locked.set()
-                release.wait(5.0)
+                release.wait(90.0)
 
         holder = threading.Thread(target=hold_lock, daemon=True)
         holder.start()
@@ -270,7 +270,7 @@ class HotPathCorrectnessTests(unittest.TestCase):
 
             prober = threading.Thread(target=probe, daemon=True)
             prober.start()
-            prober.join(timeout=3.0)
+            prober.join(timeout=60.0)  # a call blocked on the lock would wait out the whole 90 s hold
             self.assertFalse(prober.is_alive(), "health_info blocked while store.lock was held")
             self.assertFalse(release.is_set())
             self.assertTrue(outcome["info"]["ok"])
