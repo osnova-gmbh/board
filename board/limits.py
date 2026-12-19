@@ -50,12 +50,14 @@ def notice(text: str | None) -> str:
 
 def until(when: str | None, now: float | None = None, engine: str = "") -> str:
     """When the board tries again, as the board stamps time: the notice's time of day on this PC's clock plus a small
-    margin; RETRY_SECS from now when it names no time, or one that has passed. A time of day that has passed while
-    the engine's account is known out until later (state["accounts"]): that reset plus the margin, not RETRY_SECS
-    (18 Dec: 'resets 11am' read at 13:48 retried every 30 minutes until the next morning)."""
+    margin; RETRY_SECS from now when it names no time, or one that has passed. When the notice gives no usable time
+    (a time of day that has passed, a date with no time, no time at all) while the engine's account is known out
+    until later (state["accounts"]): that reset plus the margin, never a guess sooner than what the board knows
+    (18 Dec: 'resets 11am' read at 13:48 retried every 30 minutes until the next morning; 19 Dec, scratch board:
+    the decision engine's 'Dec 22' cut codex's known 3-day reset down to 30 minutes in mark_out)."""
     now = time.time() if now is None else now
     at = reset_at(when, now)
-    if not at and engine and (CLOCK.search(when or "") or CLOCK24.search(when or "")):
+    if not at and engine:
         from . import continuity
         back = continuity.back_at(engine, _stamp(now))
         if back:
