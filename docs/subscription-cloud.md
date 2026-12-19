@@ -115,3 +115,10 @@ network-free transport mapping for the test GitHub origin. Tests serialize the e
 then exercise saved recovery, stale caches, replay/mismatch rejection, thread/run/repository binding, protected/shared
 branches, forks and the existing HTTP landing gate. No live registry or blocked PR is modified. Code scope is ownership
 provenance and diagnostics; no prompts, cloud resume, permission matching, repository rules or landing routes change.
+
+Native relays pass on every command step their provider reports. The Codex relay opens Codex's plain
+`/bin/bash -lc '<command>'` wrapper (kept as `shell_command`) and moves the remote workspace path to `remote_cwd`.
+That path does not exist on the PC, so the command is bound to the thread's folder from its launch row, as a Claude
+cloud session's commands are. The Antigravity relay counts a completed tool call with a non-zero `rawOutput` exit
+code as failed. `cloudToolEvents` stays `false`: the live streams above omitted steps, and only reported steps can
+prove a push.
