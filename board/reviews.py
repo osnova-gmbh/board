@@ -532,10 +532,14 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     # the counts are those of what is sent: a "concerns" or "stop" report whose lines are empty sends its body as a
     # should-fix item, so it did find something
     should_count = sum(max(1, count_items(text)) for label, text in parts if label == "should-fix")
+    rev_head = str((rt or {}).get("reviewHead") or (last or {}).get("recoveryHead") or "")
+    rev_run = str((last or {}).get("id") or "")
     store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
                   "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok,
                   "must_count": 0 if failed else count_items(must), "should_count": should_count,
-                  "level": level, "failed": bool(failed), **({"no_verdict": empties, "cause": cause} if cause else {})})
+                  "level": level, "failed": bool(failed),
+                  **({"headSha": rev_head} if rev_head else {}), **({"run": rev_run} if rev_run else {}),
+                  **({"no_verdict": empties, "cause": cause} if cause else {})})
     if cause and empties == reviewgate.EMPTY_MAX:
         # the last try: the orchestrator hears of it once, with the cause, and the board starts no more for this commit
         events.record_event(parent, "review-no-verdict",

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 660" width="390" height="660" role="img" aria-label="Option B — Sticky KPI Rail + Tabbed Workspace (390px Phone)">
+<title>Option B — Sticky KPI Rail + Tabbed Workspace (390px Phone)</title>
+
+  <style>
+    .bg { fill: #f4f2eb; }
+    .paper { fill: #fbfaf5; stroke: #d9d9cd; stroke-width: 1; }
+    .hero { fill: #fbfaf5; stroke: #939d84; stroke-width: 1.2; }
+    .wash { fill: #e7ecdf; }
+    .pill { fill: #eceee2; stroke: #939d84; stroke-width: 1; }
+    .pill-on { fill: #3b5948; stroke: #2f493a; stroke-width: 1; }
+    .rule { stroke: #939d84; stroke-width: 1; }
+    .hair { stroke: #d9d9cd; stroke-width: 1; }
+    .serif { font-family: Newsreader, Georgia, serif; fill: #292d27; }
+    .kpi { font-family: Newsreader, Georgia, serif; fill: #3b5948; }
+    .sans { font-family: 'DM Sans', system-ui, sans-serif; fill: #292d27; }
+    .muted { font-family: 'DM Sans', system-ui, sans-serif; fill: #595c53; }
+    .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #292d27; }
+    .mono-m { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #595c53; }
+    .green-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #3b5948; font-weight: 600; }
+    .orange-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #ad5c3a; font-weight: 600; }
+    .btn-on-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #fbfaf5; font-weight: 600; }
+    .bar-g { fill: #3b5948; }
+    .bar-s { fill: #8aa07a; }
+    .bar-o { fill: #ad5c3a; }
+    .bar-m { fill: #e0e3d6; }
+  </style>
+
+<rect class="bg" x="0" y="0" width="390" height="660"/>
+<text class="serif" x="14" y="42" font-size="28">stats</text>
+<rect class="pill" x="200" y="18" width="76" height="30" rx="6"/>
+<text class="sans" x="238" y="38" font-size="12" text-anchor="middle">24 hours</text>
+<rect class="pill-on" x="284" y="18" width="66" height="30" rx="6"/>
+<text class="btn-on-t" x="317" y="38" font-size="12" text-anchor="middle">7 days</text>
+<rect class="paper" x="14" y="64" width="176" height="84" rx="8"/>
+<rect x="14" y="64" width="3" height="84" fill="#3b5948" rx="1"/>
+<text class="muted" x="26" y="84" font-size="11">Power of Swarm</text>
+<text class="kpi" x="26" y="116" font-size="26">6.43</text>
+<text class="mono-m" x="26" y="136" font-size="10">pts/day · +1.29</text>
+<rect class="paper" x="200" y="64" width="176" height="84" rx="8"/>
+<rect x="200" y="64" width="3" height="84" fill="#ad5c3a" rx="1"/>
+<text class="muted" x="212" y="84" font-size="11">Decisions</text>
+<text class="kpi" x="212" y="116" font-size="26">0.64/t</text>
+<text class="mono-m" x="212" y="136" font-size="10">3.14/day · −0.18</text>
+<rect class="paper" x="14" y="158" width="176" height="84" rx="8"/>
+<rect x="14" y="158" width="3" height="84" fill="#3b5948" rx="1"/>
+<text class="muted" x="26" y="178" font-size="11">Cost / clean PR</text>
+<text class="kpi" x="26" y="210" font-size="26">$8.40</text>
+<text class="mono-m" x="26" y="230" font-size="10">−$1.70 · 10 clean</text>
+<rect class="paper" x="200" y="158" width="176" height="84" rx="8"/>
+<rect x="200" y="158" width="3" height="84" fill="#3b5948" rx="1"/>
+<text class="muted" x="212" y="178" font-size="11">First-pass green</text>
+<text class="kpi" x="212" y="210" font-size="26">86%</text>
+<text class="mono-m" x="212" y="230" font-size="10">+8 pp · 12 / 14</text>
+<rect class="pill-on" x="14" y="264" width="128" height="36" rx="6"/>
+<rect class="bar-o" x="14" y="300" width="128" height="3"/>
+<text class="btn-on-t" x="78" y="287" font-size="13" text-anchor="middle">engines &amp; tokens</text>
+<text class="muted" x="200" y="287" font-size="12" text-anchor="middle">quality</text>
+<text class="muted" x="272" y="287" font-size="12" text-anchor="middle">cycle</text>
+<text class="muted" x="346" y="287" font-size="12" text-anchor="middle">compare</text>
+<line class="rule" x1="14" y1="303" x2="376" y2="303"/>
+<rect class="paper" x="14" y="316" width="362" height="320" rx="10"/>
+<text class="sans" x="28" y="340" font-size="14" font-weight="600">All 4 engines · 7 days</text>
+<text class="sans" x="28" y="368" font-size="12">Claude · opus-5-5</text>
+<text class="mono" x="284" y="368" font-size="11" text-anchor="end">2.48M</text>
+<text class="mono-m" x="362" y="368" font-size="11" text-anchor="end">$34.80</text>
+<line class="hair" x1="28" y1="376" x2="362" y2="376"/>
+<text class="sans" x="28" y="396" font-size="12">Codex cloud · gpt-6.1</text>
+<text class="mono" x="284" y="396" font-size="11" text-anchor="end">4.12M</text>
+<text class="mono-m" x="362" y="396" font-size="11" text-anchor="end">sub</text>
+<line class="hair" x1="28" y1="404" x2="362" y2="404"/>
+<text class="sans" x="28" y="424" font-size="12">Antigravity · gemini-3</text>
+<text class="mono" x="284" y="424" font-size="11" text-anchor="end">3.26M</text>
+<text class="mono-m" x="362" y="424" font-size="11" text-anchor="end">sub</text>
+<line class="hair" x1="28" y1="432" x2="362" y2="432"/>
+<text class="sans" x="28" y="452" font-size="12">Pi · deepseek/r1</text>
+<text class="mono" x="284" y="452" font-size="11" text-anchor="end">620K</text>
+<text class="mono-m" x="362" y="452" font-size="11" text-anchor="end">$1.84</text>
+<line class="hair" x1="28" y1="460" x2="362" y2="460"/>
+<text class="sans" x="28" y="480" font-size="12">Core helpers</text>
+<text class="mono" x="284" y="480" font-size="11" text-anchor="end">340K</text>
+<text class="mono-m" x="362" y="480" font-size="11" text-anchor="end">$1.42</text>
+<line class="hair" x1="28" y1="488" x2="362" y2="488"/>
+<rect class="wash" x="24" y="496" width="342" height="28" rx="4"/>
+<text class="sans" x="28" y="514" font-size="12" font-weight="600">Total · 10.82M · $38.06 known</text>
+<text class="mono-m" x="28" y="556" font-size="10">Work 8.90M · Review 1.24M · Orch 340K</text>
+<line class="rule" x1="28" y1="574" x2="362" y2="574"/>
+<text class="sans" x="28" y="600" font-size="12">▸ Poll helpers (3,120 calls · $0.94)</text>
+<text class="sans" x="28" y="624" font-size="12">▸ Runtime generations (2)</text>
+</svg>

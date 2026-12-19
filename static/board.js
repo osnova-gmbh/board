@@ -2687,14 +2687,43 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       ${m.observedAt?" · observed "+date(m.observedAt)+" UTC":""}
       ${m.daily?"<br>Daily UTC counts · "+Object.values(m.daily).map(num).join(" / "):""}
       <br>${date(m.from)} – ${date(m.to)} UTC · ${esc(m.generationScope.map(x=>x.slice(0,8)).join(", ")||"generation unknown")}</p>`:"";
-    const section=(id,title,html)=>`<details data-evidence="${id}"${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
+    const section=(id,title,html,cls)=>`<details data-evidence="${id}"${cls?` class="${cls}"`:""}${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
     const table=(headers,rows)=>`<div class="sc-scroll"><table><thead><tr>${headers.map(x=>`<th>${x}</th>` ).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${x}</td>` ).join("")}</tr>` ).join("")}</tbody></table></div>`;
     const group=(list,source=metrics,base=ref)=>table(["Measure","Current","Reference","Change"],list.map(k=>{
       const a=source[k], b=base[k]; return [section((source===metrics?"row":"reopen")+k,labels[k],detail(a)+detail(b)),fmt(a.value,a.unit),fmt(b?.value,a.unit),source===metrics?delta(k):"—"]; }));
-    const cards=keys.slice(0,4).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
-    const tokens=c.tokens.map(t=>`<h4>${t.label} · ${num(t.totals.tokens)} tokens</h4>
-        <p>${t.runsWithoutFigures} runs without figures · ${t.helpersWithoutFigures} helpers without matched figures</p>`
-        +table(["Engine / model","Input","Writes","Output","Reads","API USD"],[...t.rows,...t.helpers,{...t.totals,engine:"Total"}].map(r=>[esc([r.kind,r.engine,r.model].filter(Boolean).join(" · ")),num(r.new),num(r.cacheWrite),num(r.output),num(r.cacheRead),fmt(r.spend,"USD")]))).join("");
+    // Option A (docs/design/stats-redesign): two north stars, then cost and first-pass green, then the engine ledger
+    const deltaOf=(k,u)=>{const a=metrics[k],b=ref[k]; if(!c.comparable) return "Not comparable";
+      if(a?.value==null||b?.value==null) return a?.value==null?"Not measured":"No comparable observation";
+      const v=a.value-b.value; return (v>0?"+":"")+num(v)+" "+u+" vs "+(q.baseline?"baseline":"previous");};
+    const pow=metrics.powerOfSwarm||{}, pc=pow.components||{}, px=pow.complexity||{};
+    const dpt=metrics.decisionsPerThread||{}, dpd=metrics.decisionsPerDay||{}, scope=dpd.decisionsScope||dpt.decisionsScope||{};
+    const pts=v=>v==null?"—":num(v);
+    const powerCard=section("powerOfSwarm",`<span class="sc-kicker">North star · output</span><span>Power of the Swarm</span>`
+      +`<strong>${pts(pow.value)}<em>pts/day</em></strong><small>${deltaOf("powerOfSwarm","pts/day")}</small>`
+      +`<span class="sc-line">${num(pow.swarmPoints||0)} pts · ${num(pc.mergedPRs||0)} merged PRs (${num(pc.weightedMergedPRs||0)}p) + ${num(pc.completedThreadsWithoutPR||0)} done without a PR (${num(pc.weightedCompletedThreadsWithoutPR||0)}p)${px.mean!=null?` · avg size ${num(px.mean)}`:""}${px.triagedShare!=null?` · ${num(100*px.triagedShare)}% sized by the orchestrator`:""}</span><span class="sc-more">formula & size breakdown</span>`,
+      `<p>Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), per day. A thread with a merged pull request counts once. ${pow.prSource==="heuristic"?"No canonical merge was recorded, so pull requests named in answers stand in.":"Merges come from the board's merge records."}</p>${detail(pow)}${detail(ref.powerOfSwarm)}`,"sc-star");
+    const sw=["work","orch","stale"], stot=sw.reduce((a,k)=>a+(scope[k]||0),0);
+    const bar=stot?`<span class="sc-bar" aria-hidden="true">${sw.map(k=>scope[k]?`<i class="sc-${k}" style="flex:${scope[k]}"></i>`:"").join("")}</span>`:"";
+    const reasons=Object.entries(dpd.decisionsBy||{}).filter(([,v])=>v).map(([k,v])=>`${num(v)} ${esc(k)}`).join(" · ");
+    const decisionsCard=section("decisions",`<span class="sc-kicker">North star · autonomy</span><span>Decisions reaching you</span>`
+      +`<span class="sc-pair"><strong>${dpt.value==null?"—":num(dpt.value)}<em>/thread</em></strong><strong>${dpd.value==null?"—":num(dpd.value)}<em>/day</em></strong></span>`
+      +`<small>${deltaOf("decisionsPerThread","/thread")} · ${deltaOf("decisionsPerDay","/day")}</small>${bar}`
+      +`<span class="sc-line">${num(scope.work||0)} on work (${num(dpt.denominator||0)} threads) · ${num(scope.orch||0)} orchestrator · ${num(scope.stale||0)} other · ${num(stot)} total${dpd.decisionsPerWorkHour!=null?` · ${num(dpd.decisionsPerWorkHour)} per agent hour`:""}</span><span class="sc-more">scope & reason evidence</span>`,
+      `<p>Per thread: user-facing decisions on active work threads divided by those threads. Per day: every decision that reached the user, the orchestrator's included, divided by the days in the window. Fewer is better.</p><p>${reasons?"Why · "+reasons:"No decisions in this window."}</p>${detail(dpt)}${detail(dpd)}`,"sc-star sc-auto");
+    const cards=powerCard+decisionsCard+keys.slice(0,2).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small><span class="sc-more">${i?"check evidence":"cohort & coverage"}</span>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
+    const tw=c.tokens.find(t=>t.key===(q.period==="day"?"1d":"7d"))||c.tokens[c.tokens.length-1];
+    const usd=r=>r.spend!=null?fmt(r.spend,"USD"):r.knownUSD?fmt(r.knownUSD,"USD")+" known":"—";
+    const big=n=>{n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?Math.round(n/1e3)+"K":String(n);};
+    const tokRow=r=>[`<b>${esc(r.engine||r.kind||"")}</b>${[r.kind&&r.engine?r.kind:"",r.model].filter(Boolean).map(x=>" · "+esc(x)).join("")}`,num(r.runs),big(r.new),big(r.cacheWrite),big(r.output),big(r.cacheRead),usd(r)];
+    const tokHead=["Engine / model","Runs","Input","Writes","Output","Cache reads","API USD"];
+    const polls=tw?.pollHelpers||[], pollRuns=polls.reduce((a,r)=>a+r.runs,0);
+    const engines=tw?`<section class="sc-engines" data-evidence="tokens"><div class="sc-engines-h"><h3>Engines & tokens · ${esc(tw.label)}</h3><span>${num(tw.runsWithoutFigures)} runs without figures · ${num(tw.helpersWithoutFigures)} helpers without figures${tw.failedHelpers?` · ${num(tw.failedHelpers)} failed helpers`:""}</span></div>`
+      +table(tokHead,[...tw.rows,...(tw.coreHelpers||[])].map(tokRow).concat([[`<b>Total</b>`,num(tw.totals.runs),big(tw.totals.new),big(tw.totals.cacheWrite),big(tw.totals.output),big(tw.totals.cacheRead),usd(tw.totals)]]))
+      +`<p>All runs · filters do not apply. Input, writes and output are new tokens; cache reads are separate. USD is the API-list equivalent; subscription engines show what is known.</p>`
+      +(polls.length?section("polls",`Cloud relay polls · ${num(pollRuns)} calls`,table(tokHead,polls.map(tokRow))):"")
+      +((tw.byKind||[]).length?section("bykind","By run kind",table(["Kind","Runs","Input","Writes","Output","Cache reads","API USD"],tw.byKind.map(tokRow))):"")
+      +section("gens",`Runtime generations · ${now.generations.length}`,now.generations.map(g=>`<p>${esc(g.gen.slice(0,8))} · ${g.runs} runs · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`).join("")||"<p>None recorded.</p>")
+      +`</section>`:"";
     const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
     const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
     const quotaCell=pools=>pools?.map(p=>{
@@ -2715,10 +2744,10 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
       <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
       <div class="sc-grid">${cards}</div>
+      ${engines}
       ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
       ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}
       ${section("cycle","Time-based cycle & velocity",cycle)}
-      ${section("tokens","Tokens & generation","<p>All runs · filters do not apply. Cache reads are separate. Spend is API equivalent.</p>"+tokens+now.generations.map(g=>section("gen"+esc(g.gen),esc(g.gen.slice(0,8))+" · "+g.runs+" runs",`<p>${esc(g.gen)} · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`)).join(""))}
       ${section("method","How the numbers are counted",`<p>UTC windows include the start and exclude the end. Rates use counts. Changes in rates are percentage points. Missing observations are shown as —. Duration rows report p50, with p90 in the evidence. Runtime generations can change with policy or prompts.</p><p>Replies · ${now.via.button||0} button · ${now.via.typed||0} typed. Older messages without provenance are excluded.</p>`)}
       ${section("filters","Filter work",`<div class="dash-filters">${filt}</div>`)}</div>`; }
 

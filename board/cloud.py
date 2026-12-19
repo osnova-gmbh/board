@@ -122,8 +122,10 @@ def handover(tid: str, t: dict[str, Any]) -> str:
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
     title = t.get("title", "")
-    task = status.first_task(tid) or "(none recorded)"
-    answer = last["answer"][-3000:] if last else "(no answer yet)"
+    task = status.first_task(tid, whole=True) or "(none recorded)"   # whole: the session works from it
+    answer = last["answer"] if last else "(no answer yet)"
+    if len(answer) > 3000:                        # its end: where it stands; the cut is said, never hidden
+        answer = f"(its first {len(answer) - 3000} characters are left out here)\n…" + answer[-3000:]
     heading = f"You continue board thread {tid}: {title}."
     if provider(t) == CODEX:
         marker = fence.new_marker()
@@ -547,7 +549,7 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
 # run before its slot came, its slot is freed here, so a retry never queues behind its own dead claim (19 Dec: runs
 # closed while waiting for a slot left their slots taken and every retry claimed one more, ~53 min of queue). The same
 # lock as the runner's: <file>.lock made exclusively, taken over when older than LAUNCH_STALE_LOCK.
-LAUNCH_GAP = 30                  # cloud_runner.LAUNCH_GAP
+LAUNCH_GAP = 0.25                # cloud_runner.LAUNCH_GAP
 LAUNCH_STALE_LOCK = 180          # cloud_runner.STALE_LOCK
 
 
