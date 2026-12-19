@@ -1,6 +1,6 @@
 # Cloud-VM `ORCH`, Gated Board Bridge Tool, `allow_local_agents` Toggle, and Security Threat Model
 
-*Research blueprint of 17 Dec 2026, grounded in `osnova-gmbh/board` `main` (`2f4a97e`). Thread T977. Documentation-only architecture and threat model — no production routes, listeners, credentials, or policy files are modified by this document.*
+*Research blueprint of 17 Dec 2026, grounded in `osnova-gmbh/board` `main` (`2f4a97e`); §7 addendum of 19 Dec 2026 reconciles it with federation on `main` (`1cd2cc8`). Thread T977. Documentation-only architecture and threat model — no production routes, listeners, credentials, or policy files are modified by this document.*
 
 ---
 
@@ -441,3 +441,52 @@ Before starting Phase 1–3 implementation, three explicit owner choices shape d
 1. **Default behavior when `orch_where` is switched to `"cloud"`:** Should switching `ORCH` to the cloud automatically default `allow_local_agents` to `false` (strictest zero-local-access posture), or keep it `true` / `"confirm"` until manually toggled? *(Recommendation: default `allow_local_agents: false` when `orch_where == "cloud"`, with an explicit toggle to `"confirm"` or `true` when local PC work is wanted.)*
 2. **Initial bridge transport topology:** Start with **Topology A** (local `cloudflared` + Cloudflare WAF → PC `127.0.0.1:7829`, zero VPS required) or wait for **Topology B** (Hetzner Keyhole VPS + WireGuard/Tailscale + Ed25519)? *(Recommendation: implement the shared `BridgeHandler` in Phase 2 so Topology A works immediately and Topology B plugs in cleanly once Keyhole is deployed.)*
 3. **Remote `winverify` behavior under `allow_local_agents: false`:** Confirm that `allow_local_agents: false` should also block local `winverify` staging pytest runs (since pytest executes repository code on the PC), rather than carving out an exception by default. *(Recommendation: block `winverify` whenever `allow_local_agents: false`.)*
+
+---
+
+## 7. Addendum of 19 Dec 2026 — Reconciliation With Federation (`main` `1cd2cc8`)
+
+Sections 1–6 were written against `2f4a97e`. Since then, SQLite Phase 3 federation landed (#947, hardened in #967): `board/federation.py`, `board/federation_http.py`, `board/federation_crypto.py`, `board/federation_transport.py`. It is **opt-in** (`federation.enabled = false`, `remote_port = 0` by default; `docs/persistence.md` §"Phase 3 multi-VPS federation"), but it changes the blueprint in two ways: it already provides most of the proposed Phase 2 listener, and it opens a remote-to-local execution path that the `allow_local_agents` choke point (§3.2) must cover. The changes to `board/web.py` (+299 lines, hold/waiting/ORCH fast-route work) and `board/peers.py` (+2 lines, `_win_started` rejects exited processes) since `2f4a97e` do not change any finding in §1.2. G2 (`runs.local_cap`, `runs.py:202-210`) and G4 (`policy.board_own`, `policy.py:3535-3555`, still checks only `runtime|pending|decisions|runs`) remain open on `1cd2cc8`.
+
+### 7.1 What Federation Already Provides Toward the Bridge `[Repo-verified]`
+
+| Proposed in §2.4 / Phase 2 | Federation on `main` | Gap remaining for Cloud `ORCH` |
+|---|---|---|
+| Dedicated listener, separate from `web.H`, off by default | `federation_http.RemoteFederationServer`, bound only when `remote_port > 0`, default host `127.0.0.1` (`federation.py:137-196`) | None; reuse instead of building `board/bridge.py` from scratch. |
+| Ed25519 asymmetric auth, public keys only on the receiving board | `federation_crypto` (`cryptography` Ed25519), durable revocations, `ReplayCache` | No **active-turn run lease**: a `manager` key is valid for as long as it is trusted, not just while a Cloud `ORCH` turn runs (§2.3). |
+| Body cap, no cookies, refuse local agents | `MAX_REMOTE_BODY = 1 MiB`; `_refuse_local_agent()` uses `peers.agent_of()` on loopback callers (`federation_http.py:181-198`) | §2.4 proposed 64 KiB for bridge calls; acceptable to keep 1 MiB for federation but cap `/orch/v1`-equivalent ops lower. |
+| Exact op allowlist + role table | `OP_ROLES`: `thread.create/update/status/send` for `manager|master|owner`; `thread.delete` owner-only; field allowlists `REMOTE_THREAD_CREATE_FIELDS` etc. (`db.py:22-25`) | No hold/wait/batch/summary-read ops yet. `thread.create` accepts `engine` and `where` but **not** `cloud`, so placement cannot be expressed or enforced (below). |
+| Remote words never confer user authority | `thread.send` forces `state: "queued"`, `principal: <federation principal>`, `untrusted_remote: True` (`db.py:2076-2105`) | The `untrusted_remote` flag is **written but read nowhere** outside `db.py`/`federation*.py`. |
+
+**Revised recommendation:** Phase 2 should **extend federation** (an `orch` role or a `manager` sub-scope with run-lease binding, plus read-projection ops) rather than add a third listener next to `web.H` and `federation_http`. Two listeners with overlapping authority double the audit surface for no benefit.
+
+### 7.2 New Finding G7 — Federation Message Starts a Local PC Agent Run `[Live-verified]`
+
+**Path.** `federation_http._execute_command` → `db.apply_remote_command_ex` (`thread.create` / `thread.send`) → `federation.reconcile_live_mutation` (`federation.py:973-991`) copies the thread and appends the queued message to live `store.state` → `runs.sweep_queue` (registered in `orch.WATCHES`, `app.py:332`) → `runs.stranded()` picks any queued message older than `SWEEP_AFTER` (20 s) on a thread that is not running or held → `runs.start_run(tid, m)`. Federation-created threads carry no `cloud` key, so `runs.counts_locally()` (`runs.py:212-215`) and the launcher treat them as **local** runs on the PC.
+
+**Reproduction (19 Dec 2026, isolated `BOARD_DATA`, `start_run` stubbed to record calls).** Calling `reconcile_live_mutation` with a `thread.create` mutation (`engine: "claude"`, no `cloud`) followed by a `thread.send` mutation (`source: "federation"`, `untrusted_remote: True`), then `runs.sweep_queue()`, returned `['T9']`, and `start_run` was called with the federation message: `('T9', 'federation', True)`.
+
+**Further exposure on the same path `[Repo-verified, not live-tested]`:**
+- `thread.send` is not refused for `thread_id == "ORCH"` (only `create`/`delete` are, `db.py:2000, 2141`). A queued federation message on `ORCH` is picked up by `intake` (`intake.py:100, 346`) and wakes the **local** orchestrator with remote text.
+- `thread.send` to any existing local thread queues remote text that the next local run of that thread reads as a normal turn.
+
+**Impact.** Anyone holding a trusted `manager`/`master` federation key, or a prompt-injected agent that drives one (for example a VPS-hosted `ORCH`), can start arbitrary-prompt agent runs on the user's PC, including in the user's repositories, under the PC's policy hook but with no user present. This is exactly the cross-boundary blast radius §4.3 warns about. It is mitigated today only by federation being off by default and keys being explicitly trusted.
+
+**Required controls (fold into Phase 1, before anyone enables federation with a `manager` key):**
+1. `allow_local_agents` must be checked in `runs.start_run` (the universal choke point in §3.2), so it also stops `sweep_queue` starts; federation must not be the exception.
+2. Independently of the toggle, a message carrying `untrusted_remote: True` (or `source: "federation"`) must not start a **local** run without a user go-ahead: hold the thread (`held`) and raise a card, matching the proposed `local_agent_mode: "confirm"` (Phase 4, now worth moving earlier).
+3. Refuse `thread.send` to `ORCH` from federation, mirroring the existing create/delete refusals; offer a dedicated, fenced `orch.note` op if remote boards need to inform `ORCH`.
+4. Make `thread.create` placement explicit: accept a `cloud: true` field (or map `where`), and refuse remote creation of local threads when `allow_local_agents` is false.
+5. `reconcile_live_mutation` assigns the SQLite thread body over the live thread wholesale (`threads_map[tid] = dict(mutation["thread"])`). If the debounced save of live state into `board.db` lags, live-only keys (`cloud`, holds, `stop`) could be overwritten for that window. Merge only the allowlisted fields instead. *(Not reproduced; flagged for a test.)*
+6. Regression test: the reproduction above with real `start_run`, asserting no local process starts while `allow_local_agents: false` or while the message is `untrusted_remote`.
+
+### 7.3 Effect on the Phased Plan
+
+- **Phase 0:** unchanged (G4 `board_own()` data-path gap is still open).
+- **Phase 1:** add G7 controls 1–4 and 6. `allow_local_agents` in `runs.start_run` now protects two remote ingress paths (cloud `ORCH` dispatch and federation), not one.
+- **Phase 2:** build on `federation_http` (Ed25519, role table, field allowlists, local-agent refusal) and add the run lease, read projections, quotas and the `orch` scope, instead of a new `board/bridge.py` listener.
+- **Phase 3–4:** unchanged, except that the `local_agent_mode: "confirm"` hold becomes the default handling for `untrusted_remote` messages.
+
+### 7.4 Open Decision Added for the Owner
+
+4. **Federation and local runs:** Should an `untrusted_remote` message ever start a local run without a click? *(Recommendation: no. Hold the thread with a card by default; allow automatic starts only for specific trusted boards, set in Settings.)*
