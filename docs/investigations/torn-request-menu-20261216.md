@@ -1,15 +1,15 @@
-# Torn cloud-request menu (T864, from T848)
+# Torn cloud-request menu
 
 Read-only investigation. No app, test, prompt or workflow edits.
 
 ## Observation
-T848's retained suite log (a PC-local file, not reachable from the cloud session) reported
+The retained full-suite log (a file on the machine that ran the suite, not available to this investigation) reported
 `test_user_can_abandon_local_cloud_request_from_page_control[torn]` failing at the 5000 ms
 `expect(menuitem "abandon local cloud wait")` check in a 1274 s full run. The retained accessibility
 dump showed a row menu with rename and run-on actions only. The isolated case later passed.
 
 ## Verdict: not reproduced, historical cause not proven
-- Failing source: T848 head `e1a0a291` (merge of main `3c25c209`, filesystem guard with `request.json`, filter `waiting`).
+- Failing source: the suite's head `e1a0a291` (merge of main `3c25c209`, filesystem guard with `request.json`, filter `waiting`).
   Isolated test: 3/3 pass at 8 s. Four more runs with 12 busy-loop CPU burners on 4 cores: 12/12 pass (menu item in ~0.1 s).
 - Current main `c67a9262` (SQLite `runs` guard, filter `need`): 3/3 pass.
 - The torn-guard UI code path is the same shape in both revisions, so this is not a regression I can point to.
@@ -42,14 +42,15 @@ Same results at `e1a0a291` and at main:
 | torn guard, launch receipt names another guard (foreign) | shown | false: "no trusted native launch identity" | 409 |
 | guard and receipt absent | hidden | false | n/a |
 | thread not a cloud thread | hidden | false | n/a |
-| status `done` | not exercised: the done filter did not list the row in my driver; server rule `status == done` blocks abandon | - | - |
+
+A thread with status `done` is not an owned torn request and is not a case here; the server rule that blocks abandonment for it is unchanged and was not browser-tested.
 
 Torn vs genuinely absent/foreign: torn+owned is `available` + `damaged` with identity recovered from the
 native launch receipt (`run.json` + the thread's `log` path + `runId`); foreign/absent lose that identity
 and stay blocked. The ownership protections held in every adverse control.
 
-## Not done / blocker
-- T848's log, run environment and Windows host are not available in the cloud, so the original timing and
+## Limits
+- The retained log, run environment and Windows host are not available here, so the original timing and
   PID-reuse conditions cannot be replayed. No Windows verification was requested or run.
 - A fix is out of scope. If the flake recurs, the useful evidence is: the `/api/threads/cloud-request`
   response time and body, and the page's `S.threads.T509` fields at right-click, captured in the suite.
