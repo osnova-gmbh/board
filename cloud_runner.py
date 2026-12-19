@@ -302,14 +302,17 @@ class NotMade(RuntimeError):
 def remote(claude, inp, timeout=240):
     """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
     global spent
+    # Claude Code may defer RemoteTrigger (no schema until ToolSearch loads it): the helper may load it, never anything
+    # else. 19 Dec: after a restart, helpers that looked it up first ended with "done" and no call (ToolSearch denied)
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
-           "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
+           "field):\n" + json.dumps(inp) + "\nIf RemoteTrigger is not loaded yet, first load it with ToolSearch "
+           "(query \"select:RemoteTrigger\"). Then reply with the single word done. Do nothing else.")
     call_id = uuid.uuid4().hex
     helper_facts = {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}
     emit({"type": "board.call", "kind": "cloud-helper", "callId": call_id,  # the board's run ledger records this call too
           "facts": helper_facts})
     try:
-        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
+        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger,ToolSearch", "--permission-mode", "auto",
                             "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except Exception as exc:
