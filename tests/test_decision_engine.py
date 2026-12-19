@@ -1091,11 +1091,12 @@ class HttpBoundary(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
         cls.port = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()
 
     def req(self, method, path, body=None, host=None, origin=None, token=None):
         """token: the session cookie's value (the signed-in browser), or None."""

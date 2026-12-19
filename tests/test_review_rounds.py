@@ -198,7 +198,9 @@ class TabClassification(Base):
             ({"handoff": {"item": "deploy"}}, [], [], "waiting"),
             ({"parked": {"note": "vendor"}}, [], [], "need"),
             ({"parked": {"on": "outside", "note": "Azure outage"}}, [], [], "need"),
-            ({"limit": {"until": "2099-01-01T00:00:00Z", "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"}}, [], [], "need"),
+            # a continue brake still resting: the board goes on by itself, nothing is asked; past its end it shows
+            ({"limit": {"until": "2099-01-01T00:00:00Z", "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"}}, [], [], "waiting"),
+            ({"limit": {"until": "2001-01-01T00:00:00Z", "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"}}, [], [], "need"),
             ({"limit": {"until": "2099-01-01T00:00:00Z", "rest": "brake", "why": "brake: 40 decisions"}}, [], [], "waiting"),
             ({"limit": {"until": "2099-01-01T00:00:00Z", "when": "4:30am"}}, [], [], "need"),
             ({"slotWait": {"reason": "cloud_runs_max", "limit": 2}}, [{"state": "queued"}], [], "waiting"),

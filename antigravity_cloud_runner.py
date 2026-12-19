@@ -142,6 +142,18 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
         terminal.close()
 
 
+def exit_code(update: dict[str, Any]) -> Any:
+    """The exit code a tool update reports (a command that ran to its end can still have failed), else None."""
+    raw = update.get("rawOutput")
+    if not isinstance(raw, dict):
+        return None
+    for key in ("exitCode", "exit_code", "ExitCode"):
+        if key in raw:
+            code = raw[key]
+            return code if type(code) is int else "unknown"
+    return None
+
+
 class ACP:
     """One native client and one outstanding request; restored history never becomes this turn's answer."""
 
@@ -248,7 +260,7 @@ class ACP:
             if update.get("status") in ("completed", "failed"):
                 emit({"type": "user", "message": {"content": [{
                     "type": "tool_result", "tool_use_id": tool["id"],
-                    "is_error": update.get("status") == "failed",
+                    "is_error": update.get("status") == "failed" or exit_code(update) not in (None, 0),
                 }]}})
         elif self.live and kind == "agent_thought_chunk":
             emit({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": ""}]}})

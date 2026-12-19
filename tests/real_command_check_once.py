@@ -54,7 +54,7 @@ def orchestrator_says_no(prompt: str, cwd: str):
 decider.ENGINE = orchestrator_says_no
 summaries.summarize = lambda msg: None
 srv, _lock = app.claim(config.PORT, config.DATA, 1)
-threading.Thread(target=srv.serve_forever, daemon=True).start()
+threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 threads.ensure_orch()
 agents.runtime()
 

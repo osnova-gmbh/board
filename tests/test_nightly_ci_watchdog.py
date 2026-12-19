@@ -254,7 +254,7 @@ def test_gemini_video_review_real_http_inline_files_skip_and_strict(tmp_path: pa
             self.end_headers()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as srv:
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         t.start()
         api_base = f"http://127.0.0.1:{srv.server_port}"
         try:

@@ -104,7 +104,7 @@ class HealthEndpointTests(unittest.TestCase):
         self.web.HOSTS = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         self.web.ORIGINS = {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"}
         self.selfupdate.mark_start()
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop_srv)
 
