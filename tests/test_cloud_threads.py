@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import time
@@ -450,6 +451,17 @@ LOG = """HTTP 200
 """
 
 
+def as_logged(body, sent):
+    """A log body with the message the runner sent shown as the real get_run_log shows a user event: the whole
+    message on one line, cut after 1,000 characters with "… [+N chars]" (these logs give only its first words)."""
+    if not sent or not isinstance(body, str):
+        return body
+    whole = " ".join(sent[-1].split())
+    shown = whole if len(whole) <= 1000 else whole[:1000] + f"… [+{len(whole) - 1000} chars]"
+    return re.sub(r"(?m)^(\[[^\]]+\] user: )(.+)$",
+                  lambda m: m.group(1) + (shown if whole.startswith(m.group(2)) else m.group(2)), body)
+
+
 class TheRunner(unittest.TestCase):
     def run_main(self, cfg, answers):
         """cloud_runner.main with RemoteTrigger answered from `answers` (by action) and `claude --cloud` faked."""
@@ -458,7 +470,7 @@ class TheRunner(unittest.TestCase):
         path.write_text(json.dumps(cfg), encoding="utf-8")
 
         def fake_remote(claude, inp, timeout=240):
-            return answers[inp["action"]](inp)
+            return as_logged(answers[inp["action"]](inp), [t for _, t in sent])
 
         class Done(Exception):
             pass
@@ -467,7 +479,7 @@ class TheRunner(unittest.TestCase):
             out.append({"type": "result", "result": text, "is_error": error})
             raise Done()
         with mock.patch.object(cloud_runner, "remote", fake_remote), \
-                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text))), \
+                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text)) or cloud_runner.stamp()), \
                 mock.patch.object(cloud_runner, "emit", out.append), mock.patch.object(cloud_runner, "finish", fake_finish), \
                 mock.patch.object(cloud_runner.time, "sleep", lambda s: None), mock.patch.object(sys, "argv", ["x", str(path)]):
             # the reply's time is after the message (the clock is held before the log's times)
