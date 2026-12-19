@@ -2073,6 +2073,20 @@ def restart_board(wait_s: float = 10.0):
             quiet.RESTARTING.clear()
 
 
+def server_log():
+    """The new board process's output file: board-server.log, else one of this restart's own, else nowhere. On Windows
+    another process (an old server, a launcher, an editor) can hold board-server.log without sharing it; on 18 Dec the
+    open raised PermissionError after the board had stopped taking work, the old code kept running, and self-update
+    tried again every 30 min. A log file never blocks a restart."""
+    import contextlib
+    for name in ("board-server.log", f"board-server-{os.getpid()}-{int(time.time())}.log"):
+        try:
+            return open(config.LOGS / name, "a", encoding="utf-8")
+        except OSError as exc:
+            logging.warning("restart: can't write %s (%s)", name, exc)
+    return contextlib.nullcontext(subprocess.DEVNULL)
+
+
 def _restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
     port. Graceful restart detaches Windows jobs; crashes still kill contained runs.
@@ -2098,7 +2112,7 @@ def _restart_board():
         if selfupdate.ROLLBACK_SHA:
             env["BOARD_ROLLBACK_SHA"] = selfupdate.ROLLBACK_SHA
             command = selfupdate.supervisor_command()
-        with open(config.LOGS / "board-server.log", "a", encoding="utf-8") as log:
+        with server_log() as log:
             try:
                 subprocess.Popen(command, cwd=str(config.HERE),
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

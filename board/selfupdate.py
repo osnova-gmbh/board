@@ -668,15 +668,79 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
     return restart_now(START or head, new, now)
 
 
+RESTART_TRIES = 2                                     # restarts onto one commit that did not take effect, then it asks
+
+
+def failed_restarts(old: str, new: str) -> int:
+    """Restarts from old onto new logged since anything else moved the board: each one left this code running (a
+    restart that took effect runs new, and its next restart names another old). 18 Dec: Staging logged 13 restarts
+    a0ad67f -> d12ff58, every one failed on a locked log file, and it tried again every 30 min."""
+    try:
+        lines = LOG.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    n = 0
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        ev = e.get("event")
+        if ev in ("restart-failed", "held", "waiting", "ready", "restart-gave-up"):
+            continue                                  # the same attempts, or a status: they move nothing
+        if ev == "restart" and e.get("old") == old and e.get("new") == new:
+            n += 1
+            continue
+        break
+    return n
+
+
+def _restart_card(new: str, why: str) -> None:
+    """One need card for a restart that keeps failing: a thread of its own that waits for the user, never a run."""
+    text = f"Board couldn't restart onto {new[:8]}: {why}"[:300]
+    with store.lock:
+        threads = store.state["threads"]
+        if any(t.get("selfupdateCard") == new and t.get("status") != "done" for t in threads.values()):
+            return
+        nums = [int(k[1:]) for k in threads if k[:1] == "T" and k[1:].isdigit()]
+        tid = f"T{max(nums or [0]) + 1:02d}"
+        threads[tid] = {"id": tid, "title": "Board couldn't restart onto new code", "goal": text, "where": str(REPO),
+                        "whereShort": REPO.name, "status": "need", "needs": text, "done": "", "left": "", "now": "",
+                        "options": [], "ccid": "", "cwd": str(REPO), "driver": "board", "driverNote": "", "run": "idle",
+                        "updated": store.now(), "created": store.now(), "selfupdateCard": new}
+    store.save_and_push()
+
+
+def _restart(new: str, restart: Any) -> None:
+    """runs.restart_board, and what it raised in the log: a restart that fails leaves this process running."""
+    try:
+        restart()
+    except Exception as exc:                          # noqa: BLE001 - any failure leaves the old code running
+        _s["restartError"] = f"{type(exc).__name__}: {exc}"[:240]
+        log({"event": "restart-failed", "old": START, "new": new, "error": _s["restartError"]})
+        _set("ready", "the restart failed: " + _s["restartError"])
+
+
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     global ROLLBACK_SHA
-    from . import runs
+    old = START or old
+    tries = failed_restarts(old, new)
+    if tries >= RESTART_TRIES:
+        err = str(_s.get("restartError") or "the board kept running the old code after the restart")
+        _s["target"] = new                            # stays this commit: the next look holds again, not settles anew
+        _set("held", f"couldn't restart onto {new[:8]} after {tries} tries: {err}. Restart the board by hand", new, True)
+        if _s.get("cardFor") != new:
+            _s["cardFor"] = new
+            log({"event": "restart-gave-up", "old": old, "new": new, "tries": tries, "error": err})
+            _restart_card(new, err)
+        return "held"
     previous = _rev("refs/tags/lkg-live")
-    ROLLBACK_SHA = previous if previous and previous != new and not _git("merge-base", "--is-ancestor", previous, new)[0] else START or old
-    log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
+    ROLLBACK_SHA = previous if previous and previous != new and not _git("merge-base", "--is-ancestor", previous, new)[0] else old
+    log({"event": "restart", "ts": time.time() if now is None else now, "old": old, "new": new,
          **({"why": why} if why else {})})
     _set("restarting")
-    threading.Timer(0.5, runs.restart_board).start()
+    from . import runs
+    threading.Timer(0.5, _restart, args=(new, runs.restart_board)).start()
     return "restarting"
 
 
