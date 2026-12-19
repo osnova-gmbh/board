@@ -2208,7 +2208,8 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
                "parked": {"on": "outside", "note": "Azure quota exceeded", "why": "external outage", "at": stamp}},
         "T2": {"id": "T2", "title": "Continue brake", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
                "needs": "", "options": [],
-               "limit": {"until": future, "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
+               # past its end and still stopped: stagnant, so it shows (a brake still resting is waiting)
+               "limit": {"until": "2001-01-01T00:00:00Z", "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
                "parked": {"on": "board", "note": "a brake of the decision engine", "at": stamp}},
         "T3": {"id": "T3", "title": "Held task", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
                "needs": "", "options": [],

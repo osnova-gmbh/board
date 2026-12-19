@@ -80,6 +80,18 @@ import uuid
 import zlib
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+# Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
+# program it starts a window of its own (19 Dec: dozens popped up on the owner's desktop during test runs). A hidden
+# console (CREATE_NO_WINDOW) is shared by the child's own children, so nothing shows. A call that chose flags keeps them.
+if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_init(self, *args, **kw):
+        if len(args) < 13 and not kw.get("creationflags"):   # creationflags is Popen's 13th positional argument
+            kw["creationflags"] = 0x08000000                # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kw)
+    subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
+    subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
 HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
 ARG_LIMIT = 30000                         # a Windows command line holds 32767 characters
 LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
@@ -96,10 +108,9 @@ BUSY = re.compile(r"too many tasks", re.I)
 BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
 BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
 BUSY_FIRST = float(os.environ.get("BOARD_CLOUD_BUSY_WAIT_S") or 60)   # the first such wait (it doubles, jittered)
-# seconds between two session creations across the whole board. A lone dispatch still starts at once; a burst (a
-# restart relaunches every cloud thread) goes out one by one. 19 Dec: ~40 runs created sessions within seconds of
-# Main's restart, the cloud refused the sandboxes ("Too many tasks at once"), and the runs sent into dead sessions
-LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 15)
+# seconds between two session creations: burst smoothing only, never a queue (the owner: dispatch starts at once).
+# A restart's relaunch is spread out where it starts, in board/app.py continue_cut_off
+LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 0.25)
 START_POLL = float(os.environ.get("BOARD_CLOUD_START_POLL_S") or 20)   # how often a new session is looked for
 READY_POLL = float(os.environ.get("BOARD_CLOUD_READY_POLL_S") or 10)   # how often its "ready" is looked for
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
@@ -119,6 +130,7 @@ ACCOUNT_OUT = re.compile(r"(?i)(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,
 # what `claude --cloud <session>` answers for a session that was archived: {"ok":false,...,"error":"cloud session
 # session_... is archived and cannot accept new messages"} and "Error: failed to send message to cloud session ..."
 ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept new messages", re.I)
+ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # quiet this long: not working any more
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
@@ -609,7 +621,7 @@ def start(cfg):
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
         wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
-        rate_limited(cfg.get("launch_file"), wait)     # the board's other runs hold their new sessions back as well
+        # this run's own wait: a refusal never holds the board's other runs back (as with a 429)
         say(f"· the cloud refused the new session ({refused[:120]}); a new one is made in {round(wait)} s")
         until = clock() + wait
         while (left := until - clock()) > 0:         # reported, so the board never takes this wait for silence
@@ -1010,6 +1022,30 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             emit({"type": "board.alive", "session": sid})
 
 
+def attach_point(cfg, sid):
+    """After a restart (cfg["attach_since"]: when the cut-off run began): the time to watch the session from when it
+    worked on meanwhile, and still does or finished then; "" when it stands still (no event of its own since, or none
+    for ATTACH_IDLE seconds and no result) or can't be read, so the continue goes in as before."""
+    since = str(cfg["attach_since"]).rstrip("Z")
+    try:
+        lines = [x for x in read_since(cfg, sid, since) if x[0] > since]
+    except (RuntimeError, subprocess.TimeoutExpired, OSError):
+        return ""
+    own = [x for x in lines if not x[1].startswith(("env[", "user"))]
+    if any(k == "result" for _, k, _ in own):
+        return since                                 # it finished while the board was down: its answer is read
+    if any(k.startswith("env[error]") for _, k, _ in lines):
+        return ""
+    if own:
+        try:
+            newest = datetime.datetime.fromisoformat(own[-1][0]).replace(tzinfo=datetime.UTC)
+        except ValueError:
+            return ""
+        if (datetime.datetime.now(datetime.UTC) - newest).total_seconds() < ATTACH_IDLE:
+            return since                             # it still works: watched, nothing sent
+    return ""
+
+
 def main():
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
     sid = cfg.get("session") or ""
@@ -1019,6 +1055,12 @@ def main():
             emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
                   "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
+        if cfg.get("attach_since") and cfg.get("session"):
+            since = attach_point(cfg, sid)
+            if since:
+                say("· the board restarted while the cloud session worked; it is watched again, nothing was sent")
+                watch(cfg, sid, since)
+                return
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         sid, at, sent, since, _ = deliver(cfg, sid, cfg["text"], since)
         say("· the message went to the cloud session; its replies show here as they come")

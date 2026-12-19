@@ -2194,6 +2194,31 @@ def run_static_checks(
     return first_rc
 
 
+def test_workers(root: Path | None = None) -> int:
+    """pytest workers for this check, never -n auto (32 on the owner's PC, ~10 GB a run): BOARD_TEST_WORKERS or
+    PYTEST_XDIST_AUTO_NUM_WORKERS, else board-settings.json "test_workers" (the Board's Settings sheet), else
+    BOARD_TEST_WORKERS in .env, else 6. Always 1..64."""
+    root = root or Path(__file__).resolve().parent.parent
+    raw: Any = os.environ.get("BOARD_TEST_WORKERS") or os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+    if not raw:
+        try:
+            raw = json.loads((root / "board-settings.json").read_text(encoding="utf-8")).get("test_workers")
+        except (OSError, ValueError, AttributeError):
+            raw = None
+    if not raw:
+        try:
+            for line in (root / ".env").read_text(encoding="utf-8").splitlines():
+                key, _, value = line.strip().removeprefix("export ").partition("=")
+                if key.strip() == "BOARD_TEST_WORKERS":
+                    raw = value.split("#", 1)[0].strip().strip("'\"")
+        except OSError:
+            pass
+    try:
+        return max(1, min(64, int(raw or 6)))
+    except (TypeError, ValueError):
+        return 6
+
+
 def run_pytest_batches(
     root: Path,
     test_files: list[str],
@@ -2211,7 +2236,7 @@ def run_pytest_batches(
     for idx in range(total_batches):
         batch = test_files[idx * batch_size : (idx + 1) * batch_size]
         label = f"pytest batch {idx + 1}/{total_batches} ({len(batch)} files)"
-        extra = ["-n", "auto", "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
+        extra = ["-n", str(test_workers()), "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
         cmd = [*base_cmd, *batch, *extra, "-q", "-p", "no:cacheprovider"]
         rc = _run_step(label, cmd, root, env=env)
         if rc != 0:
@@ -2239,7 +2264,7 @@ def run_browser_tests(
         return 1
     want_parallel = len(browser_files) >= 2
     base_cmd, has_xdist = _pytest_command(include_playwright=True, parallel=want_parallel)
-    extra = ["-n", "auto", "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
+    extra = ["-n", str(test_workers()), "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
     cmd = [*base_cmd, *browser_files, *extra, "-q", "-p", "no:cacheprovider"]
     return _run_step(f"browser tests ({len(browser_files)} files)", cmd, root, env=_child_env(root, active_token=active_token))
 

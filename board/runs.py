@@ -51,6 +51,9 @@ for _engine in (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY):
     _driver.ask = _bounded_helper(_driver.ask)
 
 
+BELOW_NORMAL = 0x00004000                   # BELOW_NORMAL_PRIORITY_CLASS
+
+
 def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
     """Start an agent writing into its log file (not a pipe owned by this server, so a board restart never breaks it).
     The prompt goes on stdin, never into the arguments. A .cmd/.bat program is refused (config.refused_exe). The log's
@@ -66,7 +69,9 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
         with _helper_slots:
             codex_config["hook_trust"] = trusted_hooks_option(codex_config, peers.mark_env(env, tid))
         pathlib.Path(args[-1]).write_text(json.dumps(codex_config), encoding="utf-8")
-    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW | 0x4) if os.name == "nt" else 0
+    # below normal priority (0x4000), which its children inherit: an agent's test run never takes the desktop from the
+    # owner (19 Dec: a 16-worker pytest froze the PC)
+    flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | config.NO_WINDOW | 0x4 | BELOW_NORMAL) if os.name == "nt" else 0
     head = usage._safe(lambda: usage.header(launch_facts(args)))     # never stops a run
     with open(log_path, "w", encoding="utf-8", errors="backslashreplace") as out:
         if head:
@@ -89,7 +94,7 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 
 def agent_env(**extra):
-    return config.clean_env(strip_session=True, **extra)
+    return config.agent_defaults(config.clean_env(strip_session=True, **extra))
 
 
 def fail_start(tid, msg, why):

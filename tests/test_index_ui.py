@@ -189,14 +189,18 @@ class WorkingTab(unittest.TestCase):
         put_off = dict(outside, on="you")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "need")
 
-    def test_a_resting_thread_is_waiting_except_continue_brake_and_quota_outage(self):
-        # hourly rate/budget rests stay waiting; 10-continue brake and quota limits surface in needs you
+    def test_a_resting_thread_is_waiting_except_an_ended_continue_brake_and_quota_outage(self):
+        # rests whose end is ahead stay waiting (the board goes on by itself); a 10-continue brake past its end, with
+        # the thread still stopped, surfaces in needs you
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": rest, "parked": {"note": "x", "on": "board"}}),
                          "waiting")
         cont_brake = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake",
                       "why": "brake: 10 automatic continues in a row (limit 10)"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": cont_brake, "parked": {"note": "x", "on": "board"}}),
+                         "waiting")
+        ended = dict(cont_brake, until="2001-01-01T00:00:00Z")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": ended, "parked": {"note": "x", "on": "board"}}),
                          "need")
 
     def test_answer_without_summary_is_working(self):
