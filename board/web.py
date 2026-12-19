@@ -2621,7 +2621,7 @@ class H(BaseHTTPRequestHandler):
                         t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
-        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume user-held threads
+        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume held threads (user-held and system-held)
             wanted = body.get("threads")
             if wanted is not None and not isinstance(wanted, list):
                 return self._json(400, {"error": "threads must be a list of ids"})
@@ -2655,9 +2655,18 @@ class H(BaseHTTPRequestHandler):
                     if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
                         continue
                     h = holds.hold_of(t)
-                    is_user_hold = bool(h and h.get("by") == "user")
-                    if not is_user_hold:
+                    if not h and not t.get("held"):
                         continue
+                    if not h:
+                        # Legacy held proposal (no hold record): release it the way the Waiting tab used to.
+                        kind, item = self._prepare_waiting_held_resume(tid, t)
+                        if kind in ("start_msg", "after_send"):
+                            to_resume.append((tid, "", item))
+                        else:
+                            to_resume.append((tid, str(item), None))
+                        continue
+                    # Any hold on the Paused tab resumes with the same button: the user's own and the system's
+                    # (orchestrator, board). The row says who held it; pressing Resume is the user's override.
                     self._lift_hold(tid, t)
                     queued_msg = next((m for m in store.state["messages"]
                                        if m.get("thread") == tid and m.get("state") == "queued"), None)
