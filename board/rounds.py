@@ -9,6 +9,7 @@ accepted, or it needs a step only the user decides) is not: it is counted, and t
 round leaves for the user, in ORCH's panel (state "orchRounds"."last"."waits_for_user"). A round whose message got
 no usable answer from ORCH (its run failed, was stopped, ended at the usage limit or with an error) does not count as
 listing: its items go out again in the next round. The last round's time and result show in ORCH's panel."""
+import contextlib
 import re
 import threading
 import time
@@ -87,9 +88,38 @@ def orch_busy() -> bool:
             or any(m["thread"] == "ORCH" and m["state"] == "queued" for m in store.state["messages"]))
 
 
+_local = threading.local()      # .by: thread id -> its messages in order, while attention() reads every thread
+
+
+@contextlib.contextmanager
+def indexed() -> Any:
+    """Group the messages by thread once for a pass over every thread (under the lock, nothing appended meanwhile).
+    Without it each open thread scanned all messages several times: 2.3 s under store.lock per round on a 240-open /
+    50k-message board, which stalled every request that needed the lock (the page, sends, the cookie handoff)."""
+    if getattr(_local, "by", None) is not None:
+        yield
+        return
+    by: dict[str, list[dict[str, Any]]] = {}
+    for m in store.state["messages"]:
+        by.setdefault(m["thread"], []).append(m)
+    _local.by = by
+    try:
+        yield
+    finally:
+        _local.by = None
+
+
+def _thread_msgs(tid: str) -> list[dict[str, Any]]:
+    """The thread's messages in order (deleted ones too), from the index when a pass over every thread built one."""
+    by = getattr(_local, "by", None)
+    if by is not None:
+        return by.get(tid) or []
+    return [m for m in store.state["messages"] if m["thread"] == tid]
+
+
 def last_message(tid: str) -> dict[str, Any] | None:
-    return next((m for m in reversed(store.state["messages"])
-                 if m["thread"] == tid and m["state"] != "deleted" and not m.get("review")), None)
+    return next((m for m in reversed(_thread_msgs(tid))
+                 if m["state"] != "deleted" and not m.get("review")), None)
 
 
 def closing(t: dict[str, Any]) -> str:
@@ -101,7 +131,7 @@ def closing(t: dict[str, Any]) -> str:
 
 def failed_review(tid: str) -> str:
     """The thread's latest review came back with concerns, a stop or no verdict, and nothing went to the thread since."""
-    msgs = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] != "deleted"]
+    msgs = [m for m in _thread_msgs(tid) if m["state"] != "deleted"]
     i = next((k for k in range(len(msgs) - 1, -1, -1) if msgs[k].get("reviewThread")), -1)
     if i < 0 or any(not m.get("review") for m in msgs[i + 1:]):
         return ""
@@ -122,17 +152,15 @@ IDLE_WORKING_MIN = 30           # a "working" row with nothing going in it this 
 def _last_change(tid: str, t: dict[str, Any]) -> float:
     """When the thread last changed: its update, its agent's latest output, or a message of its sent or answered."""
     at = max(store.ts(t.get("updated")), store.ts(t.get("lastOutputAt")))
-    for m in store.state["messages"]:
-        if m["thread"] == tid:
-            at = max(at, store.ts(m.get("at")), store.ts(m.get("startedAt")), store.ts(m.get("answeredAt")))
+    for m in _thread_msgs(tid):
+        at = max(at, store.ts(m.get("at")), store.ts(m.get("startedAt")), store.ts(m.get("answeredAt")))
     return at
 
 
 def _going(tid: str, t: dict[str, Any]) -> bool:
     """Something runs or waits to run in the thread, or the board resumes it by itself (a usage limit)."""
     return (tid in store.procs or t.get("run") == "running" or bool(t.get("deciding")) or bool(t.get("limit"))
-            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
-                   for m in store.state["messages"]))
+            or any(m["state"] in ("queued", "running", "steering", "pending", "intake") for m in _thread_msgs(tid)))
 
 
 def review_going(t: dict[str, Any], now_s: float) -> bool:
@@ -179,8 +207,7 @@ def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
             or winverify_going(t, now_s)
             or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
-            or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
-                   for m in store.state["messages"])):
+            or any(m["state"] in ("queued", "running", "steering", "pending", "intake") for m in _thread_msgs(tid))):
         return False
     return now_s - _last_change(tid, t) >= IDLE_WORKING_MIN * 60
 
@@ -228,7 +255,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
         return None if not out else out              # not started: nothing else about it is open
     if t.get("handoff"):
         return [("handoff", "still unresolved with the orchestrator: " + textrules.short(t["handoff"].get("item"), 200))]
-    if any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]):
+    if any(m["state"] == "queued" for m in _thread_msgs(tid)):
         return None                                  # something waits to run there already
     last = last_message(tid)
     if last and last.get("state") == "stopped":
@@ -262,8 +289,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
 
 def prs_of(tid: str, t: dict[str, Any]) -> list[str]:
     """The pull requests the thread's latest answer and closing lines name ("owner/repo#12"). Under the lock."""
-    last = next((m for m in reversed(store.state["messages"])
-                 if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
+    last = next((m for m in reversed(_thread_msgs(tid)) if m.get("answer") and not m.get("review")), None)
     text = " ".join([str((last or {}).get("answer") or ""), str(t.get("done") or ""), str(t.get("left") or "")])
     return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text)))
 
@@ -308,7 +334,7 @@ def attention(now_s: float | None = None, user: list[str] | None = None) -> list
     """Every open thread that needs attention ORCH can move now: {"thread", "kinds", "line", "sig"}; the threads that wait
     for the user alone are added to `user`. Takes the lock itself; gh is asked outside it."""
     now_s = time.time() if now_s is None else now_s
-    with store.lock:
+    with store.lock, indexed():
         found: dict[str, list[tuple[str, str]]] = {}
         prs: dict[str, list[str]] = {}
         for tid, t in store.state["threads"].items():
@@ -336,15 +362,18 @@ def attention(now_s: float | None = None, user: list[str] | None = None) -> list
                     found[tid].append(("pr", f"pull request {pr}: {bad}"))
     out = []
     with store.lock:
-        for tid, items in found.items():
-            t = store.state["threads"].get(tid)
-            now_items = thread_items(tid, t, now_s) if t else None
+        with indexed():
+            rows = []
+            for tid, items in found.items():
+                t = store.state["threads"].get(tid)
+                rows.append((tid, t, items, thread_items(tid, t, now_s) if t else None, last_message(tid) if t else None))
+        for tid, t, items, now_items, last_seen in rows:
             if now_items is None:
                 continue                             # it moved on while gh was asked (runs, closed, held): not listed
             items = now_items + [x for x in items if x[0] == "pr"]
             if not items:
                 continue
-            last = last_message(tid) or {}
+            last = last_seen or {}
             out.append({"thread": tid, "kinds": [k for k, _ in items],
                         "line": f"{tid} ({textrules.short(t.get('title'), 60)}): " + "; ".join(w for _, w in items)
                                 + f". Latest: {closing(t)}",

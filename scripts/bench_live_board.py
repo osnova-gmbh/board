@@ -114,7 +114,8 @@ def git_shim(folder: pathlib.Path, delay: float) -> pathlib.Path:
         raise SystemExit("--spawn-delay needs a POSIX git on PATH")
     folder.mkdir(parents=True, exist_ok=True)
     shim = folder / "git"
-    shim.write_text(f"#!/bin/sh\nsleep {delay}\nexec {real} \"$@\"\n", encoding="utf-8")
+    log = folder / "calls.log"           # one line per git process the server started: what it was asked
+    shim.write_text(f"#!/bin/sh\necho \"$*\" >> '{log}'\nsleep {delay}\nexec {real} \"$@\"\n", encoding="utf-8")
     shim.chmod(0o755)
     return folder
 
