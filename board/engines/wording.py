@@ -1,5 +1,6 @@
 """What each engine says when its account stops a run: (kind, wording) per engine. Pure data, no board imports, so
-continuity and the drivers can both read it without a circular import. kind is one of limit, quota, auth, model; the
+continuity and the drivers can both read it without a circular import. kind is one of limit, quota, auth, model,
+capacity (the account's cap on environments running at once); the
 order is the order they are tried in. A cloud session is Claude (continuity adds it)."""
 import re
 
@@ -58,6 +59,8 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
                              r"quota (?:will )?reset)\b")),
         ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
                             r"login required)\b")),
+        # the account's cap on cloud environments running at once (15 VMs): antigravity_cloud_runner's own words
+        ("capacity", re.compile(r"(?i)\breached its running-environment limit\b")),
     ],
     "fixture-agent": [],
 }

@@ -303,11 +303,11 @@ class HTTPBoard(unittest.TestCase):
         return self.evaluate('from board.db import SqliteBoardStore; from pathlib import Path; '
                              'print(json.dumps(SqliteBoardStore(Path(sys.argv[2])).read_state()))', str(self.data / "board.db"))
 
-    def evaluate(self, code, *args):
+    def evaluate(self, code, *args, timeout=30):
         """Run real offline production functions in a fresh interpreter on the same store."""
         code = 'import json,sys; sys.path.insert(0,sys.argv[1]); ' + code
         result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), *map(str, args)],
-                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
+                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=timeout, check=True)
         return json.loads(result.stdout)
 
     def git(self, cwd, *args):

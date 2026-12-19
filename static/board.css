@@ -596,6 +596,8 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--row);}
 .settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--btn-line); border-radius:4px; background:var(--field); color:var(--ink); font:inherit;}
 .settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:var(--green); cursor:pointer;}
+.settings-field .settings-env-hint {grid-column:1 / -1; margin:-6px 0 0; font-size:12px; color:var(--muted);}
+.settings-field .settings-env-hint code {text-transform:none; font-family:var(--mono); font-size:11px;}
 .decisions-presets {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:4px 0 16px;}
 .decisions-preset {text-align:left; background:var(--btn); color:var(--ink); border:1px solid var(--btn-line); border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
 .decisions-preset:hover {background:var(--btn-hover);}

@@ -292,6 +292,36 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual((ev[0]["old"], ev[0]["new"]), (selfupdate.START, new))
         self.assertIn("newer than the code", ev[0]["why"])
 
+    def test_a_restart_that_keeps_failing_stops_after_two_tries_and_asks_once(self):
+        # 18 Dec, Staging: every restart onto d12ff58 raised PermissionError, the old code kept running, and the same
+        # restart was logged 13 times, every 30 min
+        def failing():
+            self.restarts.append(1)
+            raise PermissionError(13, "Permission denied", "board-server.log")
+        runs.restart_board = failing
+        self.put("board/app.py", "x = 7\n")
+        new = self.push("code")
+        git(self.live, "pull", "-q", "--ff-only", "origin", "main")
+        self.tick()
+        states = []
+        for _ in range(16):                         # each round settles and keeps the gap between updates first
+            states.append(self.tick(2000))
+            __import__("time").sleep(0.3)           # a failing restart logs from its timer thread
+        moves = [st for st in states if st != "ready"]
+        self.assertEqual(moves[:2], ["restarting", "restarting"], states)
+        self.assertGreater(len(moves), 3, states)
+        self.assertEqual(set(moves[2:]), {"held"}, states)
+        self.assertEqual(len(self.restarts), selfupdate.RESTART_TRIES)
+        ev = [e["event"] for e in self.events()]
+        self.assertEqual(ev.count("restart"), selfupdate.RESTART_TRIES, ev)
+        self.assertEqual(ev.count("restart-gave-up"), 1, ev)
+        self.assertIn("PermissionError", selfupdate.view().get("why", "") + selfupdate._s["why"])
+        cards = [t for t in store.state["threads"].values() if t.get("selfupdateCard") == new]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual((cards[0]["status"], cards[0]["run"]), ("need", "idle"))
+        self.assertIn(new[:8], cards[0]["needs"])
+        self.assertFalse([m for m in store.state["messages"] if m["thread"] == cards[0]["id"]])
+
     def test_folder_pulled_by_hand_with_page_only_change_needs_nothing(self):
         self.put("static/board.js", "console.log(7)\n")
         self.push("page")

@@ -156,7 +156,7 @@ def wait(tid, t, msg, *, record=None, allow_cut_off=False):
     delivery_id = msg.get("deliveryId") or msg["id"]
     if store.message_finished(msg) and (allow_cut_off or store.is_committed_finished(msg)):
         store.preserve_finished(msg, carry_authority=True)
-    for field in ("answer", "answeredAt", "brokeOff", "limit", "live", "stalled"):
+    for field in ("answer", "answeredAt", "brokeOff", "limit", "live", "stalled", "incomplete"):
         msg.pop(field, None)
     msg.update(state="queued", remoteWait=time.time(), deliveryId=delivery_id)
     t.update(status="working", needs=WAIT, complete=False, claimsDone=False)
