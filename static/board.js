@@ -665,6 +665,7 @@
       const w=String(lim.why||"").toLowerCase();
       const contBrake=lim.rest==="brake"&&w.includes("continues")&&(w.includes("brake")||w.includes("in a row")||w.includes("without you"));
       if(!contBrake) return "waiting";
+      if(Date.parse(lim.until||"")>Date.now()) return "waiting";   // the brake's rest still runs: the board goes on by itself
     }
     return "need";
   };
