@@ -102,7 +102,7 @@ class Stand(unittest.TestCase):
     def board(self, script):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeBoard)
         srv.script = script
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return srv.server_address[1]

@@ -82,7 +82,7 @@ def test_standing_sweep(tmp_path):
             self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode())
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
         _install_fake_gh(tmp_path)
@@ -174,7 +174,7 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
         _install_fake_gh(tmp_path)
@@ -249,7 +249,7 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
             pass
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
         _install_fake_gh(tmp_path)

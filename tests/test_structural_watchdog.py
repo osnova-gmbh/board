@@ -715,7 +715,7 @@ def test_watchdog_wiring_background_dispatch_fault_isolation_http_health_and_nam
 
         # 2) Verify real HTTP GET /api/update exposes both watches['watchdog.tick'] and watchdog health.
         with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
-            srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            srv_thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             srv_thread.start()
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=10)

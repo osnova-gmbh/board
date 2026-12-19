@@ -32,7 +32,7 @@ class LocalCodex(unittest.TestCase):
             host = f"127.0.0.1:{port}"
             web.HOSTS.add(host)
             web.ORIGINS.add("http://" + host)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             try:
                 gate = json.loads(agents.pi_gate("T902", "r1")["BOARD_PI_GATE"])
                 gate["rules"].update(port=port, card_wait=3)

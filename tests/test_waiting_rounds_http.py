@@ -40,7 +40,7 @@ class WaitingRoundHTTP(unittest.TestCase):
                           "answeredAt": now, "answer": "closed just now"}], "permissions": []})
         store.procs.clear()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web.H)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         old_port, old_hosts = config.PORT, web.HOSTS
         config.PORT = server.server_port
         web.HOSTS = {f"127.0.0.1:{server.server_port}"}

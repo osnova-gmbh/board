@@ -616,7 +616,7 @@ class FileAndCliTools(HookCase):
                 pass
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Peek)
-        thread = threading.Thread(target=server.serve_forever)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
             env = {"BOARD_THREAD": "T620", "BOARD_RUN": "run", "BOARD_PORT": str(server.server_port),
