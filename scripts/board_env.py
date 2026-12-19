@@ -210,8 +210,7 @@ def _find_python(repo_dir: pathlib.Path | None = None) -> list[str]:
         venv_py = repo_dir / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
         if venv_py.is_file() and _has_pydantic(str(venv_py)):
             return [str(venv_py)]
-    if _has_pydantic(sys.executable):
-        return [sys.executable]
+    # no usable .venv yet: make it from pyproject.toml/uv.lock first, so the board never runs on a stray Python
     if repo_dir is not None and venv_py is not None and shutil.which("uv") and (repo_dir / "pyproject.toml").is_file():
         with suppress(OSError, subprocess.SubprocessError):
             r = subprocess.run(
@@ -224,6 +223,8 @@ def _find_python(repo_dir: pathlib.Path | None = None) -> list[str]:
             )
             if r.returncode == 0 and venv_py.is_file():
                 return [str(venv_py)]
+    if _has_pydantic(sys.executable):
+        return [sys.executable]
     if shutil.which("uv"):
         with suppress(OSError, subprocess.SubprocessError):
             r = subprocess.run(["uv", "python", "find", "3.11"], capture_output=True, text=True,
