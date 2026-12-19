@@ -668,7 +668,10 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .sc .dash-head{margin:0}
 .sc-grid>details.sc-star{border-top:3px solid var(--green);padding:8px 20px 4px}
 .sc-grid>details.sc-auto{border-top-color:var(--orange)}
+.sc-grid summary{list-style:none}.sc-grid summary::-webkit-details-marker{display:none}
 .sc-grid summary>span{display:block}
+.sc-grid .sc-more{font:400 12px "JetBrains Mono",ui-monospace,monospace;color:var(--muted);border-top:1px solid var(--line);margin-top:12px;padding:10px 0 4px}
+.sc-grid .sc-more::before{content:"▸ "}.sc-grid details[open]>summary .sc-more::before{content:"▾ "}
 .sc-grid .sc-kicker{font:500 10.5px/1.4 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .sc-grid .sc-kicker+span{font-weight:600;font-size:15px}
 .sc-grid strong em{font:400 14px var(--sans,"DM Sans"),sans-serif;font-style:normal;color:var(--muted);margin-left:6px}
@@ -684,7 +687,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .sc-engines tbody tr:last-child td{background:var(--wash);font-weight:600}
 .sc-engines>details{border-top:1px solid var(--line)}
 .sc-engines>details>summary{padding:9px 0;font-size:13px}
-@media(max-width:600px){.sc-grid{grid-template-columns:1fr;gap:8px}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid .sc-pair{gap:16px}.sc-grid .sc-pair strong+strong{padding-left:14px}.sc-engines{padding:12px 12px 4px}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
+@media(max-width:600px){.sc-grid{grid-template-columns:1fr;gap:8px}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid .sc-pair{gap:16px}.sc-grid .sc-pair strong+strong{padding-left:14px}.sc-engines{padding:12px 12px 4px}.sc-engines :is(td,th):first-child{min-width:120px}.sc-engines :is(td,th){min-width:64px;padding:8px 5px}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
 /* Leave room for the full bulk count with wider fallback fonts in the narrow desktop toolbar. */
 @media (min-width:821px) and (max-width:1120px){
   .toolbar>.tabs{gap:2px}

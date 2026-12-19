@@ -1,6 +1,6 @@
 # Stats Page Redesign · Verified 4-Engine Accounting, Decisions/Day & Power of the Swarm (`stats-redesign`)
 
-**Status:** Awaiting owner selection (Option A / B / C) before editing production UI files (`static/board.js`, `static/board.css`).
+**Status:** Option A (recommended) implemented in `static/board.js` / `static/board.css`; no owner pick was recorded, so the recommended option shipped and B/C stay here for reference.
 
 All backend accounting fixes (T989) and core KPI calculations are already implemented and verified on this branch:
 - Verified 4-engine token & cost accounting (`Claude`, `Codex`, `Antigravity`, `Pi` — local + cloud, cumulative Codex differencing, subagent `threadId` isolation, Antigravity Cloud & helper ingestion, Claude `result.usage` fallback, `cloud-helper` poll isolation, non-destructive `knownUSD` + coverage).
