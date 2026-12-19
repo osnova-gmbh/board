@@ -1433,6 +1433,23 @@ class ReHome(Base):
             threads.change_engine("TREST", "claude", "")
         self.assertEqual(t["limit"]["rest"], "retry")
 
+    def test_a_notice_with_no_usable_time_never_shortens_a_known_reset(self):
+        # scratch board, 19 Dec: codex out until 22 Dec; the decision engine on codex ended at 'usage limit' with
+        # 'Dec 22' (a date, no time), read as 30 minutes, and mark_out cut codex's reset down to that
+        codex_back = stamp(3 * 86400)
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "until": codex_back, "when": "Dec 22"})
+        want = limits._stamp(continuity._secs(codex_back) + limits.MARGIN_SECS)
+        for when in ("Dec 22", "soon", "the 22nd"):
+            with self.subTest(when=when):
+                self.assertGreaterEqual(limits.until(when, engine="codex"), want)
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "when": "Dec 22",
+                                 "until": limits.until("Dec 22", engine="codex")}, "T1")
+        self.assertGreaterEqual(store.state["accounts"]["codex"]["until"], codex_back)
+        self.assertEqual(limits.until("Dec 22", engine="claude"),          # claude's own reset, 2h out, is used for claude
+                         limits._stamp(continuity._secs(store.state["accounts"]["claude"]["until"]) + limits.MARGIN_SECS))
+
     def test_a_passed_time_of_day_uses_the_accounts_known_reset(self):
         lt = time.localtime()
         now = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 13, 48, 0, 0, 0, -1))

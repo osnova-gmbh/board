@@ -179,7 +179,7 @@ class WaitingTabControlsHTTP(unittest.TestCase):
             ],
             "permissions": [],
         }
-        with tempfile.TemporaryDirectory(prefix="board-waiting-release-") as td:
+        with tempfile.TemporaryDirectory(prefix="board-waiting-release-", ignore_cleanup_errors=True) as td:
             with _LiveBoard(pathlib.Path(td), seed) as board:
                 initial = board.get_state()["threads"]
                 self.assertEqual(initial["T_HELD"]["tab"], "paused")
@@ -267,7 +267,7 @@ class WaitingTabControlsHTTP(unittest.TestCase):
             ],
             "permissions": [],
         }
-        with tempfile.TemporaryDirectory(prefix="board-waiting-run-all-") as td:
+        with tempfile.TemporaryDirectory(prefix="board-waiting-run-all-", ignore_cleanup_errors=True) as td:
             with _LiveBoard(pathlib.Path(td), seed) as board:
                 # Unauthenticated caller refused.
                 anon_code, _ = board.post("/api/waiting/run-all", {"confirm": True}, authed=False)
