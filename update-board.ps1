@@ -2,7 +2,7 @@
 #   update-board.ps1 [-NonInteractive] [-Check] [-WaitTimeoutSeconds N]
 # BOARD_PORT (7820) and BOARD_DATA (.\data) work as for start-board.cmd. The branch is the checkout's own upstream (main or staging).
 # Steps: refuse a dirty tree, wait until no thread has a live run (read from BOARD_DATA\board.db), fetch, fast-forward only,
-# py_compile + node --check, restart gracefully (the board saves its state itself), wait for /api/health, confirm the threads that were active are still there.
+# py_compile + node --check, restart, wait for /api/health, confirm the threads that were active are still there.
 # -Check changes nothing. Without -NonInteractive it pauses before closing, so a double-click window stays readable.
 param([switch]$NonInteractive, [switch]$Check, [int]$WaitTimeoutSeconds = $(if ($env:BOARD_UPDATE_WAIT) { [int]$env:BOARD_UPDATE_WAIT } else { 10800 }))
 $ErrorActionPreference = "Continue"
@@ -36,16 +36,10 @@ function Get-Active {   # Ok = $false when board.db is unreadable; Ids = thread 
   if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Ids = @() } }
   return [pscustomobject]@{ Ok = $true; Ids = @($out | Where-Object { $_ }) }
 }
-function Request-Restart {   # the board's own restart: it saves its state, starts the new process, agents re-attach
-  try {
-    $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Method Post -Uri "http://127.0.0.1:$port/api/restart" -ContentType "application/json" -Body "{}" -Headers @{ Origin = "http://127.0.0.1:$port" }
-    return $r.StatusCode -eq 200
-  } catch { return $false }
-}
 function Start-Board {   # start-board.cmd clears the CODEX_* variables of an agent's shell, as for any other start
   New-Item -ItemType Directory -Force -Path (Join-Path $data "logs") | Out-Null
   $env:BOARD_NO_BROWSER = "1"
-  Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "start-board.cmd" -WorkingDirectory $dir -WindowStyle Hidden
+  Start-Process -FilePath (Join-Path $dir "start-board.cmd") -WorkingDirectory $dir -WindowStyle Hidden
 }
 function Short($s) { $s.Substring(0, 7) }
 
@@ -104,18 +98,16 @@ if ($up) {
   if (-not $act.Ok) { Fail "board.db became unreadable" }
   $ids = @($act.Ids)
   if ($ids.Count) { $before = @($ids); Say "a run started meanwhile ($($ids -join ',')); the board resumes it after the restart" }
-  # ask the board to restart itself (it saves its state first). Only when it does not answer is the process that owns
-  # the port stopped by hand (no save: the board's own recovery picks up from the last one), then started again.
-  if (Request-Restart) { Say "the board is restarting itself (state saved first)" }
-  else {
-    Say "the board did not accept a restart request; stopping it by process id"
-    $owner = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-    if (-not $owner.Count) { Fail "cannot find the process listening on port $port; restart the board by hand" }
-    foreach ($id in $owner) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-    Start-Sleep -Seconds 2
-    if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Fail "port $port is still in use after stopping the server; not starting a second one" }
-    Start-Board
-  }
+  # stop the server that owns the port (agents re-attach after a restart), then start it again. The board's own restart
+  # request answers only to the board page's session, so a script cannot use it. Its state is written moments after
+  # every change; wait a few seconds so the last answer is saved before the process goes.
+  Start-Sleep -Seconds 5
+  $owner = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+  if (-not $owner.Count) { Fail "cannot find the process listening on port $port; restart the board by hand" }
+  foreach ($id in $owner) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Seconds 2
+  if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Fail "port $port is still in use after stopping the server; not starting a second one" }
+  Start-Board
 } else {
   Start-Board
 }
