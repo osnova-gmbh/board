@@ -156,6 +156,11 @@ clock, nap = time.time, time.sleep          # the launch spacing's own clock (te
 LOG_CUTS = {"assistant": 2000, "user": 1000, "result": 1000, "tool_result": 400, "tool_use": 300}
 # an answer cut in the log is read again in parts (module docstring, "full"): each part is a tool output of its own,
 # so a part's whole line has to fit in LOG_CUTS["tool_result"]: "BOARD_PART " nonce k/n sha16 length, then the part
+# The limit: one part is 240 compressed bytes = 320 base64 characters (a line of about 375 with its header, under the
+# 400 the log keeps of a tool output), and the session prints one part per Bash call, so an answer takes at most
+# MAX_PARTS = 250 calls: 60,000 compressed bytes, about 190 kB of ordinary text. A longer one is not read again but
+# marked incomplete. tests/test_cloud_answer_parts.py rebuilds a real answer from its parts byte for byte and
+# checks these numbers against LOG_CUTS.
 PART_BYTES = 240                           # compressed bytes per part: 320 characters of base64, a line under 380
 MAX_PARTS = 250                            # longer answers (over 60 kB compressed) are not read again: marked incomplete
 FETCH_ROUNDS = 3                           # asks for the parts still missing after the session's turn ended
