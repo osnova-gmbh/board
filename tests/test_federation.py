@@ -43,6 +43,7 @@ from board.federation_crypto import (
     ed25519_verify,
     generate_keypair,
     public_key_from_seed,
+    sign_envelope,
     sign_request,
 )
 from board.federation_transport import (
@@ -1117,6 +1118,7 @@ def test_credential_isolation_and_local_agent_call_rejection(tmp_path, monkeypat
                 "private_key_b64": priv,
                 "private_key_file": str(outside_key),
                 "gateway_token": "inline-peer-tok-should-be-ignored",
+                "peer_public_key_b64": generate_keypair(issuer="vps-1")[2],
             },
         },
     }
@@ -1414,8 +1416,10 @@ def test_paginated_changes_mirror_and_multi_message_spend_accounting(tmp_path):
 def test_quota_aware_dispatch_rebalances_and_throttles_when_saturated(tmp_path):
     kid, priv, pub = generate_keypair(issuer="master")
     master_db = SqliteBoardStore(tmp_path / "master.db")
-    r1, s1, q1, u1 = _start_vps_node(tmp_path, "vps-hot", kid, pub, enable_quota=True, budget_1h_usd=10.0)
-    r2, s2, q2, u2 = _start_vps_node(tmp_path, "vps-cool", kid, pub, enable_quota=True, budget_1h_usd=10.0)
+    _, hot_priv, hot_pub = generate_keypair(issuer="vps-hot")
+    _, cool_priv, cool_pub = generate_keypair(issuer="vps-cool")
+    r1, s1, q1, u1 = _start_vps_node(tmp_path, "vps-hot", kid, pub, node_private_key_b64=hot_priv, enable_quota=True, budget_1h_usd=10.0)
+    r2, s2, q2, u2 = _start_vps_node(tmp_path, "vps-cool", kid, pub, node_private_key_b64=cool_priv, enable_quota=True, budget_1h_usd=10.0)
     assert q1 is not None and q2 is not None
     try:
         q1.publish_local_digest(spend_1h_override=9.8, spend_1m_override=1.0)  # red (>= 95%)
@@ -1428,8 +1432,8 @@ def test_quota_aware_dispatch_rebalances_and_throttles_when_saturated(tmp_path):
                 "board_id": "master",
                 "quota_digest": {"enabled": True},
                 "peers": {
-                    "vps-hot": {"carrier": "direct", "url": u1, "key_id": kid, "private_key_b64": priv, "quota_budget_usd": 10.0},
-                    "vps-cool": {"carrier": "direct", "url": u2, "key_id": kid, "private_key_b64": priv, "quota_budget_usd": 10.0},
+                    "vps-hot": {"carrier": "direct", "url": u1, "key_id": kid, "private_key_b64": priv, "peer_public_key_b64": hot_pub, "quota_budget_usd": 10.0},
+                    "vps-cool": {"carrier": "direct", "url": u2, "key_id": kid, "private_key_b64": priv, "peer_public_key_b64": cool_pub, "quota_budget_usd": 10.0},
                 },
             },
             allow_inline_secrets=True,
@@ -1801,3 +1805,83 @@ def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
             proc.wait(timeout=5)
         server.shutdown()
         server.server_close()
+
+
+def test_load_config_requires_peer_receipt_key_unless_explicitly_opted_out(tmp_path):
+    kid, priv, _pub = generate_keypair(issuer="master")
+    _, _node_priv, node_pub = generate_keypair(issuer="vps-a")
+    _, srv_node_priv, _ = generate_keypair(issuer="vps-real")
+    base = {"carrier": "direct", "url": "https://vps.example.internal", "key_id": kid, "private_key_b64": priv}
+    cfg = federation.load_config(
+        {
+            "enabled": True,
+            "role": "master",
+            "board_id": "master",
+            "peers": {
+                "vps-nokey": dict(base),
+                "vps-optout": {**base, "require_signed_receipts": False},
+                "vps-keyed": {**base, "peer_public_key_b64": node_pub},
+            },
+        },
+        allow_inline_secrets=True,
+    )
+    assert "vps-nokey" not in cfg.peers
+    assert cfg.peers["vps-keyed"].require_signed_receipts is True
+    assert cfg.peers["vps-optout"].require_signed_receipts is False
+
+    # A keyed peer whose node signs with a different key gets its real receipt rejected, not acked.
+    master_db = SqliteBoardStore(tmp_path / "master.db")
+    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-keyed", kid, _pub, node_private_key_b64=srv_node_priv)
+    try:
+        wrong_key = federation.load_config(
+            {
+                "enabled": True,
+                "role": "master",
+                "board_id": "master",
+                "peers": {"vps-keyed": {**base, "url": vps_url, "peer_public_key_b64": node_pub}},
+            },
+            allow_inline_secrets=True,
+        )
+        worker = OutboxWorker(master_db, wrong_key.peers)
+        worker.enqueue("vps-keyed", "T-sig", "thread.create", {"title": "Signed"}, expected_rev=0, request_id="sig-1")
+        res = worker.drain_target("vps-keyed")
+        assert res[0]["outcome"] == "rejected"
+    finally:
+        vps_srv.shutdown()
+        vps_srv.server_close()
+    assert vps_db.get_thread("T-sig") is not None  # committed remotely, but Master refuses the forged-key receipt
+
+
+def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
+    kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, _ = generate_keypair(issuer="vps-bad")
+    _, srv, _, url = _start_vps_node(tmp_path, "vps-bad", kid, pub, node_private_key_b64=node_priv)
+    parsed = urlsplit(url)
+    cases = [
+        ("board.changes.pull", {"op": "changes.pull", "after": "nope", "limit": 10}),
+        ("board.changes.pull", {"op": "changes.pull", "after": 0, "limit": [1]}),
+        ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "limit": "many"}),
+    ]
+    try:
+        for i, (operation, envelope) in enumerate(cases):
+            idem = f"bad-{i}"
+            packet = sign_envelope(
+                priv, kid, "vps-bad", envelope,
+                operation=operation, recipient_id="board:vps-bad", idempotency_key=idem,
+            )
+            body = json.dumps({
+                "operation": operation, "recipient_id": "board:vps-bad",
+                "idempotency_key": idem, "payload": packet,
+            }).encode()
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request("POST", "/remote/v1/gateway/deliver", body=body, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                data = json.loads(resp.read())
+            finally:
+                conn.close()
+            assert resp.status == 400, (operation, envelope, data)
+            assert "invalid" in data["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

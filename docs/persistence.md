@@ -165,7 +165,8 @@ SQLite SQL encapsulated inside `board/db.py`:
   bound to the outer gateway operation/recipient/idempotency key). Plaintext `http://` is
   rejected for non-loopback hosts unless explicitly opted in, and Master validates exact
   receipt fields (`board_id`, `request_id`, `thread_id`, `op`) plus Ed25519 `receipt_signature`
-  signed by the peer node key.
+  signed by the peer node key. Every peer must configure `peer_public_key_b64`; a peer without it is
+  skipped at load unless it explicitly sets `require_signed_receipts: false`.
 - **Durable outbox worker and live state reconciliation (`board/federation.py`,
   `board/federation_http.py`, `board/db.py`):** Master persists outbound commands in `outbox`
   with per-target monotonic FIFO ordering (`obx-<seq>-<hex>`), exponential backoff, strict

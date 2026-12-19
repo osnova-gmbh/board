@@ -507,8 +507,12 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             if key.role not in READ_ROLES:
                 self._send_json(403, {"error": "forbidden"})
                 return
-            after = int(envelope.get("after") or 0)
-            limit = min(500, max(1, int(envelope.get("limit") or 200)))
+            try:
+                after = int(envelope.get("after") or 0)
+                limit = min(500, max(1, int(envelope.get("limit") or 200)))
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": "invalid after or limit"})
+                return
             rows, latest, has_more = self.server.repository.read_changes_page(after_seq=after, limit=limit)
             inner_receipt = self._sign_if_configured({
                 "board_id": self.server.board_id,
@@ -532,7 +536,11 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "forbidden"})
                 return
             tid = str(envelope.get("thread_id") or "")
-            limit = min(500, max(1, int(envelope.get("limit") or 100)))
+            try:
+                limit = min(500, max(1, int(envelope.get("limit") or 100)))
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": "invalid limit"})
+                return
             found = self.server.repository.get_thread(tid)
             if found is None:
                 deliver_result({
