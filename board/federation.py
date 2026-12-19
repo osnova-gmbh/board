@@ -226,6 +226,15 @@ def load_config(
             gw_tok = str(item.get("gateway_token") or "").strip()
 
         peer_pub = str(item.get("peer_public_key_b64") or pcreds.get("peer_public_key_b64") or "").strip()
+        # Fail closed: receipts must be Ed25519-verified unless the operator explicitly opts out.
+        require_signed = item.get("require_signed_receipts", True) is not False
+        if require_signed and not peer_pub:
+            print(
+                f"federation: peer {pid!r} rejected: peer_public_key_b64 is required "
+                "(set require_signed_receipts: false to accept unsigned receipts)",
+                flush=True,
+            )
+            continue
         peers_map[pid] = PeerTarget(
             board_id=pid,
             carrier=str(item.get("carrier") or "direct").strip().lower(),
@@ -233,7 +242,7 @@ def load_config(
             key_id=str(item.get("key_id") or pcreds.get("key_id") or "").strip(),
             private_key_b64=priv_key,
             peer_public_key_b64=peer_pub,
-            require_signed_receipts=bool(item.get("require_signed_receipts", bool(peer_pub))),
+            require_signed_receipts=require_signed,
             allow_insecure_http=bool(item.get("allow_insecure_http", False)),
             gateway_url=str(item.get("gateway_url") or "").strip(),
             gateway_token=gw_tok,
