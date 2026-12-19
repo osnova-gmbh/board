@@ -390,12 +390,16 @@ def resurface_expired_snoozes(now_s: float | None = None) -> list[str]:
     return resurfaced
 
 
-def first_task(tid: str) -> str:
-    """The thread's original task: its first message (what it was started to do), cut to a readable size."""
+def first_task(tid: str, whole: bool = False) -> str:
+    """The thread's original task: its first message (what it was started to do), cut to a readable size; `whole`
+    gives it unchanged, as an agent that takes the work over needs it (19 Dec: cloud sessions handed a thread got
+    its first 3,000 characters on one line, and the evidence branch named at character 7,232 never reached them)."""
     # in a review thread the review request itself is the task; elsewhere a review run is never the task
     rv = (store.state["threads"].get(tid) or {}).get("kind") == "review"
     m = next((m for m in store.state["messages"] if isinstance(m, dict) and m.get("thread") == tid and (rv or not m.get("review"))), None)
-    return textrules.short(str(m.get("text") or ""), 3000) if m else ""
+    if not m:
+        return ""
+    return str(m.get("text") or "") if whole else textrules.short(str(m.get("text") or ""), 3000)
 
 
 def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
