@@ -1379,6 +1379,32 @@ class ReHome(Base):
         self.assertEqual(self.slot, [("T961", msg["id"], "codex")])   # the start went on, on codex
         self.assertTrue(t["now"].startswith("next run on codex at "))
 
+    def test_with_every_engine_out_the_start_guard_spawns_nothing(self):
+        # 18 Dec, continuity on: antigravity, codex and claude all out. A queued message on codex moves to claude (back
+        # soonest) and waits for ITS reset; one already on claude waits for claude's reset. No run starts either way
+        spawned = []
+        self.addCleanup(setattr, runs, "spawn", runs.spawn)
+        runs.spawn = lambda *a, **kw: spawned.append(a) or (_ for _ in ()).throw(AssertionError("spawned"))
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(3.5 * 86400), "when": ""})
+        claude_back = store.state["accounts"]["claude"]["until"]
+        want = limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS)
+        on_codex = self.thread("T1075", engine="codex", run="idle")
+        m1 = self.message("T1075", state="queued")
+        REAL_START("T1075", m1)
+        self.assertEqual(on_codex["engine"], "claude")
+        self.assertEqual((on_codex["limit"]["until"], on_codex["limit"]["engine"], on_codex["limit"]["msg"]),
+                         (want, "claude", m1["id"]))
+        self.assertTrue(on_codex["now"].startswith("next run on claude at "))
+        on_claude = self.thread("T988", engine="claude", run="idle")
+        m2 = self.message("T988", state="queued")
+        REAL_START("T988", m2)
+        self.assertEqual(on_claude["engine"], "claude")                # nothing is back sooner than claude itself
+        self.assertEqual((on_claude["limit"]["until"], on_claude["limit"]["engine"]), (want, "claude"))
+        self.assertEqual((m1["state"], m2["state"]), ("queued", "queued"))
+        self.assertEqual((spawned, self.slot, self.started), ([], [], []))
+        self.assertEqual(continuity.rehome_due(), [])                  # and the loop starts nothing either
+
     def test_changing_the_engine_drops_the_old_engines_wait(self):
         t, msg = self.codex_ran_out()
         t["run"] = "idle"
