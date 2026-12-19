@@ -193,6 +193,8 @@ sandbox keeps `.git` read-only, as the spike showed.
 
 ## 4. Cloud threads
 
+**Order.** A cloud thread fails over only between subscription clouds (Claude, Codex, Antigravity) that its kind's `order` lists, never onto Pi or this PC. When the provider the thread runs on is not in that `order`, it does not move: the board waits for the reset, the same as for any engine the user left out of the order.
+
 A cloud session's history lives on claude.ai. The board can't give it to another engine. What it can do:
 
 - **Push at every checkpoint.** A rule in the cloud hand-over and the cloud prompt: at every report (every
