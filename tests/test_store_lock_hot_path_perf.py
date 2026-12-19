@@ -481,7 +481,7 @@ class HotPathScaleLatencyTests(unittest.TestCase):
             store.start_writer()
             srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
             port = srv.server_address[1]
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
             def stream_worker(tid: str) -> None:
                 n = 0

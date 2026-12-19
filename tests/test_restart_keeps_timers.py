@@ -262,8 +262,9 @@ class SecondBoard(unittest.TestCase):
         d = self.data / "steer"
         d.mkdir()
         (d / "taken1.taken").write_text("{}", encoding="utf-8")
+        due = stamp(+14)                           # one value: the second start waits for this very moment, not for a new +14
         threads = {
-            "T1": thread("T1", autoContinue={"due": stamp(+14), "msg": "a1", "n": 1}, needs="the run broke off: the board continues it in 30 s (try 1 of 3)"),
+            "T1": thread("T1", autoContinue={"due": due, "msg": "a1", "n": 1}, needs="the run broke off: the board continues it in 30 s (try 1 of 3)"),
             "T3": thread("T3", run="idle", status="need", steerDir=str(d), runnerEngine="claude", runner=True, hold={"why": "w", "by": "user", "stop": True, "at": stamp(-60)}),
         }
         for i in range(6):                         # six threads whose rest is over: they must not all go in one round
@@ -285,7 +286,7 @@ class SecondBoard(unittest.TestCase):
         self.stop()                                                    # killed: the promise was never a timer to lose
 
         # second start, after the promise fell due: it is kept exactly once
-        time.sleep(max(0, store.ts(stamp(+14)) - time.time()) + 1)
+        time.sleep(max(0, store.ts(due) - time.time()) + 1)
         self.start()
         self.wait_for(lambda: len(self.retries("T1")) >= 1
                       and (self.state()["threads"]["T1"].get("autoContinue") or {}).get("msg") != "a1", 40,
@@ -314,7 +315,19 @@ class SecondBoard(unittest.TestCase):
         # third start: nothing more is sent, nothing is sent twice
         before = {m["id"] for m in self.state()["messages"]}
         self.start()
-        time.sleep(25)
+
+        def settled():
+            # nothing queued or running outside a hold and no promise still to fall due, seen twice half a second apart
+            def quiet():
+                st = self.state()
+                held = {tid for tid, t in st["threads"].items() if t.get("hold")}
+                return (not [m for m in st["messages"] if m["state"] in ("queued", "running") and m["thread"] not in held]
+                        and not any(isinstance(t.get("autoContinue"), dict) for t in st["threads"].values()))
+            if not quiet():
+                return False
+            time.sleep(0.5)
+            return quiet()
+        self.wait_for(settled, 25, "the third start settled")
         after = self.state()["messages"]
         # (the agent program is missing, so the continues the second start made broke off too, and the board promised each
         # thread its next one: those fall due now and are kept once. Nothing else may come: no message sent a second time)

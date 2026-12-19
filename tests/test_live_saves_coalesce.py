@@ -36,10 +36,10 @@ class SaveSoon(unittest.TestCase):
                 store.save_soon()
             self.assertEqual(save.call_count, 0, "nothing is saved before the delay")
             self.assertTrue(done.wait(5))
-            time.sleep(0.3)
-            self.assertEqual(save.call_count, 1)
+            self.assertEqual(save.call_count, 1, "one save for all 500 calls")
+            done.clear()
             store.save_soon()                      # a later change gets its own save
-            time.sleep(0.6)
+            self.assertTrue(done.wait(5))
             self.assertEqual(save.call_count, 2)
 
 
