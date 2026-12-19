@@ -39,6 +39,7 @@ MAX_SETTLES = 3                    # automatic settles per thread within the win
 SETTLE_WINDOW_S = 24 * 3600
 STALE_CLOUD_S = 2 * 3600           # a cloud request unresolved this long (watcher gone) is retired
 CHAIN_COOLDOWN_S = 30 * 60         # every engine failed: the engine switch waits this long after the last failure
+GRACE_S = 10 * 60                  # a rest or outage wait that ran out: the board's own resume goes first
 MARK = "settled"
 
 # Card classes that only the owner decides (policy.CLASSES ids): main/production, deploys, money, keys and grants,
@@ -483,6 +484,23 @@ def settle(tid: str, cls: str) -> str:
     return did if _send(tid, cls, text, DECIDER, did) else ""
 
 
+def due(t: dict[str, Any], cls: str, now_s: float) -> bool:
+    """Whether the decider settles this routine class now. A rest, an outage wait or an outside park is the board's own
+    wait first (limits.resume_due, continuity): the decider continues it only once that wait ran out and GRACE_S
+    passed without the board's own resume, or, with no end known, CHAIN_COOLDOWN_S after it began."""
+    if cls in ("continue-outage", "continue-brake"):
+        raw = t.get("limit")
+        lim: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        until = store.ts(lim.get("until"))
+        return now_s - until >= GRACE_S if until else _age(lim.get("at"), now_s) >= CHAIN_COOLDOWN_S
+    if cls == "continue-parked":
+        raw = t.get("parked")
+        park: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        if park.get("on") in ("outside", "board"):
+            return _age(park.get("at") or t.get("updated"), now_s) >= CHAIN_COOLDOWN_S
+    return True
+
+
 def sweep(now_s: float | None = None, *, limit: int = 16) -> list[str]:
     """The watch: every routine needs-you thread is settled by its decider. Returns 'tid: did' lines."""
     if not enabled():
@@ -491,7 +509,8 @@ def sweep(now_s: float | None = None, *, limit: int = 16) -> list[str]:
     with store.lock:
         msgs, perms = store.state["messages"], store.state["permissions"]
         found = [(tid, c) for tid, t in list(store.state["threads"].items())
-                 if isinstance(t, dict) and (c := classify(tid, t, msgs, perms, now_s)) in ROUTINE][:limit]
+                 if isinstance(t, dict) and (c := classify(tid, t, msgs, perms, now_s)) in ROUTINE
+                 and due(t, c, now_s)][:limit]
     out = []
     for tid, cls in found:
         did = settle(tid, cls)

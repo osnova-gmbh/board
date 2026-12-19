@@ -19,6 +19,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 
@@ -72,7 +73,7 @@ def main() -> int:
                     if c:
                         moves[c] += 1
         moves_after = collections.Counter({c: n for c, n in moves.items() if c not in settle.ROUTINE})
-        report = {
+        report: dict[str, Any] = {
             "needs_you_now": {"total": sum(before.values()), "by_class": dict(before.most_common()),
                               "projected_after": sum(after.values()), "projected_by_class": dict(after.most_common())},
             f"transitions_last_{args.days:g}_days": {"total": sum(moves.values()), "by_class": dict(moves.most_common()),
