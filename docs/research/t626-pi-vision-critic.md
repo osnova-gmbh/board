@@ -54,8 +54,21 @@ because Pi has no sandbox and Board's own gate is the only check (`pi_gate.ts`).
 arbitrary code. If one is adopted, pin the exact version, read its source first, and load it with `-e <path>`
 alongside `--no-extensions`, the same way Board loads `pi_gate.ts`. The recommended path below needs no plugin.
 
+## Not verified
+
+No `OPENROUTER_API_KEY` exists in the cloud VM, so these were not tested live:
+
+- The `images` flags of the OpenRouter catalog (`--list-models openrouter` returned nothing offline).
+- That a real vision model actually reads the pixels of a PNG Pi sends.
+
+Only Pi's request construction was verified, against a local mock server.
+
 ## Recommended follow-ups
 
+0. **First, once a key is available** (the implementation thread, not this one): run a live smoke test.
+   `OPENROUTER_API_KEY=... pi --list-models openrouter | grep -iE "gemini|claude|gpt"` to read the `images` column, then
+   `pi -p --no-session --no-extensions --tools read --model openrouter/<vision-slug> "Read shot.png and name the dominant color and any text in it"`
+   on a screenshot of known content (for example solid red with a printed word). Repeat with `openrouter/deepseek/deepseek-v4.1-flash` to confirm the text-only case drops the image.
 1. **Implement without plugins (smallest, safest).** Board extracts frames from each `.webm` with `ffmpeg`, using a fixed fps cap and a tile grid. It then runs `pi -p --no-session --no-extensions --tools read --model <vision-slug>` with the PNGs and grids passed as `@file` or `read` targets. `ffmpeg` must be on PATH. Cap the frame count so the grid stays legible.
 2. **Add a `pi_vision_model` setting and a capability check** (`get_available_models` or `--list-models`) that refuses or substitutes when the model has no image support. Surface "model cannot see images" as an error, since Pi itself stays silent.
 3. **Run a live smoke test with the OpenRouter key**, using one Gemini, one Claude and one GPT slug. Confirm the catalog `images` flags and have the model read a known screenshot (for example colored text) to confirm it actually sees the pixels.
