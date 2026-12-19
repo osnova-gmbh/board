@@ -5,13 +5,14 @@ Two carriers are supported out of the box:
    (e.g., over Tailscale or WireGuard; plaintext http:// is allowed only for loopback unless
    explicitly opted in).
 2. CogitGatewayTransport: adapter for the cogit.core Go Messaging Gateway
-   (packages/agent-messaging HTTP envelope API), wrapping end-to-end Ed25519-signed
+   (packages/agent-messaging A2A 1.0 API), wrapping end-to-end Ed25519-signed
    Board envelopes (binding gateway operation, recipient, and idempotency key) and verifying
    matching, peer-signed receipts so the gateway cannot forge or swap commands/acks.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 import http.client
 import ipaddress
 import json
@@ -356,7 +357,7 @@ class CogitGatewayTransport:
         self._poll_interval_s = max(0.0, float(async_poll_interval_s))
 
     def _gateway_headers(self, target: PeerTarget) -> dict[str, str]:
-        headers = {"X-Cogit-Tenant": target.tenant_id, "X-Cogit-Caller": target.caller_id}
+        headers = {"A2A-Extensions": "urn:cogit:agent-messaging:durable-submission:v1"}
         if target.gateway_token:
             headers["Authorization"] = f"Bearer {target.gateway_token}"
         return headers
@@ -372,6 +373,8 @@ class CogitGatewayTransport:
     ) -> tuple[int, dict[str, Any]]:
         if not target.gateway_url:
             raise TransportError(f"peer {target.board_id} has no gateway_url configured", retryable=False)
+        if not target.peer_public_key_b64:
+            raise TransportError("gateway requires peer_public_key_b64", retryable=False)
         recipient = target.effective_recipient_id
         signed_packet = sign_envelope(
             target.private_key_b64,
@@ -382,39 +385,49 @@ class CogitGatewayTransport:
             recipient_id=recipient,
             idempotency_key=idempotency_key,
         )
-        gw_envelope: dict[str, Any] = {
-            "tenant_id": target.tenant_id,
-            "caller_id": target.caller_id,
-            "recipient_id": recipient,
-            "operation": operation,
-            "idempotency_key": idempotency_key,
-            "payload": signed_packet,
-        }
+        # The gateway bounds submission lifetime independently of the signed
+        # Board command TTL. Preserve exact JSON numbers across Go's float64 codec.
+        deadline = datetime.now(UTC) + timedelta(seconds=60)
         if expires_at:
-            gw_envelope["expires_at"] = expires_at
-        body = canonical(gw_envelope).encode("utf-8")
-        status, data = _http_json(target.gateway_url, "POST", "/v1/messages", body, self._gateway_headers(target), target)
-
-        # Support gateways that return 202 Accepted with a message_id for receipt polling.
-        if status == 202 and isinstance(data.get("message_id"), str):
-            msg_id = quote(data["message_id"], safe="")
-            for _ in range(self._poll_attempts):
-                if self._poll_interval_s:
-                    time.sleep(self._poll_interval_s)
-                p_status, p_data = _http_json(
-                    target.gateway_url,
-                    "GET",
-                    f"/v1/messages/{msg_id}",
-                    b"",
-                    self._gateway_headers(target),
-                    target,
-                )
-                if p_status == 200:
-                    gw_state = str(p_data.get("status") or "").lower()
-                    if gw_state in ("delivered", "acked", "completed", "failed", "expired", "rejected", "conflict"):
-                        return p_status, p_data
-            return 503, {"error": "gateway_delivery_pending", "message_id": data["message_id"]}
-        return status, data
+            deadline = min(deadline, datetime.fromisoformat(expires_at))
+        part = {
+            "operation": operation,
+            "input": {"packet": canonical(signed_packet)},
+            "expiresAt": deadline.isoformat(),
+        }
+        request = {
+            "message": {"messageId": idempotency_key, "role": "ROLE_USER", "parts": [{"data": part}]},
+            "configuration": {"returnImmediately": True},
+        }
+        route = "/agents/" + quote(recipient, safe=":")
+        headers = self._gateway_headers(target)
+        status, data = _http_json(
+            target.gateway_url, "POST", route + "/message:send", canonical(request).encode(), headers, target,
+        )
+        if status != 200:
+            return status, data
+        task = data.get("task")
+        for attempt in range(self._poll_attempts + 1):
+            if not isinstance(task, dict) or task.get("id") != idempotency_key:
+                raise TransportError("gateway task identity mismatch", retryable=False)
+            try:
+                state = task["status"]["state"]
+                if state == "TASK_STATE_COMPLETED":
+                    result = json.loads(task["artifacts"][0]["parts"][0]["data"]["boardResult"])
+                    if isinstance(result, dict):
+                        return 200, result
+                    raise ValueError
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise TransportError("invalid gateway task result", retryable=False) from exc
+            if state not in ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING") or attempt == self._poll_attempts:
+                return 503, {"error": f"gateway task state: {state}"}
+            time.sleep(self._poll_interval_s)
+            status, task = _http_json(
+                target.gateway_url, "GET", route + "/tasks/" + quote(idempotency_key, safe=":"), b"", headers, target,
+            )
+            if status != 200:
+                return status, task
+        raise TransportError("gateway delivery pending")
 
     def deliver(self, target: PeerTarget, outbox_item: dict[str, Any]) -> TransportResult:
         cmd = _outbox_command_body(outbox_item)
