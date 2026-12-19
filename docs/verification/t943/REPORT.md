@@ -32,3 +32,6 @@ Artifacts (`artifacts/<width>-<theme>/`): screenshots (`chat-bottom-open`, `chat
 * No mobile device emulation (touch/is_mobile); 390px is a plain viewport. Chromium only. Linux only (no Windows verification).
 * **Owner instance: criterion remains UNPROVEN.** The owner's shared Board runs on the user's PC; this cloud container has no listener on 7820/7821 and no access to its data, process or running revision, and restricted pages/routes were not called. Permitted evidence only shows that merged `main` contains the T896 changes (#794 `2f39bea8`, #833 `7631e349` ancestors of origin/main `2cbdad1a`; follow-up test-only PR #1063 merged into staging). Whether the owner's running instance serves that revision/static assets is not established. T896 must not be called fully accepted on this evidence.
 * Existing suites run on this revision: `tests/test_index_ui.py test_screen_snap.py test_screens_end.py test_orch_lands_at_bottom.py test_queued_message_and_card.py` → 189 passed, 7 skipped.
+
+## Status of this evidence
+Verification only: no product code was changed. This evidence ships as PR #1086 into `staging` and is intentionally left open and **not merged** (the task forbids merging). Open item: the owner-instance criterion above stays unproven; ORCH reconciles it with T896.
