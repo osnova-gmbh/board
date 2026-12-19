@@ -2823,9 +2823,11 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         page.locator('[data-f="waiting"]').click()
         expect(bar).to_be_visible()
         expect(rel_btn).to_be_enabled()
-        expect(rel_btn).to_have_text("Release Hold (2)")
+        # T_HELD is held without a snooze, so it lives on the Paused tab and neither control counts it.
+        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
+        expect(rel_btn).to_have_text("Release Hold (1)")
         expect(run_btn).to_be_enabled()
-        expect(run_btn).to_have_text("Run All (4)")
+        expect(run_btn).to_have_text("Run All (3)")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         capture(page, screenshots, "waiting-controls-desktop-light.png", "waiting")
 
@@ -2847,11 +2849,10 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         with page.expect_response(lambda r: r.url.endswith("/api/waiting/release-hold") and r.request.method == "POST") as resp:
             rel_btn.click()
         assert resp.value.status == 200
-        assert set(resp.value.json()["released"]) == {"T_HELD", "T_SNOOZE_HOLD"}
+        assert set(resp.value.json()["released"]) == {"T_SNOOZE_HOLD"}
         expect(dlg).to_be_hidden()
-        wait_for_runs({"T_HELD", "T_SNOOZE_HOLD"})
+        wait_for_runs({"T_SNOOZE_HOLD"})
 
-        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
         expect(page.locator('#rows tr[data-t="T_SNOOZE_HOLD"]')).to_have_count(0)
         expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
         expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
@@ -2860,6 +2861,7 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         expect(run_btn).to_be_enabled()
         expect(run_btn).to_have_text("Run All (2)")
         state_after_rel = page.request.get("/api/state").json()["threads"]
+        assert state_after_rel["T_HELD"].get("held") and state_after_rel["T_HELD"]["tab"] == "paused"
         assert "startWhen" in state_after_rel["T_START_WHEN"]
         assert "waitFor" in state_after_rel["T_WAIT_FOR"]
         capture(page, screenshots, "waiting-controls-after-release-hold.png", "waiting")
