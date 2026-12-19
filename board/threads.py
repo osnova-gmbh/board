@@ -85,7 +85,8 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
-    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source,
+                        **({"by": source} if source.startswith("supervisor:") else {})})
     return ""
 
 
