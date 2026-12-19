@@ -72,7 +72,9 @@ class _GatewayRelayServer(ThreadingHTTPServer):
         swap_operation: str = "",
         swap_recipient: str = "",
         forge_receipt: dict[str, Any] | None = None,
+        hold_delivery: threading.Event | None = None,
     ) -> None:
+        self.hold_delivery = hold_delivery  # async deliveries wait here until set (None: deliver at once)
         self.routes = dict(routes)  # recipient_id -> VPS base URL
         self.expected_token = expected_token
         self.downstream_token = downstream_token
@@ -173,6 +175,8 @@ class _GatewayRelayHandler(BaseHTTPRequestHandler):
             self.server.messages[mid] = {"message_id": mid, "status": "queued"}
 
             def _deliver_async() -> None:
+                if self.server.hold_delivery is not None:
+                    self.server.hold_delivery.wait(30)
                 code, data = self._forward_to_vps(recipient_url, gw_msg)
                 if code == 200:
                     self.server.messages[mid] = {"message_id": mid, **data}
@@ -398,7 +402,7 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
         }
         transport = CompositeTransport({
             "direct": DirectHttpsTransport(),
-            "cogit_gateway": CogitGatewayTransport(async_poll_attempts=10, async_poll_interval_s=0.02),
+            "cogit_gateway": CogitGatewayTransport(async_poll_attempts=500, async_poll_interval_s=0.02),
         })
         worker = OutboxWorker(master_db, peers, transport=transport)
         mirror = FleetMirror(master_db, peers, transport=transport)
@@ -454,6 +458,60 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
         vps_direct_srv.server_close()
         vps_gw_srv.shutdown()
         vps_gw_srv.server_close()
+
+
+def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(tmp_path):
+    """A gateway that is still delivering when polling gives up must cause a retry, never a lost or duplicated command."""
+    kid, priv, pub = generate_keypair(issuer="master")
+    master_db = SqliteBoardStore(tmp_path / "master.db")
+    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-slow", kid, pub, gateway_auth_token="gw-vps-secret")
+    hold = threading.Event()
+    gw_srv = _GatewayRelayServer(
+        {"board:vps-slow": vps_url}, expected_token="master-gw-token", downstream_token="gw-vps-secret",
+        async_mode=True, hold_delivery=hold,
+    )
+    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    try:
+        peers = {"vps-slow": PeerTarget(
+            board_id="vps-slow", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw_srv.server_address[1]}",
+            gateway_token="master-gw-token", tenant_id="osnova", caller_id="master-board",
+            recipient_id="board:vps-slow", key_id=kid, private_key_b64=priv,
+        )}
+        transport = CompositeTransport({"cogit_gateway": CogitGatewayTransport(async_poll_attempts=2, async_poll_interval_s=0.01)})
+        worker = OutboxWorker(master_db, peers, transport=transport)
+        item = worker.enqueue("vps-slow", "T30", "thread.create", {"title": "Slow gateway", "status": "open"},
+                              expected_rev=0, request_id="slow-1")
+
+        first = worker.drain_once()["vps-slow"]
+        assert [x["outcome"] for x in first] == ["retry"]
+        assert first[0]["receipt"]["error"].startswith("gateway_delivery_pending")
+        assert master_db.get_outbox_item(item["delivery_id"])["outcome"] != "acked"
+
+        hold.set()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not any(
+            m.get("status") not in (None, "queued") for m in gw_srv.messages.values()
+        ):
+            time.sleep(0.02)
+        assert any(m.get("status") not in (None, "queued") for m in gw_srv.messages.values()), "gateway never delivered"
+
+        # Poll generously now that the gateway is no longer holding the message, and run past the retry backoff.
+        worker.transport = CompositeTransport({"cogit_gateway": CogitGatewayTransport(async_poll_attempts=500, async_poll_interval_s=0.02)})
+        later = datetime.now(UTC) + timedelta(seconds=5)  # past the 1 s first-retry backoff, inside the default TTL
+        second = worker.drain_once(now=later)["vps-slow"]
+        assert [x["outcome"] for x in second] == ["acked"]
+        assert master_db.get_outbox_item(item["delivery_id"])["receipt"]["rev"] == 1
+        # The retried create was applied once: the next ordered command at rev 1 is accepted and stored once.
+        follow = worker.enqueue("vps-slow", "T30", "thread.send", {"text": "after the slow receipt"}, expected_rev=1, request_id="slow-2")
+        assert [x["outcome"] for x in worker.drain_once(now=later)["vps-slow"]] == ["acked"]
+        assert master_db.get_outbox_item(follow["delivery_id"])["receipt"]["rev"] == 2
+        assert len(vps_db.read_thread_messages("T30")) == 1
+    finally:
+        hold.set()
+        gw_srv.shutdown()
+        gw_srv.server_close()
+        vps_srv.shutdown()
+        vps_srv.server_close()
 
 
 # ---- 4. Coalesced changes feed + 5+ VPS remote_threads mirror + on-demand history + opt-in quota digests ---------

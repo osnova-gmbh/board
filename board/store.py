@@ -81,7 +81,11 @@ def _recover(got):
 
 
 _board_store_lock = threading.Lock()
-_board_store_cache: tuple[tuple[str, int, int, int], SqliteBoardStore] | None = None
+# database path -> (signature, store or None, pin). On POSIX the pin is a read-only descriptor held open on
+# that file: while it is open the kernel keeps the inode allocated (even after the file is deleted), so a
+# new file at the same path never gets the same (dev, ino) and can't be mistaken for the cached one.
+_board_stores: dict[str, tuple[tuple[str, int, int, int], SqliteBoardStore | None, int | None]] = {}
+_stray_pins: list[int] = []
 
 
 def _db_file_sig(path: pathlib.Path) -> tuple[str, int, int, int] | None:
@@ -91,26 +95,80 @@ def _db_file_sig(path: pathlib.Path) -> tuple[str, int, int, int] | None:
         return None
     if st.st_size <= 0:
         return None
-    # st_ctime_ns is creation time on Windows but inode change time on POSIX (updated on every write).
-    created_ns = int(st.st_ctime_ns) if os.name == "nt" else int(getattr(st, "st_birthtime_ns", 0))
+    # Windows: st_ctime_ns is the creation time, so a replaced file differs even at a reused file id.
+    # POSIX: st_ctime_ns changes on every write, so it can't be part of the key; the pin above rules out
+    # a reused inode number instead.
+    created_ns = int(st.st_ctime_ns) if os.name == "nt" else 0
     return (str(path.resolve()), int(st.st_dev), int(st.st_ino), created_ns)
+
+
+def _same_file(a: tuple[str, int, int, int], b: tuple[str, int, int, int]) -> bool:
+    return a == b if os.name == "nt" else a[:3] == b[:3]
+
+
+def _still_there(sig: tuple[str, int, int, int]) -> bool:
+    try:
+        st = os.stat(sig[0])
+    except OSError:
+        return False
+    return (int(st.st_dev), int(st.st_ino)) == sig[1:3]
+
+
+def _unpin(fd: int | None) -> None:
+    # Only ever called for an inode that is no longer at its path: closing a descriptor drops this
+    # process's POSIX (SQLite) locks on that inode, which must never happen to the live board.db.
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _remember_store(path: pathlib.Path, sig: tuple[str, int, int, int], repo: SqliteBoardStore) -> None:
+    """Cache `repo` for the file `sig` describes (caller holds _board_store_lock)."""
+    key = sig[0]
+    entry = _board_stores.get(key)
+    if entry is not None and _same_file(entry[0], sig):
+        if entry[1] is None or entry[0] != sig:
+            _board_stores[key] = (sig, repo, entry[2])  # same file, already pinned
+        return
+    pin: int | None = None
+    if os.name != "nt":  # an open handle on Windows would block replacing or deleting board.db
+        try:
+            pin = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+            st = os.fstat(pin)
+        except OSError:
+            if pin is not None:
+                _stray_pins.append(pin)  # can't tell which file it is, so it is never closed
+            return
+        pinned = (key, int(st.st_dev), int(st.st_ino), 0)
+        if not _same_file(pinned, sig):
+            # The file changed again since `repo` was opened: pin the newer one without a store (the next
+            # call opens one for it). Closing this descriptor could drop locks on the live file.
+            sig, repo = pinned, None  # type: ignore[assignment]
+    if entry is not None and not (pin is not None and entry[0][1:3] == sig[1:3]):
+        _unpin(entry[2])  # its inode is gone from this path
+    _board_stores[key] = (sig, repo, pin)
+    for other, (osig, _, ofd) in list(_board_stores.items()):
+        if other != key and not _still_there(osig):
+            _unpin(ofd)  # a deleted or replaced database elsewhere (e.g. a finished test's folder)
+            del _board_stores[other]
 
 
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
-    global _board_store_cache
     db_path = config.STATE_FILE.with_name("board.db")
     sig = _db_file_sig(db_path)
     if sig is not None:
         with _board_store_lock:
-            cached = _board_store_cache
-            if cached is not None and cached[0] == sig:
+            cached = _board_stores.get(sig[0])
+            if cached is not None and cached[0] == sig and cached[1] is not None:
                 return cached[1]
     repo = SqliteBoardStore(db_path)
     new_sig = _db_file_sig(db_path)
     if new_sig is not None:
         with _board_store_lock:
-            _board_store_cache = (new_sig, repo)
+            _remember_store(db_path, new_sig, repo)
     return repo
 
 

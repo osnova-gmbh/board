@@ -62,7 +62,9 @@ def classify(p, now, tracked):
     age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
     queue = trunk_webhooks.parse_pr_status("", p)["status"]
     unqueued_s = 60 * threshold("pr_unqueued_minutes", 10)
-    if tracked.get("head") == p["headRefOid"] and queue == "open":
+    if queue == "unsubmitted":
+        queue = "open"                    # Trunk's box is unticked: a local "queued" record is wrong, not just stale
+    elif tracked.get("head") == p["headRefOid"] and queue == "open":
         # Do not let a stale local "queued" record hide an ejection once unqueued age passes with no live Trunk check.
         if tracked.get("state") != "queued" or age < unqueued_s:
             queue = tracked.get("state")
@@ -255,17 +257,22 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
             repair(repo, cwd, p, "independent review required before landing", key, "")
             return False
     if tid and pr_recovery.review_required(repo, number, tid, head):
+        if reviewgate.empty_exhausted(t, "quality", head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
+            return False
         if t.get("adoptedPr") and t.get("sweepReview") != head:
             msg = threads.enqueue(tid, f"Independently review https://github.com/{repo}/pull/{number} at {head}.",
-                                  auto=True, review="quality", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+                                  auto=True, review="quality", reviewLevel="deep", recoveryHead=head, recoveryPr=number,
+                                  recoveryRepo=repo)
             if msg and msg.get("reviewThread"):
                 with store.lock:
                     store.state["threads"][tid]["sweepReview"] = head
         return False
     gate = reviewgate.gate(tid, t) if tid else {}
+    if gate.get("review") and reviewgate.empty_exhausted(t, gate["review"], head):
+        return False
     if gate.get("review"):
         threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
-                        auto=True, review=gate["review"], recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+                        auto=True, review=gate["review"], reviewLevel=gate.get("level") or "deep", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
         return False
     if gate.get("stop"):
         return False

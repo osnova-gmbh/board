@@ -146,3 +146,37 @@ class ServerRestart(FullBoard):
                              if self.provider_env.exists() else [], bool)
         self.assertTrue(all(record == {'has_session': False, 'has_session_file': False} for record in records), records)
         self.until(self.snapshot, lambda state: bool(state['threads']['T5'].get('pid')))
+
+    def test_real_restart_goes_through_while_another_process_holds_the_server_log(self):
+        # 18 Dec, Staging: board-server.log was held open without sharing; every restart raised PermissionError and
+        # the old code kept running. The new board starts, writing a log of its own, and the old one exits.
+        before_pid = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        logs = self.data / 'logs'
+        logs.mkdir(exist_ok=True)
+        held = logs / 'board-server.log'
+        held.write_text('', encoding='utf-8')
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                             wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+            handle = kernel32.CreateFileW(str(held), 0x40000000, 0, None, 3, 0x80, None)   # GENERIC_WRITE, no sharing
+            self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+            self.addCleanup(kernel32.CloseHandle, handle)
+            with self.assertRaises(PermissionError):
+                held.open('a', encoding='utf-8')
+        else:
+            held.chmod(0)
+            self.addCleanup(held.chmod, 0o644)
+            if os.access(held, os.W_OK):
+                self.skipTest('this user can write any file: the log cannot be made unwritable')
+        self.request('/api/restart', {})
+        after_pid = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != before_pid)
+        self.assertNotEqual(after_pid, before_pid)
+        self.assertFalse(self.evaluate('from board import peers; '
+                                      'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid))
+        self.assertTrue(list(logs.glob('board-server-*.log')), 'the restart wrote no log of its own')
+        self.request('/api/threads/rename', {'thread': 'T5', 'title': 'written after a restart past a held log'})
+        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'written after a restart past a held log')

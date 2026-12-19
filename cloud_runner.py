@@ -21,7 +21,10 @@ How (the route a board thread proved on 11 Dec 2026):
           slower, until one gets through.
   launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
-          once got 429 for half of them (Dec 2026).
+          once got 429 for half of them (Dec 2026). A run waiting for its slot says so every WAIT_REPORT seconds
+          ({"type": "board.waiting", "until": <epoch>, "why": "queue" | "rate limit", "slot", "file"}): it has no
+          session yet and nothing else to say, and the board took that silence for a dead run (19 Dec: runs waiting
+          up to 53 min for a slot were closed as silent and retried, each retry claiming one more slot).
   skills  a thread that asks for skills (skills_check) has its session opened with a check instead of "ready": one
           Skill call to skill_check.skill and a reply holding skill_check.expect, the first sentence of that skill's
           body. Anything else ends the run before the task is sent: the environment did not load the plugin (a plugin
@@ -32,13 +35,25 @@ How (the route a board thread proved on 11 Dec 2026):
           for this turn and for the whole session). The runner reads that line from the tool output and reports the
           turn as {"type": "turn.completed", "usage": ...} (the board's run ledger and stats count it as Codex's) and
           the result's total_cost_usd as the relay's cost plus the turn's model cost at PRICES.
+  full    get_run_log trims every event to about 2,000 characters, ends it with "… [+N chars]" and puts each event
+          on one line (its line breaks become spaces), and RemoteTrigger has no other read of a session's events (its
+          actions: list, get, create, update, run, list_runs, get_run_log; get_run_log takes only session_id and
+          cursor, and its cursor pages through events, never through one event). So an answer whose last line is cut
+          is read again from the session itself: one more message asks it to run FETCH_SCRIPT once per part, which
+          finds the answer in its own Claude Code transcript and prints it in parts small enough for the log, base64
+          (line breaks kept) with its length and sha256. The runner reads the parts through get_run_log as usual and
+          checks them. When that fails, the cut answer is never given as a whole one: its marker stays, a note says
+          the rest could not be read, and the result line carries {"board_incomplete": {...}} (the board keeps it on
+          the message as "incomplete").
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
 the next message goes into it again.
 """
+import base64
 import collections
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -62,6 +77,7 @@ LAUNCH_GAP = 30                           # seconds between two session creation
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
+WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run waiting for its launch slot says so this often
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
 SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
                 "of its body.")
@@ -103,6 +119,43 @@ USAGE_STEP = ("\n\n(board bookkeeping: as the very last step of this turn, after
               "Claude Code session transcripts in this container (~/.claude/projects) and prints only the token totals "
               "per model, for this turn and for the whole session:\n{script}\n)")
 clock, nap = time.time, time.sleep          # the launch spacing's own clock (tests replace these, not the time module)
+# an answer cut in the log is read again in parts (module docstring, "full"): each part is a tool output of its own,
+# well under get_run_log's ~2,000 characters
+PART_BYTES = 1050                          # bytes of the answer per part: 1,400 characters of base64
+MAX_PARTS = 60                             # longer answers (over 63 kB) are not read again: marked incomplete
+HEAD_CHARS = 160                           # the start of the answer the session finds it by, as the log shows it
+FETCH_WAIT = float(os.environ.get("BOARD_CLOUD_FETCH_S") or 15 * 60)   # longest wait for the parts
+PART = re.compile(r"BOARD_PART ([0-9a-f]{16}) (?:(\d+)/(\d+) ([0-9a-f]{64}) (\d+) ([A-Za-z0-9+/=]*)|(none))")
+FETCH_SCRIPT = r"""python3 - '{nonce}' 0 '{head}' <<'EOF'
+import json,glob,os,sys,base64,hashlib
+n,k,h=sys.argv[1],int(sys.argv[2]),base64.b64decode(sys.argv[3]).decode('utf-8','replace')
+best=None
+for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive=True):
+    for l in open(f,encoding='utf-8',errors='replace'):
+        try:
+            e=json.loads(l);c=e['message']['content']
+            if e.get('type')!='assistant':
+                continue
+            t=c if isinstance(c,str) else ''.join(x.get('text','') for x in c if isinstance(x,dict) and x.get('type')=='text')
+        except Exception:
+            continue
+        if t and ' '.join(t.split()).startswith(h):
+            ts=str(e.get('timestamp') or '')
+            if best is None or ts>=best[0]:
+                best=(ts,t)
+if best is None:
+    print('BOARD_PART '+n+' none')
+    sys.exit()
+b=best[1].encode('utf-8');m=max(1,-(-len(b)//{size}))
+print('BOARD_PART %s %d/%d %s %d %s'%(n,k,m,hashlib.sha256(b).hexdigest(),len(b),base64.b64encode(b[k*{size}:(k+1)*{size}]).decode()))
+EOF"""
+FETCH_ASK = ("(board relay: your last answer is longer than the board can read from this session's log, so the board "
+             "reads it in parts. Run the command below in Bash, exactly as written. It prints one line, BOARD_PART, "
+             "holding k/n: then run the same command once more for each k from 1 to n-1, changing only the 0 after "
+             "the first quoted argument to k, one Bash call per part. Change no file and do no other work. When every "
+             "part is printed, reply with exactly: parts sent.)\n{script}")
+INCOMPLETE_NOTE = ("\n\n(the board could not read the rest of this answer from the cloud session: {why}. What is above "
+                   "is cut where the marker shows; the whole answer is in the cloud session.)")
 
 
 def emit(ev):
@@ -178,13 +231,13 @@ def usage_events():
     return ev, extra
 
 
-def finish(text, error=False):
+def finish(text, error=False, incomplete=None):
     ev, extra = usage_events()
     if ev:
         emit(ev)
     cost = spent + (extra["board_usage"]["model_cost_usd"] if extra else 0.0)
     emit({"type": "result", "subtype": "error" if error else "success", "is_error": error, "result": text,
-          "total_cost_usd": round(cost, 6), **extra})
+          "total_cost_usd": round(cost, 6), **extra, **({"board_incomplete": incomplete} if incomplete else {})})
     sys.exit(0)
 
 
@@ -307,28 +360,54 @@ def now_utc():
     return datetime.datetime.now(datetime.UTC)
 
 
+def _recount(state, now):
+    """The launch file's queue, made whole again: "slots" holds every waiting run's claimed time (token: epoch
+    seconds), "limited" the end of the last rate limit any run met, "next" when a new claim may go (kept for readers).
+    A slot whose gap after it has passed is dropped. A file from before slots were kept counts its "next" as a limit."""
+    slots = state.get("slots")
+    limited = float(state.get("limited") or 0)
+    if not isinstance(slots, dict):
+        slots, limited = {}, max(limited, float(state.get("next") or 0))
+    slots = {str(k): float(v) for k, v in slots.items() if isinstance(v, (int, float)) and float(v) + LAUNCH_GAP >= now}
+    nxt = max([limited] + [at + LAUNCH_GAP for at in slots.values()])
+    return {**state, "slots": slots, "limited": limited, "next": nxt}
+
+
 def launch_slot(path):
     """Wait for this run's turn to create a session: no sooner than LAUNCH_GAP seconds after the one before, and not
-    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one."""
+    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one.
+    While it waits, the run says so every WAIT_REPORT seconds ({"type": "board.waiting", "until", "why", "slot",
+    "file"}): the board takes a run waiting for its slot as alive until a little after that time, and frees the slot
+    when it closes the run before then (board/cloud.py release_launch)."""
     if not path:
         return
     taken = {}
+    token = uuid.uuid4().hex[:16]
 
     def take(state):
         now = clock()
-        at = max(now, float(state.get("next") or 0))
+        state = _recount(state, now)
+        at = max(now, state["next"])
         taken["at"] = at
-        return {**state, "next": at + LAUNCH_GAP}
+        taken["why"] = "rate limit" if state["limited"] >= at - 1 and state["limited"] > now else "queue"
+        return _recount({**state, "slots": {**state["slots"], token: at}}, now)
     _launch_state(path, take)
-    wait = taken["at"] - clock()
-    if wait > 0:
-        nap(wait)
+    while True:
+        wait = taken["at"] - clock()
+        if wait <= 0:
+            return
+        emit({"type": "board.waiting", "for": "launch", "until": round(taken["at"], 3), "why": taken["why"],
+              "slot": token, "file": path})
+        nap(min(wait, WAIT_REPORT))
 
 
 def rate_limited(path, seconds):
     """A create got HTTP 429: no run of the board creates a session again for `seconds`."""
+    def limit(state):
+        state = _recount(state, clock())
+        return _recount({**state, "limited": max(state["limited"], clock() + seconds)}, clock())
     if path:
-        _launch_state(path, lambda s: {**s, "next": max(float(s.get("next") or 0), clock() + seconds)})
+        _launch_state(path, limit)
 
 
 def create(cfg, body):
@@ -464,6 +543,98 @@ def read_since(cfg, sid, since):
     return lines
 
 
+def flat(text):
+    """Text as get_run_log shows it: on one line, every run of white space one space."""
+    return " ".join(text.split())
+
+
+def stamp():
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+
+
+def fetch_full(cfg, sid, shown):
+    """The whole of an answer the log shows cut (`shown`, with its "… [+N chars]"), read again from the session in
+    parts (module docstring, "full"). Returns (text, '') or (None, why not)."""
+    head = flat(CUT.sub("", shown))[:HEAD_CHARS]
+    if not head:
+        return None, "the log showed nothing of it to find it by"
+    nonce = uuid.uuid4().hex[:16]
+    script = (FETCH_SCRIPT.replace("{nonce}", nonce).replace("{size}", str(PART_BYTES))
+              .replace("{head}", base64.b64encode(head.encode("utf-8")).decode()))
+    since = stamp()
+    try:
+        send(cfg, sid, FETCH_ASK.format(script=script))
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+        return None, "the request for the rest did not reach the session (" + str(e)[:200] + ")"
+    parts: dict[int, bytes] = {}
+    total = size = 0
+    digest, why = "", "the session printed no part of it"
+    end = time.time() + FETCH_WAIT
+    poll = cfg.get("poll", 45)
+    while time.time() < end:
+        time.sleep(poll)
+        try:
+            lines = read_since(cfg, sid, since)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": str(e)[:300]})
+            why = "the session could not be read (" + (getattr(e, "said", "") or str(e))[:200] + ")"
+            continue
+        ended = False
+        for at, kind, text in lines:
+            if at <= since:
+                continue
+            if kind == "result":
+                ended = True
+            elif kind.startswith("tool_result"):
+                for m in PART.finditer(text):
+                    if m.group(1) != nonce:
+                        continue
+                    if m.group(7):
+                        return None, "the session did not find the answer in its own transcript"
+                    k, n, d, b = int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5))
+                    if n > MAX_PARTS:
+                        return None, f"it is longer than the board reads again ({b} bytes)"
+                    if (total and (n, d, b) != (total, digest, size)) or k >= n:
+                        return None, "the parts the session printed do not fit together"
+                    total, digest, size = n, d, b
+                    try:
+                        parts[k] = base64.b64decode(m.group(6), validate=True)
+                    except ValueError:
+                        return None, f"part {k + 1} came back unreadable"
+        if total and len(parts) == total:
+            break
+        if ended:
+            why = (f"the session printed {len(parts)} of its {total} parts" if total else
+                   "the session ended its turn without printing the parts")
+            return None, why
+        emit({"type": "board.alive", "session": sid})
+    else:
+        return None, why if not total else f"only {len(parts)} of {total} parts came within {int(FETCH_WAIT)} s"
+    whole = b"".join(parts[k] for k in range(total))
+    if len(whole) != size or hashlib.sha256(whole).hexdigest() != digest:
+        return None, "the parts did not add up to the answer the session holds (length or checksum)"
+    text = whole.decode("utf-8", "replace")
+    if not flat(text).startswith(head):
+        return None, "the session gave back another answer"
+    return text, ""
+
+
+def complete(cfg, sid, shown):
+    """The answer to give for `shown`, the turn's last line as the log has it: itself when whole, else read again in
+    full; when that fails, the cut text with its marker and a note, and why (for the result's board_incomplete)."""
+    m = CUT.search(shown)
+    if not m:
+        return shown, None
+    say("· the answer is longer than the cloud log shows; reading the rest from the session")
+    full, why = fetch_full(cfg, sid, shown)
+    if full is not None:
+        return full, None
+    missing = re.search(r"\+(\d+)", m.group(0))
+    say("· couldn't read the rest of the answer: " + why)
+    return shown + INCOMPLETE_NOTE.format(why=why), {"why": why, "shown": len(CUT.sub("", shown)),
+                                                       "missing": int(missing.group(1)) if missing else None}
+
+
 def working(since, lines, idle=None):
     """The session still works: its newest event (or the message, `since`) is less than IDLE old, by the session's
     own clock. Times are the cloud's, so a PC that slept meanwhile counts nothing of it against the session."""
@@ -541,8 +712,8 @@ def watch(cfg, sid, since):
                 emit({"type": "assistant", "message": {"role": "assistant", "content": [
                     {"type": "tool_use", "id": call_id, "name": kind.split(" ", 1)[-1], "input": shown}]}})
             elif kind == "result":
-                answer = last or CUT.sub("", text.split(" — ", 1)[-1])
-                finish(answer, error="is_error=true" in text)
+                answer, incomplete = complete(cfg, sid, last or text.split(" — ", 1)[-1])
+                finish(answer, error="is_error=true" in text, incomplete=incomplete)
         if working(since, lines):
             emit({"type": "board.alive", "session": sid})
 
