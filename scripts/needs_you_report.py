@@ -61,25 +61,30 @@ def main() -> int:
         before = collections.Counter(current.values())
         after = collections.Counter({c: n for c, n in before.items() if c not in settle.ROUTINE})
         since = now - args.days * 86400
-        moves: collections.Counter[str] = collections.Counter()
+        rows: list[dict[str, Any]] = []
         for f in sorted(data.glob("decisions*.jsonl")):
             for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
                 try:
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(row, dict) and store.ts(row.get("at")) >= since:
-                    c = settle.transition_class(row)
-                    if c:
-                        moves[c] += 1
-        moves_after = collections.Counter({c: n for c, n in moves.items() if c not in settle.ROUTINE})
+                if isinstance(row, dict):
+                    rows.append(row)
+        moved = settle.transitions(rows, since)
+        moved_after = settle.projected(moved)
+        moves = collections.Counter(c for _, c, _ in moved)
+        moves_after = collections.Counter(c for _, c, _ in moved_after)
+        key = f"transitions_last_{args.days:g}_days"
         report: dict[str, Any] = {
             "needs_you_now": {"total": sum(before.values()), "by_class": dict(before.most_common()),
                               "projected_after": sum(after.values()), "projected_by_class": dict(after.most_common())},
-            f"transitions_last_{args.days:g}_days": {"total": sum(moves.values()), "by_class": dict(moves.most_common()),
-                                                     "projected_after": sum(moves_after.values())},
+            key: {"total": len(moved), "by_class": dict(moves.most_common()),
+                  "projected_after": len(moved_after), "projected_by_class": dict(moves_after.most_common()),
+                  "threads": len({tid for tid, _, _ in moved})},
             "paths": {c: {"decider": who, "path": path} for c, (who, path) in settle.PATHS.items()},
-            "threads": current,
+            "threads": {tid: {"class": c, "decider": settle.PATHS[c][0], "path": settle.PATHS[c][1],
+                              "needs": str((threads.get(tid) or {}).get("needs") or "")[:160]}
+                        for tid, c in sorted(current.items())},
         }
         if args.json:
             print(json.dumps(report, indent=1))
@@ -87,11 +92,16 @@ def main() -> int:
         print(f"needs you now: {report['needs_you_now']['total']} -> projected {report['needs_you_now']['projected_after']}")
         for c, n in before.most_common():
             who, path = settle.PATHS[c]
-            print(f"  {n:4d}  {c:22s} {'settled by ' + who if who != settle.USER else 'stays with the owner':32s} {path}")
-        t = report[f"transitions_last_{args.days:g}_days"]
-        print(f"transitions into needs you, last {args.days:g} days: {t['total']} -> projected {t['projected_after']}")
-        for c, n in moves.most_common():
-            print(f"  {n:4d}  {c}")
+            print(f"  {n:4d} -> {after.get(c, 0):4d}  {c:22s} "
+                  f"{'settled by ' + who if who != settle.USER else 'stays with the owner':32s} {path}")
+        t = report[key]
+        print(f"transitions into needs you, last {args.days:g} days: {t['total']} ({t['threads']} threads) -> "
+              f"projected {t['projected_after']}")
+        for c in sorted(set(moves) | set(moves_after), key=lambda c: -moves.get(c, 0)):
+            print(f"  {moves.get(c, 0):4d} -> {moves_after.get(c, 0):4d}  {c:22s} {settle.PATHS[c][1]}")
+        print("every current needs-you thread:")
+        for tid, row in report["threads"].items():
+            print(f"  {tid:12s} {row['class']:22s} {row['decider']:16s} {row['needs']}")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
