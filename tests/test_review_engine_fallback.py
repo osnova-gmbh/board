@@ -195,6 +195,7 @@ class ReviewLimit(unittest.TestCase):
                                     {"id": "m2", "thread": "T2", "state": "failed", "text": "r", "review": "quality"}]
 
     def test_a_review_that_broke_off_is_not_counted(self):
+        store.state["messages"][-1]["limit"] = "4:30am"          # an engine reason (a usage limit): not the review's fault
         reviews.deliver_review("T1", "T2", "quality", {}, "", True)
         self.assertEqual(reviewgate.starts(self.work), 2)
 
@@ -208,6 +209,7 @@ class ReviewLimit(unittest.TestCase):
         self.assertEqual(reviewgate.starts(self.work), 3)
 
     def test_reviews_that_keep_breaking_off_still_end_at_the_limit(self):
+        store.state["messages"][-1]["limit"] = "4:30am"
         for _ in range(reviews.MAX_BROKEN + 3):
             self.work["gateStarts"] = 3
             reviews.deliver_review("T1", "T2", "quality", {}, "", True)
@@ -215,6 +217,7 @@ class ReviewLimit(unittest.TestCase):
         self.assertEqual(reviewgate.starts(self.work), 3)
 
     def test_a_broken_off_review_is_logged_as_failed_not_as_a_start(self):
+        store.state["messages"][-1]["limit"] = "4:30am"
         reviews.deliver_review("T1", "T2", "quality", {}, "", True)
         d = [x for x in store.recent_decisions("T1", n=50) if x["decision"] == "review-result"]
         self.assertTrue(d[-1]["failed"])
