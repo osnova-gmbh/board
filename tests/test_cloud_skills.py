@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -225,6 +226,17 @@ TASK_LOG = """
 """
 
 
+def as_logged(body, sent):
+    """A log body with the message the runner sent shown as the real get_run_log shows a user event: the whole
+    message on one line, cut after 1,000 characters with "… [+N chars]" (these logs give only its first words)."""
+    if not sent or not isinstance(body, str):
+        return body
+    whole = " ".join(sent[-1].split())
+    shown = whole if len(whole) <= 1000 else whole[:1000] + f"… [+{len(whole) - 1000} chars]"
+    return re.sub(r"(?m)^(\[[^\]]+\] user: )(.+)$",
+                  lambda m: m.group(1) + (shown if whole.startswith(m.group(2)) else m.group(2)), body)
+
+
 class TheRunner(unittest.TestCase):
     def run_main(self, cfg, answers):
         out, sent, slept = [], [], []
@@ -237,8 +249,9 @@ class TheRunner(unittest.TestCase):
         def fake_finish(text, error=False, incomplete=None):
             out.append({"type": "result", "result": text, "is_error": error})
             raise Done()
-        with mock.patch.object(cloud_runner, "remote", lambda claude, inp, timeout=240: answers[inp["action"]](inp)), \
-                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text))), \
+        with mock.patch.object(cloud_runner, "remote",
+                               lambda claude, inp, timeout=240: as_logged(answers[inp["action"]](inp), [t for _, t in sent])), \
+                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text)) or cloud_runner.stamp()), \
                 mock.patch.object(cloud_runner, "emit", out.append), mock.patch.object(cloud_runner, "finish", fake_finish), \
                 mock.patch.object(cloud_runner.time, "sleep", slept.append), mock.patch.object(sys, "argv", ["x", str(path)]):
             with mock.patch.object(cloud_runner.datetime, "datetime", wraps=cloud_runner.datetime.datetime) as dt:
