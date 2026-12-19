@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import config, events, fence, ghcalls, ownbranches, policy, rounds, startwhen, status, store, textrules, threads, waits
+from . import config, events, fence, ghcalls, mergequeue, ownbranches, policy, rounds, startwhen, status, store, textrules, threads, waits
 
 REPLAY_WINDOW_S = 300
 DEFAULT_RECONCILE_MINUTES = 15
@@ -1271,6 +1271,9 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
                 for line in str(c.get("body") or "").splitlines())
             for c in comments[trunk_idx + 1:]
         ) if trunk_idx >= 0 else False
+        if mergequeue.trunk_unsubmitted(comment_body):
+            out["status"] = "unsubmitted"  # Trunk's unticked template: nobody submitted it, whatever its text says
+            return out
         if _TRUNK_QUEUED_TEXT_RE.search(comment_body) and not _TRUNK_REMOVED_TEXT_RE.search(comment_body):
             out["status"] = "queued"
             return out
@@ -1346,6 +1349,8 @@ def reconcile_pr(
             "failed_checks": parsed["failed_checks"],
         }
         result["applied"] = process_event(ev, source="reconciler", now_s=now_s)
+    elif st == "unsubmitted":
+        result["applied"] = _release_unsubmitted(repo, pr, parsed, now_s)
     elif st == "closed":
         key = _pr_key(repo, pr)
         owner = find_owning_thread(repo, pr, branch=parsed["branch"])
@@ -1371,6 +1376,51 @@ def reconcile_pr(
         waits.due(now_s)
         result["applied"] = {"ok": True, "action": "closed", "repo": repo, "pr": pr, "thread": owner}
     return result
+
+
+def _release_unsubmitted(repo: str, pr: int, parsed: dict[str, Any], now_s: float | None) -> dict[str, Any]:
+    """A PR the board took for queued while Trunk's box is unticked: drop that, then land it through the board's own
+    gate, or put the gate's reason on the thread. It leaves the tracked list, so this runs once per false queue."""
+    key = _pr_key(repo, pr)
+    owner = find_owning_thread(repo, pr, branch=parsed["branch"])
+    head = str(parsed.get("head_sha") or "").lower()
+    now_iso = store.now()
+    with store.lock:
+        box = _box()
+        prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
+        owner = owner or str(prev.get("thread") or "")
+        box["tracked"][key] = {**prev, "repo": repo, "pr": pr, "state": "unsubmitted", "updatedAt": now_iso,
+                               "source": "reconciler"}
+        t = store.state["threads"].get(owner) if owner else None
+        cloud_thread = isinstance(t, dict) and bool(t.get("cloud"))
+        if isinstance(t, dict):
+            tq = t.get("trunkQueue")
+            if isinstance(tq, dict) and tq.get("state") == "queued":
+                tq.update(state="unsubmitted", updatedAt=now_iso)
+            park = t.get("parked")
+            if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
+                t.pop("parked", None)
+            t["updated"] = now_iso
+    why = "nobody submitted it to the Trunk queue"
+    landed: dict[str, Any] = {}
+    if cloud_thread and head:
+        from . import cloudmerge            # gh calls: outside store.lock
+        landed = cloudmerge.request(owner, repo, pr, head)
+        why = str(landed.get("reason") or "") if not landed.get("ok") else ""
+    if why:
+        with store.lock:
+            t = store.state["threads"].get(owner) if owner else None
+            busy = owner in store.procs or (isinstance(t, dict) and t.get("run") == "running")
+            if isinstance(t, dict) and t.get("status") != "done" and not busy:
+                t["status"] = "need"
+                t["needs"] = textrules.short(f"{repo}#{pr} is not in the Trunk merge queue: {why}. "
+                                             "Submit it, or move the thread to done?", 400)
+                t["complete"] = False
+                t["updated"] = store.now()
+    store.log_decision({"thread": owner or "BOARD", "decision": "trunk-pr-not-queued", "source": "reconciler",
+                        "repo": repo, "pr": pr, "head": head, "landed": bool(landed.get("ok")), "reason": why})
+    store.save_and_push()
+    return {"ok": True, "action": "unsubmitted", "repo": repo, "pr": pr, "thread": owner, "landed": bool(landed.get("ok"))}
 
 
 def reconcile_once(

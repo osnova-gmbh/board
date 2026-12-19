@@ -58,7 +58,9 @@ def classify(p, now, tracked):
     age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
     queue = trunk_webhooks.parse_pr_status("", p)["status"]
     unqueued_s = 60 * threshold("pr_unqueued_minutes", 10)
-    if tracked.get("head") == p["headRefOid"] and queue == "open":
+    if queue == "unsubmitted":
+        queue = "open"                    # Trunk's box is unticked: a local "queued" record is wrong, not just stale
+    elif tracked.get("head") == p["headRefOid"] and queue == "open":
         # Do not let a stale local "queued" record hide an ejection once unqueued age passes with no live Trunk check.
         if tracked.get("state") != "queued" or age < unqueued_s:
             queue = tracked.get("state")
