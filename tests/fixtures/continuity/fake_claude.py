@@ -16,11 +16,18 @@ What a call does when the account is in:
       cloud session (create, list_runs, get_run_log)
   --cloud <session> (cloud_runner.py's send): the message goes into the simulated session, which works on it as above
 The simulated session's log reads like the real get_run_log: each event on one line (its white space one space each),
-cut after LOG_CUT characters with "… [+N chars]". A message with FAKE-LONG N gets an answer of about N characters, in
-lines, that ends with a MERGE REQUEST line; the session keeps its answers in a Claude Code transcript of its own
-(<dir>/home/.claude/projects), and a message holding cloud_runner's BOARD_PART command is worked on as a model would:
-the command runs (this interpreter, that home) once per part. Control "fetch": "ignore" makes the session answer
-without running it, "drop" leaves the last part out, "garble" changes a character of the first part.
+cut with "… [+N chars]" after as many characters as the real one keeps for its kind (LOG_CUTS: assistant text 2,000,
+a user message 1,000, a tool output 400, a tool call 300; counted in a real session's log on 19 Dec 2026). A message
+with FAKE-LONG N gets an answer of about N characters, in lines, that ends with a MERGE REQUEST line; the session
+keeps its answers in a Claude Code transcript of its own (<dir>/home/.claude/projects), and a message holding
+cloud_runner's BOARD_PART command is worked on as a model would: the command runs (this interpreter, that home) once
+per part, or once per k a follow-up names. Control "fetch": "ignore" makes the session answer without running it,
+"drop" leaves the last part out every time, "drop-once" only the first time, "garble" changes a character of the
+first part, "loop" prints every part in one Bash call (one tool output). A message that says it is part k of n of a
+longer one is answered "part k kept.". Control "send_fail": N makes the first N sends fail on the way ("read
+ECONNRESET"); with "send_fail_arrives": true the message still goes into the session. Control "arrive_cut": N keeps
+only the first N characters of every message that goes into the session. Every message that went into a session is
+in <dir>/inbox-<session>.jsonl, whole.
 """
 import datetime
 import json
@@ -35,7 +42,8 @@ import uuid
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 CTL = pathlib.Path(os.environ.get("FAKE_CLAUDE_CTL") or "fake-claude.json")
-LOG_CUT = 2000                    # get_run_log's cut of one event (Dec 2026: answers end at 2,013-2,049 characters)
+LOG_CUT = 2000                    # get_run_log's cut of assistant text (Dec 2026: answers end at 2,013-2,049 characters)
+LOG_CUTS = {"assistant": LOG_CUT, "user": 1000, "result-text": 1000, "tool_result": 400, "tool_use": 300}
 CUT_MARK = re.compile(r"… \[\+\d+ chars\]$")
 MERGE_LINE = "MERGE REQUEST: osnova-gmbh/board#42 " + "0123456789abcdef" * 2 + "01234567"
 CLOSING = ("DONE: {done}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\n"
@@ -204,6 +212,16 @@ def long_answer(n):
     return "\n\n".join(paras) + "\n\nDONE: the work above.\n" + MERGE_LINE
 
 
+def noisy_answer(n):
+    """An answer of about n characters that compresses little (checksums in lines), ending with a MERGE REQUEST line."""
+    import hashlib
+    rows, i = [], 0
+    while sum(len(r) + 1 for r in rows) < n - len(MERGE_LINE) - 1:
+        i += 1
+        rows.append(f"{i:04d} {hashlib.sha256(str(i).encode()).hexdigest()} ok")
+    return "\n".join(rows) + "\n" + MERGE_LINE
+
+
 def run_part(c, command, k):
     """What one Bash call of the BOARD_PART command prints, with k for its 0: the script runs here, in the home."""
     first, _, rest = command.partition("\n")
@@ -217,26 +235,43 @@ def run_part(c, command, k):
 
 
 def plan_fetch(c, sid, text, start):
-    """The session's turn on cloud_runner's request for the rest of an answer: the command once per part."""
+    """The session's turn on cloud_runner's request for the rest of an answer: the command once per part (or once per
+    k the follow-up names)."""
     s = load_session(c, sid)
     ev = s["events"]
-    ev.append([start, "user", text.splitlines()[0][:200]])
+    ev.append([start, "user", text])
     command = text[text.index("python3 - "):]
     t = start + 1
-    if c.get("fetch") != "ignore":
-        out0 = run_part(c, command, 0)
-        m = re.search(r" 0/(\d+) ", out0)
-        n = int(m.group(1)) if m else 1
-        for k in range(n):
-            if c.get("fetch") == "drop" and k == n - 1 and n > 1:
-                break
-            got = out0 if k == 0 else run_part(c, command, k)
-            if c.get("fetch") == "garble" and k == 0:
-                got = got[:-10] + ("A" if got[-10] != "A" else "B") + got[-9:]
-            ev.append([t, "tool_use Bash", json.dumps({"command": command.replace(" 0 ", f" {k} ", 1)})])
-            ev.append([t + 0.5, "tool_result", got])
+    mode = c.get("fetch")
+    named = re.search(r"these k values: ([\d, ]+)", text)
+    if mode != "ignore":
+        if named:
+            ks = [int(x) for x in named.group(1).replace(",", " ").split()]
+        else:
+            out0 = run_part(c, command, 0)
+            m = re.search(r" 0/(\d+) ", out0)
+            ks = list(range(int(m.group(1)) if m else 1))
+        if mode == "drop" and not named and len(ks) > 1:
+            s["never"] = ks.pop()                   # this part never comes, however often it is asked for
+        elif mode == "drop":
+            ks = [k for k in ks if k != s.get("never")]
+        elif mode == "drop-once" and not s.get("dropped") and len(ks) > 1:
+            ks = ks[:-1]
+            s["dropped"] = True
+        outs = [run_part(c, command, k) for k in ks]
+        if mode == "garble" and outs and not named:
+            g = outs[0]
+            outs[0] = g[:-10] + ("A" if g[-10] != "A" else "B") + g[-9:]
+        if mode == "loop":
+            ev.append([t, "tool_use Bash", json.dumps({"command": "for k in ...; do " + command + "; done"})])
+            ev.append([t + 0.5, "tool_result", "\n".join(outs)])
             t += 1
-    said = "parts sent." if c.get("fetch") != "ignore" else "I can't run that here."
+        else:
+            for k, got in zip(ks, outs, strict=True):
+                ev.append([t, "tool_use Bash", json.dumps({"command": command.replace(" 0 ", f" {k} ", 1)})])
+                ev.append([t + 0.5, "tool_result", got])
+                t += 1
+    said = "parts sent." if mode != "ignore" else "I can't run that here."
     ev.append([t, "assistant", said])
     ev.append([t + 1, "result", f"success is_error=false — {said}"])
     transcribe(c, sid, t, said)
@@ -250,7 +285,14 @@ def plan_turn(c, sid, text, start):
         return
     s = load_session(c, sid)
     ev = s["events"]
-    ev.append([start, "user", text.splitlines()[0][:200] if text else ""])
+    ev.append([start, "user", text])
+    kept = re.match(r"\(board: this message is too long to go in at once, so it comes in \d+ parts.*?This is part (\d+) of", text)
+    if kept:
+        said = f"part {kept.group(1)} kept."
+        ev.append([start + 1, "assistant", said])
+        ev.append([start + 2, "result", f"success is_error=false — {said}"])
+        save_session(c, sid, s)
+        return
     t = start + 2
     slow = re.search(r"FAKE-SLOW (\d+)", text)
     n = 0
@@ -268,16 +310,23 @@ def plan_turn(c, sid, text, start):
     long = re.search(r"FAKE-LONG (\d+)", text)
     if long:
         done = long_answer(int(long.group(1)))
+    noisy = re.search(r"FAKE-NOISY (\d+)", text)
+    if noisy:
+        done = noisy_answer(int(noisy.group(1)))
     ev.append([t + 2, "assistant", done])
     ev.append([t + 3, "result", f"success is_error=false — {done}"])
     transcribe(c, sid, t + 2, done)
     save_session(c, sid, s)
 
 
-def condensed(text):
-    """One event as get_run_log shows it: on one line, cut after LOG_CUT characters."""
+def condensed(text, kind="assistant"):
+    """One event as get_run_log shows it: on one line, cut after as many characters as its kind keeps."""
     flat = " ".join(str(text).split())
-    return flat if len(flat) <= LOG_CUT else flat[:LOG_CUT] + f"… [+{len(flat) - LOG_CUT} chars]"
+    cut = LOG_CUTS.get(kind.split(" ")[0], LOG_CUT)
+    if kind == "result" and " — " in flat:          # a result keeps its own words, then 1,000 of the answer's
+        head, _, said = flat.partition(" — ")
+        return head + " — " + condensed(said, "result-text")
+    return flat if len(flat) <= cut else flat[:cut] + f"… [+{len(flat) - cut} chars]"
 
 
 def helper_call(c):
@@ -299,7 +348,7 @@ def helper_call(c):
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         body = "HTTP 200\n" + json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]})
     elif action == "get_run_log":
-        lines = [f"[{iso(at)}] {kind}: {condensed(text)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
+        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
         body = "HTTP 200\n" + json.dumps({"next_cursor": None}) + "\n" + "\n".join(lines)
     else:
@@ -317,8 +366,27 @@ def cloud_send(c):
     if limited(c):
         print(json.dumps({"ok": False, "error": c.get("notice") or "limit"}))
         return
-    plan_turn(c, sid, text, time.time())
+    d = pathlib.Path(c.get("dir") or ".")
+    fails = d / "send-fails.txt"
+    failed = int(fails.read_text() or 0) if fails.is_file() else 0
+    if failed < int(c.get("send_fail") or 0):
+        fails.write_text(str(failed + 1))
+        if c.get("send_fail_arrives"):
+            take(c, sid, text)
+        print(json.dumps({"ok": False, "session_id": sid, "error": "read ECONNRESET"}))
+        print(f"Error: failed to send message to cloud session {sid}: read ECONNRESET", file=sys.stderr)
+        return
+    take(c, sid, text)
     print(json.dumps({"ok": True, "session": sid}))
+
+
+def take(c, sid, text):
+    """The message goes into the session (cut to "arrive_cut" characters when the control says so)."""
+    if c.get("arrive_cut"):
+        text = text[:int(c["arrive_cut"])]
+    with open(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": time.time(), "text": text}, ensure_ascii=False) + "\n")
+    plan_turn(c, sid, text, time.time())
 
 
 def main():

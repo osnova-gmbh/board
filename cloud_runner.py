@@ -38,16 +38,27 @@ How (the route a board thread proved on 11 Dec 2026):
           for this turn and for the whole session). The runner reads that line from the tool output and reports the
           turn as {"type": "turn.completed", "usage": ...} (the board's run ledger and stats count it as Codex's) and
           the result's total_cost_usd as the relay's cost plus the turn's model cost at PRICES.
-  full    get_run_log trims every event to about 2,000 characters, ends it with "… [+N chars]" and puts each event
-          on one line (its line breaks become spaces), and RemoteTrigger has no other read of a session's events (its
-          actions: list, get, create, update, run, list_runs, get_run_log; get_run_log takes only session_id and
-          cursor, and its cursor pages through events, never through one event). So an answer whose last line is cut
-          is read again from the session itself: one more message asks it to run FETCH_SCRIPT once per part, which
-          finds the answer in its own Claude Code transcript and prints it in parts small enough for the log, base64
-          (line breaks kept) with its length and sha256. The runner reads the parts through get_run_log as usual and
-          checks them. When that fails, the cut answer is never given as a whole one: its marker stays, a note says
-          the rest could not be read, and the result line carries {"board_incomplete": {...}} (the board keeps it on
-          the message as "incomplete").
+  full    get_run_log trims every event, ends it with "… [+N chars]" and puts it on one line (its line breaks become
+          spaces). The cut depends on the event's kind (LOG_CUTS, counted in a real session's log on 19 Dec 2026):
+          assistant text 2,000 characters, a user message 1,000, a tool output 400, a tool call's input 300. RemoteTrigger
+          has no other read of a session's events (its actions: list, get, create, update, run, list_runs, get_run_log;
+          get_run_log takes only session_id and cursor, and its cursor pages through events, never through one event).
+          So an answer whose last line is cut is read again from the session itself: one more message asks it to run
+          FETCH_SCRIPT once per part, which finds the answer in its own Claude Code transcript, compresses it and prints
+          one part of it per call, base64, small enough for a tool output's 400 characters, with the parts' count, the
+          compressed length and the start of the answer's sha256. Parts the session left out, or the log showed cut,
+          are asked for again (FETCH_ROUNDS). The runner reads the parts through get_run_log as usual and checks them.
+          When that fails, the cut answer is never given as a whole one: its marker stays, a note says the rest could
+          not be read, and the result line carries {"board_incomplete": {...}} (the board keeps it on the message as
+          "incomplete"). (Until 19 Dec the parts were 1,400 characters of base64: the log kept 400 of each, so every
+          long answer came back "part 1 came back unreadable", or wrong parts that broke later.)
+  brief   the board's message goes in whole or the thread says it didn't. A message longer than a command line holds
+          (ARG_LIMIT) goes in as several messages, one after the other: each but the last asks the session to keep it
+          and reply "part k kept", and the next goes only after that reply. Every message's arrival is checked in the
+          log: its user event shows how many characters the session got ("… [+N chars]" counts the rest), and a
+          message that arrived shorter than it went is said in the thread and on the result ({"board_incomplete":
+          {"brief": {...}}}). A send that fails on the way (19 Dec: "read ECONNRESET") is tried again, unless the log
+          shows the message arrived after all: it never goes in twice.
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
@@ -65,6 +76,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
@@ -125,15 +137,19 @@ USAGE_STEP = ("\n\n(board bookkeeping: as the very last step of this turn, after
               "Claude Code session transcripts in this container (~/.claude/projects) and prints only the token totals "
               "per model, for this turn and for the whole session:\n{script}\n)")
 clock, nap = time.time, time.sleep          # the launch spacing's own clock (tests replace these, not the time module)
+# get_run_log's cut of one event, by its kind: characters of the flattened text it keeps before "… [+N chars]"
+# (counted in a real session's log on 19 Dec 2026, session_016igt9UYZSaUdfNtvXQgE2L: 115 events)
+LOG_CUTS = {"assistant": 2000, "user": 1000, "result": 1000, "tool_result": 400, "tool_use": 300}
 # an answer cut in the log is read again in parts (module docstring, "full"): each part is a tool output of its own,
-# well under get_run_log's ~2,000 characters
-PART_BYTES = 1050                          # bytes of the answer per part: 1,400 characters of base64
-MAX_PARTS = 60                             # longer answers (over 63 kB) are not read again: marked incomplete
+# so a part's whole line has to fit in LOG_CUTS["tool_result"]: "BOARD_PART " nonce k/n sha16 length, then the part
+PART_BYTES = 240                           # compressed bytes per part: 320 characters of base64, a line under 380
+MAX_PARTS = 250                            # longer answers (over 60 kB compressed) are not read again: marked incomplete
+FETCH_ROUNDS = 3                           # asks for the parts still missing after the session's turn ended
 HEAD_CHARS = 160                           # the start of the answer the session finds it by, as the log shows it
-FETCH_WAIT = float(os.environ.get("BOARD_CLOUD_FETCH_S") or 15 * 60)   # longest wait for the parts
-PART = re.compile(r"BOARD_PART ([0-9a-f]{16}) (?:(\d+)/(\d+) ([0-9a-f]{64}) (\d+) ([A-Za-z0-9+/=]*)|(none))")
+FETCH_WAIT = float(os.environ.get("BOARD_CLOUD_FETCH_S") or 15 * 60)   # longest wait for the parts, per ask
+PART = re.compile(r"BOARD_PART ([0-9a-f]{16}) (?:(\d+)/(\d+) ([0-9a-f]{16}) (\d+) ([A-Za-z0-9+/=]*)(…)?|(none))")
 FETCH_SCRIPT = r"""python3 - '{nonce}' 0 '{head}' <<'EOF'
-import json,glob,os,sys,base64,hashlib
+import json,glob,os,sys,base64,hashlib,zlib
 n,k,h=sys.argv[1],int(sys.argv[2]),base64.b64decode(sys.argv[3]).decode('utf-8','replace')
 best=None
 for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive=True):
@@ -152,16 +168,32 @@ for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive
 if best is None:
     print('BOARD_PART '+n+' none')
     sys.exit()
-b=best[1].encode('utf-8');m=max(1,-(-len(b)//{size}))
-print('BOARD_PART %s %d/%d %s %d %s'%(n,k,m,hashlib.sha256(b).hexdigest(),len(b),base64.b64encode(b[k*{size}:(k+1)*{size}]).decode()))
+b=best[1].encode('utf-8');z=zlib.compress(b,9);m=max(1,-(-len(z)//{size}))
+print('BOARD_PART %s %d/%d %s %d %s'%(n,k,m,hashlib.sha256(b).hexdigest()[:16],len(z),base64.b64encode(z[k*{size}:(k+1)*{size}]).decode()))
 EOF"""
 FETCH_ASK = ("(board relay: your last answer is longer than the board can read from this session's log, so the board "
              "reads it in parts. Run the command below in Bash, exactly as written. It prints one line, BOARD_PART, "
              "holding k/n: then run the same command once more for each k from 1 to n-1, changing only the 0 after "
-             "the first quoted argument to k, one Bash call per part. Change no file and do no other work. When every "
-             "part is printed, reply with exactly: parts sent.)\n{script}")
+             "the first quoted argument to k, one Bash call per part (never several parts in one call: the log keeps "
+             "only the start of each call's output). Change no file and do no other work. When every part is printed, "
+             "reply with exactly: parts sent.)\n{script}")
+FETCH_MORE = ("(board relay: some parts of your last long answer did not come through the log. Run the command below "
+              "in Bash once for each of these k values: {ks}, changing only the 0 after the first quoted argument to k, "
+              "one Bash call per part. Change no file and do no other work. Then reply with exactly: parts sent.)\n"
+              "{script}")
 INCOMPLETE_NOTE = ("\n\n(the board could not read the rest of this answer from the cloud session: {why}. What is above "
                    "is cut where the marker shows; the whole answer is in the cloud session.)")
+BRIEF_NOTE = ("\n\n(board: the cloud session got only {got} of the {sent} characters of the message it answered: the "
+              "message was cut on its way in, so this answer may miss what the rest asked.)")
+SEND_TRIES = 4                             # sends that failed on the way (ECONNRESET, a timeout) before the run gives up
+SEND_RETRY = float(os.environ.get("BOARD_CLOUD_SEND_RETRY_S") or 10)   # first wait before a send is tried again
+PART_KEEP = ("(board: this message is too long to go in at once, so it comes in {n} parts, one after the other. This "
+             "is part {k} of {n}: keep it, do no work on it yet and use no tool, and reply with exactly: part {k} "
+             "kept.)\n\n")
+PART_LAST = ("(board: this is part {n} of {n}, the last. The message is parts 1 to {n} together, in order, with "
+             "nothing between them: now work on the whole of it.)\n\n")
+PART_WAIT = float(os.environ.get("BOARD_CLOUD_PART_WAIT_S") or 10 * 60)   # longest wait for "part k kept"
+brief_cut: dict | None = None               # a message that reached the session shorter than it went: {got, sent}
 
 
 def emit(ev):
@@ -241,6 +273,10 @@ def finish(text, error=False, incomplete=None):
     ev, extra = usage_events()
     if ev:
         emit(ev)
+    if brief_cut:                             # the answer may be whole, the message it answered was not
+        text += BRIEF_NOTE.format(**brief_cut)
+        why = f"the message reached the cloud session cut ({brief_cut['got']} of {brief_cut['sent']} characters)"
+        incomplete = {"why": why, **(incomplete or {}), "brief": dict(brief_cut)}
     cost = spent + (extra["board_usage"]["model_cost_usd"] if extra else 0.0)
     emit({"type": "result", "subtype": "error" if error else "success", "is_error": error, "result": text,
           "total_cost_usd": round(cost, 6), **extra, **({"board_incomplete": incomplete} if incomplete else {})})
@@ -519,44 +555,6 @@ class SessionArchived(RuntimeError):
     """The cloud refused a message because the thread's saved session is archived: it never takes a message again."""
 
 
-def send(cfg, sid, text):
-    if len(text) > ARG_LIMIT:
-        text = text[:ARG_LIMIT] + "\n\n(the message was cut here: it was longer than a command line holds)"
-    p = subprocess.run([cfg["claude"], "-p", text, "--cloud", sid, "--output-format", "json"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-    try:
-        ok = json.loads(p.stdout.strip().splitlines()[-1]).get("ok")
-    except (ValueError, IndexError, AttributeError):
-        ok = False
-    if not ok:
-        said = (p.stdout + p.stderr).strip()
-        why = "the message did not reach the cloud session: " + said[-300:]
-        if ARCHIVED.search(said):
-            raise SessionArchived(why)
-        raise RuntimeError(why)
-
-
-def deliver(cfg, sid, text, since):
-    """Put `text` into the thread's session `sid`. When the cloud says that session is archived (it never takes a
-    message again, and every later run sent to the same saved id failed the same way), a fresh session is started
-    instead and gets the thread's handover (its goal, its last report: cfg["handover"]) in front of the message; the
-    board learns the new session from "board.cloud". Returns (session id, since, whether the session is a new one)."""
-    try:
-        send(cfg, sid, with_usage_step(text, since))
-        return sid, since, False
-    except SessionArchived as e:
-        if not cfg.get("handover"):
-            raise
-        say(f"Â· the thread's cloud session {sid} is archived and takes no more messages; starting a new session ({str(e)[-120:]})")
-    new_sid, url, trig = start(cfg)
-    emit({"type": "board.cloud", "session": new_sid, "url": url, "trigger": trig, "model": cfg["model"],
-          "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
-    say(f"Â· the cloud session started: {url}")
-    since = stamp()
-    send(cfg, new_sid, with_usage_step(cfg["handover"] + text, since))
-    return new_sid, since, True
-
-
 def read_since(cfg, sid, since):
     """The session's log lines back to `since`, oldest first. get_run_log gives the newest 200 events a page, so after
     a long gap (the PC slept while the session worked on) the older pages are read too, back to where it stood."""
@@ -587,6 +585,149 @@ def stamp():
     return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 
+def received(text):
+    """How many characters of a message the session got, from its user event in the log (flattened, maybe cut)."""
+    m = CUT.search(text)
+    if not m:
+        return len(text)
+    more = re.search(r"\+(\d+)", m.group(0))
+    return len(text[:m.start()]) + (int(more.group(1)) if more else 0)
+
+
+def same_message(text, sent):
+    """A user event in the log is this message: its start, as the log shows it, is the message's start."""
+    shown, want = flat(CUT.sub("", text)), flat(sent)
+    n = min(len(shown), len(want), 200)
+    return n > 0 and shown[:n] == want[:n]
+
+
+def got_short(got, sent):
+    """A message that arrived shorter than it went: a real cut, not a counting difference (an emoji counted twice)."""
+    return got < sent - max(20, sent // 50)
+
+
+def check_arrival(text, sent):
+    """The session's user event `text` for the message `sent`: a cut is kept for the result and said in the thread."""
+    global brief_cut
+    got, want = received(text), len(flat(sent))
+    if got_short(got, want) and not brief_cut:
+        brief_cut = {"got": got, "sent": want}
+        say(f"· the cloud session got only {got} of the {want} characters of the message: it was cut on its way in")
+
+
+def arrived(cfg, sid, since, sent):
+    """The session's user event for `sent` after `since`, from its log: the event's text, or None (not there yet,
+    or the log can't be read)."""
+    try:
+        lines = read_since(cfg, sid, since)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return None
+    return next((t for at, k, t in lines if at > since and k == "user" and same_message(t, sent)), None)
+
+
+def send(cfg, sid, text):
+    """Put `text` into the session as one message; returns the time just before it went in. A send that fails on the
+    way is tried again, but never when the log shows the message arrived after all, and never on the account's limit."""
+    if len(text) > ARG_LIMIT:                   # deliver() splits long messages: this never cuts one silently
+        raise RuntimeError(f"a message of {len(text)} characters is longer than a command line holds")
+    since = stamp()
+    said = ""
+    for attempt in range(SEND_TRIES):
+        try:
+            p = subprocess.run([cfg["claude"], "-p", text, "--cloud", sid, "--output-format", "json"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+            said = (p.stdout + p.stderr)[-300:].strip()
+            try:
+                ok = json.loads(p.stdout.strip().splitlines()[-1]).get("ok")
+            except (ValueError, IndexError, AttributeError):
+                ok = False
+        except subprocess.TimeoutExpired:
+            ok, said = False, "the send took longer than 180 s"
+        if ok:
+            return since
+        if ARCHIVED.search(said):              # the session never takes a message again: no retry, a fresh session
+            raise SessionArchived("the message did not reach the cloud session: " + said)
+        if ACCOUNT_OUT.search(said) or attempt == SEND_TRIES - 1:
+            break
+        time.sleep(SEND_RETRY * 2 ** attempt)
+        if arrived(cfg, sid, since, text) is not None:
+            return since
+        say(f"· the message did not reach the cloud session ({said[-120:]}); sending it again")
+    raise RuntimeError("the message did not reach the cloud session: " + said)
+
+
+def split_message(text, room):
+    """`text` in pieces of at most `room` characters, cut at a line break where one is near."""
+    out = []
+    while len(text) > room:
+        at = text.rfind("\n", room // 2, room)
+        at = at + 1 if at > 0 else room
+        out.append(text[:at])
+        text = text[at:]
+    return [*out, text]
+
+
+def wait_kept(cfg, sid, since, k, sent):
+    """Wait for the session's turn on part k of a long message to end; its arrival is checked on the way."""
+    end, seen_user = time.time() + PART_WAIT, False
+    while time.time() < end:
+        time.sleep(cfg.get("poll", 45))
+        try:
+            lines = read_since(cfg, sid, since)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": str(e)[:300]})
+            continue
+        for at, kind, text in lines:
+            if at <= since:
+                continue
+            if kind == "user" and not seen_user and same_message(text, sent):
+                seen_user = True
+                check_arrival(text, sent)
+            elif kind == "result" and seen_user:
+                return
+        emit({"type": "board.alive", "session": sid})
+    raise RuntimeError(f"the cloud session did not take part {k} of the message within {int(PART_WAIT)} s")
+
+
+def deliver_whole(cfg, sid, text, tail=""):
+    """The board's message (`text`, then `tail`) into the session, whole: in one message when it fits a command line,
+    else in parts that each wait for the session's "part k kept". Returns (the time just before the last message
+    went in, that message)."""
+    whole = text + tail
+    if len(whole) <= ARG_LIMIT:
+        return send(cfg, sid, whole), whole
+    room = ARG_LIMIT - len(tail) - max(len(PART_KEEP), len(PART_LAST)) - 20
+    pieces = split_message(text, room)
+    n = len(pieces)
+    say(f"· the message is {len(whole)} characters, more than one send holds: it goes in as {n} parts")
+    for k, piece in enumerate(pieces[:-1], 1):
+        part = PART_KEEP.format(k=k, n=n) + piece
+        wait_kept(cfg, sid, send(cfg, sid, part), k, part)
+    last = PART_LAST.format(n=n) + pieces[-1] + tail
+    return send(cfg, sid, last), last
+
+
+def deliver(cfg, sid, text, since):
+    """Put `text` (with the usage step) into the thread's session `sid`, whole (deliver_whole). When the cloud says that
+    session is archived (it never takes a message again), a fresh session is started instead and gets the thread's
+    handover (cfg["handover"]: its goal, its last report) in front of the message; the board learns the new session from
+    "board.cloud". Returns (session id, the time just before the last message went in, that message, since, new)."""
+    try:
+        at, sent = deliver_whole(cfg, sid, text, with_usage_step("", since))
+        return sid, at, sent, since, False
+    except SessionArchived as e:
+        if not cfg.get("handover"):
+            raise
+        say(f"· the thread's cloud session {sid} is archived and takes no more messages; starting a new session ({str(e)[-120:]})")
+    new_sid, url, trig = start(cfg)
+    emit({"type": "board.cloud", "session": new_sid, "url": url, "trigger": trig, "model": cfg["model"],
+          "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
+    say(f"· the cloud session started: {url}")
+    since = stamp()
+    at, sent = deliver_whole(cfg, new_sid, cfg["handover"] + text, with_usage_step("", since))
+    return new_sid, at, sent, since, True
+
+
 def fetch_full(cfg, sid, shown):
     """The whole of an answer the log shows cut (`shown`, with its "… [+N chars]"), read again from the session in
     parts (module docstring, "full"). Returns (text, '') or (None, why not)."""
@@ -596,57 +737,83 @@ def fetch_full(cfg, sid, shown):
     nonce = uuid.uuid4().hex[:16]
     script = (FETCH_SCRIPT.replace("{nonce}", nonce).replace("{size}", str(PART_BYTES))
               .replace("{head}", base64.b64encode(head.encode("utf-8")).decode()))
-    since = stamp()
-    try:
-        send(cfg, sid, FETCH_ASK.format(script=script))
-    except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
-        return None, "the request for the rest did not reach the session (" + str(e)[:200] + ")"
     parts: dict[int, bytes] = {}
+    trouble: dict[int, str] = {}                  # what was wrong with a part still missing: cut, unreadable
+    crowded = False                               # parts printed together in one call, whose output the log cut
     total = size = 0
     digest, why = "", "the session printed no part of it"
-    end = time.time() + FETCH_WAIT
     poll = cfg.get("poll", 45)
-    while time.time() < end:
-        time.sleep(poll)
+    for round_ in range(FETCH_ROUNDS + 1):
+        if round_:
+            missing = [k for k in range(total) if k not in parts]
+            ask = FETCH_MORE.format(ks=", ".join(map(str, missing)), script=script)
+        else:
+            ask = FETCH_ASK.format(script=script)
         try:
-            lines = read_since(cfg, sid, since)
-        except (RuntimeError, subprocess.TimeoutExpired) as e:
-            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": str(e)[:300]})
-            why = "the session could not be read (" + (getattr(e, "said", "") or str(e))[:200] + ")"
-            continue
-        ended = False
-        for at, kind, text in lines:
-            if at <= since:
+            since = send(cfg, sid, ask)
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+            return None, "the request for the rest did not reach the session (" + str(e)[:200] + ")"
+        end, ended = time.time() + FETCH_WAIT, False
+        while time.time() < end and not ended:
+            time.sleep(poll)
+            try:
+                lines = read_since(cfg, sid, since)
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": str(e)[:300]})
+                why = "the session could not be read (" + (getattr(e, "said", "") or str(e))[:200] + ")"
                 continue
-            if kind == "result":
-                ended = True
-            elif kind.startswith("tool_result"):
-                for m in PART.finditer(text):
-                    if m.group(1) != nonce:
-                        continue
-                    if m.group(7):
-                        return None, "the session did not find the answer in its own transcript"
-                    k, n, d, b = int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5))
-                    if n > MAX_PARTS:
-                        return None, f"it is longer than the board reads again ({b} bytes)"
-                    if (total and (n, d, b) != (total, digest, size)) or k >= n:
-                        return None, "the parts the session printed do not fit together"
-                    total, digest, size = n, d, b
-                    try:
-                        parts[k] = base64.b64decode(m.group(6), validate=True)
-                    except ValueError:
-                        return None, f"part {k + 1} came back unreadable"
+            for at, kind, text in lines:
+                if at <= since:
+                    continue
+                if kind == "result":
+                    ended = True
+                elif kind.startswith("tool_result"):
+                    if nonce in text and text.count("BOARD_PART") > 1 and CUT.search(text):
+                        crowded = True
+                    for m in PART.finditer(text):
+                        if m.group(1) != nonce:
+                            continue
+                        if m.group(8):
+                            return None, "the session did not find the answer in its own transcript"
+                        k, n, d, b = int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5))
+                        if n > MAX_PARTS:
+                            return None, f"it is longer than the board reads again ({b} compressed bytes)"
+                        if (total and (n, d, b) != (total, digest, size)) or k >= n:
+                            return None, "the parts the session printed do not fit together"
+                        total, digest, size = n, d, b
+                        if k in parts:
+                            continue
+                        if m.group(7) or CUT.match(text[m.end(6):]):
+                            trouble[k] = f"part {k + 1} was cut in the cloud log"
+                            continue
+                        try:
+                            parts[k] = base64.b64decode(m.group(6), validate=True)
+                            trouble.pop(k, None)
+                        except ValueError:
+                            trouble[k] = f"part {k + 1} came back unreadable"
+            if total and len(parts) == total:
+                break
+            if not ended:
+                emit({"type": "board.alive", "session": sid})
         if total and len(parts) == total:
             break
-        if ended:
-            why = (f"the session printed {len(parts)} of its {total} parts" if total else
-                   "the session ended its turn without printing the parts")
-            return None, why
-        emit({"type": "board.alive", "session": sid})
+        if not total:
+            return None, (why if not ended else "the session ended its turn without printing the parts")
+        missing = [k for k in range(total) if k not in parts]
+        why = (f"the session printed {len(parts)} of its {total} parts" if ended else
+               f"only {len(parts)} of {total} parts came within {int(FETCH_WAIT)} s")
+        lost = "was cut in the cloud log (several parts printed in one call)" if crowded else "never came"
+        why += " (" + "; ".join(trouble.get(k) or f"part {k + 1} {lost}" for k in missing[:3]) + \
+               (", …" if len(missing) > 3 else "") + ")"
+        if round_ < FETCH_ROUNDS:
+            say(f"· {len(missing)} of the {total} parts did not come through; asking the session for them again")
     else:
-        return None, why if not total else f"only {len(parts)} of {total} parts came within {int(FETCH_WAIT)} s"
-    whole = b"".join(parts[k] for k in range(total))
-    if len(whole) != size or hashlib.sha256(whole).hexdigest() != digest:
+        return None, why
+    try:
+        whole = zlib.decompress(b"".join(parts[k] for k in range(total)))
+    except zlib.error:
+        return None, "the parts did not add up to the answer the session holds (they do not decompress: checksum)"
+    if len(b"".join(parts[k] for k in range(total))) != size or hashlib.sha256(whole).hexdigest()[:16] != digest:
         return None, "the parts did not add up to the answer the session holds (length or checksum)"
     text = whole.decode("utf-8", "replace")
     if not flat(text).startswith(head):
@@ -682,7 +849,7 @@ def working(since, lines, idle=None):
     return age < (IDLE if idle is None else idle)
 
 
-def watch(cfg, sid, since):
+def watch(cfg, sid, since, sent="", usage_since=""):
     """Write out the session's replies after `since` until its turn ends. While the turn goes on, every read says so
     ("board.alive"): the board never closes a cloud run for silence while its session still works, also when the PC
     slept meanwhile. A session with no event of its own for IDLE is not working: no "board.alive" then. A read that fails is tried again, ever slower (a usage limit lasts hours); each one is told to
@@ -696,6 +863,7 @@ def watch(cfg, sid, since):
     waiting: collections.deque[bool] = collections.deque()
     tool_ids: collections.deque[str] = collections.deque()
     tool_seq = 0
+    checked = not sent                          # the message's own user event: how much of it the session got
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -718,7 +886,10 @@ def watch(cfg, sid, since):
             if at <= since or (at, kind) in seen:
                 continue
             seen.add((at, kind))
-            if kind == "assistant" and text and text != "[thinking]":
+            if kind == "user" and not checked and same_message(text, sent):
+                checked = True
+                check_arrival(text, sent)
+            elif kind == "assistant" and text and text != "[thinking]":
                 last = text
                 say(text)
             elif kind.startswith("tool_result"):
@@ -736,7 +907,7 @@ def watch(cfg, sid, since):
                 if ours and alone and USAGE_MARK in text:
                     usage_seen = read_usage(text) or usage_seen
             elif kind.startswith("tool_use"):
-                waiting.append(usage_command(text, since))
+                waiting.append(usage_command(text, usage_since or since))
                 tool_seq += 1
                 call_id = f"cloud-{tool_seq}"
                 tool_ids.append(call_id)
@@ -763,9 +934,9 @@ def main():
                   "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
-        sid, since, _ = deliver(cfg, sid, cfg["text"], since)
+        sid, at, sent, since, _ = deliver(cfg, sid, cfg["text"], since)
         say("· the message went to the cloud session; its replies show here as they come")
-        watch(cfg, sid, since)
+        watch(cfg, sid, at, sent, since)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
         finish("the cloud run could not go on: " + str(e)[:500], error=True)
 

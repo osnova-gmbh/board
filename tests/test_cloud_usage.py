@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import subprocess
+import re
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,17 @@ LOG = """HTTP 200
 REAL_HEAD = 'tool_use Bash: {"command":"python3 - \'2026-12-11T16:25:00.000000\' \'0123456789abcdef\' <<\'EOF\''
 
 
+def as_logged(body, sent):
+    """A log body with the message the runner sent shown as the real get_run_log shows a user event: the whole
+    message on one line, cut after 1,000 characters with "… [+N chars]" (these logs give only its first words)."""
+    if not sent or not isinstance(body, str):
+        return body
+    whole = " ".join(sent[-1].split())
+    shown = whole if len(whole) <= 1000 else whole[:1000] + f"… [+{len(whole) - 1000} chars]"
+    return re.sub(r"(?m)^(\[[^\]]+\] user: )(.+)$",
+                  lambda m: m.group(1) + (shown if whole.startswith(m.group(2)) else m.group(2)), body)
+
+
 class TheRunner(unittest.TestCase):
     def run_main(self, log):
         out, sent = [], []
@@ -99,8 +111,8 @@ class TheRunner(unittest.TestCase):
         path.write_text(json.dumps({"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m",
                                     "env_id": "e", "text": "carry on", "session": "session_1", "poll": 1}),
                         encoding="utf-8")
-        with mock.patch.object(cloud_runner, "remote", lambda claude, inp, timeout=240: log), \
-                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append(text)), \
+        with mock.patch.object(cloud_runner, "remote", lambda claude, inp, timeout=240: as_logged(log, sent)), \
+                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append(text) or "2026-12-11T16:25:00.000000"), \
                 mock.patch.object(cloud_runner, "emit", out.append), \
                 mock.patch.object(cloud_runner, "spent", 0.05), mock.patch.object(cloud_runner, "usage_seen", None), \
                 mock.patch.object(cloud_runner.uuid, "uuid4", lambda: mock.Mock(hex=NONCE + "ffff")), \

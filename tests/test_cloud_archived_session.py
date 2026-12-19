@@ -144,14 +144,14 @@ class FreshSession(unittest.TestCase):
     def test_an_archived_session_without_a_handover_ends_with_the_clouds_words(self):
         out, sent, made = self.run_main({"session": OLD})
         self.assertEqual(made, [])
-        self.assertEqual([s["session"] for s in sent], [OLD])
+        self.assertEqual({s["session"] for s in sent}, {OLD})   # a failed send is tried again, never into a new session
         self.assertTrue(out[-1]["is_error"])
         self.assertIn("is archived and cannot accept new messages", out[-1]["result"])
 
     def test_another_failure_never_starts_a_new_session(self):
         out, sent, made = self.run_main({"session": OLD, "handover": HANDOVER}, mode="down")
         self.assertEqual(made, [])
-        self.assertEqual([s["session"] for s in sent], [OLD])
+        self.assertEqual({s["session"] for s in sent}, {OLD})   # a failed send is tried again, never into a new session
         self.assertTrue(out[-1]["is_error"])
         self.assertIn("the message did not reach the cloud session", out[-1]["result"])
 
