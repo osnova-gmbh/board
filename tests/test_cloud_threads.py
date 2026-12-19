@@ -463,7 +463,7 @@ class TheRunner(unittest.TestCase):
         class Done(Exception):
             pass
 
-        def fake_finish(text, error=False):
+        def fake_finish(text, error=False, incomplete=None):
             out.append({"type": "result", "result": text, "is_error": error})
             raise Done()
         with mock.patch.object(cloud_runner, "remote", fake_remote), \

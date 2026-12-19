@@ -1472,6 +1472,13 @@ def _read_run(
                             # T127, review threads, failed on every message after their first)
                             store.state["threads"][tid].pop("ccid", None)
                     errored = d["is_error"]
+                    with store.lock:
+                        # a cloud reply cut in its session's log whose rest could not be read: kept on the message (on
+                        # the message, not the reader, so a restart's re-read keeps it too); the last turn's counts
+                        if d.get("incomplete"):
+                            msg["incomplete"] = d["incomplete"]
+                        else:
+                            msg.pop("incomplete", None)
                     if d["is_error"] and not final:
                         final = "the run ended with an error: " + str(d["subtype"])
                     if quiet:                               # an old result: its refusals are noted once, caught up
@@ -1587,6 +1594,8 @@ def _read_run(
             msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
+        if msg.get("state") != "answered":
+            msg.pop("incomplete", None)        # only an answer is incomplete; a failed run says its own why
         msg["answeredAt"], msg["cost"] = store.now(), cost
         own = brakes.run_cost(tid, store.state["messages"], msg) if cost is not None else None
         if own is not None:

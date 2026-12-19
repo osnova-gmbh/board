@@ -749,7 +749,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             config.refuse_codex_model(picked)
             _checked.clear()
             store.preserve_finished(msg, carry_authority=True)
-            for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+            for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
                 msg.pop(key, None)
             msg.update(state="queued", now=True)
             t["run"], t["needs"] = "idle", ""
@@ -801,7 +801,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     t.setdefault("failovers", []).append(moved)
     t["movedFrom"] = moved
     store.preserve_finished(msg, carry_authority=True)
-    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
     t["needs"] = ""
@@ -969,7 +969,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     t.setdefault("failovers", []).append(moved)
     t["movedFrom"] = moved
     store.preserve_finished(msg, carry_authority=True)
-    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
     if back:

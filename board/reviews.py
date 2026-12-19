@@ -232,7 +232,7 @@ def engine_fallback(
     rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
     why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
     store.preserve_finished(msg, carry_authority=True)
-    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
     rt["needs"] = ""
