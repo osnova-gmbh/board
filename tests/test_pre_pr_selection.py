@@ -633,3 +633,41 @@ def test_eslint_missing_note_fires_whenever_eslint_step_is_selected(tmp_path: pa
         diff="diff --git a/docs/engines.md b/docs/engines.md\n--- a/docs/engines.md\n+++ b/docs/engines.md\n@@ -1,1 +1,2 @@\n+x\n",
     )
     assert pre_pr_check.eslint_missing_note(root, docs) is None
+
+
+@pytest.mark.parametrize("with_eslint", [False, True])
+def test_real_run_prints_eslint_missing_note_for_config_only_edit(tmp_path: pathlib.Path, with_eslint: bool) -> None:
+    """Run the real script on a git repository whose only change is eslint.config.mjs and read what it prints."""
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", str(origin), str(repo))
+    (repo / "scripts").mkdir()
+    shutil.copyfile(ROOT / "scripts" / "pre_pr_check.py", repo / "scripts" / "pre_pr_check.py")
+    (repo / "static").mkdir()
+    (repo / "static" / "board.js").write_text("const answer = 42;\nexport { answer };\n", encoding="utf-8")
+    (repo / "eslint.config.mjs").write_text("export default [];\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    _git(repo, "checkout", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "push", "-u", "origin", "main")
+    _git(repo, "checkout", "-b", "feature")
+    if with_eslint:
+        fake = repo / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+        fake.parent.mkdir(parents=True)
+        fake.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+    (repo / "eslint.config.mjs").write_text("export default [{ rules: {} }];\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "lint config only")
+
+    proc, _dt = _run_check(repo, "--base", "origin/main")
+    out = proc.stdout + proc.stderr
+    note = "ESLint step selected (eslint.config.mjs) but local node_modules/.bin/eslint is not installed"
+    if with_eslint:
+        assert note not in out, out
+        assert "==> eslint static/board.js" in out, out
+    else:
+        assert note in out, out
+        assert "==> eslint static/board.js" not in out, out
+    assert "node --check static/board.js" in out, out
