@@ -9,6 +9,8 @@ import json
 import os
 import pathlib
 import queue
+import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -38,6 +40,46 @@ def arguments(cfg: dict[str, Any]) -> list[str]:
     return [*args, "-"]
 
 
+# Codex runs each command as `/bin/bash -lc '<command>'` (or zsh/sh, -c). Only that exact wrapper is opened; anything
+# else stays as reported, and the board's checks read it as they find it.
+WRAPPER = re.compile(r"(?:/usr)?(?:/bin/)?(?:ba|z)?sh")
+
+
+def inner_command(command: Any) -> Any:
+    """The command a plain shell wrapper runs, else the command unchanged."""
+    if isinstance(command, list) and all(isinstance(w, str) for w in command):
+        words = command
+    elif isinstance(command, str):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return command
+    else:
+        return command
+    if len(words) == 3 and WRAPPER.fullmatch(words[0]) and words[1] in ("-lc", "-c") and words[2].strip():
+        return words[2]
+    return command if isinstance(command, str) else shlex.join(words)
+
+
+def command_item(event: dict[str, Any]) -> dict[str, Any]:
+    """A command the remote agent ran, as the board records commands: the command itself (its shell wrapper kept as
+    shell_command) and no cwd of its own. The remote workspace's path does not exist on this PC; like a Claude cloud
+    session's commands, the command belongs to the thread's folder (the run's launch row), which names the repository."""
+    item = event.get("item")
+    if event.get("type") not in ("item.started", "item.completed") or not isinstance(item, dict) \
+            or item.get("type") != "command_execution":
+        return event
+    item = dict(item)
+    shown = item.get("command")
+    inner = inner_command(shown)
+    if inner != shown:
+        item["shell_command"] = shown
+        item["command"] = inner
+    if "cwd" in item:
+        item["remote_cwd"] = item.pop("cwd")
+    return {**event, "item": item}
+
+
 def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
     try:
         event = json.loads(raw)
@@ -59,6 +101,7 @@ def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
                     "cloud_identity_mismatch": True}
         return {"type": "board.cloud", "provider": PROVIDER, "session": sid, "url": "", "trigger": "",
                 "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False}
+    event = command_item(event)
     if event.get("type") == "turn.completed" and not event.get("model"):
         event = {**event, "model": str((event.get("usage") or {}).get("model") or cfg.get("model") or "")}
     return event
@@ -90,6 +133,7 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     threading.Thread(target=_lines, args=(child.stdout, lines), daemon=True).start()
     ended, reported_error = False, False
     stream_cfg = dict(cfg)
+    resumed = bool(cfg.get("session"))
     cfg["native_event"] = False
     cfg["turn_submitted"] = False
     cfg["reported_errors"] = []
@@ -110,6 +154,12 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             etype = event.get("type")
             if etype in ("board.submitting", "board.submitted", "turn.started", "turn.completed"):
                 cfg["turn_submitted"] = True
+            if etype == "turn.completed":
+                sid = str(stream_cfg.get("session") or cfg.get("session") or "")
+                if sid:
+                    event = {**event, "session": sid}
+                if resumed:
+                    event = {**event, "cumulative": True}
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
             if etype == "board.cloud":
                 stream_cfg["session"] = event["session"]

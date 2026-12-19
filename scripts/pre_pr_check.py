@@ -80,6 +80,7 @@ GENERIC_FILENAMES = frozenset({
     "package.json",
     "pyproject.toml",
 })
+JS_CHECK_TRIGGER_FILES = frozenset({"static/board.js", "eslint.config.mjs", "package.json", "package-lock.json"})
 GENERIC_SYMBOLS = frozenset({
     "main", "init", "setup", "teardown", "setUp", "tearDown", "setUpClass", "tearDownClass",
     "run", "start", "stop", "open", "close", "load", "save", "read", "write", "send", "post",
@@ -2093,7 +2094,8 @@ def _static_check_steps(
     need_py = (not scoped) or any(
         p.endswith(".py") or p in {"pyproject.toml", ".github/workflows/checks.yml"} for p in changed
     )
-    need_js = (not scoped) or ("static/board.js" in changed)
+    # The lint config and the npm manifest decide what ESLint checks: an edit to them alone must still lint board.js.
+    need_js = (not scoped) or any(p in JS_CHECK_TRIGGER_FILES for p in changed)
     need_encoding = (not scoped) or any(p.startswith(ENCODING_CHECK_PREFIXES) for p in changed)
     need_test_quality = (not scoped) or any(
         p.startswith(TEST_QUALITY_PREFIXES) or p == "scripts/check_test_quality.py" for p in changed

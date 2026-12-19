@@ -380,7 +380,7 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
         downstream_token="gw-vps-secret",
         async_mode=True,
     )
-    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
 
     try:
@@ -473,7 +473,7 @@ def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(
         {"board:vps-slow": vps_url}, expected_token="master-gw-token", downstream_token="gw-vps-secret",
         async_mode=True, hold_delivery=hold,
     )
-    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         peers = {"vps-slow": PeerTarget(
             board_id="vps-slow", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw_srv.server_address[1]}",
@@ -897,7 +897,7 @@ def test_fault_injection_gateway_crash_before_ack_replays_idempotently(tmp_path)
         downstream_token="gw-tok",
         async_mode=False,
     )
-    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
     try:
         peers = {
@@ -1194,7 +1194,7 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
         tmp_path, "vps-signed", kid, pub, node_private_key_b64=node_priv, enable_quota=True,
     )
     gw_srv = _GatewayRelayServer({"board:vps-signed": vps_url}, async_mode=False)
-    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
     try:
         signed_direct_peer = PeerTarget(
@@ -1283,7 +1283,7 @@ def test_gateway_operation_binding_rejects_operation_and_recipient_swaps(tmp_pat
     master_db = SqliteBoardStore(tmp_path / "master.db")
     vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-bind", kid, pub, node_private_key_b64=node_priv)
     gw_srv = _GatewayRelayServer({"board:vps-bind": vps_url}, async_mode=False)
-    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
     try:
         peer = PeerTarget(
@@ -1591,7 +1591,7 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
 
     slow_srv = ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
     slow_srv.daemon_threads = True
-    threading.Thread(target=slow_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=slow_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     slow_url = f"http://127.0.0.1:{slow_srv.server_address[1]}"
     fast1_db, fast1_srv, _, fast1_url = _start_vps_node(tmp_path, "vps-fast-1", kid, pub)
     fast2_db, fast2_srv, _, fast2_url = _start_vps_node(tmp_path, "vps-fast-2", kid, pub)

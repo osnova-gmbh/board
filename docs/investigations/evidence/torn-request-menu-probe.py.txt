@@ -6,7 +6,7 @@ ROOT = Path(os.environ["PROBE_ROOT"]); sys.path[:0] = [str(ROOT), str(ROOT / "te
 from playwright.sync_api import expect, sync_playwright
 import test_ui_e2e as T
 from scale_state_500 import build
-FILT = "need" if (ROOT / "board" / "db.py").read_text().find("get_active_cloud_guard") > 0 else "waiting"
+FILT = "paused" if (ROOT / "board" / "db.py").read_text().find("get_active_cloud_guard") > 0 else "waiting"
 SQL = (ROOT / "board" / "db.py").read_text().find("get_active_cloud_guard") > 0
 
 def setup(tmp, variant):
@@ -36,7 +36,6 @@ def setup(tmp, variant):
     if variant == "live_pid":
         sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]); pid = sleeper.pid
     t.update(pid=pid, log=str(lp))
-    if variant == "done": t["status"] = "done"
     if variant == "noncloud": t["cloud"] = False
     p.write_text(json.dumps(st))
     if variant == "absent":
@@ -46,7 +45,7 @@ def setup(tmp, variant):
             with sqlite3.connect(tmp / "board.db") as con: con.execute("DELETE FROM runs WHERE thread_hash=?", (th,))
         else: shutil.rmtree(g)
         (launch / "run.json").unlink()
-    elif variant in ("torn", "live_pid", "foreign", "done", "noncloud"):
+    elif variant in ("torn", "live_pid", "foreign", "noncloud"):
         if SQL:
             import sqlite3
             with sqlite3.connect(tmp / "board.db") as con:
@@ -55,7 +54,7 @@ def setup(tmp, variant):
     return sleeper
 
 # variant -> (menu item expected, can_abandon expected)
-CASES = {"torn": (True, True), "live_pid": (True, False), "foreign": (True, False), "absent": (False, False), "done": (False, False), "noncloud": (False, False)}
+CASES = {"torn": (True, True), "live_pid": (True, False), "foreign": (True, False), "absent": (False, False), "noncloud": (False, False)}
 @pytest.mark.parametrize("variant", list(CASES))
 def test_menu(tmp_path, variant):
     sl = setup(tmp_path, variant)
@@ -64,7 +63,7 @@ def test_menu(tmp_path, variant):
             b = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM")); page = b.new_context().new_page(); page.goto(url)
             infos = []
             page.on("response", lambda r: infos.append(r.url) if "cloud-request" in r.url else None)
-            page.locator('[data-f="%s"]' % ("done" if variant == "done" else FILT)).click()
+            page.locator('[data-f="%s"]' % FILT).click()
             t0 = time.time(); page.locator('tr[data-t="T509"]').click(button="right")
             item = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
             want, can = CASES[variant]

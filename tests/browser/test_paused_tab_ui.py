@@ -18,8 +18,37 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
 from board.db import SqliteBoardStore
-from board.runs import pid_alive
 from test_ui_e2e import server, theme_contrast
+
+
+def pid_alive(pid: int) -> bool:
+    """True while process `pid` runs. Kept local: importing board.runs at collection loads the shared board.db,
+    and parallel xdist workers then race on its WAL setup ("database is locked")."""
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return bool(ctypes.GetLastError() == 5)  # type: ignore[attr-defined]  # access denied: it exists
+        try:
+            code = ctypes.c_ulong()
+            return not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:  # our own exited child: reap it (a zombie still answers kill 0)
+            return False
+    except ChildProcessError:
+        try:
+            if Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2].startswith(b"Z "):
+                return False
+        except OSError:
+            pass
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def _make_provider(data: Path) -> Path:

@@ -3,10 +3,12 @@ import http.client
 import json
 import os
 import queue
+import shutil
 import signal
 from pathlib import Path
 import subprocess
 import sys
+import contextlib
 import tempfile
 import threading
 import time
@@ -129,9 +131,34 @@ for line in sys.stdin:
 '''
 
 
+@contextlib.contextmanager
+def scratch_dir(prefix, *, wait_s=20.0):
+    """A temp directory that survives Windows releasing a just-written file late.
+
+    A server process that has exited (or been killed with its job) can still appear to hold board.db for a moment:
+    the handle is released asynchronously and scanners may read the fresh file. Removal is retried for a bounded time
+    instead of failing a test that already passed; a handle that is still held afterwards leaves the directory behind
+    rather than turning into a teardown error."""
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield path
+    finally:
+        deadline = time.monotonic() + wait_s
+        while path.exists():
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    shutil.rmtree(path, ignore_errors=True)
+                    break
+                time.sleep(0.1)
+
+
 class HTTPBoard(unittest.TestCase):
     def setUp(self):
-        self.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="board-http-")))
+        self.data = self.enterContext(scratch_dir("board-http-"))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
         self.bearer = uuid.uuid4().hex
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / "settings.json"),

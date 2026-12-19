@@ -99,7 +99,8 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
-            deadline = time.monotonic() + 15
+            # Starting a process can take seconds on a busy or scanned machine; stop early only if the board dies.
+            deadline = time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -298,17 +299,25 @@ def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
-    expect(cards.nth(1).locator("strong")).to_have_text("80%")
+    expect(cards.first).to_contain_text("Power of the Swarm")
+    expect(cards.first.locator("strong")).to_contain_text("pts/day")
+    expect(cards.nth(1)).to_contain_text("/thread")
+    expect(cards.nth(1)).to_contain_text("/day")
+    cost, green = cards.nth(2), cards.nth(3)
+    expect(green.locator("strong")).to_have_text("80%")
+    engines = page.locator('section.sc-engines[data-evidence="tokens"]')
+    expect(engines).to_be_visible()
+    expect(engines.locator("tbody tr").last).to_contain_text("Total")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
-    cards.first.locator("summary").press("Enter")
-    expect(cards.first.locator("p").first).to_contain_text("API-equivalent")
-    expect(cards.first).to_contain_text("known USD $2.00", use_inner_text=True)
-    expect(cards.first.locator("summary")).to_contain_text("merged PR", use_inner_text=True)
-    expect(cards.first.locator("small")).to_have_text("-$3.00 vs previous")
+    cost.locator("summary").press("Enter")
+    expect(cost.locator("p").first).to_contain_text("API-equivalent")
+    expect(cost).to_contain_text("known USD $2.00", use_inner_text=True)
+    expect(cost.locator("summary")).to_contain_text("merged PR", use_inner_text=True)
+    expect(cost.locator("small")).to_have_text("-$3.00 vs previous")
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
-    expect(cards.first).to_have_attribute("open", "")
+    expect(cost).to_have_attribute("open", "")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
     expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
@@ -316,11 +325,18 @@ def check_controls(page, screenshots):
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
     expect(cards.first).to_be_in_viewport()
-    expect(cards.first).to_contain_text("API-equivalent", use_inner_text=True)
+    expect(cost).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    # the narrow-screen rule that hides the thread list's third column leaves the token table's Input column alone
+    input_th = engines.locator("thead th").nth(2)
+    expect(input_th).to_have_text("Input")
+    engines.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    expect(input_th).to_be_visible()
+    expect(engines.locator("tbody tr").first.locator("td").nth(2)).to_be_visible()
+    expect(engines.locator("tbody tr").last.locator("td").nth(2)).to_be_visible()
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
-    expect(cards.nth(1).locator("strong")).to_have_text("70%")
+    expect(green.locator("strong")).to_have_text("70%")
     page.locator('[data-evidence="cycle"] > summary').click()
     quota = page.locator('[data-evidence="quota"]')
     quota.locator("summary").click()
@@ -332,7 +348,7 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "04_desktop_1440_quota.png", "quota comparison")
     page.locator("[data-sc-baseline]").select_option("legacy")
     expect(cells.nth(2)).to_have_text("Unavailable")
-    expect(cards.nth(1)).to_contain_text("Not comparable")
+    expect(green).to_contain_text("Not comparable")
     page.locator('[data-dash-period="week"]').click()
     expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
     expect(cells.nth(1)).to_contain_text("16.67 pp/day")
@@ -345,10 +361,10 @@ def check_controls(page, screenshots):
     engine.select_option("")
     expect(page.locator(".sc > p")).not_to_contain_text("filtered")
     page.locator("[data-sc-baseline]").select_option("")
-    expect(cards.nth(1)).not_to_contain_text("Not comparable")
-    for name in ("cycle", "wip", "tokens"):
+    expect(green).not_to_contain_text("Not comparable")
+    for name in ("cycle", "wip"):
         page.locator(f'[data-evidence="{name}"] > summary').click()
-    expect(page.locator('[data-evidence="tokens"] h4')).to_have_count(2)
+    expect(page.locator('[data-evidence="tokens"] h3')).to_have_count(1)
     page.locator('[data-evidence="runs"] > summary').click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
@@ -665,7 +681,11 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
 def test_settings_four_tabs_persist(tmp_path, viewport_width):
     OUT.mkdir(parents=True, exist_ok=True)
     screenshots = []
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    # The storage report below inventories the temp folder of the process that serves it. Give the board its own empty
+    # one: a shared system temp folder can hold thousands of leftover test folders and turn the request into a long scan.
+    os_temp = tmp_path / "os-temp"
+    os_temp.mkdir()
+    with server(tmp_path, overrides={"TEMP": str(os_temp), "TMP": str(os_temp), "TMPDIR": str(os_temp)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
                                       record_video_dir=OUT / "settings-videos")
@@ -1344,7 +1364,9 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
     state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
     state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
                               "answeredAt": state["threads"]["T503"]["updated"],
-                              "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
+                              "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```",
+                              # A seeded note keeps the board from asking a real model to summarize this answer at start.
+                              "title": "Export verified", "subtitle": "Ready for review", "summary": "The export was checked."})
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots, contrasts, errors = [], [], []
     with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
@@ -1440,8 +1462,14 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
             shot("permission-chat")
             contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
+            # A thread summary can arrive between the light and dark passes and fold the
+            # answer (with its file link) into the closed "full answer" block; open it first.
+            notes_link = page.locator('#conv .flink[data-fpath="theme-notes.md"]')
+            full_answer = page.locator('#conv details.full:has(.flink[data-fpath="theme-notes.md"])')
+            if full_answer.count() and not full_answer.first.evaluate("el=>el.open"):
+                full_answer.first.locator("summary").click()
             with page.expect_response("**/api/file?*", timeout=30000) as opened_file:
-                page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+                notes_link.click()
             assert opened_file.value.ok, opened_file.value.status
             opened_file.value.finished()
             expect(page.locator("#fv")).to_be_visible()
@@ -1949,8 +1977,14 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 return c.scrollTop > 0 && Math.abs(c.scrollHeight - c.clientHeight - c.scrollTop) <= 1;
             }""")
 
-        def select(tid, screens):
-            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+        def select(tid, screens, how="click"):
+            if how == "keyboard":
+                page.locator(f'#rows [data-t="{tid}"]').focus()
+                page.keyboard.press("Enter")
+            elif how == "hash":
+                page.evaluate(f"location.hash = '{tid}'")
+            else:
+                page.locator(f'#rows [data-t="{tid}"] .row-name').click()
             expect(toggle).to_have_attribute("aria-pressed", str(screens).lower())
             assert page.evaluate("localStorage.getItem('board.view') || 'screens'") == ("screens" if screens else "chat")
             if screens:
@@ -1962,8 +1996,8 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
 
         for screens in (True, False):
             page.locator('[data-f="all"]').click()
-            for tid in ids:
-                select(tid, screens)
+            for n, tid in enumerate(ids):
+                select(tid, screens, ("click", "keyboard", "hash")[n % 3])
             if screens:
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
                 expect(card.locator(".scr-sub")).to_have_text("Export checked")

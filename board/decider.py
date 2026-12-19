@@ -34,13 +34,13 @@ def git_facts(cwd: str) -> str:
 
 def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     """One read-only Codex, Claude, Antigravity, or fixture-agent run. Returns (final text, info). Tests replace ENGINE with a fake."""
-    if limited := known_limit():
-        return "", limited
     if os.environ.get("BOARD_DECIDER_MODE", "").strip().lower() in ("fixture", "stub") and agents.fixture_enabled():
         return run_engine_fixture(prompt, cwd)
     engine = agents.own_engine("decider")
     if engine == engines.FIXTURE:
         return run_engine_fixture(prompt, cwd)
+    if limited := known_limit():
+        return "", limited
     if engine == engines.CLAUDE:
         return run_engine_claude(prompt, cwd)
     if engine == engines.ANTIGRAVITY:

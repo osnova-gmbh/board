@@ -44,7 +44,7 @@ def exercise(phase):
         return
     path = cloudturns.guard(tid)
     with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         if phase == "queue":
             t = store.state["threads"][tid] = dict(id=tid, driver="board", cloud=True, cloudProvider="codex",
                                                   engine="codex", run="idle", runId="r1", status="working",
@@ -124,7 +124,7 @@ def historical():
     assert store.state["threads"]["T722"]["status"] == "done"
     # Manual user close ("by=you") takes precedence: dismisses historical undelivered instructions and closes.
     with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         host = f"127.0.0.1:{config.PORT}"
         conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
         conn.request("POST", "/api/status", json.dumps({"thread": "T623", "status": "done", "by": "you"}),

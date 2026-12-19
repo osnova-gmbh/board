@@ -255,7 +255,7 @@ class HotPathCorrectnessTests(unittest.TestCase):
         def hold_lock() -> None:
             with store.lock:
                 locked.set()
-                release.wait(5.0)
+                release.wait(90.0)
 
         holder = threading.Thread(target=hold_lock, daemon=True)
         holder.start()
@@ -270,7 +270,7 @@ class HotPathCorrectnessTests(unittest.TestCase):
 
             prober = threading.Thread(target=probe, daemon=True)
             prober.start()
-            prober.join(timeout=3.0)
+            prober.join(timeout=60.0)  # a call blocked on the lock would wait out the whole 90 s hold
             self.assertFalse(prober.is_alive(), "health_info blocked while store.lock was held")
             self.assertFalse(release.is_set())
             self.assertTrue(outcome["info"]["ok"])
@@ -374,12 +374,12 @@ class HotPathScaleLatencyTests(unittest.TestCase):
         # Every bound below is wall-clock time on a possibly shared machine. A real regression (work or lock hold
         # that grows with threads x messages) misses its bound on every attempt; a scheduler hiccup does not, so
         # the scenario passes when any of a few fresh attempts meets all of its bounds.
-        failures: list[AssertionError] = []
+        failures: list[BaseException] = []
         for _ in range(self.SCENARIO_ATTEMPTS):
             try:
                 self._scale_scenario()
                 return
-            except AssertionError as exc:
+            except (AssertionError, TimeoutError) as exc:  # a request starved past its socket timeout is the same noise
                 failures.append(exc)
         raise AssertionError("; ".join(f"attempt {i + 1}: {exc}" for i, exc in enumerate(failures)))
 
@@ -481,7 +481,7 @@ class HotPathScaleLatencyTests(unittest.TestCase):
             store.start_writer()
             srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
             port = srv.server_address[1]
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
             def stream_worker(tid: str) -> None:
                 n = 0

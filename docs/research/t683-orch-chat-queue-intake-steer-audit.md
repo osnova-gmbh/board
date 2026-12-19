@@ -607,3 +607,32 @@ What the desktop intake-off video shows, step by step (matching the PNGs): (1) `
 run ends."; (3) the turn ends, `TAG2` starts by itself with `TAG3` merged into it; (4) `SLOW TAG4` running, `TAG5`
 waiting; (5) after ➤, `TAG4` flips to "stopped" with "you stopped this run…" and `TAG5` shows "running since";
 (6) Screen mode mid-turn shows the dashed "your 2 messages wait for an answer" box with only a `stop` button under it.
+
+### 8.5 Live acceptance baseline for O1–O4 on `staging @ c9e6d0a` (after #1042 merged)
+
+I reran the section 8 probe on `staging @ c9e6d0a`. It now also records the ➤ title, and it adds an intake-on Send now case: a busy
+main turn, one message already in intake and a second one queued. The fixes are not built, so every acceptance check below
+**fails as expected** and is the baseline the fix PRs must turn green. Evidence:
+[`acceptance-c9e6d0a/`](t683-artifacts/staging-2026-12-19/acceptance-c9e6d0a/).
+
+Commands (the server is a real isolated `server.py` with temp `BOARD_DATA` and the real board DB; engines are fakes):
+
+```sh
+cp docs/research/t683-artifacts/staging-2026-12-19/probe_staging_recheck.py.txt probe.py   # plus the title capture and TAG4b step
+python probe.py out-off '{"agents":"codex","orch_intake":false}'   # exit 0
+python probe.py out-on  '{"agents":"codex"}'                       # exit 0
+BOARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome \
+  python -m pytest tests/test_steering.py tests/browser/test_concurrency_steering_ui.py -q   # 37 passed, 7 subtests passed in 41.59s
+```
+
+| Check | Pass criterion after the fix | Observed on `c9e6d0a` | Result |
+|---|---|---|---|
+| O1, intake off | Send now on a queued message must not stop `SLOW TAG4` without confirmation | `SLOW TAG4` `running` → `stopped`; `TAG5` `running` with `now=true`, then answered; the card reads "you stopped this run." (`intake-off/s4b_after_send_now.png`) | **fails (defect present)** |
+| O1, intake on | Send now goes to the intake lane; the main turn keeps running | `TAG4b` was in `intake`, yet Send now on `TAG5` still stopped `SLOW TAG4` and started `TAG5` as a main run (`intake-on/s4a_before_send_now.png` → `intake-on/s4b_after_send_now.png`) | **fails (defect present)** |
+| O2 | ➤ title differs between steer, intake and stop | Single fixed title: "send now: steer it into the running turn (where that can't be done: stop the run and start this)" (`s4_qnow_title`) | **fails** |
+| O3 | Screen mode shows 3 controls per queued message | `s5_screen_queue_controls: 0` (`intake-off/s5a_screen_mode_midturn.png`) | **fails** |
+| O4 | Mobile `.qb` targets of at least 36×36 | `[(20,20),(20,20),(20,20)]` at 390×844 (`intake-off/s6a_mobile_chat_queued.png`) | **fails** |
+| Regression | No page errors, no server traceback, repo suites green | `pageerrors: []`, `server_traceback: false`, 37 passed | passes |
+
+The intake-on O1 row is new. It shows the P0 even when the intake lane is already running: `/api/send-now` never
+consults it (`board/web.py:2486-2512`).

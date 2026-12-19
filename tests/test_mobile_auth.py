@@ -55,7 +55,7 @@ def server(monkeypatch):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
     monkeypatch.setattr(web, "HOSTS", {f"127.0.0.1:{srv.server_port}"})
     monkeypatch.setattr(web, "ORIGINS", {f"http://127.0.0.1:{srv.server_port}"})
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield srv
     with store.lock:

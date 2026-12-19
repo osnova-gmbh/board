@@ -142,6 +142,18 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
         terminal.close()
 
 
+def exit_code(update: dict[str, Any]) -> Any:
+    """The exit code a tool update reports (a command that ran to its end can still have failed), else None."""
+    raw = update.get("rawOutput")
+    if not isinstance(raw, dict):
+        return None
+    for key in ("exitCode", "exit_code", "ExitCode"):
+        if key in raw:
+            code = raw[key]
+            return code if type(code) is int else "unknown"
+    return None
+
+
 class ACP:
     """One native client and one outstanding request; restored history never becomes this turn's answer."""
 
@@ -248,7 +260,7 @@ class ACP:
             if update.get("status") in ("completed", "failed"):
                 emit({"type": "user", "message": {"content": [{
                     "type": "tool_result", "tool_use_id": tool["id"],
-                    "is_error": update.get("status") == "failed",
+                    "is_error": update.get("status") == "failed" or exit_code(update) not in (None, 0),
                 }]}})
         elif self.live and kind == "agent_thought_chunk":
             emit({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": ""}]}})
@@ -322,13 +334,18 @@ def turn(cfg: dict[str, Any], env: dict[str, str], marker: str) -> int:
         if result.get("stopReason") != "end_turn":
             raise RuntimeError("Antigravity ended without completing: " + str(result.get("stopReason")))
         usage = result.get("usage") or acp.turn_usage or {}
+        in_tok = int(usage.get("inputTokens") or 0)
+        out_tok = int(usage.get("outputTokens") or 0)
+        cached_tok = int(usage.get("cachedReadTokens") or 0)
+        thought_tok = int(usage.get("thoughtTokens") or 0)
         if usage:
-            read, wrote = int(usage.get("cachedReadTokens") or 0), int(usage.get("cachedWriteTokens") or 0)
-            emit({"type": "board.usage", "model": model or "", "in": int(usage.get("inputTokens") or 0), "cw": wrote,
-                  "out": int(usage.get("outputTokens") or 0), "cr": read, "re": int(usage.get("thoughtTokens") or 0)})
+            # inputTokens leaves out the cache reads and outputTokens holds the thought tokens already (totalTokens is
+            # input + cache reads + output): reported apart, never added again
+            emit({"type": "board.usage", "model": model or "", "scope": "delta", "in": in_tok,
+                  "cw": int(usage.get("cachedWriteTokens") or 0), "out": out_tok, "cr": cached_tok, "re": thought_tok})
         emit({"type": "result", "is_error": False, "result": acp.answer,
-              "usage": {"input_tokens": usage.get("inputTokens", 0), "output_tokens": usage.get("outputTokens", 0),
-                        "cache_read_input_tokens": usage.get("cachedReadTokens", 0)}})
+              "usage": {"input_tokens": in_tok, "output_tokens": out_tok,
+                        "cache_read_input_tokens": cached_tok, "thought_tokens": thought_tok}})
         return 0
     finally:
         emit({"type": "board.remote-request", "pending": False})

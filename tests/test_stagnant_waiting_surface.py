@@ -154,7 +154,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
                       "options": status.recovery_options("missing proof", rec=True)},
         })
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web.H)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         old_port, old_hosts, old_origins = config.PORT, web.HOSTS, web.ORIGINS
         config.PORT = server.server_port
         web.HOSTS = {f"127.0.0.1:{server.server_port}"}
