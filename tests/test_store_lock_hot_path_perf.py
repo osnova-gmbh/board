@@ -304,6 +304,50 @@ class HotPathCorrectnessTests(unittest.TestCase):
         finally:
             config.STATE_FILE = old_sf
 
+    @unittest.skipIf(os.name == "nt", "POSIX inode reuse; Windows keys the cache on the file's creation time")
+    def test_board_store_cache_misses_when_database_is_replaced_in_place(self) -> None:
+        # A deleted board.db replaced by another file before the next call: Linux readily hands the freed
+        # inode number to the new file, and st_ctime can't key the cache on POSIX (every write changes it).
+        # The new file has no board schema, so a stale cached store (which skipped its setup) can't write.
+        import sqlite3
+        old_sf = config.STATE_FILE
+        sub = TMP / "cache-replace-in-place"
+        sub.mkdir(exist_ok=True)
+        config.STATE_FILE = sub / "state.json"
+        db_path = sub / "board.db"
+        fds = pathlib.Path("/proc/self/fd")
+        try:
+            repo = store.board_store()
+            repo.write_state({"threads": {"T1": {"id": "T1"}}, "messages": [], "permissions": []})
+            self.assertIs(store.board_store(), repo)
+            open_before = len(list(fds.iterdir())) if fds.is_dir() else 0
+            for round_no in range(20):
+                with self.subTest(round=round_no):
+                    old_ino = db_path.stat().st_ino
+                    for suffix in ("", "-wal", "-shm"):
+                        pathlib.Path(str(db_path) + suffix).unlink(missing_ok=True)
+                    con = sqlite3.connect(db_path)
+                    try:
+                        con.execute("CREATE TABLE unrelated (x)")
+                        con.execute("INSERT INTO unrelated VALUES (1)")
+                        con.commit()
+                    finally:
+                        con.close()
+                    self.assertNotEqual(db_path.stat().st_ino, old_ino, "the cached file's inode was reused")
+                    fresh = store.board_store()
+                    self.assertIsNot(fresh, repo)
+                    tid = f"T{round_no + 2}"
+                    fresh.write_state({"threads": {tid: {"id": tid}}, "messages": [], "permissions": []})
+                    loaded = fresh.read_state()
+                    assert loaded is not None
+                    self.assertEqual(list(loaded["threads"]), [tid])
+                    self.assertIs(store.board_store(), fresh)
+                    repo = fresh
+            if fds.is_dir():  # one pin per cached database: replaced files are released, not leaked
+                self.assertLessEqual(len(list(fds.iterdir())), open_before + 1)
+        finally:
+            config.STATE_FILE = old_sf
+
 
 def _cpu_slowdown() -> float:
     """How much slower than an unloaded dev machine this one is right now (never below 1x), from a fixed pure-Python
