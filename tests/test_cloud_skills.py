@@ -270,6 +270,52 @@ class TheRunner(unittest.TestCase):
         return {"create": create, "get_run_log": get_log,
                 "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}'}
 
+    def busy_run(self, refusals, nap):
+        """main() on a session the cloud refuses `refusals` times ("Too many tasks at once"): one refusal after each
+        time the task goes in, then the task's turn. Returns (out, sent, naps)."""
+        head = 'HTTP 200\n{"session_id":"cse_1","next_cursor":null}\n\n'
+        made = []                                 # one entry each time the task is put together to go in
+        real = cloud_runner.with_usage_step
+
+        def counted(text, since):
+            made.append(since)
+            return real(text, since)
+
+        def get_log(i):
+            lines = []
+            for n in range(min(len(made), refusals)):
+                lines += [f"[2026-12-11T16:25:{10 + 2 * n:02d}.000000Z] user: carry on",
+                          f"[2026-12-11T16:25:{11 + 2 * n:02d}.000000Z] env[error]: Too many tasks at once. Try again in a few minutes."]
+            body = head + "\n".join(lines) + "\n"
+            return body + TASK_LOG if len(made) > refusals else body
+        naps: list = []
+        now = [1000.0]                            # a fake clock the fake nap moves on: the waits take no real time
+
+        def fake_nap(s):
+            naps.append(s)
+            now[0] += s
+            nap(s)
+        with mock.patch.object(cloud_runner, "with_usage_step", counted), \
+                mock.patch.object(cloud_runner, "nap", fake_nap), mock.patch.object(cloud_runner, "clock", lambda: now[0]), \
+                mock.patch.object(cloud_runner.random, "uniform", lambda a, b: b):
+            out, sent, _ = self.run_main(self.cfg(session="session_1", skills_check=None), {"get_run_log": get_log})
+        return out, sent, naps
+
+    def test_a_task_the_cloud_refuses_as_too_many_goes_in_again(self):
+        out, sent, naps = self.busy_run(2, lambda s: None)
+        self.assertEqual(out[-1]["result"], "Pushed feat/x.")
+        self.assertFalse(out[-1]["is_error"])
+        self.assertEqual(len(sent), 3)                            # the task, then again after each of 2 refusals
+        held = [e for e in out if e.get("type") == "board.waiting" and e.get("why") == "too many tasks"]
+        self.assertTrue(held, "the wait was never reported, so the board would take it for silence")
+        self.assertGreaterEqual(sum(naps), 60 + 120 - 1)          # short, growing waits: 60 s, then 120 s
+
+    def test_a_task_refused_again_and_again_ends_the_run_for_the_board_to_go_on(self):
+        out, sent, _ = self.busy_run(cloud_runner.BUSY_TRIES + 5, lambda s: None)
+        self.assertTrue(out[-1]["is_error"])
+        self.assertIn("refused the task", out[-1]["result"])
+        self.assertEqual(len(sent), cloud_runner.BUSY_TRIES + 1)
+
     def test_one_skill_call_and_the_sentence_pass_and_the_task_goes_in(self):
         made: list = []
         turn = log(("tool_use Skill", '{"skill":"core:review-work"}'), ("assistant", REVIEW_WORK_FIRST),

@@ -74,6 +74,12 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 # how long a session may show no event of its own and still be taken as working: past it the runner stops saying
 # "board.alive", so a session that went idle or hung without a result is closed by the board's watchdog as usual
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
+# the cloud refuses a task while the account runs too many at once ("env[error] Too many tasks at once. Try again in a
+# few minutes."): the session then sits idle with the task never begun, and nothing sends it again (19 Dec: 14 runs
+# stood like that for 1.5 h after a burst of launches). The task goes in again after a short, growing, jittered wait.
+BUSY = re.compile(r"too many tasks", re.I)
+BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
+BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
 LAUNCH_GAP = 0.25                         # seconds between two session creations: burst smoothing only, never a queue
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
 RETRY_429_MAX = 120                       # one run's longest back-off after a 429 naming no wait (jittered, its own)
@@ -673,6 +679,7 @@ def watch(cfg, sid, since):
     waiting: collections.deque[bool] = collections.deque()
     tool_ids: collections.deque[str] = collections.deque()
     tool_seq = 0
+    started, busy = False, 0                     # the task began (the session answered or called a tool); refusals
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -695,6 +702,22 @@ def watch(cfg, sid, since):
             if at <= since or (at, kind) in seen:
                 continue
             seen.add((at, kind))
+            if kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result")):
+                started = True
+            if kind.startswith("env[error]") and BUSY.search(text) and not started:
+                busy += 1
+                if busy > BUSY_TRIES:
+                    finish(f"the cloud refused the task {BUSY_TRIES} times: " + text[:200], error=True)
+                wait = min(60 * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+                say(f"· the cloud runs too many tasks at once; the task goes in again in {round(wait)} s")
+                until = clock() + wait
+                while (left := until - clock()) > 0:     # reported, so the board never takes this wait for silence
+                    emit({"type": "board.waiting", "for": "cloud", "until": round(until, 3), "why": "too many tasks"})
+                    nap(min(left, WAIT_REPORT))
+                since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+                send(cfg, sid, with_usage_step(cfg["text"], since))
+                say("· the message went to the cloud session again")
+                break
             if kind == "assistant" and text and text != "[thinking]":
                 last = text
                 say(text)
