@@ -19,7 +19,8 @@ def summary_landed(msg: Message) -> None:
             return
         t.pop("needAfterSummary", None)
         if (t.get("status") == "working" and not t.get("deciding") and t.get("run") != "running"
-                and not t.get("waitingProbe") and not t.get("waitingReview") and status.is_latest(tid, msg)):
+                and not t.get("waitingProbe") and not t.get("waitingReview") and not t.get("waitingWinVerify")
+                and status.is_latest(tid, msg)):
             t["status"] = "need"
     store.save_and_push()
 
@@ -33,16 +34,21 @@ def summarize_then_settle(msg: Message) -> None:
 
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
-    preferred = continuity.order("work") if continuity.enabled() else []
-    fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
-    chain = list(dict.fromkeys([*preferred, *fallback]))
+    with store.lock:
+        thread_eng = (store.state["threads"].get(tid) or {}).get("engine")
+    if agents.fixture_enabled() and (agents.own_engine("summary") == engines.FIXTURE or thread_eng == engines.FIXTURE):
+        chain: list[str] = [engines.FIXTURE]
+    else:
+        preferred = continuity.order("work") if continuity.enabled() else []
+        fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
+        chain = list(dict.fromkeys([*preferred, *fallback]))
     for engine in chain:
         try:
             if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
                 continue
             driver = engines.get(engine)
             # A report needs no access to the board's live data or the worktree.
-            with tempfile.TemporaryDirectory(prefix="board-summary-") as cwd:
+            with tempfile.TemporaryDirectory(prefix="board-summary-", ignore_cleanup_errors=True) as cwd:
                 reply, info = driver.ask(prompt, cwd, summary_thread=tid)
             if info.get("usage_limit") or info.get("error"):
                 continue

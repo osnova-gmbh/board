@@ -79,6 +79,8 @@ def catalog() -> list[dict[str, Any]]:
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
+        _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
+        _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
         _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
     ]
@@ -100,6 +102,11 @@ def catalog() -> list[dict[str, Any]]:
         _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
         _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
         _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
+        _s("storage.warn_free_gb", "Limits & Safety", "Low-disk warning threshold (GB)", "number", 15, min=0, max=10000),
+        _s("storage.critical_free_gb", "Limits & Safety", "Low-disk critical threshold (GB)", "number", 5, min=0, max=10000),
+        _s("storage.worktree_min_age_hours", "Limits & Safety", "Merged worktree cleanup age (hours)", "int", 24, min=1, max=8760),
+        _s("storage.artifacts_min_age_hours", "Limits & Safety", "Artifacts & scratch cleanup age (hours)", "int", 72, min=1, max=8760),
+        _s("storage.cache_min_age_hours", "Limits & Safety", "Tool cache cleanup age (hours)", "int", 168, min=1, max=8760),
         _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
         _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
@@ -137,8 +144,7 @@ def _get(d: Any, path: list[str]) -> Any:
 
 
 def _state_value(key: str) -> Any:
-    with store.lock:
-        v = rounds.page_view()
+    v = rounds.fast_view()
     return v["on"] if key == "state:rounds.on" else v["every_min"]
 
 
@@ -379,6 +385,14 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if why:
             return why
         _apply_key(raw, s, value, reset=reset)
+        if s["key"] in ("storage.warn_free_gb", "storage.critical_free_gb"):
+            warn_item = by_key("storage.warn_free_gb")
+            crit_item = by_key("storage.critical_free_gb")
+            if warn_item and crit_item:
+                w_val, _ = current(raw, warn_item)
+                c_val, _ = current(raw, crit_item)
+                if float(c_val) > float(w_val):
+                    return "Low-disk critical threshold (GB) must be less than or equal to warning threshold"
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)

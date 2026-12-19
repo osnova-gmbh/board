@@ -120,57 +120,106 @@ def mcp_config(tid, run_id):
 
 
 WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
+OWN_RUNS = engines.names(work=True, own_runs=True)     # engines that may run the board's own runs (ORCH, decider, reviews, probes)
+ENGINES = engines.names(work=True)                     # the agent CLIs a work thread can run on (engines/caps.py)
+ENGINE_MODEL_MAX = 120
+
+
+def fixture_enabled() -> bool:
+    """True when the zero-cost fixture-agent benchmark engine is explicitly enabled."""
+    from .engines import fixture_agent
+    return fixture_agent.enabled()
+
+
+def _work_engines() -> tuple[str, ...]:
+    return engines.names(work=True, include_synthetic=fixture_enabled())
+
+
+def _own_run_engines() -> tuple[str, ...]:
+    return engines.names(work=True, own_runs=True, include_synthetic=fixture_enabled())
+
+
+def _continuity_own_order(kind: str = "") -> list[str]:
+    """Own-run engines configured in continuity.order when continuity is active (not explicitly disabled)."""
+    cont = config.setting("continuity", {})
+    if not isinstance(cont, dict) or cont.get("enabled") is False:
+        return []
+    order = cont.get("order")
+    if not isinstance(order, dict):
+        return []
+    allowed = _own_run_engines()
+    kinds = (kind,) if kind else ("orch", "decider", "review", "probe")
+    for k in kinds:
+        items = order.get(k)
+        if isinstance(items, list):
+            found = [e for e in items if isinstance(e, str) and e in allowed]
+            if found:
+                return found
+    return []
 
 
 def agents_setting() -> str:
-    """board-settings.json "agents": "codex" (default), "claude", "pi" or "antigravity"."""
-    try:
-        v = json.loads(config.settings_text()).get("agents")
-    except Exception:
-        v = None
-    return v if v in ("claude", *WORK_ONLY) else "codex"
+    """board-settings.json "agents": "codex" (default), "claude", "pi", "antigravity" (or "fixture-agent" when enabled)."""
+    v = config.settings().get("agents")
+    return v if isinstance(v, str) and v in _work_engines() else engines.CODEX
 
 
 def agents_engine() -> str:
-    """Which CLI the board's own runs use (decider, reviews, the orchestrator): "codex" (default) or "claude" (the
-    fallback when Codex usage runs out). With "pi" or "antigravity" the board's own runs use Claude: those engines run
-    the work threads only."""
-    return "claude" if agents_setting() in ("claude", *WORK_ONLY) else "codex"
+    """Which CLI the board's own runs use (decider, reviews, probes, the orchestrator): "codex" (default), "claude",
+    or "antigravity". Honors active continuity.order (orch first, or other own-run kinds when "agents" is unset or
+    work-only) and "agents" when it supports own runs; falls back to Claude for work-only engines (Pi)."""
+    cont_orch = _continuity_own_order("orch")
+    if cont_orch:
+        return cont_orch[0]
+    explicit = config.settings().get("agents")
+    if isinstance(explicit, str) and explicit in _own_run_engines():
+        return explicit
+    cont_any = _continuity_own_order()
+    if cont_any:
+        return cont_any[0]
+    s = agents_setting()
+    return engines.CLAUDE if s in WORK_ONLY else s
+
+
+_DEFAULT_AGENTS_ENGINE = agents_engine
+
+
+def own_engine(kind: str) -> str:
+    """Engine for a specific board-owned run kind ("orch", "decider", "review", "probe"): respects active
+    continuity.order[kind], falling back to agents_engine() (and honoring monkeypatched agents_engine in tests)."""
+    if agents_engine is not _DEFAULT_AGENTS_ENGINE:
+        return agents_engine()
+    cont = _continuity_own_order(kind)
+    if cont:
+        return cont[0]
+    return agents_engine()
 
 
 def threads_engine() -> str:
     """Which CLI new work threads run on: the "agents" setting, Pi and Antigravity included. Existing threads keep
     their own engine."""
-    s = agents_setting()
-    return s if s in WORK_ONLY else agents_engine()
-
-
-ENGINES = engines.names(work=True)      # the agent CLIs a work thread can run on (engines/caps.py)
-ENGINE_MODEL_MAX = 120
+    return agents_setting()
 
 
 def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
-    if engine == "pi":
-        return engines.get(engines.PI).missing()
-    if engine == "antigravity":
-        return engines.get(engines.ANTIGRAVITY).missing()
-    if engine == "codex":
-        return engines.get(engines.CODEX).missing()
-    return engines.get(engines.CLAUDE).missing()
+    if engine in engines.CAPS and engines.caps(engine).work:
+        return str(engines.get(engine).missing())
+    return str(engines.get(engines.CLAUDE).missing())
 
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     """(engine, model, why not) for a new thread or an engine change. A missing engine is the board's default for
-    new threads (not checked here, as before); anything but claude, codex, pi or antigravity is refused, and so is a
+    new threads (not checked here, as before); anything outside known work engines is refused, and so is a
     chosen engine this PC can't run. The model is the engine's own ("provider/id" for Pi, a Codex model name, an
     Antigravity slug, for Claude opus, sonnet, opusplan or a claude-... name)."""
     eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
-    if eng not in ENGINES:
+    allowed = engines.names(work=True, include_synthetic=True)
+    if eng not in allowed:
         return "", "", f"engine must be one of {', '.join(ENGINES)} (got {str(engine)[:40]!r})"
     m = "" if model is None else " ".join(str(model).split())
-    if m and eng == "claude":
+    if m and eng == engines.CLAUDE:
         # its default follows the work's size (claude_route): a model given here overrides that for this thread
         c = claude_spelled(m)
         if not c:
@@ -178,7 +227,7 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
         m = c
     if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
         return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
-    offered = config.codex_catalog() if m and eng == "codex" else []
+    offered = config.codex_catalog() if m and eng == engines.CODEX else []
     if offered and m not in offered:
         # Codex would start and fail at once ("not supported when using Codex with a ChatGPT account")
         return "", "", f"Codex on this PC doesn't offer {m} to its account: pick one of {', '.join(offered)}"

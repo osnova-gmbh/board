@@ -61,14 +61,29 @@ def _git(cwd: str, *args: str) -> str:
 
 
 def ensure_hooks(cwd: str) -> bool:
-    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/`. Non-fatal."""
+    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/` and no existing hooks config. Non-fatal."""
     if not cwd:
         return False
     root = _git(cwd, "rev-parse", "--show-toplevel")
     if not root or not (pathlib.Path(root) / ".githooks").is_dir():
         return False
-    if _git(root, "config", "--local", "--get", "core.hooksPath") == ".githooks":
-        return True
+    for scope in ("--worktree", "--local"):
+        existing = _git(root, "config", scope, "--get", "core.hooksPath")
+        if existing:
+            return existing == ".githooks"
+    git_common = _git(root, "rev-parse", "--git-common-dir")
+    if git_common:
+        common_dir = pathlib.Path(git_common)
+        if not common_dir.is_absolute():
+            common_dir = pathlib.Path(root) / common_dir
+        hooks_dir = common_dir / "hooks"
+        try:
+            if hooks_dir.is_dir() and any(
+                entry.is_file() and not entry.name.endswith(".sample") for entry in hooks_dir.iterdir()
+            ):
+                return False
+        except OSError:
+            return False
     try:
         p = subprocess.run(
             ["git", *config.GIT_SAFE, "-C", root, "config", "--local", "core.hooksPath", ".githooks"],
@@ -462,6 +477,15 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
              "branch. Never push to main.)")
 
 
+def _target_branch_note(thread: dict[str, Any]) -> str:
+    from . import prompts
+    cwd = str(thread.get("cwd") or "")
+    rule = prompts.pr_target_rule(cwd)
+    if rule:
+        return f"(board: {rule})"
+    return ""
+
+
 def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, read_only: bool) -> str:
     """The shared native-provider payload: handover, repository access and all cloud turn and commit rules."""
     if not session_id:
@@ -472,28 +496,43 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
     if read_only:
         text += "\n\nThis request is read-only: inspect and report only. Do not edit files, commit, push or publish."
     else:
-        text += "\n\n" + PUSH_RULE + "\n\n" + MERGE_RULE
+        target_note = _target_branch_note(thread)
+        text += "\n\n" + PUSH_RULE + "\n\n" + WIN_VERIFY_RULE + "\n\n" + MERGE_RULE + (f"\n\n{target_note}" if target_note else "")
     return text
 
 # A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
 # `gh pr merge --admin` needs GraphQL, which the cloud blocks (403), and the REST merge is refused with 405 because the
 # ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
 MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
-              "they fail (403, 405). When your pull request is green and a merge is yours to do (the repository's "
-              "unprotected default branch, admin-merge rule or a go-ahead), write the one line `MERGE REQUEST: <owner/repo>#<n> "
-              "<full head sha>` in your reply, on a line of its own above your closing lines, which stay last "
-              "(the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
-              "The board merges it from the PC when the pull request is your own and goes into the default branch, every check of that head is green and "
-              "the head contains main or touches no file main changed since, and tells you the merge commit in its next "
-              "message, or why it refused. Then watch main's run for that commit through REST, as that message says, and "
-              "report its result.)")
+              "they fail (403, 405). Open feature and fix pull requests against the repository's configured target branch "
+              "(`staging` when configured, otherwise the default branch). When your pull request is green and a merge is "
+              "yours to do (the repository's unprotected target branch, admin-merge rule or a go-ahead), write the one line "
+              "`MERGE REQUEST: <owner/repo>#<n> <full head sha>` in your reply, on a line of its own above your closing "
+              "lines, which stay last (the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
+              "The board merges it from the PC when the pull request is your own and goes into the repository's target branch, "
+              "every check of that head is green and the head contains the current target branch or touches no file it changed "
+              "since, and tells you the merge commit in its next message, or why it refused. Then watch that target branch's "
+              "run for the merge commit through REST, as that message says, and report its result.)")
+
+# A Linux cloud session cannot run Windows-only checks (win32/nt, ACLs, restart scripts, board_env, cmd/ps1).
+# The board runs a bounded verification helper in a clean detached staging worktree when requested (board/winverify.py).
+WIN_VERIFY_RULE = (
+    "(board: Windows staging verification. When your branch touches Windows-specific paths or code "
+    "(win32/nt, Windows ACLs, restart scripts, scripts/board_env.py, *.cmd/*.ps1, board/local_worktree.py, "
+    "board/engines/, *_runner.py) or needs Windows verification before opening/merging a PR, commit and push "
+    "your feature branch and write the one line `WINDOWS VERIFY REQUEST: <owner/repo>@<branch> <full head sha>` "
+    "(optionally adding `tests=<path1>,<path2>` or `mode=smoke`) above your closing lines. The board runs "
+    "targeted Windows tests in a clean detached staging worktree without mutating Main, cleans up the worktree, "
+    "and sends back a structured WINDOWS VERIFY RECEIPT (PASS/FAIL).)"
+)
 
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     from . import agents, continuity            # (continuity imports this module)
+    target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
-             if agents.read_only(t) else f"{PUSH_RULE}\n\n{MERGE_RULE}")
+             if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),

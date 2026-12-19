@@ -5,6 +5,7 @@ import copy
 import calendar
 import collections
 from contextvars import ContextVar
+import datetime
 import json
 import os
 import pathlib
@@ -74,9 +75,38 @@ def _recover(got):
     return got
 
 
+_board_store_lock = threading.Lock()
+_board_store_cache: tuple[tuple[str, int, int, int], SqliteBoardStore] | None = None
+
+
+def _db_file_sig(path: pathlib.Path) -> tuple[str, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    # st_ctime_ns is creation time on Windows but inode change time on POSIX (updated on every write).
+    created_ns = int(st.st_ctime_ns) if os.name == "nt" else int(getattr(st, "st_birthtime_ns", 0))
+    return (str(path.resolve()), int(st.st_dev), int(st.st_ino), created_ns)
+
+
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
-    return SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+    global _board_store_cache
+    db_path = config.STATE_FILE.with_name("board.db")
+    sig = _db_file_sig(db_path)
+    if sig is not None:
+        with _board_store_lock:
+            cached = _board_store_cache
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+    repo = SqliteBoardStore(db_path)
+    new_sig = _db_file_sig(db_path)
+    if new_sig is not None:
+        with _board_store_lock:
+            _board_store_cache = (new_sig, repo)
+    return repo
 
 
 def preserve_finished(msg, *, carry_authority=False):
@@ -377,12 +407,17 @@ def keep_orch_buttons():
 
 
 LIVE_KEEP_S = 300      # a finished run's live text is shown only while its summary is written (the page: 4 min)
+_last_drop_live_s = 0.0
 
 
-def drop_old_live() -> None:
+def drop_old_live(*, min_interval_s: float = 0.0) -> None:
     """A run's live text (up to 4000 characters) only matters while it runs and while its summary is written; kept on
     every message it made up 4 MB of the state the page receives on every change (11 Dec). Called under the lock."""
+    global _last_drop_live_s
     now = time.time()
+    if min_interval_s > 0.0 and now - _last_drop_live_s < min_interval_s:
+        return
+    _last_drop_live_s = now
     for m in state["messages"]:
         if m.get("live") and m.get("state") not in ("running", "steering", "queued", "intake") \
                 and now - ts(m.get("answeredAt") or m.get("at")) > LIVE_KEEP_S:
@@ -391,6 +426,7 @@ def drop_old_live() -> None:
 
 _save_generation = 0
 _live_only = ContextVar("live_only", default=False)
+_live_tids: ContextVar[frozenset[str] | None] = ContextVar("live_tids", default=None)
 
 
 @quiet.doing("save", "board.db")
@@ -399,18 +435,24 @@ def save_and_push():
         return
     with lock:
         expired = clear_expired_snoozes()
-        if not _live_only.get() or expired:
+        live_only = _live_only.get() and not expired
+        live_tids = _live_tids.get() if live_only else None
+        if not live_only:
             from . import cycle
             cycle.transition(state)
-        keep_orch_buttons()
-        drop_old_live()
+        if not live_only or live_tids is None or "ORCH" in live_tids:
+            keep_orch_buttons()
+        drop_old_live(min_interval_s=30.0 if live_only else 0.0)
         # Retire unsafe global grants inherited from an older board on the next save.
         allowed = state.get("alwaysAllowed")
         if isinstance(allowed, dict) and isinstance(allowed.get("classes"), dict):
             from . import grants
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
-        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)
+        if live_only and live_tids is not None and page_payload.feed.ready:
+            page_payload.feed.publish_threads(state, live_tids, live_only=True)
+        else:
+            page_payload.feed.publish(state, live_only=live_only)
     persist()
 
 
@@ -425,6 +467,14 @@ def persist():
         _dirty.set()
     else:
         flush(cache=False)
+
+
+def dirty_pending() -> bool:
+    return bool(background and _dirty.is_set())
+
+
+def db_synced(repository: Any) -> bool:
+    return bool(isinstance(repository, SqliteBoardStore) and _database == repository.path and not dirty_pending())
 
 
 CACHE_INTERVAL = 60.0
@@ -477,32 +527,138 @@ def _same(value, old):
     return value == old
 
 
+_snapshot_specs: dict[int, dict[str, Any]] = {}
+
+
+def _num_paths(obj: Any, prefix: tuple[Any, ...] = ()) -> list[tuple[tuple[Any, ...], type]] | None:
+    t = type(obj)
+    if t is bool or t is int or t is float:
+        return [(prefix, t)]
+    if t is dict:
+        out: list[tuple[tuple[Any, ...], type]] = []
+        for k, v in obj.items():
+            if type(k) is not str:
+                return None
+            sub = _num_paths(v, (*prefix, k))
+            if sub is None:
+                return None
+            out.extend(sub)
+        return out
+    if t is list:
+        out = []
+        for idx, x in enumerate(obj):
+            sub = _num_paths(x, (*prefix, idx))
+            if sub is None:
+                return None
+            out.extend(sub)
+        return out
+    if t is str or obj is None:
+        return []
+    return None
+
+
+def _compile_spec(obj: Any) -> Any:
+    """Precompute numeric/bool leaf type assertions for an immutable snapshot dict.
+    Returns None (no numeric/bool leaves), tuple of (path, type), or False (fallback to _same)."""
+    if type(obj) is not dict:
+        return False
+    paths = _num_paths(obj)
+    if paths is None:
+        return False
+    return tuple(paths) if paths else None
+
+
+def _same_with_spec(value: Any, old: Any, spec: Any) -> bool:
+    if value is old:
+        return True
+    if spec is False:
+        return _same(value, old)
+    if type(value) is not dict or value != old:
+        return False
+    if spec is None:
+        return True
+    for path, kt in spec:
+        cur = value
+        for step in path:
+            cur = cur[step]
+        if type(cur) is not kt:
+            return False
+    return True
+
+
 def _snapshot(current, previous):
     """Callers mutate plain nested dicts through retained aliases. Compare in
     memory under lock, copying only dirty rows. Published snapshots are immutable."""
     def freeze(row, old):
         return old if _same(row, old) else copy.deepcopy(row)
 
+    prev_meta = _snapshot_specs.get(id(previous)) if previous else None
+    new_meta: dict[str, Any] = {}
     snap: dict[str, Any] = {}
     for key, value in current.items():
         if key == "threads":
             prior = previous.get(key, {})
-            snap[key] = {tid: freeze(t, prior.get(tid)) for tid, t in value.items()}
+            prev_t_specs = prev_meta.get("threads") if prev_meta else None
+            new_t_specs: dict[str, Any] = {}
+            out_threads: dict[str, Any] = {}
+            for tid, t in value.items():
+                old_t = prior.get(tid)
+                if old_t is not None and prev_t_specs is not None and tid in prev_t_specs:
+                    spec = prev_t_specs[tid]
+                    if _same_with_spec(t, old_t, spec):
+                        out_threads[tid] = old_t
+                        new_t_specs[tid] = spec
+                        continue
+                elif old_t is not None and _same(t, old_t):
+                    out_threads[tid] = old_t
+                    new_t_specs[tid] = _compile_spec(old_t)
+                    continue
+                cloned = copy.deepcopy(t)
+                out_threads[tid] = cloned
+                new_t_specs[tid] = _compile_spec(cloned)
+            snap[key] = out_threads
+            new_meta["threads"] = new_t_specs
         elif key in ("messages", "permissions"):
             rows = previous.get(key, [])
-            dirty = [i for i, m in enumerate(value) if i >= len(rows) or not _same(m, rows[i])]
-            if not dirty and len(rows) == len(value) and isinstance(rows, SnapshotRows):
+            prev_r_specs = prev_meta.get(key) if prev_meta else None
+            nrows = len(rows)
+            if prev_r_specs is not None and len(prev_r_specs) == nrows:
+                dirty = [
+                    i for i, m in enumerate(value)
+                    if i >= nrows or not _same_with_spec(m, rows[i], prev_r_specs[i])
+                ]
+            else:
+                dirty = [i for i, m in enumerate(value) if i >= nrows or not _same(m, rows[i])]
+            if not dirty and nrows == len(value) and isinstance(rows, SnapshotRows):
                 snap[key] = rows
+                new_meta[key] = prev_r_specs if (prev_r_specs is not None and len(prev_r_specs) == nrows) else [_compile_spec(r) for r in rows]
             else:
                 updated = SnapshotRows(rows[:len(value)], rows, dirty)
+                if prev_r_specs is not None and len(prev_r_specs) == nrows:
+                    new_r_specs = list(prev_r_specs[:len(value)])
+                    if len(new_r_specs) < len(value):
+                        new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
+                else:
+                    new_r_specs = [_compile_spec(r) for r in updated]
+                    if len(new_r_specs) < len(value):
+                        new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
                 for i in dirty:
                     # Only startup migration may infer authorship from historical text.
                     if key == "messages" and not value[i].get("principal"):
                         value[i]["principal"] = "unknown"
-                    updated[i:i + 1] = [copy.deepcopy(value[i])]
+                    cloned = copy.deepcopy(value[i])
+                    updated[i:i + 1] = [cloned]
+                    new_r_specs[i] = _compile_spec(cloned)
                 snap[key] = updated
+                new_meta[key] = new_r_specs
         else:
             snap[key] = freeze(value, previous.get(key))
+    if len(_snapshot_specs) > 2:
+        keep = _snapshot_specs.get(id(_committed))
+        _snapshot_specs.clear()
+        if keep is not None:
+            _snapshot_specs[id(_committed)] = keep
+    _snapshot_specs[id(snap)] = new_meta
     return snap
 
 
@@ -510,6 +666,7 @@ WRITER_BACKOFF_BASE = 1.0
 WRITER_BACKOFF_MAX = 30.0
 MAX_CONFLICT_ISOLATIONS = 64
 save_fault: dict[str, Any] = {}         # visible board.db writer/conflict fault status (under lock)
+_fault_lock = threading.Lock()          # lightweight lock for lock-free /api/health fault reads (never nests store.lock)
 _isolated_conflicts: dict[str, dict[str, Any]] = {}   # row_id -> isolated committed content & metadata (under _disk)
 _writer_stop = threading.Event()
 
@@ -525,51 +682,59 @@ def _message_row_ids(rows: list[Any]) -> list[str]:
     return out
 
 
-def _sync_save_fault(*, transient: dict[str, Any] | None = None, clear_transient: bool = False) -> None:
-    """Mirror isolated conflict metadata and/or transient writer errors into save_fault under lock."""
-    isolated = [
+def _isolated_snapshot() -> list[dict[str, Any]]:
+    """Snapshot isolated conflict metadata (callers holding _disk pass this to _sync_save_fault outside _disk)."""
+    return [
         {k: entry[k] for k in ("rowKey", "messageId", "thread", "fields", "error", "since", "at", "count")}
         for entry in _isolated_conflicts.values()
     ]
+
+
+def _sync_save_fault(*, transient: dict[str, Any] | None = None, clear_transient: bool = False,
+                     isolated: list[dict[str, Any]] | None = None) -> None:
+    """Mirror isolated conflict metadata and/or transient writer errors into save_fault under lock."""
+    if isolated is None:
+        isolated = _isolated_snapshot()
     cleared_summary = ""
     with lock:
-        prev_had = bool(save_fault)
-        if transient is not None:
-            since = str(save_fault.get("since") or transient["at"])
-            count = int(save_fault.get("count") or 0) + 1
-            save_fault.clear()
-            save_fault.update(
-                kind=transient["kind"],
-                since=since,
-                at=transient["at"],
-                count=count,
-                error=transient["error"],
-                backoffSec=transient["backoffSec"],
-                isolated=isolated,
-            )
-            return
-        if not clear_transient and save_fault and save_fault.get("kind") != "finished_message_conflict":
-            save_fault["isolated"] = isolated
-            return
-        if isolated:
-            latest = isolated[-1]
-            since = min(str(e["since"]) for e in isolated)
-            total = sum(int(e["count"]) for e in isolated)
-            save_fault.clear()
-            save_fault.update(
-                kind="finished_message_conflict",
-                since=since,
-                at=latest["at"],
-                count=total,
-                error=latest["error"],
-                messageId=latest["messageId"],
-                thread=latest["thread"],
-                fields=list(latest["fields"]),
-                isolated=isolated,
-            )
-        elif prev_had:
-            cleared_summary = str(save_fault.get("error") or save_fault.get("kind") or "save fault")
-            save_fault.clear()
+        with _fault_lock:
+            prev_had = bool(save_fault)
+            if transient is not None:
+                since = str(save_fault.get("since") or transient["at"])
+                count = int(save_fault.get("count") or 0) + 1
+                save_fault.clear()
+                save_fault.update(
+                    kind=transient["kind"],
+                    since=since,
+                    at=transient["at"],
+                    count=count,
+                    error=transient["error"],
+                    backoffSec=transient["backoffSec"],
+                    isolated=isolated,
+                )
+                return
+            if not clear_transient and save_fault and save_fault.get("kind") != "finished_message_conflict":
+                save_fault["isolated"] = isolated
+                return
+            if isolated:
+                latest = isolated[-1]
+                since = min(str(e["since"]) for e in isolated)
+                total = sum(int(e["count"]) for e in isolated)
+                save_fault.clear()
+                save_fault.update(
+                    kind="finished_message_conflict",
+                    since=since,
+                    at=latest["at"],
+                    count=total,
+                    error=latest["error"],
+                    messageId=latest["messageId"],
+                    thread=latest["thread"],
+                    fields=list(latest["fields"]),
+                    isolated=isolated,
+                )
+            elif prev_had:
+                cleared_summary = str(save_fault.get("error") or save_fault.get("kind") or "save fault")
+                save_fault.clear()
     if cleared_summary:
         print(f"board.db save fault cleared ({cleared_summary})", flush=True)
         log_decision({"thread": "ORCH", "decision": "save-fault-cleared", "source": "rule",
@@ -624,8 +789,6 @@ def _apply_isolated_conflicts(snap: dict[str, Any], prior_rows: list[Any]) -> No
         _isolated_conflicts.pop(rid, None)
     if changed:
         snap["messages"] = SnapshotRows(updated_rows)
-    if healed:
-        _sync_save_fault(clear_transient=False)
 
 
 def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: FinishedMessageConflict) -> bool:
@@ -666,7 +829,6 @@ def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: F
     new_rows = list(rows)
     new_rows[idx] = sanitized
     snap["messages"] = SnapshotRows(new_rows)
-    _sync_save_fault(clear_transient=True)
     if is_new:
         entry = _isolated_conflicts[exc.row_id]
         print(f"snapshot conflict isolated ({entry['thread'] or '?'} / {entry['messageId']}): {exc}", flush=True)
@@ -696,39 +858,49 @@ def flush(*, cache=True, isolate_conflicts=False):
     with lock:
         _dirty.clear()
         snap = _snapshot(state, _committed)
-        entries = list(_journal().glob("*.json"))
+        jdir = _journal()
+        entries = [p for p in jdir.iterdir() if p.suffix == ".json"] if jdir.is_dir() else []
         _save_generation += 1
         generation = _save_generation
-    with _disk:
-        if generation < _save_generation:
-            return
-        repository = board_store()
-        path = repository.path if isinstance(repository, SqliteBoardStore) else None
-        if path != _database:
-            _isolated_conflicts.clear()
-        if isolate_conflicts:
-            prior_rows = _committed.get("messages", []) if path == _database else []
-            _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
-        placed = False
-        token = _flush_repository.set(repository)
-        try:
-            for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
-                try:
-                    placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
-                    break
-                except FinishedMessageConflict as exc:
-                    if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
-                            and isinstance(repository, SqliteBoardStore)
-                            and _isolate_conflict(repository, snap, exc)):
-                        continue
-                    raise
-        finally:
-            _flush_repository.reset(token)
-        _sync_save_fault(clear_transient=True)
-        if placed:
-            _checkpoint_threads = set(snap["threads"])
-            for entry_path in entries:
-                entry_path.unlink(missing_ok=True)
+    sync_fault = False
+    clear_transient = False
+    isolated_snap: list[dict[str, Any]] = []
+    placed = False
+    try:
+        with _disk:
+            if generation < _save_generation:
+                return
+            repository = board_store()
+            path = repository.path if isinstance(repository, SqliteBoardStore) else None
+            if path != _database:
+                _isolated_conflicts.clear()
+            if isolate_conflicts:
+                prior_rows = _committed.get("messages", []) if path == _database else []
+                _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
+            token = _flush_repository.set(repository)
+            try:
+                for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
+                    try:
+                        placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
+                        clear_transient = True
+                        break
+                    except FinishedMessageConflict as exc:
+                        if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
+                                and isinstance(repository, SqliteBoardStore)
+                                and _isolate_conflict(repository, snap, exc)):
+                            continue
+                        raise
+            finally:
+                _flush_repository.reset(token)
+                sync_fault = True
+                isolated_snap = _isolated_snapshot()
+            if placed:
+                _checkpoint_threads = set(snap["threads"])
+                for entry_path in entries:
+                    entry_path.unlink(missing_ok=True)
+    finally:
+        if sync_fault:
+            _sync_save_fault(clear_transient=clear_transient, isolated=isolated_snap)
     _after_place(placed, generation)
 
 
@@ -755,16 +927,35 @@ def _write_snapshot(snap, cache=True, repository=None):
                 backup_tmp.replace(backup)
     # Compare against the actual commit under _disk, even when another
     # generation finished while this snapshot was being taken.
-    prior_messages = _committed.get("messages") if path == _database else None
+    prior_snap = _committed if path == _database else None
+    prior_messages = prior_snap.get("messages") if prior_snap is not None else None
     if isinstance(repository, SqliteBoardStore):
-        repository.write_changes(snap, _committed if path == _database else None, _writer_id)
+        repository.write_changes(snap, prior_snap, _writer_id)
     else:
         repository.write_state(snap)
     _committed, _database = snap, path
     _record_committed_finished(snap, prior_messages)
+    if _commit_hooks and isinstance(repository, SqliteBoardStore):
+        for hook in tuple(_commit_hooks):
+            hook(repository, snap, prior_snap)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
     return True
+
+
+_commit_hooks: list[Any] = []
+
+
+def register_commit_hook(hook: Any) -> None:
+    if hook not in _commit_hooks:
+        _commit_hooks.append(hook)
+
+
+def unregister_commit_hook(hook: Any) -> None:
+    try:
+        _commit_hooks.remove(hook)
+    except ValueError:
+        pass
 
 
 def _writer():
@@ -876,9 +1067,15 @@ def holders(path: pathlib.Path) -> str:
         return ""
 
 
+def has_save_problem() -> bool:
+    """Fast check for GET /api/health without acquiring store.lock."""
+    with _fault_lock:
+        return bool((save_trouble and save_trouble.get("told")) or save_fault)
+
+
 def save_problem() -> str:
     """The line the page's header and the orchestrator's notes show while saves fail, or ''."""
-    with lock:
+    with _fault_lock:
         tr = save_trouble.copy()
         fault = copy.deepcopy(save_fault) if save_fault else {}
     parts: list[str] = []
@@ -904,25 +1101,30 @@ def _after_place(placed: bool, generation: int) -> None:
             return
         if placed:
             if save_trouble:
-                was = dict(save_trouble)
-                save_trouble.clear()
+                with _fault_lock:
+                    was = dict(save_trouble)
+                    save_trouble.clear()
                 pending_file().unlink(missing_ok=True)
                 print(f"state.json saved again (not since {was['since']}, {was['fails']} saves)", flush=True)
                 log_decision({"thread": "ORCH", "decision": "state-saved-again", "source": "rule",
                               "reason": f"state.json could be replaced again after {was['fails']} failed saves since {was['since']}"})
             return
-        first = not save_trouble
-        if first:
-            save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
-        save_trouble["fails"] += 1
+        with _fault_lock:
+            first = not save_trouble
+            if first:
+                save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
+            save_trouble["fails"] += 1
         if first:
             print("state.json is held by another program: this save went to state.pending.json; trying again", flush=True)
         if not save_trouble["told"] and time.time() - save_trouble["since_s"] >= SAVE_WARN_S:
-            save_trouble["holder"] = holders(config.STATE_FILE)
-            save_trouble["told"] = True
-            print(save_problem(), flush=True)
-            log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": save_trouble["holder"],
-                          "reason": save_problem()})
+            holder = holders(config.STATE_FILE)
+            with _fault_lock:
+                save_trouble["holder"] = holder
+                save_trouble["told"] = True
+            prob = save_problem()
+            print(prob, flush=True)
+            log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": holder,
+                          "reason": prob})
         if _retry[0] is None:                    # keep trying even when nothing else changes
             timer = threading.Timer(SAVE_RETRY_S, _retry_save)
             timer.daemon = True
@@ -945,23 +1147,33 @@ def _retry_save() -> None:
 SAVE_SOON_S = 1.0
 _soon_lock = threading.Lock()
 _soon: list[threading.Timer | None] = [None]
+_soon_tids: list[set[str] | None] = [set()]
 
 
 def _save_soon_now() -> None:
     with _soon_lock:
         _soon[0] = None
+        raw_tids = _soon_tids[0]
+        _soon_tids[0] = set()
+    tids = frozenset(raw_tids) if raw_tids else None
     # The timer coalesces display-only changes. Concurrent ordinary saves still invalidate stats.
     token = _live_only.set(True)
+    tids_token = _live_tids.set(tids)
     try:
         save_and_push()
     finally:
+        _live_tids.reset(tids_token)
         _live_only.reset(token)
 
 
-def save_soon() -> None:
+def save_soon(tid: str | None = None) -> None:
     """Save and push within SAVE_SOON_S: every call meanwhile shares the one save. For changes only the page shows
     (a run's live text); anything a restart must keep goes through save_and_push."""
     with _soon_lock:
+        if tid is None:
+            _soon_tids[0] = None
+        elif _soon_tids[0] is not None:
+            _soon_tids[0].add(tid)
         if _soon[0] is None:
             timer = threading.Timer(SAVE_SOON_S, _save_soon_now)
             timer.daemon = True
@@ -982,10 +1194,25 @@ _month: list[str] = [""]
 _size: list[int] = [0]       # the size the file had after the board's own last write or read: a different one means it was changed
 
 
+_UTC = datetime.UTC
+
+
 def ts(s: str | None) -> int:
     """Seconds since the epoch for the board's UTC stamps (0 if unreadable)."""
+    if not isinstance(s, str) or not s:
+        return 0
+    if (len(s) == 20 and s[4] == "-" and s[7] == "-" and s[10] == "T"
+            and s[13] == ":" and s[16] == ":" and s[19] == "Z"):
+        try:
+            return int(datetime.datetime(
+                int(s[0:4]), int(s[5:7]), int(s[8:10]),
+                int(s[11:13]), int(s[14:16]), int(s[17:19]),
+                tzinfo=_UTC,
+            ).timestamp())
+        except ValueError:
+            return 0
     try:
-        return calendar.timegm(time.strptime(s or "", "%Y-%m-%dT%H:%M:%SZ"))
+        return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return 0
 

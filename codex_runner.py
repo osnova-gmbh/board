@@ -485,10 +485,21 @@ def skill_inputs(refs):
 
 def steer_loop():
     while not done.is_set():
+        if stop_file.exists():
+            if not state["turn"]:
+                turn_ready.wait(0.25)
+                continue
+            try:
+                request("turn/interrupt", {"threadId": state["thread"], "turnId": state["turn"]}, timeout=30)
+            except Exception as error:
+                logging.getLogger(__name__).warning("steer_loop failed (%s)", type(error).__name__)
+            done.wait(30)
+            done.set()
+            break
         if not state["turn"]:
             turn_ready.wait(0.25)
         for f in sorted(steer_dir.glob("*.json")):
-            if not state["turn"] and not done.is_set():
+            if stop_file.exists() or (not state["turn"] and not done.is_set()):
                 break
             try:
                 req = json.loads(f.read_text(encoding="utf-8"))
@@ -498,7 +509,7 @@ def steer_loop():
                 logging.getLogger(__name__).warning("steer_loop failed (%s)", type(error).__name__)
                 continue
             try:
-                if done.is_set() or not state["turn"]:
+                if stop_file.exists() or done.is_set() or not state["turn"]:
                     raise RuntimeError("no turn is running")
                 request("turn/steer", {"threadId": state["thread"], "expectedTurnId": state["turn"],
                                        "input": [{"type": "text", "text": req["text"]}, *skill_inputs(req.get("skills"))]},

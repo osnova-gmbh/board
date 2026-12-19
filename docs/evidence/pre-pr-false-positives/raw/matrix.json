@@ -1,0 +1,2507 @@
+{
+  "metadata": {
+    "initial": {
+      "revision": "768541c5c2942f581ba702aeaddd33663a4a7fc6",
+      "python": "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]",
+      "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "cpu_count": 5,
+      "xdist_workers": "2",
+      "chromium_available": true,
+      "method": "Serial runs; shared warm tool caches; default 60-file cap; actual CLI, no mocks.",
+      "cache_write_field_note": "Corrected from cache presence using the actual CLI log; no executions changed.",
+      "setup_notes": "Initial docs_skill lacked PyYAML; web_comment used local origin URL. Both will be retried. Origin URL corrected during payload_docstring browser run."
+    },
+    "recheck": {
+      "revision": "768541c5c2942f581ba702aeaddd33663a4a7fc6",
+      "python": "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]",
+      "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "cpu_count": 5,
+      "xdist_workers": "2",
+      "chromium_available": true,
+      "method": "Serial scenarios; shared warm tool caches; default 60-file cap; actual processes, no mocks.",
+      "browser_component_only": false
+    },
+    "long-ui": {
+      "revision": "768541c5c2942f581ba702aeaddd33663a4a7fc6",
+      "python": "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]",
+      "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "cpu_count": 5,
+      "xdist_workers": "2",
+      "chromium_available": true,
+      "method": "Serial scenarios; shared warm tool caches; default 60-file cap; actual processes, no mocks.",
+      "browser_component_only": false,
+      "timeout_seconds": 900,
+      "scenarios": [
+        "route_comment",
+        "payload_docstring",
+        "private_helper",
+        "static_comment"
+      ]
+    },
+    "final-ui": {
+      "revision": "768541c5c2942f581ba702aeaddd33663a4a7fc6",
+      "python": "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]",
+      "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "cpu_count": 5,
+      "xdist_workers": "2",
+      "chromium_available": true,
+      "method": "Serial scenarios; shared warm tool caches; default 60-file cap; actual processes, no mocks.",
+      "browser_component_only": false,
+      "timeout_seconds": 900,
+      "scenarios": [
+        "static_comment"
+      ]
+    }
+  },
+  "rows": [
+    {
+      "scenario": "baseline",
+      "discovery": {
+        "changed_files": [],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.146,
+      "working_tree_clean_before": true,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.215,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/baseline.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.748,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/baseline.gate.log"
+      },
+      "working_tree_clean_after": true,
+      "pass_cache_written": true,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/baseline.cached.log"
+      },
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": true
+    },
+    {
+      "scenario": "docs_unique",
+      "discovery": {
+        "changed_files": [
+          "docs/probe-latency.md"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.099,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.215,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/docs_unique.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 13.799,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/docs_unique.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "docs_collision",
+      "discovery": {
+        "changed_files": [
+          "docs/cloud.py.md"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.08,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.164,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/docs_collision.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 13.152,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/docs_collision.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "docs_skill",
+      "discovery": {
+        "changed_files": [
+          "docs/probe/SKILL.md"
+        ],
+        "test_files": [
+          "tests/test_board_skills_marketplace.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_concurrency_steering_and_trust.py",
+          "tests/test_processes_skills_wave3b.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_skill_loading.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_board_skills_marketplace.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_cloud_skills.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_concurrency_steering_and_trust.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_processes_skills_wave3b.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_skill_loading.py": [
+            "file SKILL.md"
+          ]
+        },
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.13,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.317,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "recheck/docs_skill.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 32.87,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "recheck/docs_skill.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "source_run": "recheck",
+      "unit_files_discovered": 6,
+      "unit_files_selected_by_default": 6,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "script_helper",
+      "discovery": {
+        "changed_files": [
+          "scripts/probe_latency_helper.py"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [
+          "scripts.probe_latency_helper"
+        ],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 1.445,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.323,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/script_helper.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.496,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/script_helper.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "web_comment",
+      "discovery": {
+        "changed_files": [
+          "board/web.py"
+        ],
+        "test_files": [
+          "tests/test_agent_boundaries.py",
+          "tests/test_batches.py",
+          "tests/test_board_menu.py",
+          "tests/test_board_own_routes.py",
+          "tests/test_bridge_restart.py",
+          "tests/test_cards_say_something.py",
+          "tests/test_close_in_words.py",
+          "tests/test_cloud_default.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_cloud_threads.py",
+          "tests/test_cloud_turn_reconnect.py",
+          "tests/test_codex_local_work.py",
+          "tests/test_decision_engine.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_engine_per_thread.py",
+          "tests/test_fewer_questions.py",
+          "tests/test_file_links.py",
+          "tests/test_followups.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_gh_calls.py",
+          "tests/test_hold.py",
+          "tests/test_local_worktree.py",
+          "tests/test_message_via.py",
+          "tests/test_mobile_auth.py",
+          "tests/test_never_touch.py",
+          "tests/test_orch_discard.py",
+          "tests/test_orch_intake.py",
+          "tests/test_order_ids.py",
+          "tests/test_page_payload.py",
+          "tests/test_periods.py",
+          "tests/test_policy_flow.py",
+          "tests/test_queue_delivery.py",
+          "tests/test_queued_compact.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_remote_delivery.py",
+          "tests/test_repo_rules.py",
+          "tests/test_review_limit.py",
+          "tests/test_review_rounds.py",
+          "tests/test_scorecard.py",
+          "tests/test_security.py",
+          "tests/test_self_update.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_start_when.py",
+          "tests/test_stats.py",
+          "tests/test_status_and_routing.py",
+          "tests/test_steering.py",
+          "tests/test_t908_orch_autosteer_and_closing_format.py",
+          "tests/test_token_counts.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_unanswered_cards.py",
+          "tests/test_usage.py",
+          "tests/test_waiting_cards_and_always.py",
+          "tests/test_waiting_rounds_http.py",
+          "tests/test_waits.py",
+          "tests/test_ci_watch.py",
+          "tests/test_cloud_reviews_t625.py",
+          "tests/test_dual_environment_workflow.py",
+          "tests/test_markdown_rendering.py",
+          "tests/test_pre_pr_check.py",
+          "tests/test_remembered_yes.py",
+          "tests/test_review_gate.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_agent_boundaries.py": [
+            "imports board.web"
+          ],
+          "tests/test_batches.py": [
+            "imports board.web"
+          ],
+          "tests/test_board_menu.py": [
+            "imports board.web",
+            "file web.py"
+          ],
+          "tests/test_board_own_routes.py": [
+            "imports board.web",
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_bridge_restart.py": [
+            "imports board.web"
+          ],
+          "tests/test_cards_say_something.py": [
+            "imports board.web"
+          ],
+          "tests/test_ci_watch.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_close_in_words.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_default.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_cloud_skills.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_threads.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_turn_reconnect.py": [
+            "imports board.web"
+          ],
+          "tests/test_codex_local_work.py": [
+            "imports board.web"
+          ],
+          "tests/test_decision_engine.py": [
+            "imports board.web"
+          ],
+          "tests/test_dual_environment_workflow.py": [
+            "references board.web"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.web"
+          ],
+          "tests/test_engine_per_thread.py": [
+            "imports board.web"
+          ],
+          "tests/test_fewer_questions.py": [
+            "imports board.web"
+          ],
+          "tests/test_file_links.py": [
+            "imports board.web"
+          ],
+          "tests/test_followups.py": [
+            "imports board.web"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.web"
+          ],
+          "tests/test_gh_calls.py": [
+            "imports board.web"
+          ],
+          "tests/test_hold.py": [
+            "imports board.web"
+          ],
+          "tests/test_local_worktree.py": [
+            "imports board.web"
+          ],
+          "tests/test_markdown_rendering.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_message_via.py": [
+            "imports board.web"
+          ],
+          "tests/test_mobile_auth.py": [
+            "imports board.web"
+          ],
+          "tests/test_never_touch.py": [
+            "imports board.web"
+          ],
+          "tests/test_orch_discard.py": [
+            "imports board.web"
+          ],
+          "tests/test_orch_intake.py": [
+            "imports board.web"
+          ],
+          "tests/test_order_ids.py": [
+            "imports board.web"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.web"
+          ],
+          "tests/test_periods.py": [
+            "imports board.web"
+          ],
+          "tests/test_policy_flow.py": [
+            "imports board.web"
+          ],
+          "tests/test_pre_pr_check.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_queue_delivery.py": [
+            "imports board.web"
+          ],
+          "tests/test_queued_compact.py": [
+            "imports board.web"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.web"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.web"
+          ],
+          "tests/test_remembered_yes.py": [
+            "file web.py"
+          ],
+          "tests/test_remote_delivery.py": [
+            "imports board.web"
+          ],
+          "tests/test_repo_rules.py": [
+            "imports board.web"
+          ],
+          "tests/test_review_gate.py": [
+            "file web.py"
+          ],
+          "tests/test_review_limit.py": [
+            "imports board.web"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.web"
+          ],
+          "tests/test_scorecard.py": [
+            "imports board.web"
+          ],
+          "tests/test_security.py": [
+            "imports board.web"
+          ],
+          "tests/test_self_update.py": [
+            "imports board.web"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "imports board.web"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.web"
+          ],
+          "tests/test_start_when.py": [
+            "imports board.web"
+          ],
+          "tests/test_stats.py": [
+            "imports board.web"
+          ],
+          "tests/test_status_and_routing.py": [
+            "imports board.web"
+          ],
+          "tests/test_steering.py": [
+            "imports board.web"
+          ],
+          "tests/test_t908_orch_autosteer_and_closing_format.py": [
+            "imports board.web"
+          ],
+          "tests/test_token_counts.py": [
+            "imports board.web"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.web"
+          ],
+          "tests/test_unanswered_cards.py": [
+            "imports board.web"
+          ],
+          "tests/test_usage.py": [
+            "imports board.web",
+            "file web.py"
+          ],
+          "tests/test_waiting_cards_and_always.py": [
+            "imports board.web"
+          ],
+          "tests/test_waiting_rounds_http.py": [
+            "imports board.web"
+          ],
+          "tests/test_waits.py": [
+            "imports board.web"
+          ]
+        },
+        "modules": [
+          "board.web"
+        ],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 1.426,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.436,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "recheck/web_comment.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 573.137,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "recheck/web_comment.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": true,
+      "pass_cache_written": false,
+      "cached": null,
+      "source_run": "recheck",
+      "unit_files_discovered": 63,
+      "unit_files_selected_by_default": 60,
+      "browser_batch_started": true,
+      "browser_batch_completed": true,
+      "cached_hit": false
+    },
+    {
+      "scenario": "route_comment",
+      "discovery": {
+        "changed_files": [
+          "board/web.py"
+        ],
+        "test_files": [
+          "tests/test_agent_boundaries.py",
+          "tests/test_batches.py",
+          "tests/test_board_menu.py",
+          "tests/test_board_own_routes.py",
+          "tests/test_board_skills_marketplace.py",
+          "tests/test_bridge_restart.py",
+          "tests/test_cards_say_something.py",
+          "tests/test_close_in_words.py",
+          "tests/test_cloud_default.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_cloud_threads.py",
+          "tests/test_cloud_turn_reconnect.py",
+          "tests/test_codex_local_work.py",
+          "tests/test_decision_engine.py",
+          "tests/test_decisions_presets_and_env.py",
+          "tests/test_dual_environment_workflow.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_engine_per_thread.py",
+          "tests/test_fewer_questions.py",
+          "tests/test_file_links.py",
+          "tests/test_followups.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_gh_calls.py",
+          "tests/test_hold.py",
+          "tests/test_index_ui.py",
+          "tests/test_local_worktree.py",
+          "tests/test_message_via.py",
+          "tests/test_mobile_auth.py",
+          "tests/test_never_touch.py",
+          "tests/test_orch_discard.py",
+          "tests/test_orch_intake.py",
+          "tests/test_order_ids.py",
+          "tests/test_page_payload.py",
+          "tests/test_periods.py",
+          "tests/test_policy_flow.py",
+          "tests/test_queue_delivery.py",
+          "tests/test_queued_compact.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_relay_http.py",
+          "tests/test_remote_delivery.py",
+          "tests/test_repo_rules.py",
+          "tests/test_review_limit.py",
+          "tests/test_review_rounds.py",
+          "tests/test_save_when_state_is_held.py",
+          "tests/test_scorecard.py",
+          "tests/test_security.py",
+          "tests/test_security_http.py",
+          "tests/test_self_update.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_start_when.py",
+          "tests/test_stats.py",
+          "tests/test_status_and_routing.py",
+          "tests/test_steering.py",
+          "tests/test_structural_watchdog.py",
+          "tests/test_t908_orch_autosteer_and_closing_format.py",
+          "tests/test_token_counts.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_unanswered_cards.py",
+          "tests/test_unnamed_callers.py",
+          "tests/test_usage.py",
+          "tests/test_waiting_cards_and_always.py",
+          "tests/test_waiting_rounds_http.py",
+          "tests/test_waits.py",
+          "tests/test_writer_lock_health.py",
+          "tests/test_ci_watch.py",
+          "tests/test_cloud_reviews_t625.py",
+          "tests/test_markdown_rendering.py",
+          "tests/test_pre_pr_check.py",
+          "tests/test_remembered_yes.py",
+          "tests/test_review_gate.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_agent_boundaries.py": [
+            "imports board.web",
+            "route /api/policy"
+          ],
+          "tests/test_batches.py": [
+            "imports board.web"
+          ],
+          "tests/test_board_menu.py": [
+            "imports board.web",
+            "route /api/policy",
+            "route /api/run-settings",
+            "file web.py"
+          ],
+          "tests/test_board_own_routes.py": [
+            "imports board.web",
+            "route /api/policy",
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_board_skills_marketplace.py": [
+            "route /api/engines",
+            "route /api/update"
+          ],
+          "tests/test_bridge_restart.py": [
+            "imports board.web"
+          ],
+          "tests/test_cards_say_something.py": [
+            "imports board.web"
+          ],
+          "tests/test_ci_watch.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_close_in_words.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_default.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_cloud_skills.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_threads.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_turn_reconnect.py": [
+            "imports board.web"
+          ],
+          "tests/test_codex_local_work.py": [
+            "imports board.web"
+          ],
+          "tests/test_decision_engine.py": [
+            "imports board.web"
+          ],
+          "tests/test_decisions_presets_and_env.py": [
+            "route /api/run-settings"
+          ],
+          "tests/test_dual_environment_workflow.py": [
+            "references board.web",
+            "route /api/health"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.web"
+          ],
+          "tests/test_engine_per_thread.py": [
+            "imports board.web",
+            "route /api/engines",
+            "route /api/folders"
+          ],
+          "tests/test_fewer_questions.py": [
+            "imports board.web"
+          ],
+          "tests/test_file_links.py": [
+            "imports board.web",
+            "route /api/file"
+          ],
+          "tests/test_followups.py": [
+            "imports board.web"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.web"
+          ],
+          "tests/test_gh_calls.py": [
+            "imports board.web",
+            "route /api/github"
+          ],
+          "tests/test_hold.py": [
+            "imports board.web"
+          ],
+          "tests/test_index_ui.py": [
+            "route /api/policy",
+            "route /api/stats",
+            "route /api/stats/compare"
+          ],
+          "tests/test_local_worktree.py": [
+            "imports board.web"
+          ],
+          "tests/test_markdown_rendering.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_message_via.py": [
+            "imports board.web"
+          ],
+          "tests/test_mobile_auth.py": [
+            "imports board.web",
+            "route /api/policy",
+            "route /api/run-settings"
+          ],
+          "tests/test_never_touch.py": [
+            "imports board.web",
+            "route /api/policy"
+          ],
+          "tests/test_orch_discard.py": [
+            "imports board.web"
+          ],
+          "tests/test_orch_intake.py": [
+            "imports board.web"
+          ],
+          "tests/test_order_ids.py": [
+            "imports board.web"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.web"
+          ],
+          "tests/test_periods.py": [
+            "imports board.web",
+            "route /api/stats",
+            "route /api/stats/baselines",
+            "route /api/stats/period"
+          ],
+          "tests/test_policy_flow.py": [
+            "imports board.web"
+          ],
+          "tests/test_pre_pr_check.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_queue_delivery.py": [
+            "imports board.web"
+          ],
+          "tests/test_queued_compact.py": [
+            "imports board.web"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.web"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.web"
+          ],
+          "tests/test_relay_http.py": [
+            "route /api/policy"
+          ],
+          "tests/test_remembered_yes.py": [
+            "file web.py"
+          ],
+          "tests/test_remote_delivery.py": [
+            "imports board.web"
+          ],
+          "tests/test_repo_rules.py": [
+            "imports board.web",
+            "route /api/policy"
+          ],
+          "tests/test_review_gate.py": [
+            "file web.py"
+          ],
+          "tests/test_review_limit.py": [
+            "imports board.web"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.web"
+          ],
+          "tests/test_save_when_state_is_held.py": [
+            "route /api/update"
+          ],
+          "tests/test_scorecard.py": [
+            "imports board.web",
+            "route /api/stats",
+            "route /api/stats/quality"
+          ],
+          "tests/test_security.py": [
+            "imports board.web",
+            "route /api/history",
+            "route /api/safe",
+            "route /api/skills"
+          ],
+          "tests/test_security_http.py": [
+            "route /api/history",
+            "route /api/policy",
+            "route /api/stats",
+            "route /api/stats/period"
+          ],
+          "tests/test_self_update.py": [
+            "imports board.web"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "imports board.web",
+            "route /api/stats",
+            "route /api/stats/quality"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.web"
+          ],
+          "tests/test_start_when.py": [
+            "imports board.web"
+          ],
+          "tests/test_stats.py": [
+            "imports board.web",
+            "route /api/stats"
+          ],
+          "tests/test_status_and_routing.py": [
+            "imports board.web"
+          ],
+          "tests/test_steering.py": [
+            "imports board.web"
+          ],
+          "tests/test_structural_watchdog.py": [
+            "route /api/update"
+          ],
+          "tests/test_t908_orch_autosteer_and_closing_format.py": [
+            "imports board.web"
+          ],
+          "tests/test_token_counts.py": [
+            "imports board.web",
+            "route /api/stats",
+            "route /api/stats/tokens"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.web"
+          ],
+          "tests/test_unanswered_cards.py": [
+            "imports board.web"
+          ],
+          "tests/test_unnamed_callers.py": [
+            "route /api/policy",
+            "route /api/stats"
+          ],
+          "tests/test_usage.py": [
+            "imports board.web",
+            "route /api/stats",
+            "file web.py"
+          ],
+          "tests/test_waiting_cards_and_always.py": [
+            "imports board.web"
+          ],
+          "tests/test_waiting_rounds_http.py": [
+            "imports board.web"
+          ],
+          "tests/test_waits.py": [
+            "imports board.web"
+          ],
+          "tests/test_writer_lock_health.py": [
+            "route /api/update"
+          ]
+        },
+        "modules": [
+          "board.web"
+        ],
+        "routes": [
+          "/api/engines",
+          "/api/file",
+          "/api/folders",
+          "/api/github",
+          "/api/health",
+          "/api/history",
+          "/api/policy",
+          "/api/run-settings",
+          "/api/safe",
+          "/api/skills",
+          "/api/stats",
+          "/api/stats/baselines",
+          "/api/stats/compare",
+          "/api/stats/period",
+          "/api/stats/quality",
+          "/api/stats/tokens",
+          "/api/update",
+          "/api/usage"
+        ],
+        "symbols": []
+      },
+      "discovery_seconds": 1.242,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.117,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "long-ui/route_comment.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 658.669,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "long-ui/route_comment.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "source_run": "long-ui",
+      "unit_files_discovered": 72,
+      "unit_files_selected_by_default": 60,
+      "browser_batch_started": true,
+      "browser_batch_completed": true,
+      "cached_hit": false
+    },
+    {
+      "scenario": "payload_docstring",
+      "discovery": {
+        "changed_files": [
+          "board/payload.py"
+        ],
+        "test_files": [
+          "tests/test_antigravity_approval_boundary.py",
+          "tests/test_approval_metadata_boundary.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_frontend_wave5a.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_page_payload.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_review_rounds.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_state_size.py",
+          "tests/test_stats.py",
+          "tests/test_stop_projection.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_cloud_reviews_t625.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_antigravity_approval_boundary.py": [
+            "imports board.payload"
+          ],
+          "tests/test_approval_metadata_boundary.py": [
+            "imports board.payload"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path board/payload.py",
+            "file payload.py"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.payload"
+          ],
+          "tests/test_frontend_wave5a.py": [
+            "imports board.payload"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.payload"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.payload",
+            "symbol thread_view"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.payload"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.payload"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.payload"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.payload"
+          ],
+          "tests/test_state_size.py": [
+            "imports board.payload",
+            "path board/payload.py",
+            "file payload.py"
+          ],
+          "tests/test_stats.py": [
+            "imports board.payload"
+          ],
+          "tests/test_stop_projection.py": [
+            "imports board.payload"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.payload"
+          ]
+        },
+        "modules": [
+          "board.payload"
+        ],
+        "routes": [],
+        "symbols": [
+          "thread_view"
+        ]
+      },
+      "discovery_seconds": 1.614,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.318,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "long-ui/payload_docstring.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 538.054,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "long-ui/payload_docstring.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "source_run": "long-ui",
+      "unit_files_discovered": 15,
+      "unit_files_selected_by_default": 15,
+      "browser_batch_started": true,
+      "browser_batch_completed": true,
+      "cached_hit": false
+    },
+    {
+      "scenario": "private_helper",
+      "discovery": {
+        "changed_files": [
+          "board/payload.py"
+        ],
+        "test_files": [
+          "tests/test_antigravity_approval_boundary.py",
+          "tests/test_approval_metadata_boundary.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_frontend_wave5a.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_page_payload.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_review_rounds.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_state_size.py",
+          "tests/test_stats.py",
+          "tests/test_stop_projection.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_cloud_reviews_t625.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_antigravity_approval_boundary.py": [
+            "imports board.payload"
+          ],
+          "tests/test_approval_metadata_boundary.py": [
+            "imports board.payload"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path board/payload.py",
+            "file payload.py"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.payload"
+          ],
+          "tests/test_frontend_wave5a.py": [
+            "imports board.payload"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.payload"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.payload",
+            "symbol thread_view"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.payload"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.payload"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.payload"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.payload"
+          ],
+          "tests/test_state_size.py": [
+            "imports board.payload",
+            "path board/payload.py",
+            "file payload.py"
+          ],
+          "tests/test_stats.py": [
+            "imports board.payload"
+          ],
+          "tests/test_stop_projection.py": [
+            "imports board.payload"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.payload"
+          ]
+        },
+        "modules": [
+          "board.payload"
+        ],
+        "routes": [],
+        "symbols": [
+          "thread_view"
+        ]
+      },
+      "discovery_seconds": 1.535,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.757,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "long-ui/private_helper.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 548.521,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "long-ui/private_helper.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "source_run": "long-ui",
+      "unit_files_discovered": 15,
+      "unit_files_selected_by_default": 15,
+      "browser_batch_started": true,
+      "browser_batch_completed": true,
+      "cached_hit": false
+    },
+    {
+      "scenario": "static_comment",
+      "discovery": {
+        "changed_files": [
+          "static/board.js"
+        ],
+        "test_files": [
+          "tests/test_board_menu.py",
+          "tests/test_cards_say_something.py",
+          "tests/test_clear_questions.py",
+          "tests/test_cloud_reviews_t625.py",
+          "tests/test_codex_cloud.py",
+          "tests/test_continuity.py",
+          "tests/test_decision_buttons.py",
+          "tests/test_file_links.py",
+          "tests/test_followups_page.py",
+          "tests/test_idle_working_rows.py",
+          "tests/test_index_ui.py",
+          "tests/test_merge_guards_wave4b.py",
+          "tests/test_open_questions.py",
+          "tests/test_orch_waiting_buttons.py",
+          "tests/test_page_from_commit.py",
+          "tests/test_queue_delivery.py",
+          "tests/test_queued_compact.py",
+          "tests/test_screen_switch.py",
+          "tests/test_security.py",
+          "tests/test_self_update.py",
+          "tests/test_steering.py",
+          "tests/test_visual_review_wave6a.py",
+          "tests/test_waiting_cards_and_always.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_board_menu.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_cards_say_something.py": [
+            "file board.js"
+          ],
+          "tests/test_clear_questions.py": [
+            "file board.js"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_codex_cloud.py": [
+            "file board.js"
+          ],
+          "tests/test_continuity.py": [
+            "file board.js"
+          ],
+          "tests/test_decision_buttons.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_file_links.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_followups_page.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_idle_working_rows.py": [
+            "file board.js"
+          ],
+          "tests/test_index_ui.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_merge_guards_wave4b.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_open_questions.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_orch_waiting_buttons.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_page_from_commit.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_queue_delivery.py": [
+            "file board.js"
+          ],
+          "tests/test_queued_compact.py": [
+            "file board.js"
+          ],
+          "tests/test_screen_switch.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_security.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_self_update.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_steering.py": [
+            "file board.js"
+          ],
+          "tests/test_visual_review_wave6a.py": [
+            "path static/board.js",
+            "file board.js"
+          ],
+          "tests/test_waiting_cards_and_always.py": [
+            "file board.js"
+          ]
+        },
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.09,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.164,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "final-ui/static_comment.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 519.849,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "final-ui/static_comment.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "source_run": "final-ui",
+      "unit_files_discovered": 23,
+      "unit_files_selected_by_default": 23,
+      "browser_batch_started": true,
+      "browser_batch_completed": true,
+      "cached_hit": false
+    },
+    {
+      "scenario": "store_comment",
+      "discovery": {
+        "changed_files": [
+          "board/store.py"
+        ],
+        "test_files": [
+          "tests/test_agent_boundaries.py",
+          "tests/test_antigravity_cloud.py",
+          "tests/test_antigravity_engine.py",
+          "tests/test_batches.py",
+          "tests/test_board_menu.py",
+          "tests/test_bridge_restart.py",
+          "tests/test_cards_say_something.py",
+          "tests/test_ci_watch.py",
+          "tests/test_claude_routing.py",
+          "tests/test_clear_questions.py",
+          "tests/test_close_in_words.py",
+          "tests/test_cloud_default.py",
+          "tests/test_cloud_reviews_t625.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_cloud_threads.py",
+          "tests/test_cloud_turn_reconnect.py",
+          "tests/test_codex_cloud.py",
+          "tests/test_codex_local_work.py",
+          "tests/test_concurrency_steering_and_trust.py",
+          "tests/test_continue_after_restart.py",
+          "tests/test_continuity.py",
+          "tests/test_cost_per_run.py",
+          "tests/test_decide_and_ask.py",
+          "tests/test_decision_buttons.py",
+          "tests/test_decision_engine.py",
+          "tests/test_decisions_index.py",
+          "tests/test_decisions_presets_and_env.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_engine_per_thread.py",
+          "tests/test_engine_table.py",
+          "tests/test_extend_yes.py",
+          "tests/test_feature_branch_and_cleanup.py",
+          "tests/test_fence.py",
+          "tests/test_fewer_questions.py",
+          "tests/test_file_links.py",
+          "tests/test_followups.py",
+          "tests/test_full_history.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_gh_calls.py",
+          "tests/test_hold.py",
+          "tests/test_hook_allows_go_aheads.py",
+          "tests/test_idle_working_rows.py",
+          "tests/test_intake_failover.py",
+          "tests/test_limits.py",
+          "tests/test_live_saves_coalesce.py",
+          "tests/test_local_slots.py",
+          "tests/test_local_worktree.py",
+          "tests/test_merge_question_lock.py",
+          "tests/test_message_via.py",
+          "tests/test_mobile_auth.py",
+          "tests/test_no_waiting_state.py",
+          "tests/test_open_in_prose.py",
+          "tests/test_orch_discard.py",
+          "tests/test_orch_intake.py",
+          "tests/test_order_ids.py",
+          "tests/test_page_payload.py",
+          "tests/test_pi_engine.py",
+          "tests/test_policy_flow.py",
+          "tests/test_pr_recovery.py",
+          "tests/test_pr_sweep.py",
+          "tests/test_processes_skills_wave3b.py",
+          "tests/test_proposal_buttons.py",
+          "tests/test_queue_delivery.py",
+          "tests/test_queued_compact.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_reattach_offset.py",
+          "tests/test_remembered_yes.py",
+          "tests/test_remote_delivery.py",
+          "tests/test_repo_rules.py",
+          "tests/test_restart_keeps_timers.py",
+          "tests/test_review_conversation.py",
+          "tests/test_review_engine_fallback.py",
+          "tests/test_review_fixed.py",
+          "tests/test_review_gate.py",
+          "tests/test_review_limit.py",
+          "tests/test_review_rechecks.py",
+          "tests/test_review_rounds.py",
+          "tests/test_review_wait.py",
+          "tests/test_run_model_effort.py",
+          "tests/test_scenarios.py",
+          "tests/test_scorecard.py",
+          "tests/test_second_look.py",
+          "tests/test_security.py",
+          "tests/test_security_wave2b.py",
+          "tests/test_self_cleanup.py",
+          "tests/test_self_update.py",
+          "tests/test_selfupdate_canary_wave4a.py",
+          "tests/test_settings_sheet.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_start_when.py",
+          "tests/test_state_size.py",
+          "tests/test_stats.py",
+          "tests/test_status_and_routing.py",
+          "tests/test_steering.py",
+          "tests/test_step_failover.py",
+          "tests/test_stop_projection.py",
+          "tests/test_t649_admission.py",
+          "tests/test_t649_gate.py",
+          "tests/test_t649_parse.py",
+          "tests/test_t649_reviews.py",
+          "tests/test_t908_orch_autosteer_and_closing_format.py",
+          "tests/test_token_counts.py",
+          "tests/test_trunk_mergequeue_wave6b.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_unanswered_cards.py",
+          "tests/test_undecided_answers.py",
+          "tests/test_usage.py",
+          "tests/test_user_question_stays.py",
+          "tests/test_visual_review_wave6a.py",
+          "tests/test_waiting_cards_and_always.py",
+          "tests/test_waiting_rounds_http.py",
+          "tests/test_waits.py",
+          "tests/test_yes_from_words.py",
+          "tests/test_dual_environment_workflow.py",
+          "tests/test_layers.py",
+          "tests/test_sqlite_runs_persistence.py",
+          "tests/test_brakes_behavior.py",
+          "tests/test_button_grants.py",
+          "tests/test_cloud_merge.py",
+          "tests/test_real_state_persistence.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_agent_boundaries.py": [
+            "imports board.store"
+          ],
+          "tests/test_antigravity_cloud.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_antigravity_engine.py": [
+            "imports board.store"
+          ],
+          "tests/test_batches.py": [
+            "imports board.store"
+          ],
+          "tests/test_board_menu.py": [
+            "imports board.store"
+          ],
+          "tests/test_brakes_behavior.py": [
+            "symbol recent_decisions"
+          ],
+          "tests/test_bridge_restart.py": [
+            "imports board.store"
+          ],
+          "tests/test_button_grants.py": [
+            "symbol recent_decisions"
+          ],
+          "tests/test_cards_say_something.py": [
+            "imports board.store"
+          ],
+          "tests/test_ci_watch.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_claude_routing.py": [
+            "imports board.store"
+          ],
+          "tests/test_clear_questions.py": [
+            "imports board.store"
+          ],
+          "tests/test_close_in_words.py": [
+            "imports board.store"
+          ],
+          "tests/test_cloud_default.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_cloud_merge.py": [
+            "symbol recent_decisions"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "imports board.store"
+          ],
+          "tests/test_cloud_skills.py": [
+            "imports board.store"
+          ],
+          "tests/test_cloud_threads.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_cloud_turn_reconnect.py": [
+            "imports board.store"
+          ],
+          "tests/test_codex_cloud.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_codex_local_work.py": [
+            "imports board.store"
+          ],
+          "tests/test_concurrency_steering_and_trust.py": [
+            "imports board.store"
+          ],
+          "tests/test_continue_after_restart.py": [
+            "imports board.store"
+          ],
+          "tests/test_continuity.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_cost_per_run.py": [
+            "imports board.store"
+          ],
+          "tests/test_decide_and_ask.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_decision_buttons.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_decision_engine.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_decisions_index.py": [
+            "imports board.store",
+            "path board/store.py",
+            "file store.py",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_decisions_presets_and_env.py": [
+            "imports board.store"
+          ],
+          "tests/test_dual_environment_workflow.py": [
+            "references board.store"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_engine_per_thread.py": [
+            "imports board.store"
+          ],
+          "tests/test_engine_table.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_extend_yes.py": [
+            "imports board.store"
+          ],
+          "tests/test_feature_branch_and_cleanup.py": [
+            "imports board.store"
+          ],
+          "tests/test_fence.py": [
+            "imports board.store"
+          ],
+          "tests/test_fewer_questions.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_file_links.py": [
+            "imports board.store"
+          ],
+          "tests/test_followups.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_full_history.py": [
+            "imports board.store"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_gh_calls.py": [
+            "imports board.store"
+          ],
+          "tests/test_hold.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_hook_allows_go_aheads.py": [
+            "imports board.store"
+          ],
+          "tests/test_idle_working_rows.py": [
+            "imports board.store"
+          ],
+          "tests/test_intake_failover.py": [
+            "imports board.store"
+          ],
+          "tests/test_layers.py": [
+            "file store.py"
+          ],
+          "tests/test_limits.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_live_saves_coalesce.py": [
+            "imports board.store"
+          ],
+          "tests/test_local_slots.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_local_worktree.py": [
+            "imports board.store"
+          ],
+          "tests/test_merge_question_lock.py": [
+            "imports board.store"
+          ],
+          "tests/test_message_via.py": [
+            "imports board.store"
+          ],
+          "tests/test_mobile_auth.py": [
+            "imports board.store"
+          ],
+          "tests/test_no_waiting_state.py": [
+            "imports board.store"
+          ],
+          "tests/test_open_in_prose.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_orch_discard.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_orch_intake.py": [
+            "imports board.store"
+          ],
+          "tests/test_order_ids.py": [
+            "imports board.store"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.store"
+          ],
+          "tests/test_pi_engine.py": [
+            "imports board.store"
+          ],
+          "tests/test_policy_flow.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_pr_recovery.py": [
+            "imports board.store"
+          ],
+          "tests/test_pr_sweep.py": [
+            "imports board.store"
+          ],
+          "tests/test_processes_skills_wave3b.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_proposal_buttons.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_queue_delivery.py": [
+            "imports board.store"
+          ],
+          "tests/test_queued_compact.py": [
+            "imports board.store"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.store"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.store"
+          ],
+          "tests/test_real_state_persistence.py": [
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_reattach_offset.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_remembered_yes.py": [
+            "imports board.store"
+          ],
+          "tests/test_remote_delivery.py": [
+            "imports board.store"
+          ],
+          "tests/test_repo_rules.py": [
+            "imports board.store"
+          ],
+          "tests/test_restart_keeps_timers.py": [
+            "imports board.store",
+            "file store.py"
+          ],
+          "tests/test_review_conversation.py": [
+            "imports board.store"
+          ],
+          "tests/test_review_engine_fallback.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_review_fixed.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_review_gate.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_review_limit.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_review_rechecks.py": [
+            "imports board.store"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.store"
+          ],
+          "tests/test_review_wait.py": [
+            "imports board.store"
+          ],
+          "tests/test_run_model_effort.py": [
+            "imports board.store"
+          ],
+          "tests/test_scenarios.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_scorecard.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_second_look.py": [
+            "imports board.store"
+          ],
+          "tests/test_security.py": [
+            "imports board.store"
+          ],
+          "tests/test_security_wave2b.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_self_cleanup.py": [
+            "imports board.store"
+          ],
+          "tests/test_self_update.py": [
+            "imports board.store"
+          ],
+          "tests/test_selfupdate_canary_wave4a.py": [
+            "imports board.store",
+            "file store.py",
+            "symbol log_decision"
+          ],
+          "tests/test_settings_sheet.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "imports board.store"
+          ],
+          "tests/test_sqlite_runs_persistence.py": [
+            "references board.store"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.store"
+          ],
+          "tests/test_start_when.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_state_size.py": [
+            "imports board.store"
+          ],
+          "tests/test_stats.py": [
+            "imports board.store"
+          ],
+          "tests/test_status_and_routing.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_steering.py": [
+            "imports board.store"
+          ],
+          "tests/test_step_failover.py": [
+            "imports board.store"
+          ],
+          "tests/test_stop_projection.py": [
+            "imports board.store"
+          ],
+          "tests/test_t649_admission.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_t649_gate.py": [
+            "imports board.store"
+          ],
+          "tests/test_t649_parse.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_t649_reviews.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_t908_orch_autosteer_and_closing_format.py": [
+            "imports board.store"
+          ],
+          "tests/test_token_counts.py": [
+            "imports board.store"
+          ],
+          "tests/test_trunk_mergequeue_wave6b.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.store"
+          ],
+          "tests/test_unanswered_cards.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_undecided_answers.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_usage.py": [
+            "imports board.store"
+          ],
+          "tests/test_user_question_stays.py": [
+            "imports board.store"
+          ],
+          "tests/test_visual_review_wave6a.py": [
+            "imports board.store"
+          ],
+          "tests/test_waiting_cards_and_always.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_waiting_rounds_http.py": [
+            "imports board.store"
+          ],
+          "tests/test_waits.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_yes_from_words.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ]
+        },
+        "modules": [
+          "board.store"
+        ],
+        "routes": [],
+        "symbols": [
+          "invalidate_decision",
+          "last_user_message",
+          "log_decision",
+          "recent_decisions",
+          "rotate_log"
+        ]
+      },
+      "discovery_seconds": 1.354,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.622,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/store_comment.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 168.036,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/store_comment.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 122,
+      "unit_files_selected_by_default": 60,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "cache_ignored",
+      "discovery": {
+        "changed_files": [],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.043,
+      "working_tree_clean_before": true,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_ignored.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.239,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_ignored.gate.log"
+      },
+      "working_tree_clean_after": true,
+      "pass_cache_written": true,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_ignored.cached.log"
+      },
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": true
+    },
+    {
+      "scenario": "cache_coverage",
+      "discovery": {
+        "changed_files": [
+          ".coverage"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.106,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.215,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_coverage.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.696,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_coverage.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 16.1,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_coverage.cached.log"
+      },
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "cache_manifest",
+      "discovery": {
+        "changed_files": [
+          "test-results/manifest.json"
+        ],
+        "test_files": [
+          "tests/test_command_kinds.py",
+          "tests/test_readable_tool_boundary.py",
+          "tests/test_visual_review_wave6a.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_command_kinds.py": [
+            "file manifest.json"
+          ],
+          "tests/test_readable_tool_boundary.py": [
+            "file manifest.json"
+          ],
+          "tests/test_visual_review_wave6a.py": [
+            "file manifest.json"
+          ]
+        },
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.112,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.215,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "recheck/cache_manifest.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 26.641,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "recheck/cache_manifest.gate.log"
+      },
+      "working_tree_clean_after": true,
+      "pass_cache_present": true,
+      "pass_cache_written": true,
+      "cached_working_tree_clean_before": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 23.958,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "recheck/cache_manifest.cached.log"
+      },
+      "source_run": "recheck",
+      "unit_files_discovered": 3,
+      "unit_files_selected_by_default": 3,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "cache_report",
+      "discovery": {
+        "changed_files": [
+          "playwright-report/index.html"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.043,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_report.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 14.035,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_report.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 15.732,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_report.cached.log"
+      },
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    },
+    {
+      "scenario": "cache_pyc",
+      "discovery": {
+        "changed_files": [
+          "probe.pyc"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.111,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.474,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_pyc.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.234,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_pyc.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 15.206,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "initial/cache_pyc.cached.log"
+      },
+      "pass_cache_present": true,
+      "source_run": "initial",
+      "unit_files_discovered": 0,
+      "unit_files_selected_by_default": 0,
+      "browser_batch_started": false,
+      "browser_batch_completed": false,
+      "cached_hit": false
+    }
+  ]
+}

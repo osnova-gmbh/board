@@ -80,6 +80,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.flush(cache=False)
         store.procs.clear()
         shutil.rmtree(TMP / "transcripts", ignore_errors=True)
         # the model pre-check reads fixtures, never this PC's Codex model list or Pi's sign-ins
@@ -898,6 +899,92 @@ class Cloud(Base):
         self.assertEqual((t_ok["engine"], t_ok["cloudProvider"]), ("antigravity", "antigravity"))
         self.assertFalse(continuity.is_out("antigravity"))
         self.assertEqual(self.started, [])
+
+    def test_antigravity_inline_individual_quota_after_long_partial_output_with_is_error_false(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "codex", "claude", "pi"]
+        self.own = frozenset({"feat/agy-inline-quota"})
+        prefix = "Working through the long verification report. " * 120
+        self.assertGreater(len(prefix), 5000)
+        inline_samples = (
+            prefix.rstrip() + "\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits.",
+            prefix + "\u26a0 Individual quota reached.",
+            prefix + "Individual quota reached. Please upgrade your subscription to increase your limits.",
+        )
+        for idx, sample in enumerate(inline_samples):
+            with self.subTest(case=idx):
+                store.state.pop("accounts", None)
+                self.started.clear()
+                tid = f"TI{idx}"
+                t = self.thread(tid, engine="antigravity", cloud=True, cloudProvider="antigravity",
+                                cloudSid=f"agy-inline-{idx}", cloudPick="gemini-4-neon")
+                msg = self.message(tid)
+                self.run_ends(msg, sample, tid=tid, is_error=False)
+                self.assertTrue(t["cloud"])
+                self.assertEqual((t["engine"], t["cloudProvider"]), ("codex", "codex"))
+                self.assertNotIn("cloudSid", t)
+                self.assertTrue(continuity.is_out("antigravity"))
+                self.assertEqual(self.started, [(tid, msg)])
+        # Quoted banners and unflagged prose at the end of a long report must still stay healthy answers
+        safe_samples = (
+            prefix + 'Quoted banner: "\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits."',
+            prefix + "Still documenting why users see Individual quota reached",
+        )
+        for idx, prose in enumerate(safe_samples):
+            with self.subTest(safe_case=idx):
+                store.state.pop("accounts", None)
+                self.started.clear()
+                tid = f"TIS{idx}"
+                t_ok = self.thread(tid, engine="antigravity", cloud=True, cloudProvider="antigravity",
+                                   cloudSid=f"agy-safe-{idx}")
+                msg_ok = self.message(tid)
+                self.run_ends(msg_ok, prose, tid=tid, is_error=False)
+                self.assertEqual(msg_ok["state"], "answered")
+                self.assertEqual((t_ok["engine"], t_ok["cloudProvider"]), ("antigravity", "antigravity"))
+                self.assertFalse(continuity.is_out("antigravity"))
+                self.assertEqual(self.started, [])
+
+    def test_older_successful_run_does_not_clear_newer_account_cooldown(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "codex", "claude"]
+        store.state.pop("accounts", None)
+
+        # 1. Run starts before an outage; while it is in flight, another thread marks Antigravity out.
+        t_old = self.thread("TOLD", engine="antigravity", cloud=True, cloudProvider="antigravity", cloudSid="sid-old")
+        msg_old = self.message("TOLD")
+
+        def interleaved_tail(_path, _pid, *_a, **_kw):
+            with store.lock:
+                continuity.mark_out({"engine": "antigravity", "kind": "limit", "until": stamp(3600)}, "TOTHER")
+            yield json.dumps({"type": "result", "result": "Completed earlier work cleanly.", "is_error": False})
+
+        runs.tail = interleaved_tail
+        store.procs["TOLD"] = object()
+        runs.read_run("TOLD", msg_old, 0, TMP / "TOLD-r1.jsonl")
+        self.assertEqual(msg_old["state"], "answered")
+        self.assertEqual(t_old["engine"], "antigravity")
+        self.assertTrue(continuity.is_out("antigravity"))
+
+        # 2. A re-attached run after restart whose startedAt predates the outage also must not clear it.
+        t_res = self.thread("TRES", engine="antigravity", cloud=True, cloudProvider="antigravity", cloudSid="sid-res")
+        msg_res = self.message("TRES")
+        msg_res["startedAt"] = stamp(-120)
+        runs.tail = lambda _p, _pid, *_a, **_kw: iter([
+            json.dumps({"type": "result", "result": "Finished resumed work.", "is_error": False})
+        ])
+        store.procs["TRES"] = object()
+        runs.read_run("TRES", msg_res, 0, TMP / "TRES-r1.jsonl", resume=True)
+        self.assertEqual(msg_res["state"], "answered")
+        self.assertEqual(t_res["engine"], "antigravity")
+        self.assertTrue(continuity.is_out("antigravity"))
+
+        # 3. A fresh run started AFTER the outage succeeds and clears the cooldown.
+        t_new = self.thread("TNEW", engine="antigravity", cloud=True, cloudProvider="antigravity", cloudSid="sid-new")
+        msg_new = self.message("TNEW")
+        self.run_ends(msg_new, "Fresh run succeeded after quota reset.", tid="TNEW", is_error=False)
+        self.assertEqual(msg_new["state"], "answered")
+        self.assertEqual(t_new["engine"], "antigravity")
+        self.assertFalse(continuity.is_out("antigravity"))
 
 
 class BackAgain(Base):

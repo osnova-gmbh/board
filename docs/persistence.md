@@ -48,7 +48,7 @@ cache without its database fails loudly rather than starting with empty history.
 `state.pre-sqlite.json` is a migration backup, not a continuously updated mirror.
 
 Set `BOARD_STORE_SHADOW=1` to compare each committed database export against the
-in-memory snapshot before writing the cache. To retain two weeks of parity evidence,
+in-memory snapshot. To retain two weeks of parity evidence,
 run with that setting during the transition; this PR cannot establish two weeks of
 production observation.
 
@@ -58,11 +58,16 @@ From the repository root:
 python -m board.db export /path/to/board.db /path/to/full-state.json
 python -m board.db verify /path/to/board.db /path/to/full-state.json
 python -m board.db import /path/to/board.db /path/to/full-state.json
+python -m board.db export-cloud-requests /path/to/board.db /path/to/BOARD_DATA
+python -m board.db rollback /path/to/board.db /path/to/BOARD_DATA
 ```
 
 Stop Board before importing. Import replaces core snapshot data atomically, retaining
 edge tables. Export takes a consistent read transaction. For JSON rollback, stop
-Board, export a full snapshot to `state.json`, then move `board.db` and its sidecars
+Board, run `python -m board.db rollback /path/to/board.db /path/to/BOARD_DATA`
+(which exports both `state.json` and legacy `cloud-requests/` guards, receipts and
+`history.sqlite3` replay protection; running `export /path/to/board.db /path/to/BOARD_DATA/state.json`
+also materializes `cloud-requests/`), then move `board.db` and its sidecars
 out of `BOARD_DATA` before running an older Board version. Never roll back using the
 compact cache. Back up live databases with the SQLite backup API or stop Board and
 copy the database and any WAL sidecars together; copying a live database alone is
@@ -132,3 +137,59 @@ identity and correlation fields portable and extend event JSON for new
 engine measurements. Promote fields to typed columns when a query or
 constraint needs them. PostgreSQL support here is a store contract, with
 no PostgreSQL server or adapter required for local Board.
+
+## Phase 3 multi-VPS federation (opt-in)
+
+Federation is **disabled by default** (`federation.enabled = false`): standalone local
+single-board operation opens no extra listener, starts no federation worker threads, writes
+no federation records, and requires zero external services. Master and VPS nodes share the
+exact same twelve-table `board.db` schema (version 2).
+
+When enabled, four flat modules implement hub-and-spoke multi-VPS federation while keeping all
+SQLite SQL encapsulated inside `board/db.py`:
+
+- **Ed25519 signing, public-key trust, and credential isolation (`board/federation_crypto.py`,
+  `board/federation.py`):** RFC 8032 Ed25519 signatures backed by maintained `cryptography`
+  (`X-Board-Federation` `v3` header and carrier-agnostic signed command envelopes) bind key ID,
+  target board ID, timestamp skew, single-use nonce, HTTP method, path (including gateway
+  `operation`, `recipient_id`, and `idempotency_key`), and body SHA-256. Target VPS boards
+  store only public keys in `principals`, default omitted key roles to read-only `"peer"`,
+  persist revocations across restarts, and durably revoke keys removed from `trusted_keys`.
+  Private keys and gateway tokens live strictly in `data/runtime/federation-keys.json` (mode
+  `0600`) and are ignored inline in agent-readable `board-settings.json`; loopback calls from
+  Board agent subprocesses are rejected (`403`).
+- **Pluggable carriers and authenticated receipts (`board/federation_transport.py`):** One
+  `RemoteTransport` interface supports both `DirectHttpsTransport` (Ed25519-signed
+  `/remote/v1/*` over Tailscale/WireGuard) and `CogitGatewayTransport` (`cogit.core` Go
+  Messaging Gateway `/v1/messages` adapter carrying end-to-end Ed25519-signed Board envelopes
+  bound to the outer gateway operation/recipient/idempotency key). Plaintext `http://` is
+  rejected for non-loopback hosts unless explicitly opted in, and Master validates exact
+  receipt fields (`board_id`, `request_id`, `thread_id`, `op`) plus Ed25519 `receipt_signature`
+  signed by the peer node key.
+- **Durable outbox worker and live state reconciliation (`board/federation.py`,
+  `board/federation_http.py`, `board/db.py`):** Master persists outbound commands in `outbox`
+  with per-target monotonic FIFO ordering (`obx-<seq>-<hex>`), exponential backoff, strict
+  timezone-aware `expires_at` validation, optimistic `expected_rev` CAS (`409 revision_conflict`),
+  idempotency hashes binding payload + `expected_rev` + `expires_at`, idempotent receipt replay
+  across retries and commit-before-ack crashes, and per-target parallel delivery so one
+  disconnected or slow VPS never stalls healthy peers. Remote mutations enforce strict per-op
+  RBAC (`thread.delete` restricted to `"owner"`), field/status allowlists protecting grants and
+  `ORCH`/`__BOARD__`, recursive prompt-fence sanitization, bounded listener concurrency/read
+  timeouts, and reconciliation of committed remote writes into live `store.state`.
+- **Coalesced `changes` feed and `remote_threads` mirror (`board/federation.py`,
+  `board/federation_http.py`):** VPS nodes emit compact per-thread roll-ups (`status`, `title`,
+  `needs`, `waiting_cards`, `spend_usd`, `rev`, monotonic `seq`) into `changes`, coalescing
+  repeated updates per thread without streaming raw agent stdout. Master paginates all pages of
+  `GET /remote/v1/changes?after=<seq>&limit=<n>` into `remote_threads` (advancing
+  `@fed:cursor:<board_id>` only to each page's max `seq` while `has_more` is true) and fetches
+  full message history on demand only when a remote thread is opened
+  (`GET /remote/v1/threads/<id>/messages`).
+- **Opt-in 1-minute fleet quota digests (`QuotaDigestManager`, `OutboxWorker.enqueue_rebalanced`):**
+  When `quota_digest.enabled` is true, nodes publish 1-minute spend/capacity/throttle digests
+  (`green`/`yellow`/`red`) computed from live SQLite tables as coalesced `fleet.quota` events
+  in `changes` and on `GET /remote/v1/quota`. Master uses those digests via
+  `FederationRuntime.dispatch_rebalanced()` / `OutboxWorker.enqueue_rebalanced()` to throttle
+  overloaded/red/over-budget/unreachable peers (`DispatchThrottledError`) and rebalance
+  dispatches toward healthy green VPS boards.
+
+

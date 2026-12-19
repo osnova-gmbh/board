@@ -30,9 +30,17 @@ from . import stops
 
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending", "held", "intake")
+_ACTIVE_SET = frozenset(ACTIVE)
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
+_WAITING_STUB_KEYS = frozenset({
+    "id", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
+    "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
+    "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
+    "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
+    "driver", "olderCount", "autoAllowed", "localWorktreePending",
+})
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
 
 
@@ -46,8 +54,12 @@ def _msg(m: dict[str, Any]) -> dict[str, Any]:
     return m if "live" not in m or needs_live(m) else {k: v for k, v in m.items() if k != "live"}
 
 
-def kept(msgs: list[dict[str, Any]], tid: str) -> list[int]:
+def kept(msgs: list[dict[str, Any]], tid: str, *, limit: int | None = None) -> list[int]:
     """Indexes (into msgs, one thread's messages in order, deleted ones left out) of those the page gets."""
+    if limit is not None and tid != "ORCH":
+        start = max(0, len(msgs) - max(1, limit))
+        keep = {i for i, m in enumerate(msgs) if i >= start or m.get("state") in ACTIVE}
+        return sorted(keep)
     last = max((i for i, m in enumerate(msgs) if m.get("answer")), default=len(msgs) - 1)
     keep = {i for i, m in enumerate(msgs) if i >= last or m.get("state") in ACTIVE}
     if tid == "ORCH":
@@ -67,77 +79,191 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
                for i, m in enumerate(ms))
 
 
-def page_state(state: dict[str, Any]) -> dict[str, Any]:
+def _waiting_stub(nt: dict[str, Any]) -> dict[str, Any]:
+    stub = {k: v for k, v in nt.items() if k in _WAITING_STUB_KEYS}
+    stub["lazyStub"] = True
+    return stub
+
+
+def _recent_from_db(state: dict[str, Any], raw_threads: dict[str, dict[str, Any]],
+                    only_tid: str | None) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]] | None:
+    from . import store
+    from .db import SqliteBoardStore
+    if state is not store.state:
+        return None
+    repo = store.board_store()
+    if not isinstance(repo, SqliteBoardStore) or not store.db_synced(repo):
+        return None
+    if only_tid is not None:
+        limits = {only_tid: ORCH_KEEP if only_tid == "ORCH" else 2}
+    else:
+        limits = {
+            tid: (ORCH_KEEP if tid == "ORCH" else 2)
+            for tid, t in raw_threads.items()
+            if tid == "ORCH" or t.get("status") != "done" or t.get("run") == "running"
+        }
+    return repo.read_recent_messages(limits, active_states=ACTIVE)
+
+
+def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | None = None,
+               only_tid: str | None = None, use_db: bool = False) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
     from . import status
     raw = state.get("threads")
     raw_threads = {k: t for k, t in raw.items() if isinstance(t, dict)} if isinstance(raw, dict) else {}
     messages = state.get("messages")
     messages = messages if isinstance(messages, list) else []
+    single_target = only_tid if (only_tid is not None and only_tid in raw_threads) else None
+    db_loaded = _recent_from_db(state, raw_threads, only_tid) if use_db and (lazy or only_tid is not None or tabs is not None) else None
     by: dict[str, list[dict[str, Any]]] = {}
-    for m in messages:
-        if isinstance(m, dict) and m.get("state") != "deleted":
-            by.setdefault(str(m.get("thread")), []).append(m)
-    sent: set[int] = set()
-    first: dict[str, str] = {}              # per thread: when its first message the page gets was sent or started
-    older: dict[str, int] = {}
-    done_last: dict[str, str] = {}          # done threads lazy-load messages; keep latest message time for sort/updated
-    for tid, ms in by.items():
-        t = raw_threads.get(tid) or {}
-        if t.get("status") == "done" and tid != "ORCH":
-            idx = [i for i, m in enumerate(ms) if m.get("state") in ACTIVE]
-            if not idx and ms:
-                done_last[tid] = max((str(m.get(k) or "") for m in ms for k in ("at", "startedAt", "answeredAt")), default="")
-        else:
-            idx = kept(ms, tid)
-        older[tid] = len(ms) - len(idx)
-        sent.update(id(ms[i]) for i in idx)
-        if idx:
-            m0 = ms[idx[0]]
-            first[tid] = str(m0.get("startedAt") or m0.get("at") or "")
+    counts: dict[str, int] = {}
+    if db_loaded is not None:
+        by, counts = db_loaded
+    elif single_target is not None:
+        ms_only = [m for m in messages if isinstance(m, dict) and m.get("thread") == single_target and m.get("state") != "deleted"]
+        if ms_only:
+            by[single_target] = ms_only
+            counts[single_target] = len(ms_only)
+    elif lazy and tabs is None:
+        # Done threads are omitted in lazy mode unless they have an active message/run/card;
+        # avoid collecting their thousands of historical answered messages into `by`.
+        done_tids = {tid for tid, t in raw_threads.items() if tid != "ORCH" and t.get("status") == "done"}
+        for m in messages:
+            if isinstance(m, dict):
+                mst = m.get("state")
+                if mst != "deleted":
+                    tid_m = str(m.get("thread"))
+                    counts[tid_m] = counts.get(tid_m, 0) + 1
+                    if tid_m not in done_tids or mst in _ACTIVE_SET:
+                        by.setdefault(tid_m, []).append(m)
+    else:
+        for m in messages:
+            if isinstance(m, dict) and m.get("state") != "deleted":
+                tid_m = str(m.get("thread"))
+                by.setdefault(tid_m, []).append(m)
+                counts[tid_m] = counts.get(tid_m, 0) + 1
     auto: dict[str, int] = {}
-    perms = []
+    relevant_perms: list[dict[str, Any]] = []
+    cards: set[str] = set()
     permissions = state.get("permissions")
-    for p in permissions if isinstance(permissions, list) else []:
+    for p in permissions if isinstance(permissions, list) else ():
         if not isinstance(p, dict):
             continue
         tid = str(p.get("thread"))
+        if single_target is not None and tid != single_target:
+            continue
         if p.get("auto") and p.get("by") not in ("your no", "no answer"):
             auto[tid] = auto.get(tid, 0) + 1
-        if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
-            perms.append(p)
+        pstate = p.get("state")
+        if pstate == "waiting":
+            cards.add(tid)
+            relevant_perms.append(p)
+        elif pstate == "deciding" or p.get("by") == "no answer":
+            relevant_perms.append(p)
     now = time.time()
-    cards = {str(p.get("thread")) for p in perms if p.get("state") == "waiting"}
     threads: dict[str, dict[str, Any]] = {}
-    for tid, t in raw_threads.items():
+    kept_msgs_by_tid: dict[str, list[dict[str, Any]]] = {}
+    first: dict[str, str] = {}
+    tab_counts: dict[str, int] = {"need": 0, "working": 0, "waiting": 0, "done": 0, "all": 0}
+    target_tids = [single_target] if single_target is not None else list(raw_threads)
+    runnable = {"running", "steering", "intake"}
+    for tid in target_tids:
+        t = raw_threads[tid]
+        ms = by.get(tid, [])
+        total_ms = counts.get(tid, len(ms))
+        is_done = t.get("status") == "done" and tid != "ORCH"
+        if is_done:
+            idx = [i for i, m in enumerate(ms) if m.get("state") in _ACTIVE_SET] if ms else []
+            visible = [ms[i] for i in idx] if idx else []
+            done_last = ""
+        else:
+            idx = kept(ms, tid, limit=2 if (lazy or only_tid is not None) else None)
+            visible = [ms[i] for i in idx]
+            done_last = ""
+        tab = status.board_tab(t, visible, [], now, waiting_cards=cards)
+        if tid != "ORCH":
+            tab_counts[tab] = tab_counts.get(tab, 0) + 1
+            tab_counts["all"] += 1
+        if tabs is not None:
+            if tid == "ORCH" or (tab not in tabs and "all" not in tabs):
+                continue
+            if tab == "done":
+                visible = []
+        elif lazy and tid != "ORCH":
+            if tab == "done":
+                continue
+            if tab == "waiting":
+                visible = []
+        if is_done and not idx:
+            src_ms = ms if ms else (
+                [m for m in messages if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"]
+                if total_ms > 0 else ()
+            )
+            if src_ms:
+                done_last = max((str(m.get(k) or "") for m in src_ms for k in ("at", "startedAt", "answeredAt")), default="")
+        older_count = max(0, total_ms - len(visible))
+        if visible:
+            m0 = visible[0]
+            first[tid] = str(m0.get("startedAt") or m0.get("at") or "")
+            kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
-        # Classify the same projected messages the live page receives. Closed threads
-        # omit old answers; their missing summaries must not make the API say working.
-        visible = [m for m in by.get(tid, []) if id(m) in sent]
-        nt["tab"] = status.board_tab(t, visible, perms)
-        # T606 owns the tab; the stop projection is observational only.
-        runnable = {"running", "steering", "intake"}
-        if not t.get("startWhen") and not t.get("hold") and not t.get("held"):
-            runnable.add("queued")
+        nt["tab"] = tab
+        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or status.cloud_blocked(t)) else (runnable | {"queued"})
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
-                            queued=any(m.get("state") in runnable for m in by.get(tid, [])), permission=tid in cards)
+                            queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
         nt["effective"] = asdict(stops.effective_state(t, now, facts))
-        nt["olderCount"] = older.get(tid, 0)
+        nt["olderCount"] = older_count
         nt["autoAllowed"] = auto.get(tid, 0)
-        if tid in done_last and done_last[tid] > str(nt.get("updated") or ""):
-            nt["updated"] = done_last[tid]
+        parent_tid = str(t.get("reviewOf") or t.get("parent") or "")
+        if parent_tid and parent_tid in raw_threads and not nt.get("parentTitle"):
+            nt["parentTitle"] = str(raw_threads[parent_tid].get("title") or "")
+        if done_last and done_last > str(nt.get("updated") or ""):
+            nt["updated"] = done_last
+        if lazy and tabs is None and only_tid is None and tid != "ORCH" and tab == "waiting":
+            nt = _waiting_stub(nt)
         threads[tid] = nt
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu
         r: dict[str, Any] = state.get("orchRounds") or {}
         r = r if isinstance(r, dict) else {}
         threads["ORCH"]["rounds"] = {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
                                      "last": r.get("last") if isinstance(r.get("last"), dict) else None}
-    return {"threads": threads,
-            "messages": [_msg(m) for m in messages if isinstance(m, dict) and id(m) in sent],
-            "permissions": perms,
-            "batches": state.get("batches") if isinstance(state.get("batches"), dict) else {},
-            "alwaysAllowed": state.get("alwaysAllowed") or {}}
+    emitted_messages: list[dict[str, Any]] = []
+    if db_loaded is None and only_tid is None and tabs is None:
+        for tid_o, ms_o in by.items():
+            if tid_o not in raw_threads:
+                idx_o = kept(ms_o, tid_o, limit=2 if lazy else None)
+                kept_msgs_by_tid[tid_o] = [ms_o[i] for i in idx_o]
+        kept_ids = {id(m) for ms_list in kept_msgs_by_tid.values() for m in ms_list}
+        emitted_messages = [_msg(m) for m in messages if isinstance(m, dict) and id(m) in kept_ids]
+    else:
+        for tid in target_tids:
+            for m in kept_msgs_by_tid.get(tid, []):
+                emitted_messages.append(_msg(m))
+    filter_threads = lazy or tabs is not None or only_tid is not None
+    perms = [
+        p for p in relevant_perms
+        if (str(p.get("thread")) in threads if filter_threads else True)
+        and (p.get("state") in ("waiting", "deciding") or (
+            p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(str(p.get("thread")), "~")))
+    ]
+    raw_b = state.get("batches")
+    raw_batches: dict[str, Any] = raw_b if isinstance(raw_b, dict) else {}
+    if lazy or tabs is not None or only_tid is not None:
+        used_batches = {t.get("batch") for t in threads.values() if t.get("batch")}
+        batches: dict[str, Any] = {bid: b for bid, b in raw_batches.items() if bid in used_batches}
+    else:
+        batches = raw_batches
+    out: dict[str, Any] = {
+        "threads": threads,
+        "messages": emitted_messages,
+        "permissions": perms,
+        "batches": batches,
+        "alwaysAllowed": state.get("alwaysAllowed") or {},
+    }
+    if lazy or tabs is not None or only_tid is not None:
+        out["tabCounts"] = tab_counts
+    return out
 
 
 def thread_view(state: dict[str, Any], tid: str) -> dict[str, Any]:
@@ -155,7 +281,8 @@ def _dumps(x: Any) -> str:
 class Feed:
     """The live updates: what the pages last got (each entry's JSON), and the open pages' queues. Used under store.lock."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, lazy: bool = False) -> None:
+        self.lazy = lazy
         self.threads: dict[str, str] = {}
         self.messages: dict[str, str] = {}
         self.mthread: dict[str, str] = {}
@@ -164,6 +291,7 @@ class Feed:
         self.porder: list[str] = []
         self.allowed = "{}"
         self.batches = "{}"
+        self.tab_counts = '{"need":0,"working":0,"waiting":0,"done":0,"all":0}'
         self.stats_version = 0
         self.seq = 0
         self.ready = False
@@ -186,9 +314,9 @@ class Feed:
                 changed.append(i)
         return now, ids, changed
 
-    def update(self, state: dict[str, Any]) -> str:
+    def update(self, state: dict[str, Any], *, use_db: bool = False) -> str:
         """Bring the mirror up to date; the update for the pages ("" when nothing they get changed)."""
-        page = page_state(state)
+        page = page_state(state, lazy=self.lazy, use_db=use_db)
         out: list[str] = []
         th = {tid: _dumps(t) for tid, t in page["threads"].items()}
         tset = [i for i, txt in th.items() if self.threads.get(i) != txt]
@@ -217,6 +345,11 @@ class Feed:
         if batches != self.batches:
             out.append(f'"batches":{batches}')
             self.batches = batches
+        if self.lazy and "tabCounts" in page:
+            tc = _dumps(page["tabCounts"])
+            if tc != self.tab_counts:
+                out.append(f'"tabCounts":{tc}')
+                self.tab_counts = tc
         self.ready = True
         if not out:
             return ""
@@ -225,35 +358,115 @@ class Feed:
 
     def full(self) -> str:
         """The whole page state as the mirror holds it."""
+        extra = f',"tabCounts":{self.tab_counts}' if self.lazy else ""
         return ("{" + f'"full":true,"seq":{self.seq},"threads":{{'
                 + ",".join(f"{json.dumps(i)}:{t}" for i, t in self.threads.items())
                 + '},"messages":[' + ",".join(self.messages[i] for i in self.morder)
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
-                + f'],"batches":{self.batches},"alwaysAllowed":{self.allowed}}}')
+                + f'],"batches":{self.batches},"alwaysAllowed":{self.allowed}{extra}}}')
 
     def publish_thread(self, state: dict[str, Any], tid: str) -> None:
         """Apply just this thread to the mirror, retaining the order of every other message."""
-        self.stats_version += 1
+        self.publish_threads(state, (tid,), live_only=False)
+
+    def publish_threads(self, state: dict[str, Any], tids: Any, *, live_only: bool = False) -> None:
+        """Apply only the specified threads to the mirror in one pass, retaining all other threads/messages."""
+        if not live_only:
+            self.stats_version += 1
         if not self.listeners:
             self.ready = False
             return
-        page = page_state({**state, "threads": {tid: state["threads"][tid]},
-                           "messages": [m for m in state["messages"] if m.get("thread") == tid]})
-        thread = page["threads"][tid]
-        self.threads[tid] = _dumps(thread)
-        now, ids, changed = self._list(page["messages"], self.messages)
-        gone = [i for i in self.morder if self.mthread.get(i) == tid and i not in now]
-        for i in gone:
-            self.messages.pop(i)
-            self.mthread.pop(i)
-            self.morder.remove(i)
-        self.morder.extend(i for i in ids if i not in self.messages)
-        self.messages.update(now)
-        self.mthread.update(dict.fromkeys(ids, tid))
+        raw_threads = state.get("threads")
+        if not isinstance(raw_threads, dict):
+            return
+        tid_list = list(dict.fromkeys(str(t) for t in tids if t in raw_threads))
+        if not tid_list:
+            return
+        if not self.ready:
+            self._broadcast(self.update(state))
+            return
+        tid_set = set(tid_list)
+        sub_msgs = [m for m in state.get("messages") or () if isinstance(m, dict) and m.get("thread") in tid_set]
+        sub_perms = [p for p in state.get("permissions") or () if isinstance(p, dict) and p.get("thread") in tid_set]
+        # Keep parent threads in the thread map only if needed for parentTitle lookup; compute page_state per subset.
+        sub_threads = {tid: raw_threads[tid] for tid in tid_list}
+        sub_state = {**state, "threads": sub_threads, "messages": sub_msgs, "permissions": sub_perms}
+        page = page_state(sub_state, lazy=self.lazy, only_tid=tid_list[0] if (not self.lazy and len(tid_list) == 1) else None)
+        t_set_out: dict[str, Any] = {}
+        t_del_out: list[str] = []
+        msg_set_out: list[str] = []
+        any_gone = False
+        tc: dict[str, int] | None = None
+        tc_changed = False
+        msgs_by_tid: dict[str, list[dict[str, Any]]] = {}
+        for m in page["messages"]:
+            msgs_by_tid.setdefault(str(m.get("thread")), []).append(m)
+        for tid in tid_list:
+            prev_tab = None
+            if self.lazy and tid != "ORCH":
+                prev_tab = json.loads(self.threads[tid]).get("tab") if tid in self.threads else "done"
+            t_out = page["threads"].get(tid)
+            now: dict[str, str]
+            ids: list[str]
+            changed: list[str]
+            if t_out is None:
+                # Thread is omitted in lazy mode (i.e. tab == "done").
+                new_tab = "done"
+                if tid in self.threads:
+                    self.threads.pop(tid, None)
+                    t_del_out.append(tid)
+                now, ids, changed = {}, [], []
+            else:
+                parent_tid = str(raw_threads[tid].get("reviewOf") or raw_threads[tid].get("parent") or "")
+                if parent_tid and parent_tid in raw_threads and not t_out.get("parentTitle"):
+                    t_out["parentTitle"] = str(raw_threads[parent_tid].get("title") or "")
+                new_tab = t_out["tab"]
+                t_dump = _dumps(t_out)
+                if self.threads.get(tid) != t_dump:
+                    self.threads[tid] = t_dump
+                    t_set_out[tid] = t_out
+                now, ids, changed = self._list(msgs_by_tid.get(tid, []), self.messages)
+            gone = [i for i in self.morder if self.mthread.get(i) == tid and i not in now]
+            if gone:
+                any_gone = True
+                gone_set = set(gone)
+                for i in gone:
+                    self.messages.pop(i, None)
+                    self.mthread.pop(i, None)
+                self.morder = [i for i in self.morder if i not in gone_set]
+            for i in ids:
+                if i not in self.messages:
+                    self.morder.append(i)
+            self.messages.update(now)
+            self.mthread.update(dict.fromkeys(ids, tid))
+            for i in changed:
+                msg_set_out.append(now[i])
+            if self.lazy and prev_tab and prev_tab != new_tab:
+                if tc is None:
+                    tc = json.loads(self.tab_counts)
+                if tc.get(prev_tab, 0) > 0:
+                    tc[prev_tab] -= 1
+                tc[new_tab] = tc.get(new_tab, 0) + 1
+                tc_changed = True
+        if not t_set_out and not t_del_out and not msg_set_out and not any_gone and not tc_changed:
+            return
         self.seq += 1
-        self._broadcast(_dumps({"seq": self.seq, "threads": {"set": {tid: thread}, "del": []},
-                                "messages": {"set": [json.loads(now[i]) for i in changed],
-                                             **({"order": self.morder} if gone else {})}}))
+        parts: list[str] = [f'"seq":{self.seq}']
+        if t_set_out or t_del_out:
+            parts.append(
+                '"threads":{"set":{'
+                + ",".join(f"{json.dumps(k)}:{self.threads[k]}" for k in t_set_out)
+                + '},"del":' + _dumps(t_del_out) + "}"
+            )
+        if msg_set_out or any_gone:
+            mp = '"messages":{"set":[' + ",".join(msg_set_out) + "]"
+            if any_gone:
+                mp += ',"order":' + _dumps(self.morder)
+            parts.append(mp + "}")
+        if tc_changed and tc is not None:
+            self.tab_counts = _dumps(tc)
+            parts.append(f'"tabCounts":{self.tab_counts}')
+        self._broadcast("{" + ",".join(parts) + "}")
 
 
     def publish(self, state: dict[str, Any], *, live_only: bool = False) -> None:
@@ -308,4 +521,4 @@ class Feed:
                 self.listeners.remove(q)
 
 
-feed = Feed()
+feed = Feed(lazy=True)

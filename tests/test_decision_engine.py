@@ -1097,9 +1097,11 @@ class HttpBoundary(unittest.TestCase):
     def tearDownClass(cls):
         cls.srv.shutdown()
 
-    def req(self, method, path, body=None, host="127.0.0.1:7820", origin="http://127.0.0.1:7820", token=None):
+    def req(self, method, path, body=None, host=None, origin=None, token=None):
         """token: the session cookie's value (the signed-in browser), or None."""
         import http.client
+        host = host or f"127.0.0.1:{config.PORT}"
+        origin = f"http://127.0.0.1:{config.PORT}" if origin is None else origin
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         h = {"Host": host, "Content-Type": "application/json"}
         if origin:

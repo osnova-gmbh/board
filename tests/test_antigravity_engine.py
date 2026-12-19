@@ -97,9 +97,9 @@ class FindingAgy(unittest.TestCase):
             self.assertEqual(agents.pick_engine("antigravity"), ("antigravity", "", ""))     # agy's own default
         self.assertEqual(threads.ENGINE_SID["antigravity"], "agy_sid")
 
-    def test_the_setting_picks_new_threads_not_the_boards_own_runs(self):
+    def test_the_setting_picks_new_threads_and_the_boards_own_runs(self):
         with mock.patch.object(config, "settings_text", return_value=json.dumps({"agents": "antigravity"})):
-            self.assertEqual((agents.threads_engine(), agents.agents_engine()), ("antigravity", "claude"))
+            self.assertEqual((agents.threads_engine(), agents.agents_engine()), ("antigravity", "antigravity"))
 
     def test_a_threads_model_goes_only_to_its_own_engine(self):
         t = thread(model="gemini-4-hydrogen-high")
@@ -173,6 +173,89 @@ class StartingAgy(unittest.TestCase):
         denied = json.loads(a[a.index("--settings") + 1])["permissions"]["deny"]
         self.assertEqual(denied, [f"write_file({d}/{part})" for d in (f"{common}/worktrees/gitwt", common)
                                   for part in ("hooks", "config", "config.worktree")])
+
+    def test_orch_gets_scoped_board_api_allow_while_workers_do_not(self):
+        import re
+        with mock.patch.object(config, "PORT", 7821):
+            orch_args = args_of(thread(id="ORCH", cwd=str(TMP)))
+            worker_args = args_of(thread(id="T1", cwd=str(TMP)))
+            plan_orch = args_of(thread(id="ORCH", cwd=str(TMP), mode="plan"))
+        orch_allow = json.loads(orch_args[orch_args.index("--settings") + 1])["permissions"]["allow"]
+        worker_allow = json.loads(worker_args[worker_args.index("--settings") + 1])["permissions"]["allow"]
+        plan_allow = json.loads(plan_orch[plan_orch.index("--settings") + 1])["permissions"]["allow"]
+        self.assertEqual(len(orch_allow), 1)
+        self.assertTrue(orch_allow[0].startswith("command(regex:") and orch_allow[0].endswith(")"))
+        self.assertIn("127[.]0[.]0[.]1:7821/api/", orch_allow[0])
+        pattern = orch_allow[0][len("command(regex:"):-1]
+        for good_cmd in (
+            "curl.exe -s http://127.0.0.1:7821/api/health",
+            'curl.exe -s "http://127.0.0.1:7821/api/health"',
+            'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" -H "Content-Type: application/json" -d "{\\"title\\":\\"x\\"}"',
+            r'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary "@C:\Users\denys\.gemini\antigravity-cli\brain\a7f4a690-eca0-4553-8c0e-110d96eb6c49\scratch\new.json"',
+            "curl -s http://127.0.0.1:7821/api/state",
+        ):
+            self.assertIsNotNone(re.fullmatch(pattern, good_cmd), good_cmd)
+        for bad_cmd in (
+            "curl.exe -s http://127.0.0.1:7820/api/health",
+            "curl.exe -s https://example.com/api/health",
+            "curl.exe -s http://127.0.0.1:7821/api/health; echo hi",
+            "curl.exe -s http://127.0.0.1:7821/api/health && echo hi",
+            "curl.exe -s http://127.0.0.1:7821/api/health | cat",
+            "curl.exe -s http://127.0.0.1:7821/api/health > out.txt",
+            "curl.exe -s http://127.0.0.1:7821/api/health $(whoami)",
+            "curl.exe -s http://127.0.0.1:7821/api/health\necho hi",
+        ):
+            self.assertIsNone(re.fullmatch(pattern, bad_cmd), bad_cmd)
+        self.assertEqual(worker_allow, [])
+        self.assertEqual(plan_allow, [])
+        self.assertIn("--add-dir", orch_args)
+
+    def test_policy_hook_allows_scoped_orch_board_api_curl_only(self):
+        import policy_hook
+        base_env = {"BOARD_PORT": "7821", "BOARD_THREAD": "ORCH", "BOARD_RUN": "r1", "BOARD_DATA": str(TMP)}
+        with mock.patch.dict(os.environ, base_env):
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": "curl.exe -s http://127.0.0.1:7821/api/health"},
+            }))
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": "curl.exe -sSLf http://127.0.0.1:7821/api/health"},
+            }))
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": 'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" -H "Content-Type: application/json" -d "{\\"title\\":\\"x\\"}"'},
+            }))
+            scratch = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain" / SID / "scratch" / "new.json"
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": f'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary "@{scratch}"'},
+            }))
+            if os.name == "nt":
+                self.assertIsNone(policy_hook.decide({
+                    "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                    "tool_input": {"command": f'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary @{scratch}'},
+                }))
+            for bad_cmd in (
+                "curl.exe -s http://127.0.0.1:7820/api/health",
+                "curl.exe -s https://example.com/api/health",
+                "curl.exe -s -o out.txt http://127.0.0.1:7821/api/health",
+                "curl.exe -s http://127.0.0.1:7821/api/health; echo hi",
+                "curl.exe -s http://127.0.0.1:7821/api/health>evil.txt",
+                "curl.exe -s http://127.0.0.1:7821/api/health&calc.exe",
+                "curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new --data-binary @.env",
+            ):
+                res = policy_hook.decide({
+                    "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                    "tool_input": {"command": bad_cmd},
+                })
+                self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "ask", bad_cmd)
+        with mock.patch.dict(os.environ, {**base_env, "BOARD_THREAD": "T1"}):
+            res = policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": "curl.exe -s http://127.0.0.1:7821/api/health"},
+            })
+            self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_git_hooks_and_config_are_never_written(self):
         for p in ("C:/r/.git/hooks/pre-commit", "/r/.git/hooks", "C:/r/.git/config", "/r/.git/worktrees/wt/config.worktree",
@@ -491,6 +574,44 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
         self.assertEqual(len(answers), 1)
         self.assertIn("authentication required", answers[0])
+
+
+class Ask(unittest.TestCase):
+    """antigravity.ENGINE.ask isolates decider (read-only allowlist) vs summary (deny-all), and surfaces denied/empty replies."""
+
+    def test_decider_allows_readonly_and_summary_denies_tools_without_mode_plan(self):
+        seen = []
+
+        def fake_run(cmd, cwd=None, input=None, **_kw):
+            seen.append((cmd, input))
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "DECISION: park"}}) + "\n")
+
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch("subprocess.run", side_effect=fake_run):
+            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+            self.assertEqual((reply, info), ("DECISION: park", {}))
+            sreply, sinfo = antigravity.ENGINE.ask("Summarize", str(TMP), summary_thread="T9")
+            self.assertEqual((sreply, sinfo), ("DECISION: park", {}))
+
+        dec_cmd, dec_in = seen[0]
+        sum_cmd, sum_in = seen[1]
+        self.assertNotIn("--mode", dec_cmd)
+        self.assertNotIn("--mode", sum_cmd)
+        dec_settings = json.loads(dec_cmd[dec_cmd.index("--settings") + 1])
+        sum_settings = json.loads(sum_cmd[sum_cmd.index("--settings") + 1])
+        self.assertIn("read_file", dec_settings["permissions"]["allow"])
+        self.assertIn("command(*)", dec_settings["permissions"]["deny"])
+        self.assertEqual(sum_settings["permissions"], {"deny": ["*"]})
+        self.assertIn("Do not run shell commands or modify files", json.loads(dec_in)["message"]["content"])
+        self.assertIn("without calling any tools", json.loads(sum_in)["message"]["content"])
+
+    def test_empty_success_with_denied_actions_returns_error_not_silent_empty(self):
+        payload = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "", "denied_actions": ["command"]}}) + "\n"
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout=payload, stderr="")):
+            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+        self.assertEqual(reply, "")
+        self.assertIn("denied actions", info.get("error", ""))
 
 
 class Notices(unittest.TestCase):

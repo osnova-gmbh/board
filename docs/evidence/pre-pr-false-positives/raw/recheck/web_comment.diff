@@ -1,0 +1,12 @@
+diff --git a/board/web.py b/board/web.py
+index eccd05d1..1e9a7c1e 100644
+--- a/board/web.py
++++ b/board/web.py
+@@ -2276,5 +2276,7 @@ class H(BaseHTTPRequestHandler):
+                     return self._json(400, {"error": "this thread has no conversation to resume"})
+                 t["driver"] = "board"
+             store.save_and_push()
+             return self._json(200, {"ok": True})
+         return self._json(404, {"error": "not found"})
++
++# Clarify handler documentation.

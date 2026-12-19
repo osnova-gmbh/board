@@ -86,7 +86,8 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         t.pop("cutOff", None)
         return False
     return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
-                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid))
+                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid)
+                or store.ts(t.get("snoozeUntil")) > time.time())
 
 
 def continue_cut_off() -> list[str]:
@@ -152,6 +153,9 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
     """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
     across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
     threads_map = state.get("threads") or {}
+    orch_thread = threads_map.get("ORCH")
+    if isinstance(orch_thread, dict) and holds.hold_of(orch_thread):
+        holds.lift(orch_thread, "board")
     messages = state.get("messages") or []
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):
@@ -182,6 +186,11 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                         and thread.get("driver") in ("board", None)):
                     thread["cutOff"] = msg["id"]
     for tid, thread in threads_map.items():
+        if isinstance(thread, dict) and thread.pop("waitingWinVerify", None):
+            if thread.get("status") == "working" and tid not in reattached and thread.get("run") != "running":
+                thread["status"] = "need"
+                if str(thread.get("needs") or "").startswith(("running Windows staging verification", "checking Windows staging verification")):
+                    thread["needs"] = "the board restarted during Windows staging verification; request again"
         if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
                 or thread.get("cutOff") or not thread.get("cwd") or thread.get("status") == "done"
                 or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
@@ -198,6 +207,8 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
+    from . import federation
+    federation.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
         try:
@@ -212,10 +223,10 @@ def release_for_restart() -> None:
 
 def _run_startup_deferred() -> None:
     """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
-    from . import cloudobserve
+    from . import cloudobserve, watchdog
     from .engines import codex_cloud
     for fn in (continue_cut_off, runs.free_slots, redecide_cut_off, trunk_webhooks.reconcile_startup,
-               cloudobserve.tick, codex_cloud.auto_provision):
+               cloudobserve.tick, watchdog.startup, codex_cloud.auto_provision):
         try:
             fn()
         except Exception as exc:
@@ -287,6 +298,7 @@ def main() -> None:
                     and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
                 _t["status"] = "need"
     summaries.recheck_complete_at_start()
+    decisions.reconcile_complete_threads()
     with store.lock:                             # there is no "waiting" state: a parked thread shows what is open
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
@@ -325,9 +337,11 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import cloudobserve, pr_recovery
+    from . import cloudobserve, pr_recovery, watchdog
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(cloudobserve.tick)
+    orch.WATCHES.append(watchdog.tick)
+    orch.WATCHES.append(cleanup.disk_pressure_tick)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
@@ -342,6 +356,8 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
+        from . import federation
+        federation.start_if_enabled()
     quiet.STARTED.set()
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()

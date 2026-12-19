@@ -14,9 +14,9 @@ import time
 import uuid
 from functools import wraps
 from typing import Any
-from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import local_worktree, quiet, skills_check
+from . import local_worktree, quiet, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -131,6 +131,9 @@ def launch(tid, msg, args, cwd, prompt=None):
         t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="",
                    answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+        _start_cloud = cloud.provider(t) if t.get("cloud") else ""
+        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
+        _run_account_gen[run_id] = continuity.account_generation(_start_eng)
     usage.record_start(tid, run_id, t, msg, **facts)     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -213,6 +216,7 @@ def counts_locally(tid, t) -> bool:
 
 
 _local_running_count = 0
+_run_account_gen: dict[str, int] = {}
 
 
 def local_running(but="") -> int:
@@ -507,6 +511,19 @@ def _start_run(tid, msg):
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
+    elif t.get("engine") == engines.FIXTURE:
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        try:
+            with store.lock:
+                fx_thread = dict(t)
+            plan = engines.get(engines.FIXTURE).plan_run(RunContext(tid, fx_thread, msg, run_id, text))
+            with store.lock:
+                if fx_thread.get("fixture_sid"):
+                    t["fixture_sid"] = fx_thread["fixture_sid"]
+        except RuntimeError as e:
+            return fail_start(tid, msg, str(e)[:300])
+        args, agent_exe = plan.args, plan.exe
+        env.update(plan.env)
     elif t.get("engine") == engines.CODEX:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
@@ -545,6 +562,13 @@ def _start_run(tid, msg):
         t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
+        t.pop("stopping", None)
+        if not msg.get("review"):
+            if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                t["needs"] = ""
+            if any(o.get("label") in ("continue", "where did you stop?", holds.RELEASE_LABEL) for o in (t.get("options") or [])):
+                t["options"] = [o for o in (t.get("options") or [])
+                                if o.get("label") not in ("continue", "where did you stop?", holds.RELEASE_LABEL)]
         if opus_plans:
             # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the runner
             # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
@@ -552,6 +576,9 @@ def _start_run(tid, msg):
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="",
                    answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+        _start_cloud = cloud.provider(t) if t.get("cloud") else ""
+        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
+        _run_account_gen[run_id] = continuity.account_generation(_start_eng)
     usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -1119,6 +1146,14 @@ def _read_run(
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
+    with store.lock:
+        _t_start = store.state["threads"].get(tid) or {}
+        _start_cloud = cloud.provider(_t_start) if _t_start.get("cloud") else ""
+        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(_t_start.get("engine") or engines.CLAUDE))
+        run_account_gen = _run_account_gen.pop(run_id, None)
+        if run_account_gen is None and not resume:
+            run_account_gen = continuity.account_generation(_start_eng)
+        run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
     local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
     sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
@@ -1170,7 +1205,7 @@ def _read_run(
         if held:
             classifier.record(tid, run_id, *held)
             held = None
-        store.save_soon()
+        store.save_soon(tid)
 
     with store.lock:
         _t_cur = store.state["threads"].get(tid) or {}
@@ -1247,7 +1282,10 @@ def _read_run(
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
                 keep_place()
-            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
+            if replies or nudges:
+                store.save_and_push()
+            else:
+                store.save_soon(tid)   # live text alone: one save a second
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
             c = (ev.get("message") or {}).get("content")
             watch.took_in(c if isinstance(c, str) else " ".join(
@@ -1260,11 +1298,13 @@ def _read_run(
                     if ev.get("ok"):
                         if fresh:
                             sm.update(state="steered", steeredAt=sm.get("steeredAt") or store.now())
-                        # Claude says when it read the message (its replayed user line); Codex and Pi take it at
-                        # their next model call, after the tool calls already under way
-                        claude = store.state["threads"][tid].get("runnerEngine") == engines.CLAUDE
+                        # Claude says when it read the message (its replayed user line); Antigravity runs it as the
+                        # next turn after turn.completed; Codex and Pi take it at their next model call.
+                        reng = store.state["threads"][tid].get("runnerEngine")
+                        delayed_delivery = reng in (engines.CLAUDE, engines.ANTIGRAVITY)
                         if not sm.get("reply"):
-                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE, ref=sm.get("ref", ""))
+                            watch.steered(sm["id"], sm["text"], delivered=not delayed_delivery,
+                                          grace=0 if delayed_delivery else steer.GRACE, ref=sm.get("ref", ""))
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
                     elif fresh:
@@ -1330,14 +1370,17 @@ def _read_run(
                     keep_place()
             if not quiet:
                 store.save_and_push()
-        elif ev.get("type") == "board.session" and ev.get("engine") == engines.ANTIGRAVITY:   # agy's conversation id
+        elif ev.get("type") == "board.session" and ev.get("engine") in (engines.ANTIGRAVITY, engines.FIXTURE):
             if not quiet:
                 usage.seen(run_id, ev)
-            agy_sid = str(ev.get("id") or "")
+            ev_eng = str(ev.get("engine") or "")
+            if ev_eng == engines.ANTIGRAVITY:
+                agy_sid = str(ev.get("id") or "")
+            sid_field = engines.caps(ev_eng).sid_field
             with store.lock:
                 th = store.state["threads"][tid]
-                if ev.get("id") and not msg.get("review") and th.get("engine") == engines.ANTIGRAVITY and not th.get("agy_sid"):
-                    th["agy_sid"] = str(ev["id"])[:80]
+                if ev.get("id") and sid_field and not msg.get("review") and th.get("engine") == ev_eng and not th.get(sid_field):
+                    th[sid_field] = str(ev["id"])[:80]
                 if not quiet:
                     keep_place()
             if not quiet:
@@ -1350,6 +1393,11 @@ def _read_run(
         elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
             msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         else:
+            if ev.get("type") == "turn.completed":
+                with store.lock:
+                    is_agy = store.state["threads"][tid].get("runnerEngine") == engines.ANTIGRAVITY
+                if is_agy:
+                    watch.deliver_next()
             for e in events.read(ev):
                 if e.kind == "turn_usage" and isinstance(e.data["cost"], (int, float)):
                     cost = e.data["cost"]                   # Pi (steer_runner.py): what the run's messages cost
@@ -1532,8 +1580,6 @@ def _read_run(
         if msg.get("repairPr") and not t.get("cloud"):
             from . import pr_recovery
             pr_recovery.judgement(tid, msg)
-        if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
-            cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
@@ -1634,7 +1680,8 @@ def _read_run(
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
-            continuity.clear(eng)            # the engine's account works: it is in again for every thread
+            gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
+            continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
         if closed or moved:
             pass                             # closed by the user while stopping, or moved to the next engine
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
@@ -1654,7 +1701,20 @@ def _read_run(
         permissions.run_ended(tid)           # a question this run still had open has nobody waiting for its answer
         if current:
             t["run"], t["updated"] = "idle", store.now()
+            t.pop("stopping", None)
             drop_place(tid)
+        if (current and not closed and not unresolved and msg.get("answer")
+                and msg.get("state") == "answered" and not msg.get("review")):
+            from . import rounds as _rounds
+            pr_refs = _rounds.prs_of(tid, t)
+            if pr_refs:
+                ref_repo, _, ref_num = pr_refs[-1].rpartition("#")
+                if ref_repo and ref_num.isdigit():
+                    status.bind_pr(t, ref_repo, int(ref_num), verified=False)
+        if (current and not closed and not unresolved and t.get("cloud") and msg.get("answer")
+                and msg.get("state") == "answered" and not msg.get("review")):
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
         # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"
@@ -1672,7 +1732,7 @@ def _read_run(
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
-                 and not t.get("waitingProbe")
+                 and not t.get("waitingProbe") and not t.get("waitingWinVerify")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
         # a review thread that already handed back and answers again (asked more, or run again): what it found goes
         # to the reviewed thread, and the review thread closes instead of waiting in "needs you"
@@ -1684,8 +1744,7 @@ def _read_run(
             t["deciding"] = True
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
             t["needs"] = status.DECIDING_NOTE
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = _next_queued(tid)
         if closed or unresolved or t.get("limit") or not current:
             nxt = None                       # closed, at the limit, or beside the current run: don't start next
         if stop_held(t):
@@ -1761,6 +1820,8 @@ def compact_prompt(tid, extra=""):
 
 def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+    if (store.state["threads"].get(tid) or {}).get("waitingWinVerify"):
+        queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
     return next((m for m in queued if m.get("now")), queued[0] if queued else None)
 
 
@@ -1912,6 +1973,8 @@ def stop_run(tid):
         if m:
             m["state"] = "stopped"
         t = store.state["threads"].get(tid) or {}
+        if p or m or t.get("run") == "running":
+            t["stopping"] = True
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2105,33 +2168,53 @@ def _enqueue(tid, text, **flags):
 
 
 def stop_held(t) -> bool:
-    """Held with stop (board/holds.py): what waits in its queue waits for the hold to end."""
+    """Held with stop (board/holds.py): what waits in its queue waits for the hold to end. Never blocks ORCH."""
+    if (t or {}).get("id") == "ORCH":
+        return False
     return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
 
 
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
     now_s = time.time() if now_s is None else now_s
-    # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them.
-    by_id = {m.get("id"): m for m in store.state["messages"]}
-    intake_cur = intake.running() or {}
-    intake_ids = set(intake_cur.get("msgs") or ())
-    for m in store.state["messages"]:
-        if m.get("thread") == "ORCH" and m.get("state") == "merged" and m.get("id") not in intake_ids:
-            lead = by_id.get(m.get("mergedInto"))
-            if not lead or lead.get("state") in ("failed", "stopped", "deleted"):
-                m.update(state="queued")
-                m.pop("mergedInto", None)
-                m.pop("lane", None)
+    # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them,
+    # and index queued messages by thread in a single pass.
+    messages = store.state["messages"]
+    by_id: dict[Any, dict] = {}
+    orch_merged: list[dict] = []
+    queued_by_tid: dict[str, list[dict]] = {}
+    for m in messages:
+        by_id[m.get("id")] = m
+        st = m.get("state")
+        if st == "queued":
+            queued_by_tid.setdefault(m["thread"], []).append(m)
+        elif st == "merged" and m.get("thread") == "ORCH":
+            orch_merged.append(m)
+    if orch_merged:
+        intake_cur = intake.running() or {}
+        intake_ids = set(intake_cur.get("msgs") or ())
+        for m in orch_merged:
+            if m.get("id") not in intake_ids:
+                lead = by_id.get(m.get("mergedInto"))
+                if not lead or lead.get("state") in ("failed", "stopped", "deleted"):
+                    m.update(state="queued")
+                    m.pop("mergedInto", None)
+                    m.pop("lane", None)
+                    queued_by_tid.setdefault("ORCH", []).append(m)
     out = []
     for tid, t in store.state["threads"].items():
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending")                 or t.get("driver") not in ("board", None) or stop_held(t):
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
+                or t.get("driver") not in ("board", None) or stop_held(t):
+            continue
+        queued = queued_by_tid.get(tid)
+        if not queued:
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
+        if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
+            queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if nxt and not any(m.get("remoteWait") for m in queued) and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
             out.append((tid, nxt))

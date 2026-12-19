@@ -400,7 +400,6 @@ class ProbeChanges(Base):
         super().setUp()
         self.p = self.thread("T2", kind="probe", probeDone=True, spawned_by="T1", mode="plan", run="idle", status="need")
         self.msg("T2", answer="RESULT: the fallback is missing\nEVIDENCE: runner.py:40\nCONFIDENCE: high")
-        orch.user_answered = lambda tid, text: None
 
     def test_change_request_is_held_with_work_thread_button(self):
         code, out = post("/api/send", {"thread": "T2", "text": "Implement the fallback in runner.py", "by": "you"})
@@ -476,6 +475,39 @@ class Settings(Base):
     def test_agents_are_told(self):
         self.assertIn("never edit the board's data/state.json, never restart the board", prompts.RULES)
         self.assertIn("Board settings: mode acceptEdits", prompts.RULES)
+
+    def test_cloud_blocked_queued_thread_is_not_working_or_busy(self):
+        from board import cloudturns, payload
+        t = {
+            "id": "T984", "title": "Review", "driver": "board", "status": "need", "run": "idle",
+            "cloud": True, "engine": "codex", "needs": cloudturns.WAIT, "updated": store.now(),
+        }
+        msgs = [{"id": "m1", "thread": "T984", "state": "queued", "text": "continue", "at": store.now()}]
+        self.assertTrue(status.cloud_blocked(t))
+        self.assertEqual(status.board_tab(t, msgs, []), "need")
+        with store.lock:
+            store.state["threads"]["T984"] = t
+            store.state["messages"] = list(msgs)
+            state = payload.page_state(store.state, only_tid="T984")
+        self.assertEqual(state["threads"]["T984"]["tab"], "need")
+        self.assertEqual(state["threads"]["T984"]["effective"]["state"], "needs")
+        self.assertNotEqual(state["threads"]["T984"]["effective"]["kind"], "activity")
+        js_path = HERE / "static" / "board.js"
+        node = __import__("shutil").which("node")
+        if node:
+            script = (
+                "const fs = require('fs');\n"
+                f"const src = fs.readFileSync({json.dumps(str(js_path))}, 'utf8');\n"
+                "const cb = src.match(/const cloudBlocked=[^\\n]+/)[0];\n"
+                "const bz = src.match(/const busy=[^\\n]+/)[0];\n"
+                f"const S = {{messages: {json.dumps(msgs)}}};\n"
+                "const waitingPerms=()=>[], deciding=()=>false, summarizing=()=>false, onHold=()=>false;\n"
+                "const t = " + json.dumps(t) + ";\n"
+                "const fn = new Function('S','waitingPerms','deciding','summarizing','onHold','t', cb + '\\n' + bz + '\\nreturn {blocked: cloudBlocked(t), busy: busy(t)};');\n"
+                "console.log(JSON.stringify(fn(S,waitingPerms,deciding,summarizing,onHold,t)));\n"
+            )
+            out = json.loads(__import__("subprocess").check_output([node, "-e", script], text=True))
+            self.assertEqual(out, {"blocked": True, "busy": False})
 
 
 if __name__ == "__main__":

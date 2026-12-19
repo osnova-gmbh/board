@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules
+from . import cloud, cloudmerge, cloudturns, config, delivery, store, summaries, textrules, winverify
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -278,22 +278,33 @@ def _apply_history(tid, info, record, data, ready=None):
                          done=summary.get("done") or "", left=summary.get("left") or "")
                 if not t.get("cloudSid"):
                     t.update(cloudSid=record["session"], cloudModel=record.get("model"), cloudSessionEnv=record.get("environment"))
+                if msg.get("answer") and msg.get("state") == "answered" and not msg.get("summary") and not msg.get("review"):
+                    msg["summarizing"] = True
+                    msg_to_summarize = msg
+                else:
+                    msg_to_summarize = None
                 store.save_and_push()
+                if msg_to_summarize is not None:
+                    threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
     store.flush(isolate_conflicts=True)
     with store.lock:
         t = store.state["threads"].get(tid) or {}
         if cloudturns.guard_version(path) != info["version"] or t.get("hold") or tid in store.procs or t.get("run") == "running":
             return
         if reconcile_only:
-            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(tid, info["run"], turn_id=pre_turn_id):
+            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(
+                tid, info["run"], turn_id=pre_turn_id, expected_version=str(info.get("version") or "")
+            ):
                 return
             store.log_decision({"thread": tid, "decision": "cloud-pre-receipt-reconciled", "run": info["run"], "turn": pre_turn_id})
             store.save_and_push()
             return
         if cloudturns.has_guard(path):
-            cloudturns.completed(path)
+            cloudturns.completed(
+                path, expected_run=info["run"], expected_version=str(info.get("version") or "") or None)
         if msg is not None:
-            cloudmerge.handle(tid, msg)
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         extra = {"pre_receipt": True, "turn": pre_turn_id} if pre_turn_id else {}
         store.log_decision({"thread": tid, "decision": "cloud-turn-collected", "run": info["run"], **extra})
         store.save_and_push()
@@ -302,12 +313,10 @@ def _apply_history(tid, info, record, data, ready=None):
 def _reconcile_collected(tid: str, exe: str) -> bool:
     """Recover or retire queued cloud messages that already have a completed/abandoned tombstone on disk."""
     path = cloudturns.guard(tid)
-    if cloudturns.has_guard(path):
-        return False
     blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT)
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running":
+        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
             return False
         blocked_msg = next(
             (m for m in store.state["messages"]
@@ -365,9 +374,10 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         turn_failed = True
     if answer is None and not turn_failed:
         return False
+    msg_to_summarize = None
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or path.exists():
+        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
             return False
         msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid and m.get("state") == "queued"), None)
         if msg is None:
@@ -381,7 +391,9 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             if record and record.get("session") and not t.get("cloudSid"):
                 t.update(cloudSid=record["session"], cloudModel=record.get("model"),
                          cloudSessionEnv=record.get("environment"))
-            cloudmerge.handle(tid, msg)
+            if not msg.get("summary") and not msg.get("review"):
+                msg["summarizing"] = True
+                msg_to_summarize = msg
         elif record and record.get("status") == "abandoned":
             msg.update(state="stopped", remoteAbandoned=True)
             if str(t.get("needs") or "").startswith(blocked_prefixes):
@@ -395,6 +407,20 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         t.pop("observingCloud", None)
         store.log_decision({"thread": tid, "decision": "cloud-collected-reconciled", "message": mid, "recovered": bool(answer)})
         store.save_and_push()
+    if answer:
+        # Persist the recovered answer before allowing any merge side effects.
+        store.flush(isolate_conflicts=True)
+        if msg_to_summarize is not None:
+            threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
+        with store.lock:
+            current = store.state["threads"].get(tid)
+            if (current is t and not t.get("hold") and tid not in store.procs and t.get("run") != "running"
+                    and msg.get("state") == "answered" and msg.get("answer") == answer
+                    and any(item is msg for item in store.state["messages"]) and not cloudturns.has_guard(path)):
+                # Reference attribution can set ownershipChecked without requesting a merge.
+                checked = msg.get("ownershipChecked")
+                if winverify.handle(tid, msg) or cloudmerge.handle(tid, msg) or msg.get("ownershipChecked") != checked:
+                    store.save_and_push()
     return True
 
 

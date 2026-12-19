@@ -228,44 +228,60 @@ _watch_lock = threading.Lock()
 _watch_stats: dict[str, dict[str, Any]] = {}
 
 
+_UNSET: Any = object()
+
+
 def mentions(text: str, tid: str) -> bool:
-    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text or ""))
+    if not text or not tid or tid not in text:
+        return False
+    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text))
 
 
-def user_answered(tid: str, text: str) -> None:
+def user_answered(tid: str, text: str, *, queued: dict[str, Any] | None = None) -> None:
     """The user answered a thread in the thread itself: ORCH must stop asking about it. Its waiting events go,
     and if ORCH's NEEDS line or buttons are about it, they are regenerated for what is still open."""
-    if not tid or tid == "ORCH":
-        return
     with store.lock:
-        box = events.events_box()
-        box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
-        o = store.state["threads"].get("ORCH")
-        if not o:
+        # Commit the notification and its replay marker together. Never hold the
+        # shared lock while waiting for the snapshot writer below.
+        if queued is not None and not queued.pop("notifyOrch", None):
             return
-        o.setdefault("answeredElsewhere", [])
-        o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
-            {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+        if tid and tid != "ORCH":
+            box = events.events_box()
+            box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
+            o = store.state["threads"].get("ORCH")
+            if o:
+                o.setdefault("answeredElsewhere", [])
+                o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
+                    {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+        elif queued is None:
+            return
     store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
 
 
-def thread_now(tid: str) -> str:
+def thread_now(tid: str, *, running_msg: Any = _UNSET, waiting_card: Any = _UNSET) -> str:
     """One line on where a thread stands right now by the board's own check, sorted as the page sorts its tabs: for
     the re-ask prompt and for the note every message to ORCH carries (board_view). Called under the lock."""
     t = store.state["threads"].get(tid) or {}
-    cur = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") == "running"), None)
     if t.get("status") == "done":
         return f"{tid}: closed (done)."
-    perms = store.state.get("permissions")
-    card = next((p for p in (perms if isinstance(perms, list) else [])
-                 if isinstance(p, dict) and p.get("thread") == tid and p.get("state") == "waiting"), None)
+    if waiting_card is _UNSET:
+        perms = store.state.get("permissions")
+        card = next((p for p in (perms if isinstance(perms, list) else [])
+                     if isinstance(p, dict) and p.get("thread") == tid and p.get("state") == "waiting"), None)
+    else:
+        card = waiting_card
     if card:                                  # its run is open but stands still until the user answers the card
         data = card.get("input")
         data = data if isinstance(data, dict) else {}
         step = textrules.short(" ".join(str(data.get("command") or card.get("tool") or "").split()), 160)
         return f"{tid}: NOT finished; it waits for the user: a permission card on its own row asks to allow: {step}"
-    if t.get("run") == "running" and cur:
-        return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
+    if t.get("run") == "running":
+        if running_msg is _UNSET:
+            cur = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") == "running"), None)
+        else:
+            cur = running_msg
+        if cur:
+            return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
     if status.deciding(t):
         return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
     ho = t.get("handoff") if isinstance(t.get("handoff"), dict) else None
@@ -329,13 +345,37 @@ def board_view() -> str:
     threads as "complete; they only need your accept as done", with a button to move them to done.) '' when no thread
     is open."""
     with store.lock:
-        lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
         now = time.time()
+        running_by_tid: dict[str, dict[str, Any]] = {}
+        leased_by_tid: dict[str, list[dict[str, Any]]] = {}
+        for m in store.state["messages"]:
+            if not isinstance(m, dict):
+                continue
+            mtid = m.get("thread")
+            if not mtid or mtid == "ORCH":
+                continue
+            mst = m.get("state")
+            if mst == "running":
+                running_by_tid[mtid] = m
+            if mst in orders.OPEN and m.get("decider") in orders.LEASED and not m.get("review"):
+                if now - store.ts(m.get("at")) < orders.LEASE_SECS:
+                    leased_by_tid.setdefault(mtid, []).append(m)
+        waiting_card_by_tid: dict[str, dict[str, Any]] = {}
+        perms = store.state.get("permissions")
+        for p in perms if isinstance(perms, list) else ():
+            if isinstance(p, dict) and p.get("state") == "waiting":
+                ptid = p.get("thread")
+                if ptid and ptid not in waiting_card_by_tid:
+                    waiting_card_by_tid[ptid] = p
+        lines = [
+            thread_now(k, running_msg=running_by_tid.get(k), waiting_card=waiting_card_by_tid.get(k))
+            for k, t in store.state["threads"].items()
+            if k != "ORCH" and t.get("status") != "done"
+        ]
         for k in list(store.state["threads"]):
             if k == "ORCH":
                 continue
-            live = [m for m in orders.open_items(store.state["messages"], k)
-                    if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+            live = leased_by_tid.get(k)
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
                 lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
                              + ". Send it no second order until this is answered: the board refuses it.")

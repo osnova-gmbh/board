@@ -342,9 +342,10 @@ def test_core_schema_and_connection_configuration(tmp_path):
         runs_columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(runs)")}
         assert runs_columns["id"] == "TEXT" and runs_columns["payload_json"] == "TEXT"
         assert runs_columns["thread_hash"] == "TEXT" and runs_columns["rev"] == "INTEGER"
+        assert runs_columns["compacted"] == "INTEGER"
         indexes = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs'")}
         assert {"runs_active_thread", "runs_thread_kind_state", "runs_thread_hash_kind",
-                "runs_thread_run", "runs_thread_message"} <= indexes
+                "runs_thread_run", "runs_thread_message", "runs_compact_due"} <= indexes
         assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 4
         for table in ("threads", "messages", "permissions"):
             columns = {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}

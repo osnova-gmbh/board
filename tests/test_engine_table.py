@@ -34,7 +34,7 @@ class Table(unittest.TestCase):
 
     def test_the_lists_the_board_used_to_keep_come_from_the_table(self):
         self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
-        self.assertEqual(agents.WORK_ONLY, ("pi", "antigravity"))
+        self.assertEqual(agents.WORK_ONLY, ("pi",))
         self.assertEqual(continuity.PAID, ("pi",))
         self.assertEqual(continuity.READ_ONLY_ENGINES, ("claude", "codex", "pi", "antigravity"))
         self.assertEqual(reviews.REVIEW_ENGINES, ("claude", "codex", "pi", "antigravity"))
@@ -356,7 +356,7 @@ class OneShotCalls(unittest.TestCase):
 class ImportOrder(unittest.TestCase):
     def test_every_engine_module_imports_first_on_its_own(self):
         # a driver imported before the rest of the board must not trip over a circular import
-        for name in ("caps", "base", "events", "gate", "oneshot", "wording", "claude", "codex", "pi", "antigravity"):
+        for name in ("caps", "base", "events", "gate", "oneshot", "wording", "claude", "codex", "pi", "antigravity", "fixture_agent"):
             with self.subTest(module=name):
                 r = subprocess.run([sys.executable, "-c", f"import board.engines.{name}"], cwd=str(HERE), capture_output=True,
                                    text=True, timeout=120, env={**os.environ, "BOARD_DATA": os.environ["BOARD_DATA"]})

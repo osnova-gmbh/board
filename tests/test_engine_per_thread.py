@@ -247,8 +247,26 @@ class ChangeEngine(Base):
         self.assertEqual(post("/api/threads/engine", {"thread": "T9", "engine": "pi"})[0], 409)
         self.assertEqual(store.state["threads"]["T1"]["engine"], "claude")
 
-    def test_only_the_user_changes_it(self):
-        self.assertTrue(web.needs_user("/api/threads/engine", {}))
+    def test_user_and_orch_may_switch_but_work_threads_and_unnamed_callers_get_403(self):
+        self.assertIn("/api/threads/engine", web.AGENT_PATHS)
+        # Verified ORCH caller (unauthenticated by cookie, identified by OS peer as ORCH) succeeds.
+        r = FakeRequest("/api/threads/engine", {"thread": "T1", "engine": "pi"}, user=False)
+        r._agent = lambda: "ORCH"
+        r.do_POST()
+        self.assertEqual(r.out[0], 200)
+        self.assertEqual(store.state["threads"]["T1"]["engine"], "pi")
+        # Arbitrary work thread caller is refused with 403.
+        r_work = FakeRequest("/api/threads/engine", {"thread": "T1", "engine": "claude"}, user=False)
+        r_work._agent = lambda: "T1"
+        r_work.do_POST()
+        self.assertEqual(r_work.out[0], 403)
+        self.assertEqual(store.state["threads"]["T1"]["engine"], "pi")
+        # Unnamed caller is refused with 403.
+        r_anon = FakeRequest("/api/threads/engine", {"thread": "T1", "engine": "claude"}, user=False)
+        r_anon._agent = lambda: ""
+        r_anon.do_POST()
+        self.assertEqual(r_anon.out[0], 403)
+        self.assertEqual(store.state["threads"]["T1"]["engine"], "pi")
 
 
 def node(body):

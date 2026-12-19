@@ -110,7 +110,15 @@ def protected() -> list[pathlib.Path]:
 
 def is_test_data(data: pathlib.Path | None = None) -> bool:
     """A board whose data folder lies in the temp folder is a test board."""
-    return _inside(_real(data or config.DATA), _real(temp_root()))
+    root = _real(temp_root())
+    target = _real(data or config.DATA)
+    if _inside(target, root):
+        return True
+    # When a test session redirects TEMP to <outer_tmp>/board-testrun-XXXXXXXX mid-collection,
+    # test modules imported earlier still live directly under <outer_tmp>.
+    if owned_name(root.name) and _inside(target, root.parent):
+        return True
+    return False
 
 
 # ---- test boards -----------------------------------------------------------------------------------------------------
@@ -552,12 +560,20 @@ def rmtree(p: pathlib.Path) -> None:
 
 # ---- the round -------------------------------------------------------------------------------------------------------
 
-def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict[str, Any] | None:
+def run_once(
+    now: float | None = None,
+    root: pathlib.Path | None = None,
+    *,
+    include_storage: bool | None = None,
+    pressure: str | None = None,
+    policy_override: Any = None,
+) -> dict[str, Any] | None:
     """One cleanup round. Returns the logged entry, or None when nothing was there to clean."""
     if not _lock.acquire(blocking=False):
         return None
     try:
         now = time.time() if now is None else now
+        explicit_root = root is not None
         root = root or temp_root()
         with store.lock:
             state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
@@ -590,11 +606,39 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
             if got or missing:
                 removed.append(p.name)
                 freed += got
+        storage_summary: dict[str, Any] = {}
+        eff_pressure = pressure or ""
+        run_storage = (not explicit_root and not is_test_data()) if include_storage is None else include_storage
+        if run_storage:
+            from . import storage
+            if storage.storage_policy(policy_override)["enabled"]:
+                rep = storage.prune(
+                    dry_run=False,
+                    now=now,
+                    state=state,
+                    temp_root=root,
+                    categories=("worktrees", "artifacts", "tool_caches"),
+                    pressure_override=pressure,
+                    policy_override=policy_override,
+                    kept_by_boards=kept,
+                    log_result=False,
+                    acquire_lock=False,
+                )
+                eff_pressure = str(rep.get("pressure", {}).get("effectiveLevel") or eff_pressure)
+                for item in rep.get("removed") or []:
+                    removed.append(str(item.get("name") or item.get("path") or ""))
+                freed += int(rep.get("freedBytes") or 0)
+                by_cat = rep.get("byCategory") or {}
+                storage_summary = {k: v for k, v in by_cat.items() if isinstance(v, dict) and int(v.get("count") or 0) > 0}
         if not stopped and not removed:
             return None
-        entry = {"at": store.now(), "folders": len(removed), "bytes": freed, "boards": len(stopped),
-                 "stopped": stopped, "names": removed[:20]}
-        line = (f"cleanup: removed {len(removed)} test folder(s) in {root}, {human(freed)} freed; "
+        entry: dict[str, Any] = {"at": store.now(), "folders": len(removed), "bytes": freed, "boards": len(stopped),
+                                 "stopped": stopped, "names": removed[:20]}
+        if storage_summary:
+            entry["storage"] = storage_summary
+        if eff_pressure:
+            entry["pressure"] = eff_pressure
+        line = (f"cleanup: removed {len(removed)} item(s) in {root}, {human(freed)} freed; "
                 f"stopped {len(stopped)} test board(s)"
                 + (": " + ", ".join(f"pid {s['pid']} (thread {s['thread']}, {s['stop']})" for s in stopped) if stopped else ""))
         print(line, flush=True)
@@ -608,12 +652,18 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         _lock.release()
 
 
+def disk_pressure_tick(now: float | None = None) -> dict[str, Any]:
+    """Periodic low-disk pressure check registered on orch.WATCHES (delegates to board.storage)."""
+    from . import storage
+    return storage.pressure_watch_tick(now=now)
+
+
 def loop() -> None:
     """The board's own thread for this: a round can take minutes on a full temp folder."""
     time.sleep(FIRST_AFTER_S)
     while True:
         try:
-            run_once()
+            run_once(include_storage=True)
             from . import cloudturns
             cloudturns.compact()
         except Exception as e:                            # never takes the board down

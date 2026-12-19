@@ -110,24 +110,40 @@ def census(tree, counts):
                     inspect_test(fn, methods)
 
 
-def changed(base, head):
+def changed(base, head, *, working_tree=False):
     start = git("merge-base", base, head).strip()
-    stats = git("diff", "--numstat", start, head, "--", "board/", "static/")
+    diff_range = [start] if working_tree else [start, head]
+    stats = git("diff", "--numstat", *diff_range, "--", "board/", "static/")
     lines = sum(int(n) for row in stats.splitlines() for n in row.split("\t")[:2] if n.isdigit())
-    paths = git("diff", "--name-only", "--diff-filter=ACMRT", "-z", start, head, "--", ":(glob)tests/test_*.py")
+    if working_tree:
+        untracked_prod = git("ls-files", "--others", "--exclude-standard", "-z", "--", "board/", "static/")
+        for rel in filter(None, untracked_prod.split("\0")):
+            p = ROOT / rel
+            if p.is_file():
+                lines += len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+    paths = git("diff", "--name-only", "--diff-filter=ACMRT", "-z", *diff_range, "--", ":(glob)tests/test_*.py")
     files = {}
     for path in filter(None, paths.split("\0")):
-        diff = git("diff", "--no-color", "-U0", start, head, "--", path)
+        diff = git("diff", "--no-color", "-U0", *diff_range, "--", path)
         added: set[int] = set()
         for first, size in re.findall(r"^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
             added.update(range(int(first), int(first) + int(size or 1)))
-        files[path] = git("show", f"{head}:{path}"), added
+        text = (ROOT / path).read_text(encoding="utf-8") if working_tree else git("show", f"{head}:{path}")
+        files[path] = text, added
+    if working_tree:
+        untracked_tests = git("ls-files", "--others", "--exclude-standard", "-z", "--", ":(glob)tests/test_*.py")
+        for path in filter(None, untracked_tests.split("\0")):
+            p = ROOT / path
+            if p.is_file() and path not in files:
+                text = p.read_text(encoding="utf-8")
+                files[path] = text, set(range(1, len(text.splitlines()) + 1))
     return lines, files
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--working-tree", action="store_true", help="Include uncommitted and untracked edits.")
     parser.add_argument("base", nargs="?", default="origin/main")
     parser.add_argument("head", nargs="?", default="HEAD")
     args = parser.parse_args()
@@ -136,7 +152,7 @@ def main():
         lines = 0
         files = {str(p): (p.read_text(encoding="utf-8"), set()) for p in (ROOT / "tests").glob("test_*.py")}
     else:
-        lines, files = changed(args.base, args.head)
+        lines, files = changed(args.base, args.head, working_tree=args.working_tree)
     counts = {"total": 0, "pure source-grep": 0, "FakeRequest": 0, "real HTTP/subprocess/browser": 0}
     added_checks = []
     for path, (text, added) in files.items():

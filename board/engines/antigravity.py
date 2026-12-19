@@ -59,10 +59,8 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
         args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
     cwd = str(t.get("cwd") or "").strip()
-    rules: dict[str, Any] = {"permissions": {"allow": [], "deny": []}}
-    if cwd:
-        # Trust only this thread's own folder for this session only (never saved to the user's agy settings).
-        rules["trustedWorkspaces"] = [cwd]
+    allow: list[str] = []
+    deny: list[str] = []
     if agents.read_only(t):
         args += ["--mode", "plan"]                         # it only reads and plans
     else:
@@ -73,9 +71,21 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
             # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
             # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
             # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
-            rules["permissions"] = {"allow": [f"write_file({d})" for d in dirs],
-                                    "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}
-    if cwd or rules["permissions"]["allow"] or rules["permissions"]["deny"]:
+            allow += [f"write_file({d})" for d in dirs]
+            deny += [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]
+        if tid == "ORCH":
+            # agy's terminal sandbox blocks loopback requests, and headless -p= auto-denies unsandboxed commands unless
+            # allowlisted in session settings. On Windows shells (agy 1.5.8+), command() requires exact matches unless
+            # regex: is used across the full line. Scope ORCH's allowlist strictly to this Board's localhost API with no
+            # shell metacharacters; pi_gate.py (--agy PreToolUse) still parses and validates every curl invocation.
+            safe = r"[^;&|`$<>\r\n]"
+            url = rf"http://127[.]0[.]0[.]1:{config.PORT}/api/[A-Za-z0-9_./?=%+-]+"
+            allow.append(f"command(regex:curl([.]exe)? ({safe}* )?[\"']?{url}[\"']?( {safe}*)?)")
+    rules: dict[str, Any] = {"permissions": {"allow": allow, "deny": deny}}
+    if cwd:
+        # Trust only this thread's own folder for this session only (never saved to the user's agy settings).
+        rules["trustedWorkspaces"] = [cwd]
+    if cwd or allow or deny:
         args += ["--settings", json.dumps(rules)]
     return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
 
@@ -125,26 +135,67 @@ class Antigravity:
             return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
         return config.refused_exe(agy)
 
-    def ask(self, prompt: str, cwd: str, *, summary_thread: str) -> tuple[str, dict[str, Any]]:
-        """One print-mode turn in an empty folder, without tool permissions."""
-        from .. import usage
-        settings: dict[str, Any] = {"permissions": {"deny": ["*"]}}
+    def ask(self, prompt: str, cwd: str, *, effort: str = "", summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
+        """One print-mode turn without tool permissions (or read-only file inspection for decider)."""
+        from .. import continuity, usage
+        agy = config.agy_command()
+        if not agy:
+            return "", {"error": "agy not found"}
+        if why := config.refused_exe(agy):
+            return "", {"error": why}
+        kind = "decider" if summary_thread in (None, "decider") else "summary"
+        if kind == "decider":
+            perms = {
+                "allow": ["read(*)", "view_file", "read_file", "list_dir", "grep_search", "find_by_name"],
+                "deny": ["command(*)", "write(*)", "edit(*)"],
+            }
+            prefix = "Do not run shell commands or modify files; reply directly from the prompt (or read-only file inspection if needed).\n\n"
+        else:
+            perms = {"deny": ["*"]}
+            prefix = "Reply directly from the prompt text without calling any tools.\n\n"
+        settings: dict[str, Any] = {"permissions": perms}
         if cwd:
             settings["trustedWorkspaces"] = [cwd]
-        cmd = [config.agy_command(), "--input-format", "stream-json", "--output-format", "stream-json",
-               "--disable-slash-commands", "--mode", "plan", "--settings", json.dumps(settings), "-p="]
-        usage.record_call("summary", usage.facts_of(cmd), cwd, summary_thread)
-        line = json.dumps({"event": "user", "message": {"content": prompt}})
-        result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
-                                text=True, encoding="utf-8", errors="replace")
-        for raw in result.stdout.splitlines():
+        cmd = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
+               "--disable-slash-commands", "--settings", json.dumps(settings), "-p="]
+        usage.record_call(kind, usage.facts_of(cmd), cwd, summary_thread or "")
+        line = json.dumps({"event": "user", "message": {"content": prefix + prompt}})
+        try:
+            result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return "", {"error": type(exc).__name__}
+        err_text = ""
+        for raw in (result.stdout or "").splitlines():
             if not raw.strip():
                 continue
-            ev = json.loads(raw)
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
             if ev.get("event") == "result":
                 body = ev.get("result") or {}
                 if body.get("status", "SUCCESS") == "SUCCESS":
-                    return str(body.get("response") or ""), {}
+                    resp = str(body.get("response") or "")
+                    if resp.strip():
+                        return resp, {}
+                    denied = body.get("denied_actions") or []
+                    err_text = str(body.get("error") or (f"denied actions: {denied}" if denied else ""))
+                else:
+                    err_text = str(body.get("error") or body.get("response") or "")
+        err_text = (err_text or (result.stderr or "")).strip()
+        sig = continuity.classify("antigravity", err_text) if err_text else {}
+        if sig.get("kind") in ("limit", "quota"):
+            return "", {"usage_limit": sig.get("when") or "unknown time", "error": "usage limit"}
+        if sig:
+            return "", {"error": err_text[:300], "account": sig["kind"]}
+        if err_text:
+            return "", {"error": err_text[:300]}
+        if result.returncode:
+            return "", {"error": f"exit {result.returncode}"}
         return "", {"error": "Antigravity gave no answer"}
 
     def transcript(self, sid: str | None) -> str:

@@ -247,6 +247,9 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
         _git(self.work, "add", "-A")
         _git(self.work, "commit", "-q", "-m", "initial commit")
         _git(self.work, "push", "-q", "origin", "main")
+        _git(self.work, "checkout", "-q", "-b", "staging")
+        _git(self.work, "push", "-q", "origin", "staging")
+        _git(self.work, "checkout", "-q", "main")
         self.v1 = _git(self.work, "rev-parse", "HEAD")
 
         _git(self.root, "clone", "-q", "-b", "main", str(self.origin), str(self.main_dir))
@@ -275,6 +278,8 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
             port=staging_port,
         )
         self.assertEqual(info["port"], staging_port)
+        self.assertEqual(info["branch"], "staging")
+        self.assertEqual(_git(self.staging_dir, "symbolic-ref", "--short", "HEAD"), "staging")
         self.assertNotEqual(Path(info["dataDir"]).resolve(), (self.main_dir / "data").resolve())
         self.assertFalse((Path(info["dataDir"]) / "sentinel.txt").exists())
 
@@ -283,20 +288,23 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
         self.assertEqual(staging_env["BOARD_NO_BROWSER"], "1")
         self.assertEqual(staging_env["BOARD_PAGE_FROM_DISK"], "1")
         staging_settings = json.loads((self.staging_dir / "board-settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(staging_settings["self_update"], {"mode": "auto"})
+        self.assertEqual(staging_settings["self_update"], {"mode": "auto", "branch": "staging"})
 
-        # Re-running init_staging preserves an explicit user edit to self_update.mode.
+        # Re-running init_staging preserves explicit user edits to self_update.mode and self_update.branch.
         staging_settings["self_update"]["mode"] = "manual"
+        staging_settings["self_update"]["branch"] = "staging"
         (self.staging_dir / "board-settings.json").write_text(json.dumps(staging_settings), encoding="utf-8")
         board_env.init_staging(self.staging_dir, source=str(self.origin), source_dir=self.main_dir, port=staging_port)
         preserved = json.loads((self.staging_dir / "board-settings.json").read_text(encoding="utf-8"))
         self.assertEqual(preserved["self_update"]["mode"], "manual")
+        self.assertEqual(preserved["self_update"]["branch"], "staging")
 
-        # Advance origin/main with v2; update_staging brings staging to v2 while main stays at v1.
+        # Advance origin/staging with v2; update_staging brings staging to v2 while main stays at v1.
+        _git(self.work, "checkout", "-q", "staging")
         (self.work / "server.py").write_text("print('v2')\n", encoding="utf-8")
         _git(self.work, "add", "-A")
-        _git(self.work, "commit", "-q", "-m", "v2")
-        _git(self.work, "push", "-q", "origin", "main")
+        _git(self.work, "commit", "-q", "-m", "v2 on staging")
+        _git(self.work, "push", "-q", "origin", "staging")
         v2 = _git(self.work, "rev-parse", "HEAD")
 
         with self.assertRaises(RuntimeError):
@@ -304,10 +312,16 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
 
         upd = board_env.update_staging(self.staging_dir)
         self.assertEqual(upd["status"], "updated")
+        self.assertEqual(upd["ref"], "origin/staging")
         self.assertEqual(upd["newHead"], v2)
+        self.assertEqual(_git(self.staging_dir, "symbolic-ref", "--short", "HEAD"), "staging")
         self.assertEqual(_git(self.main_dir, "rev-parse", "HEAD"), self.v1)
 
-        # Switching to a remote feature branch by short name and back to origin/main works.
+        # Unpromoted staging commit (not yet on origin/main) is gated by promote unless allow_unpushed=True.
+        with self.assertRaises(RuntimeError):
+            board_env.promote(self.staging_dir, self.main_dir, restart=False)
+
+        # Switching to a remote feature branch by short name and back to origin/staging works.
         _git(self.work, "checkout", "-q", "-b", "feat/ui-preview")
         (self.work / "server.py").write_text("print('feature')\n", encoding="utf-8")
         _git(self.work, "add", "-A")
@@ -318,13 +332,12 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
         upd_feat = board_env.update_staging(self.staging_dir, ref="feat/ui-preview")
         self.assertEqual(upd_feat["status"], "updated")
         self.assertEqual(upd_feat["newHead"], feat_sha)
-        # Unpushed / non-origin/main commit is rejected by promote unless allow_unpushed=True.
         with self.assertRaises(RuntimeError):
             board_env.promote(self.staging_dir, self.main_dir, restart=False)
 
-        upd_back = board_env.update_staging(self.staging_dir, ref="origin/main")
+        upd_back = board_env.update_staging(self.staging_dir)
         self.assertEqual(upd_back["newHead"], v2)
-        self.assertEqual(_git(self.staging_dir, "symbolic-ref", "--short", "HEAD"), "main")
+        self.assertEqual(_git(self.staging_dir, "symbolic-ref", "--short", "HEAD"), "staging")
 
         # Dirty staging blocks update (without check_only) and promote, preserving local edits.
         (self.staging_dir / "server.py").write_text("print('local edit')\n", encoding="utf-8")
@@ -335,7 +348,11 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
             board_env.promote(self.staging_dir, self.main_dir)
         _git(self.staging_dir, "checkout", "--", "server.py")
 
-        # Promote clean verified v2 from staging to main, then verify idempotent second promote.
+        # Explicit staging -> main promotion lands v2 on origin/main, then promote fast-forwards Main cleanly.
+        _git(self.work, "checkout", "-q", "main")
+        _git(self.work, "merge", "--ff-only", "staging")
+        _git(self.work, "push", "-q", "origin", "main")
+
         promo = board_env.promote(self.staging_dir, self.main_dir, restart=False)
         self.assertEqual(promo["status"], "promoted")
         self.assertEqual(promo["oldMain"], self.v1)
@@ -343,6 +360,27 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
         self.assertEqual(_git(self.main_dir, "rev-parse", "HEAD"), v2)
         self.assertEqual((self.main_dir / "data" / "sentinel.txt").read_text(encoding="utf-8"), "main-only")
         self.assertEqual(board_env.promote(self.staging_dir, self.main_dir, restart=False)["status"], "current")
+
+        # Merge-commit staging -> main promotion on origin/main also fast-forwards Main to the promotion merge commit.
+        _git(self.work, "checkout", "-q", "staging")
+        (self.work / "server.py").write_text("print('v3-staging')\n", encoding="utf-8")
+        _git(self.work, "add", "-A")
+        _git(self.work, "commit", "-q", "-m", "v3 on staging")
+        _git(self.work, "push", "-q", "origin", "staging")
+        v3_staging = _git(self.work, "rev-parse", "HEAD")
+        self.assertEqual(board_env.update_staging(self.staging_dir)["newHead"], v3_staging)
+        with self.assertRaises(RuntimeError):
+            board_env.promote(self.staging_dir, self.main_dir, restart=False)
+
+        _git(self.work, "checkout", "-q", "main")
+        _git(self.work, "merge", "--no-ff", "staging", "-m", "Promote staging to main")
+        _git(self.work, "push", "-q", "origin", "main")
+        v3_merge = _git(self.work, "rev-parse", "HEAD")
+        promo_merge = board_env.promote(self.staging_dir, self.main_dir, restart=False)
+        self.assertEqual(promo_merge["status"], "promoted")
+        self.assertEqual(promo_merge["oldMain"], v2)
+        self.assertEqual(promo_merge["newMain"], v3_merge)
+        self.assertEqual(_git(self.main_dir, "rev-parse", "HEAD"), v3_merge)
 
     def test_promote_guards_and_syntax_rollback(self) -> None:
         staging_port = _free_port()
@@ -384,6 +422,8 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
             board_env.start_env(missing, wait_s=1.0)
         self.assertFalse(missing.exists())
 
+        test_port = _free_port()
+        (self.main_dir / ".env").write_text(f"BOARD_PORT={test_port}\nBOARD_DATA=./data\n", encoding="utf-8")
         r = subprocess.run(
             [sys.executable, "-I", str(ROOT / "scripts" / "board_env.py"), "status", "--dir", str(self.main_dir)],
             capture_output=True,
@@ -393,7 +433,7 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
             timeout=15,
         )
         payload = json.loads(r.stdout)
-        self.assertEqual(payload["port"], 7820)
+        self.assertEqual(payload["port"], test_port)
         self.assertFalse(payload["running"])
         self.assertEqual(payload["git"]["head"], self.v1)
         self.assertEqual(payload["git"]["branch"], "main")

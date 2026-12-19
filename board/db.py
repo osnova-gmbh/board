@@ -12,10 +12,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 from typing import Any, Protocol
 import uuid
+
+REMOTE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels"})
+REMOTE_THREAD_UPDATE_FIELDS = frozenset({"title", "needs", "status", "tags", "note", "labels"})
+REMOTE_SEND_FIELDS = frozenset({"text", "message_id", "status", "spend_usd"})
+REMOTE_ALLOWED_STATUSES = frozenset({"open", "working", "need"})
 
 
 def canonical(value: Any) -> str:
@@ -31,8 +38,34 @@ def utc_stamp(value: Any = None) -> str:
         return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def parse_strict_utc(value: Any) -> str:
+    """Strictly parse a timezone-aware ISO-8601 timestamp string into canonical UTC ISO format."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("invalid expires_at timestamp")
+    raw = value.strip()
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00") if raw.endswith("Z") else raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid expires_at timestamp: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("expires_at timestamp must include an explicit UTC offset or 'Z'")
+    return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
 class RevisionConflict(Exception):
     status = 409
+    code = "revision_conflict"
+
+    def __init__(
+        self,
+        message: Any = "",
+        *,
+        expected_rev: int | None = None,
+        actual_rev: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.expected_rev = expected_rev
+        self.actual_rev = actual_rev
 
 
 class IdempotencyConflict(Exception):
@@ -69,8 +102,8 @@ class FinishedMessageConflict(ValueError):
 # These are updated after completion by summaries, live cleanup and retry/drop.
 # They live in a separate projection so the finished message row stays unchanged.
 MESSAGE_VIEW_FIELDS = frozenset({"title", "subtitle", "summary", "summarizing", "summaryError",
-                                 "buttons", "options", "live", "retried", "dropped", "now", "notifyOrch",
-                                 "ownershipChecked", "mergeAsked"})
+                                 "buttons", "options", "live", "retried", "dropped", "now", "intakeNow", "notifyOrch",
+                                 "ownershipChecked", "mergeAsked", "winVerifyAsked"})
 
 
 def message_content(item: dict[str, Any]) -> dict[str, Any]:
@@ -112,6 +145,30 @@ def import_json(store: BoardStore, source: Path) -> None:
     verify_parity(store, state)
 
 
+def _is_linked(path: Path) -> bool:
+    try:
+        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
+            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return True
+
+
+def _write_atomic_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         prefix=target.name + ".", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def export_json(store: BoardStore, target: Path) -> None:
     state = store.read_state()
     if state is None:
@@ -119,18 +176,104 @@ def export_json(store: BoardStore, target: Path) -> None:
     # Escape all code units, including legacy lone surrogates accepted by JSON.
     encoded = json.dumps(state, ensure_ascii=True)
     # Publish only a complete export; a failed write must preserve its predecessor.
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
-                                         prefix=target.name + ".", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(target)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    _write_atomic_text(target, encoded)
+
+
+def export_cloud_requests(store: SqliteBoardStore, data_dir: Path) -> int:
+    """Materialize runs table rows back into legacy data/cloud-requests/ for JSON rollback.
+
+    Preserves active guards (including empty/damaged guards), collected message receipts,
+    abandoned/unreleased run archives, and the durable history.sqlite3 replay index + fence.
+    """
+    rows = store.read_all_cloud_runs()
+    if not rows:
+        return 0
+    root = data_dir / "cloud-requests"
+    if os.path.lexists(root) and _is_linked(root):
+        raise OSError("refusing to export cloud-requests through a symlink")
+    root.mkdir(parents=True, exist_ok=True)
+    history_rows: list[tuple[str, str, str]] = []
+    exported = 0
+    for row in rows:
+        kind = str(row["kind"])
+        state = str(row["state"])
+        payload = str(row["payload_json"])
+        compacted = bool(row["compacted"])
+        released_at = row["released_at"]
+        row_id = str(row["id"])
+        if kind == "guard":
+            if state != "active":
+                continue
+            guard_dir = root / str(row["thread_hash"])
+            if os.path.lexists(guard_dir) and _is_linked(guard_dir):
+                raise OSError(f"refusing to export active guard through a symlink: {guard_dir}")
+            guard_dir.mkdir(parents=True, exist_ok=True)
+            if payload != "":
+                _write_atomic_text(guard_dir / "request.json", payload)
+            exported += 1
+        elif kind == "message":
+            key = row_id[4:] if row_id.startswith("msg:") else (
+                f"{row['thread_hash']}-{hashlib.sha256(str(row['message_id']).encode()).hexdigest()}")
+            wrote_collected = False
+            if not compacted:
+                try:
+                    parsed = json.loads(payload)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get("thread") and parsed.get("message"):
+                    collected_dir = root / "collected"
+                    if os.path.lexists(collected_dir) and _is_linked(collected_dir):
+                        raise OSError(f"refusing to export collected receipts through a symlink: {collected_dir}")
+                    collected_dir.mkdir(parents=True, exist_ok=True)
+                    _write_atomic_text(collected_dir / f"{key}.json", payload)
+                    wrote_collected = True
+            if not wrote_collected:
+                history_rows.append(("message", key, payload))
+            exported += 1
+        elif kind == "run":
+            key = row_id[4:] if row_id.startswith("run:") else (
+                f"{row['thread_hash']}-{hashlib.sha256(str(row['run_id']).encode()).hexdigest()}")
+            if compacted and released_at:
+                history_rows.append(("run", key, payload))
+            else:
+                abandoned_dir = root / "abandoned"
+                if os.path.lexists(abandoned_dir) and _is_linked(abandoned_dir):
+                    raise OSError(f"refusing to export abandoned archives through a symlink: {abandoned_dir}")
+                archive_dir = abandoned_dir / key
+                if os.path.lexists(archive_dir) and _is_linked(archive_dir):
+                    raise OSError(f"refusing to export abandoned archive through a symlink: {archive_dir}")
+                archive_dir.mkdir(parents=True, exist_ok=True)
+                _write_atomic_text(archive_dir / "request.json", payload)
+                if released_at:
+                    released_meta: dict[str, Any] = {"run": str(row["run_id"]), "at": str(released_at)}
+                    try:
+                        parsed = json.loads(payload)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        for field in ("reason", "by"):
+                            if field in parsed:
+                                released_meta[field] = parsed[field]
+                    _write_atomic_text(archive_dir / "released.json", canonical(released_meta))
+            exported += 1
+    if history_rows:
+        index_db = root / "history.sqlite3"
+        fence = index_db.with_suffix(".required")
+        if (os.path.lexists(index_db) and _is_linked(index_db)) or (os.path.lexists(fence) and _is_linked(fence)):
+            raise OSError("refusing to export replay index through a symlink")
+        with closing(SqliteBoardStore.open_cloud_receipt_index(
+            index_db, fence, lambda path, rec: _write_atomic_text(path, canonical(rec))
+        )) as con:
+            SqliteBoardStore.put_cloud_receipts(con, history_rows)
+    return exported
+
+
+def rollback_json(store: SqliteBoardStore, data_dir: Path) -> int:
+    """Export state.json and legacy cloud-requests/ guards/receipts together for JSON rollback."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    export_json(store, data_dir / "state.json")
+    return export_cloud_requests(store, data_dir)
+
 
 
 
@@ -199,12 +342,14 @@ class SqliteBoardStore:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             released_at TEXT,
-            payload_json TEXT NOT NULL)""",
+            payload_json TEXT NOT NULL,
+            compacted INTEGER NOT NULL DEFAULT 0)""",
         "CREATE UNIQUE INDEX IF NOT EXISTS runs_active_thread ON runs(thread_hash) WHERE kind = 'guard' AND state = 'active'",
         "CREATE INDEX IF NOT EXISTS runs_thread_kind_state ON runs(thread_id, kind, state)",
         "CREATE INDEX IF NOT EXISTS runs_thread_hash_kind ON runs(thread_hash, kind, state)",
         "CREATE INDEX IF NOT EXISTS runs_thread_run ON runs(thread_hash, run_id)",
         "CREATE INDEX IF NOT EXISTS runs_thread_message ON runs(thread_hash, message_id)",
+        "CREATE INDEX IF NOT EXISTS runs_compact_due ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL",
     )
 
     def __init__(self, path: Path):
@@ -289,6 +434,23 @@ class SqliteBoardStore:
                 except BaseException:
                     con.rollback()
                     raise
+            else:
+                cols = {row[1] for row in con.execute("PRAGMA table_info(runs)").fetchall()}
+                if "compacted" not in cols:
+                    con.execute("BEGIN IMMEDIATE")
+                    try:
+                        cols = {row[1] for row in con.execute("PRAGMA table_info(runs)").fetchall()}
+                        if "compacted" not in cols:
+                            con.execute("ALTER TABLE runs ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0")
+                            con.execute("UPDATE runs SET compacted=1 WHERE payload_json LIKE '%\"_compact\":true%'")
+                            con.execute(
+                                "CREATE INDEX IF NOT EXISTS runs_compact_due "
+                                "ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL"
+                            )
+                        con.commit()
+                    except BaseException:
+                        con.rollback()
+                        raise
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -475,7 +637,10 @@ class SqliteBoardStore:
                             "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json "
                             "WHERE kv.value_json<>excluded.value_json", (key, utc_stamp(), value))
             if previous is None:
-                obsolete.update(k for k, in con.execute("SELECT key FROM kv") if k not in values)
+                obsolete.update(
+                    k for k, in con.execute("SELECT key FROM kv")
+                    if k not in values and not k.startswith(("@fed:", "@outbox_seq", "@changes_seq"))
+                )
             con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
     def _put_thread(self, con: sqlite3.Connection, tid: str, body: str) -> None:
@@ -496,19 +661,84 @@ class SqliteBoardStore:
             row = con.execute("SELECT body_json FROM messages WHERE id=?", (row_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def read_recent_messages(
+        self, limits_by_thread: dict[str, int], *, active_states: tuple[str, ...] = ()
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
+        """Read non-deleted message counts and up to N recent (+ active) messages per thread on one connection."""
+        by_tid: dict[str, list[dict[str, Any]]] = {}
+        counts: dict[str, int] = {}
+        with self._connection() as con:
+            for tid, cnt in con.execute(
+                "SELECT thread_id, COUNT(*) FROM messages WHERE thread_id IS NOT NULL "
+                "AND (state IS NULL OR state != 'deleted') GROUP BY thread_id"
+            ):
+                counts[str(tid)] = int(cnt)
+            want = [(tid, lim) for tid, lim in limits_by_thread.items() if lim > 0]
+            if not want:
+                return by_tid, counts
+            legacy_row = con.execute("SELECT value_json FROM kv WHERE key='@message_views'").fetchone()
+            legacy_proj = json.loads(legacy_row[0]) if legacy_row else None
+            legacy_meta = legacy_proj.get("metadata") or {} if isinstance(legacy_proj, dict) else {}
+            legacy_order = {rid: idx for idx, rid in enumerate(legacy_proj.get("order") or [])} if isinstance(legacy_proj, dict) else {}
+            active_sql = (
+                "SELECT id, seq, body_json FROM messages WHERE thread_id=? AND state IN ("  # noqa: S608
+                + ",".join("?" for _ in active_states) + ")"
+            ) if active_states else ""
+            raw_by_tid: dict[str, dict[str, tuple[int, dict[str, Any]]]] = {}
+            all_rids: list[str] = []
+            for tid, lim in want:
+                rows_map: dict[str, tuple[int, dict[str, Any]]] = {}
+                for rid, seq, body in con.execute(
+                    "SELECT id, seq, body_json FROM messages WHERE thread_id=? "
+                    "AND (state IS NULL OR state != 'deleted') ORDER BY seq DESC LIMIT ?",
+                    (tid, lim),
+                ):
+                    rows_map[str(rid)] = (int(seq), json.loads(body))
+                if active_sql:
+                    for rid, seq, body in con.execute(active_sql, (tid, *active_states)):
+                        if str(rid) not in rows_map:
+                            rows_map[str(rid)] = (int(seq), json.loads(body))
+                if rows_map:
+                    raw_by_tid[tid] = rows_map
+                    all_rids.extend(rows_map.keys())
+            view_overrides: dict[str, tuple[int, dict[str, Any]]] = {}
+            for i in range(0, len(all_rids), 400):
+                chunk = all_rids[i:i + 400]
+                keys = [f"@view:{rid}" for rid in chunk]
+                placeholders = ",".join("?" for _ in keys)
+                for key, value in con.execute(
+                    f"SELECT key, value_json FROM kv WHERE key IN ({placeholders})", keys  # noqa: S608
+                ):
+                    vseq, meta = json.loads(value)
+                    view_overrides[key.removeprefix("@view:")] = (int(vseq), meta)
+            for tid, rows_map in raw_by_tid.items():
+                merged: list[tuple[int, dict[str, Any]]] = []
+                for rid, (seq, item) in rows_map.items():
+                    if rid in legacy_meta:
+                        item = {**message_content(item), **legacy_meta[rid]}
+                        seq = legacy_order.get(rid, seq)
+                    if rid in view_overrides:
+                        seq, meta = view_overrides[rid]
+                        item = {**message_content(item), **meta}
+                    merged.append((seq, item))
+                merged.sort(key=lambda pair: pair[0])
+                by_tid[tid] = [item for _, item in merged]
+        return by_tid, counts
+
     def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int:
         encoded = canonical(body)
         with self._transaction() as con:
             row = con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()
-            if (row[0] if row else 0) != expected_rev:
-                raise RevisionConflict(thread_id)
+            actual_rev = int(row[0]) if row else 0
+            if actual_rev != expected_rev:
+                raise RevisionConflict(thread_id, expected_rev=expected_rev, actual_rev=actual_rev)
             if row:
                 con.execute("UPDATE threads SET rev=rev+1, status=?, updated_at=?, body_json=? WHERE id=? AND rev=?",
                             (body.get("status"), utc_stamp(body.get("updatedAt") or body.get("updated")),
                              encoded, thread_id, expected_rev))
             else:
                 self._put_thread(con, thread_id, encoded)
-            return con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0]
+            return int(con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0])
 
     @staticmethod
     def _delivery(con, item):
@@ -588,6 +818,24 @@ class SqliteBoardStore:
         with self._connection() as con:
             return [json.loads(r[0]) for r in con.execute(
                 "SELECT recovery_json FROM inbox WHERE state IN ('receiving','pending') AND recovery_json IS NOT NULL ORDER BY seq")]
+
+    def pending_recovery_entries(self, limit: int = 32) -> list[dict[str, Any]]:
+        """Read bounded settled-admission pending inbox recovery rows without touching in-flight 'receiving' rows."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT seq, message_id, recovery_json FROM inbox "
+                "WHERE state='pending' AND recovery_json IS NOT NULL ORDER BY seq LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for seq, message_id, raw in rows:
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    out.append({"seq": int(seq), "message_id": str(message_id or ""), "entry": entry})
+            return out
 
     def event(self, thread: str, principal: str, kind: str, correlation: str, cause: str,
               ext: dict[str, Any], effective: str | None = None) -> dict[str, Any]:
@@ -734,6 +982,23 @@ class SqliteBoardStore:
                 (thread_hash,),
             ).fetchone() is not None
 
+    def list_active_cloud_guards(self, limit: int = 32) -> list[dict[str, Any]]:
+        """Return bounded active cloud guards ordered oldest-updated first for watchdog inspection."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT id, thread_id, thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
+                "FROM runs WHERE kind='guard' AND state='active' ORDER BY updated_at ASC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [
+                {
+                    "id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3],
+                    "message_id": row[4], "state": row[5], "rev": row[6], "created_at": row[7],
+                    "updated_at": row[8], "payload_json": row[9],
+                }
+                for row in rows
+            ]
+
     def cloud_message_seen(self, thread_hash: str, msg_hash: str) -> bool:
         with self._connection() as con:
             return con.execute(
@@ -794,7 +1059,7 @@ class SqliteBoardStore:
         guard_id = f"guard:{thread_hash}:{uuid.uuid4().hex}"
         with self._transaction() as con:
             if con.execute(
-                "SELECT 1 FROM runs WHERE id=? AND kind='run' AND released_at IS NOT NULL",
+                "SELECT 1 FROM runs WHERE id=? AND kind='run'",
                 (f"run:{thread_hash}-{run_hash}",),
             ).fetchone() is not None:
                 raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
@@ -840,17 +1105,37 @@ class SqliteBoardStore:
             )
             return record
 
-    def complete_cloud_guard(self, thread_hash: str) -> dict[str, Any]:
+    @staticmethod
+    def guard_row_version(row_id: str, rev: int, state: str, payload_json: str) -> str:
+        """Deterministic digest of a single active guard row and revision."""
+        return hashlib.sha256(canonical([row_id, rev, state, payload_json]).encode()).hexdigest()
+
+    def complete_cloud_guard(
+        self,
+        thread_hash: str,
+        *,
+        expected_run: str | None = None,
+        expected_version: str | None = None,
+    ) -> dict[str, Any] | None:
         with self._transaction() as con:
             row = con.execute(
-                "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
+                "SELECT id, rev, state, run_id, payload_json FROM runs "
+                "WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone()
             if not row:
+                if expected_run is not None or expected_version is not None:
+                    return None
                 raise FileNotFoundError("no active cloud guard")
-            record = json.loads(row[1])
+            if expected_version is not None:
+                if self.guard_row_version(row[0], row[1], row[2], row[4]) != expected_version:
+                    return None
+            record = json.loads(row[4])
             if not isinstance(record, dict):
                 raise ValueError("active cloud guard payload is damaged")
+            guard_run = str(record.get("run") or row[3] or "")
+            if expected_run is not None and guard_run != expected_run:
+                return None
             message = str(record["message"])
             record["status"] = "completed"
             stamp = utc_stamp()
@@ -865,8 +1150,9 @@ class SqliteBoardStore:
                  stamp, stamp, stamp, encoded),
             )
             con.execute(
-                "UPDATE runs SET state='completed', rev=rev+1, updated_at=?, released_at=?, payload_json=? WHERE id=?",
-                (stamp, stamp, encoded, row[0]),
+                "UPDATE runs SET state='completed', rev=rev+1, updated_at=?, released_at=?, payload_json=? "
+                "WHERE id=? AND rev=?",
+                (stamp, stamp, encoded, row[0], row[1]),
             )
             return record
 
@@ -972,16 +1258,21 @@ class SqliteBoardStore:
         audit_extra: dict[str, Any] | None = None,
         require_pre_receipt: bool = False,
         expected_run: str | None = None,
+        expected_version: str | None = None,
     ) -> bool:
         with self._transaction() as con:
             guard_row = con.execute(
-                "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
+                "SELECT id, rev, state, run_id, payload_json FROM runs "
+                "WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone()
             if not guard_row:
                 return require_pre_receipt
+            if expected_version is not None:
+                if self.guard_row_version(guard_row[0], guard_row[1], guard_row[2], guard_row[4]) != expected_version:
+                    return False
             try:
-                record = json.loads(guard_row[1])
+                record = json.loads(guard_row[4])
             except ValueError:
                 if require_pre_receipt:
                     return False
@@ -990,38 +1281,61 @@ class SqliteBoardStore:
                 if require_pre_receipt:
                     return False
                 record = {}
-            if require_pre_receipt:
-                if (expected_run is not None and record.get("run") != expected_run) or record.get("turn") or record.get("client_message"):
+            guard_run = str(record.get("run") or guard_row[3] or "")
+            if expected_run is not None:
+                if guard_run != expected_run:
                     return False
+            elif guard_run and run_id and not (state == "dismissed" and run_id == "done") and guard_run != run_id:
+                return False
+            if require_pre_receipt and (record.get("turn") or record.get("client_message")):
+                return False
             stamp = utc_stamp()
-            effective_run = str(record.get("run") or run_id or "")
+            effective_run = guard_run or run_id or ""
             effective_run_hash = run_hash if effective_run == run_id else hashlib.sha256(effective_run.encode()).hexdigest()
             audit = {**record, "thread": record.get("thread") or thread_id, "run": effective_run,
                      "status": state, "reason": reason, "at": stamp, **(audit_extra or {})}
             encoded_audit = canonical(audit)
             provider = str(audit.get("provider") or "codex")
-            for rh in dict.fromkeys((run_hash, effective_run_hash)):
-                con.execute(
-                    "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
-                    "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, 'run', ?, ?, 1, ?, ?, ?, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET state=excluded.state, rev=runs.rev+1, "
-                    "updated_at=excluded.updated_at, released_at=COALESCE(runs.released_at, excluded.released_at), "
-                    "payload_json=excluded.payload_json",
-                    (f"run:{thread_hash}-{rh}", thread_id, thread_hash, effective_run,
-                     str(audit.get("message") or ""), state, provider, stamp, stamp, stamp, encoded_audit),
-                )
             con.execute(
-                "UPDATE runs SET state=?, rev=rev+1, updated_at=?, released_at=? WHERE id=?",
-                (state, stamp, stamp, guard_row[0]),
+                "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
+                "rev, created_at, updated_at, released_at, payload_json) "
+                "VALUES (?, ?, ?, ?, ?, 'run', ?, ?, 1, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET state=excluded.state, rev=runs.rev+1, "
+                "updated_at=excluded.updated_at, released_at=COALESCE(runs.released_at, excluded.released_at), "
+                "payload_json=excluded.payload_json",
+                (f"run:{thread_hash}-{effective_run_hash}", thread_id, thread_hash, effective_run,
+                 str(audit.get("message") or ""), state, provider, stamp, stamp, stamp, encoded_audit),
+            )
+            con.execute(
+                "UPDATE runs SET state=?, rev=rev+1, updated_at=?, released_at=? WHERE id=? AND rev=?",
+                (state, stamp, stamp, guard_row[0], guard_row[1]),
             )
             return True
+
+    def read_all_cloud_runs(self) -> list[dict[str, Any]]:
+        """Read all rows from runs in one consistent read transaction (used for rollback export)."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
+                "rev, created_at, updated_at, released_at, payload_json, compacted "
+                "FROM runs ORDER BY created_at, id"
+            ).fetchall()
+            return [
+                {
+                    "id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3],
+                    "message_id": row[4], "kind": row[5], "state": row[6], "provider": row[7],
+                    "rev": row[8], "created_at": row[9], "updated_at": row[10],
+                    "released_at": row[11], "payload_json": row[12], "compacted": int(row[13]),
+                }
+                for row in rows
+            ]
 
     def import_legacy_cloud_runs(self, rows: list[dict[str, Any]]) -> list[bool]:
         """Atomically migrate legacy cloud-requests files/index rows into the runs table.
 
         Returns a per-row boolean indicating whether the row is safely durable in board.db
-        (inserted now or already identically present) so the caller may unlink the legacy file.
+        (inserted now, already identically present, or already retired/completed) so the caller
+        may unlink clean legacy files without reimporting completed guards.
         """
         if not rows:
             return []
@@ -1035,7 +1349,25 @@ class SqliteBoardStore:
                 stamp = utc_stamp(item.get("updated_at") or item.get("created_at"))
                 created = utc_stamp(item.get("created_at") or stamp)
                 released = utc_stamp(item["released_at"]) if item.get("released_at") else None
+                compacted = 1 if item.get("compacted") else 0
+                if not compacted:
+                    try:
+                        parsed = json.loads(payload_json)
+                        if isinstance(parsed, dict) and parsed.get("_compact"):
+                            compacted = 1
+                    except ValueError:
+                        pass
+                row_id = str(item["id"])
+                run_id = str(item.get("run_id") or "")
+                message_id = str(item.get("message_id") or "")
                 if kind == "guard" and state == "active":
+                    by_id = con.execute(
+                        "SELECT state, payload_json FROM runs WHERE id=?",
+                        (row_id,),
+                    ).fetchone()
+                    if by_id is not None:
+                        safe.append(by_id[0] != "active" or by_id[1] == payload_json)
+                        continue
                     existing = con.execute(
                         "SELECT payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
                         (thread_hash,),
@@ -1043,22 +1375,49 @@ class SqliteBoardStore:
                     if existing is not None:
                         safe.append(existing[0] == payload_json)
                         continue
-                row_id = str(item["id"])
+                    if message_id:
+                        msg_hash = hashlib.sha256(message_id.encode()).hexdigest()
+                        if con.execute(
+                            "SELECT 1 FROM runs WHERE id=? AND kind='message'",
+                            (f"msg:{thread_hash}-{msg_hash}",),
+                        ).fetchone() is not None:
+                            safe.append(True)
+                            continue
+                    if run_id:
+                        run_hash = hashlib.sha256(run_id.encode()).hexdigest()
+                        if con.execute(
+                            "SELECT 1 FROM runs WHERE id=? AND kind='run' AND released_at IS NOT NULL",
+                            (f"run:{thread_hash}-{run_hash}",),
+                        ).fetchone() is not None:
+                            safe.append(True)
+                            continue
+                    if run_id and con.execute(
+                        "SELECT 1 FROM runs WHERE thread_hash=? AND kind='guard' AND state<>'active' AND run_id=?",
+                        (thread_hash, run_id),
+                    ).fetchone() is not None:
+                        safe.append(True)
+                        continue
+                    if message_id and con.execute(
+                        "SELECT 1 FROM runs WHERE thread_hash=? AND kind='guard' AND state<>'active' AND message_id=?",
+                        (thread_hash, message_id),
+                    ).fetchone() is not None:
+                        safe.append(True)
+                        continue
                 cur = con.execute(
                     "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
-                    "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
-                    (row_id, str(item.get("thread_id") or ""), thread_hash, str(item.get("run_id") or ""),
-                     str(item.get("message_id") or ""), kind, state, str(item.get("provider") or "codex"),
-                     created, stamp, released, payload_json),
+                    "rev, created_at, updated_at, released_at, payload_json, compacted) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                    (row_id, str(item.get("thread_id") or ""), thread_hash, run_id,
+                     message_id, kind, state, str(item.get("provider") or "codex"),
+                     created, stamp, released, payload_json, compacted),
                 )
                 if cur.rowcount == 1:
                     safe.append(True)
                 elif kind == "run" and released is not None:
                     con.execute(
-                        "UPDATE runs SET state=?, released_at=COALESCE(released_at, ?), updated_at=? "
-                        "WHERE id=? AND released_at IS NULL",
-                        (state, released, stamp, row_id),
+                        "UPDATE runs SET state=?, released_at=COALESCE(released_at, ?), updated_at=?, "
+                        "compacted=MAX(compacted, ?) WHERE id=? AND released_at IS NULL",
+                        (state, released, stamp, compacted, row_id),
                     )
                     safe.append(True)
                 else:
@@ -1071,16 +1430,22 @@ class SqliteBoardStore:
         with self._transaction() as con:
             rows = con.execute(
                 "SELECT id, kind, payload_json FROM runs "
-                "WHERE state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
-                "AND released_at IS NOT NULL AND updated_at <= ? LIMIT ?",
+                "WHERE compacted = 0 "
+                "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
+                "AND released_at IS NOT NULL AND updated_at <= ? "
+                "AND CASE WHEN json_valid(payload_json) AND json_type(payload_json) = 'object' "
+                "THEN COALESCE(json_extract(payload_json, '$._compact'), 0) ELSE 1 END != 1 "
+                "ORDER BY updated_at, id LIMIT ?",
                 (cutoff_iso, batch),
             ).fetchall()
             for row_id, kind, payload_json in rows:
                 try:
                     record = json.loads(payload_json)
                 except ValueError:
+                    con.execute("UPDATE runs SET compacted=1 WHERE id=?", (row_id,))
                     continue
                 if not isinstance(record, dict) or record.get("_compact"):
+                    con.execute("UPDATE runs SET compacted=1 WHERE id=?", (row_id,))
                     continue
                 keep: tuple[str, ...] = (
                     ("thread", "message", "run", "status", "at") if kind == "message"
@@ -1091,10 +1456,12 @@ class SqliteBoardStore:
                 encoded = canonical(minimal)
                 if encoded != payload_json:
                     con.execute(
-                        "UPDATE runs SET payload_json=?, rev=rev+1 WHERE id=?",
+                        "UPDATE runs SET payload_json=?, compacted=1, rev=rev+1 WHERE id=?",
                         (encoded, row_id),
                     )
                     count += 1
+                else:
+                    con.execute("UPDATE runs SET compacted=1 WHERE id=?", (row_id,))
         return count
 
     @staticmethod
@@ -1126,25 +1493,1013 @@ class SqliteBoardStore:
     def put_cloud_receipts(con: Any, rows: list[tuple[str, str, str]]) -> None:
         with con:
             for row in rows:
-                con.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", row)
+                con.execute("INSERT OR REPLACE INTO receipts VALUES (?,?,?)", row)
+
+    # ---- SQLite Phase 3: Multi-VPS Federation (outbox, coalesced changes, remote_threads) -------------------------
+
+    @staticmethod
+    def _next_kv_seq(con: sqlite3.Connection, key: str, fallback_floor: int = 0) -> int:
+        row = con.execute("SELECT value_json FROM kv WHERE key=?", (key,)).fetchone()
+        current = int(json.loads(row[0])) if row else 0
+        nxt = max(current, int(fallback_floor)) + 1
+        stamp = utc_stamp()
+        con.execute(
+            "INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json",
+            (key, stamp, canonical(nxt)),
+        )
+        return nxt
+
+    @staticmethod
+    def _row_to_outbox(row: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "delivery_id": str(row[0]),
+            "target_board": str(row[1] or ""),
+            "thread_id": str(row[2] or ""),
+            "request_id": str(row[3] or ""),
+            "expected_rev": int(row[4]) if row[4] is not None else None,
+            "intent_sha256": str(row[5] or ""),
+            "envelope": json.loads(row[6]) if row[6] else {},
+            "outcome": str(row[7] or "pending"),
+            "attempts": int(row[8] or 0),
+            "next_attempt_at": str(row[9]) if row[9] else None,
+            "expires_at": str(row[10]) if row[10] else None,
+            "receipt": json.loads(row[11]) if row[11] else None,
+            "updated_at": str(row[12] or ""),
+        }
+
+    def enqueue_outbox(
+        self,
+        target_board: str,
+        thread_id: str,
+        request_id: str,
+        envelope: dict[str, Any],
+        *,
+        expected_rev: int | None = None,
+        expires_at: str | None = None,
+        expires_at_from_ttl: float | None = None,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist a durable outbox delivery with per-target monotonic ordering and idempotency."""
+        encoded = canonical(envelope)
+        stamp = utc_stamp(now)
+        exp = parse_strict_utc(expires_at) if expires_at is not None else None
+        if expires_at_from_ttl is not None:
+            intent_basis = canonical({
+                "envelope": envelope,
+                "expected_rev": expected_rev,
+                "ttl_s": round(float(expires_at_from_ttl), 3),
+            })
+        else:
+            intent_basis = canonical({
+                "envelope": envelope,
+                "expected_rev": expected_rev,
+                "expires_at": exp,
+            })
+        digest = hashlib.sha256(intent_basis.encode()).hexdigest()
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT delivery_id, target_board, thread_id, request_id, expected_rev, intent_sha256, "
+                "envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at "
+                "FROM outbox WHERE target_board=? AND request_id=? AND delivery_id LIKE 'obx-%'",
+                (target_board, request_id),
+            ).fetchone()
+            if existing is not None:
+                if str(existing[5] or "") != digest:
+                    raise IdempotencyConflict(request_id)
+                return self._row_to_outbox(existing)
+            seq = self._next_kv_seq(con, "@outbox_seq")
+            delivery_id = f"obx-{seq:016d}-{uuid.uuid4().hex[:8]}"
+            con.execute(
+                "INSERT INTO outbox (delivery_id, target_board, thread_id, request_id, expected_rev, "
+                "intent_sha256, envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL, ?)",
+                (delivery_id, target_board, thread_id, request_id, expected_rev, digest, encoded, stamp, exp, stamp),
+            )
+            row = con.execute(
+                "SELECT delivery_id, target_board, thread_id, request_id, expected_rev, intent_sha256, "
+                "envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at "
+                "FROM outbox WHERE delivery_id=?",
+                (delivery_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("inserted outbox row disappeared")
+            return self._row_to_outbox(row)
+
+    def get_outbox_item(self, delivery_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT delivery_id, target_board, thread_id, request_id, expected_rev, intent_sha256, "
+                "envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at "
+                "FROM outbox WHERE delivery_id=?",
+                (delivery_id,),
+            ).fetchone()
+            return self._row_to_outbox(row) if row else None
+
+    def list_outbox(
+        self,
+        *,
+        target_board: str | None = None,
+        outcomes: tuple[str, ...] | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses = ["delivery_id LIKE 'obx-%'"]
+        params: list[Any] = []
+        if target_board is not None:
+            clauses.append("target_board=?")
+            params.append(target_board)
+        if outcomes:
+            clauses.append("outcome IN (" + ",".join("?" for _ in outcomes) + ")")
+            params.extend(outcomes)
+        params.append(max(1, int(limit)))
+        sql = (
+            "SELECT delivery_id, target_board, thread_id, request_id, expected_rev, intent_sha256, "
+            "envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at "
+            "FROM outbox WHERE " + " AND ".join(clauses) + " ORDER BY delivery_id ASC LIMIT ?"
+        )
+        with self._connection() as con:
+            return [self._row_to_outbox(row) for row in con.execute(sql, params).fetchall()]
+
+    def list_outbox_targets(self) -> list[str]:
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT DISTINCT target_board FROM outbox "
+                "WHERE delivery_id LIKE 'obx-%' AND outcome IN ('pending', 'retry') "
+                "ORDER BY target_board ASC"
+            ).fetchall()
+            return [str(r[0]) for r in rows if r[0]]
+
+    def peek_outbox_head(self, target_board: str) -> dict[str, Any] | None:
+        """Return the earliest non-terminal delivery for target_board (strict per-target FIFO)."""
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT delivery_id, target_board, thread_id, request_id, expected_rev, intent_sha256, "
+                "envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at "
+                "FROM outbox WHERE target_board=? AND delivery_id LIKE 'obx-%' "
+                "AND outcome IN ('pending', 'retry') ORDER BY delivery_id ASC LIMIT 1",
+                (target_board,),
+            ).fetchone()
+            return self._row_to_outbox(row) if row else None
+
+    def complete_outbox(
+        self,
+        delivery_id: str,
+        outcome: str,
+        receipt: dict[str, Any],
+        *,
+        increment_attempt: bool = True,
+        now: str | None = None,
+    ) -> bool:
+        stamp = utc_stamp(now)
+        inc = 1 if increment_attempt else 0
+        with self._transaction() as con:
+            cur = con.execute(
+                "UPDATE outbox SET outcome=?, attempts=COALESCE(attempts, 0)+?, next_attempt_at=NULL, "
+                "receipt_json=?, updated_at=? WHERE delivery_id=? AND outcome IN ('pending', 'retry')",
+                (outcome, inc, canonical(receipt), stamp, delivery_id),
+            )
+            return cur.rowcount == 1
+
+    def reschedule_outbox(
+        self,
+        delivery_id: str,
+        next_attempt_at: str,
+        last_error: dict[str, Any],
+        *,
+        now: str | None = None,
+    ) -> dict[str, Any] | None:
+        stamp = utc_stamp(now)
+        with self._transaction() as con:
+            cur = con.execute(
+                "UPDATE outbox SET outcome='retry', attempts=COALESCE(attempts, 0)+1, "
+                "next_attempt_at=?, receipt_json=?, updated_at=? "
+                "WHERE delivery_id=? AND outcome IN ('pending', 'retry')",
+                (utc_stamp(next_attempt_at), canonical(last_error), stamp, delivery_id),
+            )
+            if cur.rowcount != 1:
+                return None
+            row = con.execute(
+                "SELECT delivery_id, target_board, thread_id, request_id, expected_rev, intent_sha256, "
+                "envelope_json, outcome, attempts, next_attempt_at, expires_at, receipt_json, updated_at "
+                "FROM outbox WHERE delivery_id=?",
+                (delivery_id,),
+            ).fetchone()
+            return self._row_to_outbox(row) if row else None
+
+    def _emit_change_in_tx(
+        self,
+        con: sqlite3.Connection,
+        thread_id: str,
+        rev: int,
+        kind: str,
+        summary: dict[str, Any],
+        *,
+        coalesce: bool = True,
+        created_at: str | None = None,
+    ) -> int:
+        floor_row = con.execute("SELECT COALESCE(MAX(seq), 0) FROM changes").fetchone()
+        floor = int(floor_row[0]) if floor_row else 0
+        seq = self._next_kv_seq(con, "@changes_seq", fallback_floor=floor)
+        if coalesce:
+            if kind in ("thread.summary", "thread.deleted"):
+                con.execute(
+                    "DELETE FROM changes WHERE thread_id=? AND kind IN ('thread.summary', 'thread.deleted')",
+                    (thread_id,),
+                )
+            else:
+                con.execute("DELETE FROM changes WHERE thread_id=? AND kind=?", (thread_id, kind))
+        con.execute(
+            "INSERT INTO changes (seq, thread_id, rev, kind, summary_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (seq, thread_id, int(rev), kind, canonical(summary), utc_stamp(created_at)),
+        )
+        return seq
+
+    def emit_change(
+        self,
+        thread_id: str,
+        rev: int,
+        kind: str,
+        summary: dict[str, Any],
+        *,
+        coalesce: bool = True,
+        created_at: str | None = None,
+    ) -> int:
+        """Emit a compact roll-up row in changes with strictly monotonic seq and optional coalescing."""
+        with self._transaction() as con:
+            return self._emit_change_in_tx(con, thread_id, rev, kind, summary, coalesce=coalesce, created_at=created_at)
+
+    def sync_changes_from_state(
+        self,
+        state: dict[str, Any],
+        previous: dict[str, Any] | None,
+        board_id: str,
+    ) -> list[int]:
+        """Emit coalesced thread.summary / thread.deleted rows for threads changed in state."""
+        raw_threads = state.get("threads")
+        threads_map: dict[str, Any] = raw_threads if isinstance(raw_threads, dict) else {}
+        raw_prev = previous.get("threads") if isinstance(previous, dict) else None
+        prev_threads: dict[str, Any] | None = raw_prev if isinstance(raw_prev, dict) else None
+        raw_messages = state.get("messages")
+        messages: list[Any] = raw_messages if isinstance(raw_messages, list) else []
+        raw_perms = state.get("permissions")
+        perms: list[Any] = raw_perms if isinstance(raw_perms, list) else []
+
+        waiting_by_tid: dict[str, int] = {}
+        for perm in perms:
+            if isinstance(perm, dict) and perm.get("state") == "pending":
+                tid = str(perm.get("thread") or "")
+                if tid:
+                    waiting_by_tid[tid] = waiting_by_tid.get(tid, 0) + 1
+
+        msg_counts: dict[str, int] = {}
+        spend_by_tid: dict[str, float] = {}
+        last_msg_at: dict[str, str] = {}
+        for msg in messages:
+            if not isinstance(msg, dict) or msg.get("state") == "deleted":
+                continue
+            tid = str(msg.get("thread") or "")
+            if not tid:
+                continue
+            msg_counts[tid] = msg_counts.get(tid, 0) + 1
+            for cost_key in ("spend_usd", "cost_usd", "cost"):
+                val = msg.get(cost_key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                    spend_by_tid[tid] = spend_by_tid.get(tid, 0.0) + float(val)
+                    break
+            at = str(msg.get("answeredAt") or msg.get("at") or "")
+            if at and at > last_msg_at.get(tid, ""):
+                last_msg_at[tid] = at
+
+        emitted: list[int] = []
+        with self._transaction() as con:
+            revs = {str(r[0]): int(r[1]) for r in con.execute("SELECT id, rev FROM threads").fetchall()}
+            existing_summaries: dict[str, tuple[str, str]] = {
+                str(r[0]): (str(r[1]), str(r[2]))
+                for r in con.execute(
+                    "SELECT thread_id, kind, summary_json FROM changes WHERE kind IN ('thread.summary', 'thread.deleted')"
+                ).fetchall()
+            }
+            for tid, body in threads_map.items():
+                if not isinstance(body, dict):
+                    continue
+                tid_str = str(tid)
+                rev = revs.get(tid_str, 1)
+                thread_spend = spend_by_tid.get(tid_str, 0.0)
+                if thread_spend == 0.0:
+                    for cost_key in ("spend_usd", "cost_usd"):
+                        val = body.get(cost_key)
+                        if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                            thread_spend = float(val)
+                            break
+                summary = thread_rollup_summary(
+                    tid_str,
+                    body,
+                    board_id=board_id,
+                    rev=rev,
+                    waiting_cards=waiting_by_tid.get(tid_str, 0),
+                    spend_usd=thread_spend,
+                    message_count=msg_counts.get(tid_str, 0),
+                    last_message_at=last_msg_at.get(tid_str, ""),
+                )
+                encoded = canonical(summary)
+                prev_entry = existing_summaries.get(tid_str)
+                if prev_entry == ("thread.summary", encoded):
+                    continue
+                emitted.append(self._emit_change_in_tx(con, tid_str, rev, "thread.summary", summary, coalesce=True))
+
+            deleted_ids: set[str] = set()
+            if prev_threads is not None:
+                deleted_ids.update(str(k) for k in prev_threads.keys() - threads_map.keys())
+            for tid_str, (kind, _) in existing_summaries.items():
+                if kind == "thread.summary" and tid_str not in threads_map:
+                    deleted_ids.add(tid_str)
+            for tid_str in sorted(deleted_ids):
+                prev_entry = existing_summaries.get(tid_str)
+                if prev_entry and prev_entry[0] == "thread.deleted":
+                    continue
+                emitted.append(
+                    self._emit_change_in_tx(
+                        con,
+                        tid_str,
+                        revs.get(tid_str, 0),
+                        "thread.deleted",
+                        {"board_id": board_id, "thread_id": tid_str, "deleted": True, "updated_at": utc_stamp()},
+                        coalesce=True,
+                    )
+                )
+        return emitted
+
+    def read_changes_page(self, after_seq: int = 0, limit: int = 200) -> tuple[list[dict[str, Any]], int, bool]:
+        """Read one paginated slice of coalesced changes with exact has_more indicator."""
+        lim = max(1, int(limit))
+        with self._connection() as con:
+            con.execute("BEGIN")
+            rows = con.execute(
+                "SELECT seq, thread_id, rev, kind, summary_json, created_at FROM changes "
+                "WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+                (int(after_seq), lim + 1),
+            ).fetchall()
+            has_more = len(rows) > lim
+            if has_more:
+                rows = rows[:lim]
+            kv_row = con.execute("SELECT value_json FROM kv WHERE key='@changes_seq'").fetchone()
+            max_row = con.execute("SELECT COALESCE(MAX(seq), 0) FROM changes").fetchone()
+            latest = max(int(json.loads(kv_row[0])) if kv_row else 0, int(max_row[0]) if max_row else 0)
+            result = [
+                {
+                    "seq": int(r[0]),
+                    "thread_id": str(r[1] or ""),
+                    "rev": int(r[2] or 0),
+                    "kind": str(r[3] or ""),
+                    "summary": json.loads(r[4]) if r[4] else {},
+                    "created_at": str(r[5] or ""),
+                }
+                for r in rows
+            ]
+            return result, latest, has_more
+
+    def read_changes(self, after_seq: int = 0, limit: int = 200) -> tuple[list[dict[str, Any]], int]:
+        """Read coalesced changes with seq > after_seq alongside the monotonic latest_seq watermark."""
+        rows, latest, _ = self.read_changes_page(after_seq=after_seq, limit=limit)
+        return rows, latest
+
+    def latest_change_seq(self) -> int:
+        with self._connection() as con:
+            kv_row = con.execute("SELECT value_json FROM kv WHERE key='@changes_seq'").fetchone()
+            max_row = con.execute("SELECT COALESCE(MAX(seq), 0) FROM changes").fetchone()
+            return max(int(json.loads(kv_row[0])) if kv_row else 0, int(max_row[0]) if max_row else 0)
+
+    def read_thread_messages(self, thread_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        """On-demand fetch of full message history for one thread (never streamed via changes)."""
+        by_tid, _ = self.read_recent_messages({thread_id: max(1, int(limit))})
+        return by_tid.get(thread_id, [])
+
+    def delete_thread(self, thread_id: str, expected_rev: int | None = None) -> int:
+        with self._transaction() as con:
+            row = con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()
+            actual_rev = int(row[0]) if row else 0
+            if expected_rev is not None and actual_rev != expected_rev:
+                raise RevisionConflict(thread_id, expected_rev=expected_rev, actual_rev=actual_rev)
+            if not row:
+                return 0
+            con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (thread_id,))
+            con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (thread_id,))
+            con.execute("DELETE FROM threads WHERE id=?", (thread_id,))
+            return actual_rev
+
+    @staticmethod
+    def _thread_spend_usd(con: sqlite3.Connection, thread_id: str, body: dict[str, Any]) -> float:
+        """Sum positive spend across all non-deleted messages for thread_id (fallback to thread-level spend)."""
+        total = 0.0
+        for (raw_body,) in con.execute(
+            "SELECT body_json FROM messages WHERE thread_id=? AND (state IS NULL OR state != 'deleted')",
+            (thread_id,),
+        ).fetchall():
+            try:
+                item = json.loads(raw_body)
+            except ValueError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            for key in ("spend_usd", "cost_usd", "cost"):
+                val = item.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                    total += float(val)
+                    break
+        if total > 0.0:
+            return round(total, 6)
+        for key in ("spend_usd", "cost_usd"):
+            val = body.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                return round(float(val), 6)
+        return 0.0
+
+    def apply_remote_command(
+        self,
+        *,
+        board_id: str,
+        scope: str,
+        principal_id: str,
+        op: str,
+        request_id: str,
+        envelope: dict[str, Any],
+        expected_rev: int | None,
+        expires_at: str | None,
+        now: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Atomically verify inbox idempotency, expected_rev CAS, field allowlists, mutate board.db, and settle receipt."""
+        receipt, replayed, _mutation = self.apply_remote_command_ex(
+            board_id=board_id,
+            scope=scope,
+            principal_id=principal_id,
+            op=op,
+            request_id=request_id,
+            envelope=envelope,
+            expected_rev=expected_rev,
+            expires_at=expires_at,
+            now=now,
+        )
+        return receipt, replayed
+
+    def apply_remote_command_ex(
+        self,
+        *,
+        board_id: str,
+        scope: str,
+        principal_id: str,
+        op: str,
+        request_id: str,
+        envelope: dict[str, Any],
+        expected_rev: int | None,
+        expires_at: str | None,
+        now: str | None = None,
+    ) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
+        """Like apply_remote_command, also returning committed mutation details for live state reconciliation."""
+        exp_norm = parse_strict_utc(expires_at) if expires_at is not None else None
+        idempotency_basis = {
+            "envelope": envelope,
+            "expected_rev": expected_rev,
+            "expires_at": exp_norm,
+        }
+        encoded = canonical(idempotency_basis)
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        stamp = utc_stamp(now)
+        raw_payload = envelope.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
+        thread_id = str(envelope.get("thread_id") or scope)
+        if not REMOTE_THREAD_ID_RE.match(thread_id) or thread_id == "__BOARD__":
+            raise ValueError(f"invalid remote thread_id: {thread_id!r}")
+
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT request_hash, receipt_json FROM inbox "
+                "WHERE scope=? AND principal_id=? AND op=? AND idempotency_key=?",
+                (scope, principal_id, op, request_id),
+            ).fetchone()
+            if existing is not None:
+                if str(existing[0]) != digest:
+                    raise IdempotencyConflict(request_id)
+                if existing[1] == "null":
+                    raise CapacityError(False)
+                return json.loads(existing[1]), True, None
+
+            if exp_norm is not None and stamp > exp_norm:
+                raise TimeoutError("command_expired")
+
+            row = con.execute("SELECT rev, body_json FROM threads WHERE id=?", (thread_id,)).fetchone()
+            actual_rev = int(row[0]) if row else 0
+            if expected_rev is not None and actual_rev != expected_rev:
+                raise RevisionConflict(thread_id, expected_rev=expected_rev, actual_rev=actual_rev)
+
+            new_rev = actual_rev
+            message_id: str | None = None
+            change_seq: int | None = None
+            mutation: dict[str, Any] | None = None
+
+            if op == "thread.create":
+                if thread_id == "ORCH":
+                    raise PermissionError("cannot create reserved ORCH thread remotely")
+                if row is not None and expected_rev is None:
+                    raise RevisionConflict(thread_id, expected_rev=0, actual_rev=actual_rev)
+                raw_thread = payload.get("thread")
+                src: dict[str, Any] = dict(raw_thread) if isinstance(raw_thread, dict) else dict(payload)
+                disallowed = sorted(k for k in src if k not in REMOTE_THREAD_CREATE_FIELDS and k != "id")
+                if disallowed:
+                    raise PermissionError(f"disallowed protected thread.create fields: {', '.join(disallowed)}")
+                status_val = str(src.get("status") or "open").strip().lower()
+                if status_val not in REMOTE_ALLOWED_STATUSES:
+                    raise PermissionError(f"disallowed remote thread status: {status_val!r}")
+                body: dict[str, Any] = {
+                    k: v for k, v in src.items() if k in REMOTE_THREAD_CREATE_FIELDS
+                }
+                body["id"] = thread_id
+                body["status"] = status_val
+                body.setdefault("title", "")
+                body["updatedAt"] = stamp
+                body["createdByFederation"] = principal_id
+                encoded_thread = canonical(body)
+                self._put_thread(con, thread_id, encoded_thread)
+                new_rev = int(con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0])
+                summary = thread_rollup_summary(thread_id, body, board_id=board_id, rev=new_rev)
+                change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
+                mutation = {"op": op, "thread_id": thread_id, "thread": body}
+            elif op in ("thread.update", "thread.status"):
+                if row is None:
+                    raise KeyError(f"thread not found: {thread_id}")
+                body = json.loads(row[1])
+                if op == "thread.status":
+                    disallowed = sorted(k for k in payload if k not in ("status", "needs"))
+                    if disallowed:
+                        raise PermissionError(f"disallowed thread.status fields: {', '.join(disallowed)}")
+                    if "status" in payload:
+                        status_val = str(payload["status"] or "").strip().lower()
+                        if status_val not in REMOTE_ALLOWED_STATUSES:
+                            raise PermissionError(f"disallowed remote thread status: {status_val!r}")
+                        body["status"] = status_val
+                    if "needs" in payload:
+                        body["needs"] = str(payload["needs"] or "")[:240]
+                else:
+                    raw_updates = payload.get("updates")
+                    updates: dict[str, Any] = raw_updates if isinstance(raw_updates, dict) else payload
+                    disallowed = sorted(k for k in updates if k not in REMOTE_THREAD_UPDATE_FIELDS)
+                    if disallowed:
+                        raise PermissionError(f"disallowed protected thread.update fields: {', '.join(disallowed)}")
+                    for k, v in updates.items():
+                        if k == "status":
+                            status_val = str(v or "").strip().lower()
+                            if status_val not in REMOTE_ALLOWED_STATUSES:
+                                raise PermissionError(f"disallowed remote thread status: {status_val!r}")
+                            body["status"] = status_val
+                        else:
+                            body[k] = v
+                body["updatedAt"] = stamp
+                con.execute(
+                    "UPDATE threads SET rev=rev+1, status=?, updated_at=?, body_json=? WHERE id=? AND rev=?",
+                    (body.get("status"), stamp, canonical(body), thread_id, actual_rev),
+                )
+                new_rev = int(con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0])
+                msg_count = int(con.execute(
+                    "SELECT COUNT(*) FROM messages WHERE thread_id=? AND (state IS NULL OR state != 'deleted')",
+                    (thread_id,),
+                ).fetchone()[0])
+                waiting_cards = int(con.execute(
+                    "SELECT COUNT(*) FROM permissions WHERE thread_id=? AND state='pending'",
+                    (thread_id,),
+                ).fetchone()[0])
+                spend_total = self._thread_spend_usd(con, thread_id, body)
+                summary = thread_rollup_summary(
+                    thread_id, body, board_id=board_id, rev=new_rev,
+                    waiting_cards=waiting_cards, spend_usd=spend_total, message_count=msg_count,
+                )
+                change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
+                mutation = {"op": op, "thread_id": thread_id, "thread": body}
+            elif op == "thread.send":
+                if row is None:
+                    raise KeyError(f"thread not found: {thread_id}")
+                disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)
+                if disallowed:
+                    raise PermissionError(f"disallowed protected thread.send fields: {', '.join(disallowed)}")
+                body = json.loads(row[1])
+                text = str(payload.get("text") or "").strip()
+                if not text:
+                    raise ValueError("empty message text")
+                message_id = str(payload.get("message_id") or f"rm-{uuid.uuid4().hex[:10]}")
+                msg_seq = int(con.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages").fetchone()[0])
+                # Force queued state and non-user federation principal so remote words never confer user go-aheads.
+                msg: dict[str, Any] = {
+                    "id": message_id,
+                    "thread": thread_id,
+                    "text": text,
+                    "state": "queued",
+                    "principal": principal_id,
+                    "source": "federation",
+                    "auto": True,
+                    "untrusted_remote": True,
+                    "at": stamp,
+                    "requestId": request_id,
+                }
+                if "spend_usd" in payload:
+                    raw_spend = payload["spend_usd"]
+                    if not isinstance(raw_spend, (int, float)) or isinstance(raw_spend, bool) or raw_spend < 0:
+                        raise ValueError("spend_usd must be a non-negative number")
+                    msg["spend_usd"] = round(float(raw_spend), 6)
+                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, canonical(["messages", message_id, 0])))
+                con.execute(
+                    "INSERT INTO messages (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (rid, thread_id, msg_seq, msg["state"], stamp, canonical(msg)),
+                )
+                if "status" in payload and payload["status"] is not None:
+                    status_val = str(payload["status"]).strip().lower()
+                    if status_val not in REMOTE_ALLOWED_STATUSES:
+                        raise PermissionError(f"disallowed remote thread status: {status_val!r}")
+                    body["status"] = status_val
+                body["updatedAt"] = stamp
+                con.execute(
+                    "UPDATE threads SET rev=rev+1, status=?, updated_at=?, body_json=? WHERE id=? AND rev=?",
+                    (body.get("status"), stamp, canonical(body), thread_id, actual_rev),
+                )
+                new_rev = int(con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0])
+                msg_count = int(con.execute(
+                    "SELECT COUNT(*) FROM messages WHERE thread_id=? AND (state IS NULL OR state != 'deleted')",
+                    (thread_id,),
+                ).fetchone()[0])
+                waiting_cards = int(con.execute(
+                    "SELECT COUNT(*) FROM permissions WHERE thread_id=? AND state='pending'",
+                    (thread_id,),
+                ).fetchone()[0])
+                spend_total = self._thread_spend_usd(con, thread_id, body)
+                summary = thread_rollup_summary(
+                    thread_id, body, board_id=board_id, rev=new_rev,
+                    waiting_cards=waiting_cards,
+                    spend_usd=spend_total,
+                    message_count=msg_count,
+                    last_message_at=stamp,
+                )
+                change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
+                mutation = {"op": op, "thread_id": thread_id, "thread": body, "message": msg}
+            elif op == "thread.delete":
+                if thread_id == "ORCH":
+                    raise PermissionError("cannot delete reserved ORCH thread remotely")
+                if row is not None:
+                    con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (thread_id,))
+                    con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (thread_id,))
+                    con.execute("DELETE FROM threads WHERE id=?", (thread_id,))
+                new_rev = actual_rev + 1
+                change_seq = self._emit_change_in_tx(
+                    con, thread_id, new_rev, "thread.deleted",
+                    {"board_id": board_id, "thread_id": thread_id, "deleted": True, "updated_at": stamp},
+                    coalesce=True, created_at=stamp,
+                )
+                mutation = {"op": op, "thread_id": thread_id, "deleted": True}
+            elif op == "command.noop":
+                pass
+            else:
+                raise ValueError(f"unsupported remote operation: {op}")
+
+            receipt: dict[str, Any] = {
+                "ok": True,
+                "board_id": board_id,
+                "thread_id": thread_id,
+                "op": op,
+                "request_id": request_id,
+                "rev": new_rev,
+                "applied_at": stamp,
+            }
+            if message_id is not None:
+                receipt["message_id"] = message_id
+            if change_seq is not None:
+                receipt["change_seq"] = change_seq
+
+            # Record immutable audit event + settled inbox receipt in the exact same transaction.
+            audit_ext = {"op": op, "request_id": request_id, "rev": new_rev, "board_id": board_id}
+            audit_event = {
+                "event_id": str(uuid.uuid4()),
+                "actor_principal_id": principal_id,
+                "effective_principal_id": principal_id,
+                "correlation_id": request_id,
+                "causation_id": request_id,
+                "kind": f"federation.{op}",
+                "created_at": stamp,
+                "ext": audit_ext,
+            }
+            audit_hash = hashlib.sha256(canonical(audit_event).encode()).hexdigest()
+            audit_seq = int(con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM audit_events").fetchone()[0])
+            con.execute(
+                "INSERT INTO audit_events (seq,event_id,thread_id,actor_principal_id,effective_principal_id,"
+                "correlation_id,causation_id,kind,payload_json,record_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (audit_seq, audit_event["event_id"], thread_id, principal_id, principal_id,
+                 request_id, request_id, audit_event["kind"], canonical({"ext": audit_ext}), audit_hash, stamp),
+            )
+
+            inbox_seq = int(con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM inbox").fetchone()[0])
+            retain = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+            con.execute(
+                "INSERT INTO inbox (seq, scope, principal_id, op, idempotency_key, request_hash, state, "
+                "envelope_json, receipt_json, created_at, retain_until, expires_at, message_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'settled', ?, ?, ?, ?, ?, ?)",
+                (inbox_seq, scope, principal_id, op, request_id, digest, encoded, canonical(receipt),
+                 stamp, retain, exp_norm, message_id),
+            )
+            return receipt, False, mutation
+
+    def apply_remote_changes(
+        self,
+        board_id: str,
+        rows: list[dict[str, Any]],
+        next_cursor: int,
+    ) -> dict[str, int]:
+        """Atomically apply coalesced changes from a peer board into remote_threads and advance cursor."""
+        upserted = 0
+        deleted = 0
+        quota_updated = 0
+        with self._transaction() as con:
+            cur_row = con.execute("SELECT value_json FROM kv WHERE key=?", (f"@fed:cursor:{board_id}",)).fetchone()
+            cursor = int(json.loads(cur_row[0])) if cur_row else 0
+            for item in rows:
+                seq = int(item.get("seq") or 0)
+                if seq > cursor:
+                    cursor = seq
+                kind = str(item.get("kind") or "")
+                tid = str(item.get("thread_id") or "")
+                rev = int(item.get("rev") or 0)
+                raw_summary = item.get("summary")
+                summary: dict[str, Any] = raw_summary if isinstance(raw_summary, dict) else {}
+                updated = utc_stamp(summary.get("updated_at") or item.get("created_at"))
+                if kind == "thread.summary" and tid:
+                    status = str(summary.get("status") or "")
+                    title = str(summary.get("title") or "")[:200]
+                    needs = str(summary.get("needs") or "")[:240]
+                    waiting_cards = int(summary.get("waiting_cards") or 0)
+                    spend_usd = float(summary.get("spend_usd") or 0.0)
+                    res = con.execute(
+                        "INSERT INTO remote_threads "
+                        "(board_id, thread_id, rev, status, title, needs, waiting_cards, spend_usd, last_seq, updated_at, summary_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(board_id, thread_id) DO UPDATE SET "
+                        "rev=excluded.rev, status=excluded.status, title=excluded.title, needs=excluded.needs, "
+                        "waiting_cards=excluded.waiting_cards, spend_usd=excluded.spend_usd, last_seq=excluded.last_seq, "
+                        "updated_at=excluded.updated_at, summary_json=excluded.summary_json "
+                        "WHERE excluded.last_seq >= remote_threads.last_seq",
+                        (board_id, tid, rev, status, title, needs, waiting_cards, spend_usd, seq, updated, canonical(summary)),
+                    )
+                    if res.rowcount:
+                        upserted += 1
+                elif kind == "thread.deleted" and tid:
+                    res = con.execute(
+                        "DELETE FROM remote_threads WHERE board_id=? AND thread_id=? AND last_seq <= ?",
+                        (board_id, tid, seq),
+                    )
+                    if res.rowcount:
+                        deleted += 1
+                elif kind == "fleet.quota":
+                    con.execute(
+                        "INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json",
+                        (f"@fed:quota:{board_id}", updated, canonical(summary)),
+                    )
+                    quota_updated += 1
+                elif kind == "board.summary":
+                    con.execute(
+                        "INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json",
+                        (f"@fed:board:{board_id}", updated, canonical(summary)),
+                    )
+            final_cursor = max(cursor, int(next_cursor))
+            stamp = utc_stamp()
+            con.execute(
+                "INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json",
+                (f"@fed:cursor:{board_id}", stamp, canonical(final_cursor)),
+            )
+            return {
+                "upserted": upserted,
+                "deleted": deleted,
+                "quota_updated": quota_updated,
+                "cursor": final_cursor,
+            }
+
+    def get_remote_cursor(self, board_id: str) -> int:
+        val = self.get_fed_kv(f"@fed:cursor:{board_id}", 0)
+        return int(val) if isinstance(val, int) else 0
+
+    def list_remote_threads(
+        self,
+        *,
+        board_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if board_id is not None:
+            clauses.append("board_id=?")
+            params.append(board_id)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (
+            "SELECT board_id, thread_id, rev, status, title, needs, waiting_cards, spend_usd, last_seq, updated_at, summary_json "
+            "FROM remote_threads" + where + " ORDER BY updated_at DESC, board_id ASC, thread_id ASC"
+        )
+        with self._connection() as con:
+            rows = con.execute(sql, params).fetchall()
+            return [
+                {
+                    "board_id": str(r[0]),
+                    "thread_id": str(r[1]),
+                    "rev": int(r[2] or 0),
+                    "status": str(r[3] or ""),
+                    "title": str(r[4] or ""),
+                    "needs": str(r[5] or ""),
+                    "waiting_cards": int(r[6] or 0),
+                    "spend_usd": float(r[7] or 0.0),
+                    "last_seq": int(r[8] or 0),
+                    "updated_at": str(r[9] or ""),
+                    "summary": json.loads(r[10]) if r[10] else {},
+                }
+                for r in rows
+            ]
+
+    def get_remote_thread(self, board_id: str, thread_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            r = con.execute(
+                "SELECT board_id, thread_id, rev, status, title, needs, waiting_cards, spend_usd, last_seq, updated_at, summary_json "
+                "FROM remote_threads WHERE board_id=? AND thread_id=?",
+                (board_id, thread_id),
+            ).fetchone()
+            if not r:
+                return None
+            return {
+                "board_id": str(r[0]),
+                "thread_id": str(r[1]),
+                "rev": int(r[2] or 0),
+                "status": str(r[3] or ""),
+                "title": str(r[4] or ""),
+                "needs": str(r[5] or ""),
+                "waiting_cards": int(r[6] or 0),
+                "spend_usd": float(r[7] or 0.0),
+                "last_seq": int(r[8] or 0),
+                "updated_at": str(r[9] or ""),
+                "summary": json.loads(r[10]) if r[10] else {},
+            }
+
+    def put_fed_kv(self, key: str, value: Any) -> None:
+        if not key.startswith("@fed:"):
+            raise ValueError("federation kv keys must start with '@fed:'")
+        stamp = utc_stamp()
+        encoded = canonical(value)
+        with self._transaction() as con:
+            con.execute(
+                "INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json",
+                (key, stamp, encoded),
+            )
+
+    def get_fed_kv(self, key: str, default: Any = None) -> Any:
+        if not key.startswith("@fed:"):
+            raise ValueError("federation kv keys must start with '@fed:'")
+        with self._connection() as con:
+            row = con.execute("SELECT value_json FROM kv WHERE key=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else default
+
+    def list_fed_kv_prefix(self, prefix: str) -> dict[str, Any]:
+        if not prefix.startswith("@fed:"):
+            raise ValueError("federation kv prefix must start with '@fed:'")
+        with self._connection() as con:
+            rows = con.execute("SELECT key, value_json FROM kv WHERE key LIKE ?", (prefix + "%",)).fetchall()
+            return {str(k): json.loads(v) for k, v in rows}
+
+    def upsert_principal(
+        self,
+        principal_id: str,
+        issuer: str,
+        subject: str,
+        *,
+        kind: str,
+        role: str,
+        status: str = "active",
+        meta: dict[str, Any] | None = None,
+        revoked_at: str | None = None,
+    ) -> None:
+        with self._transaction() as con:
+            con.execute(
+                "INSERT INTO principals (principal_id, issuer, subject, kind, role, status, meta_json, revoked_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(principal_id) DO UPDATE SET issuer=excluded.issuer, subject=excluded.subject, "
+                "kind=excluded.kind, role=excluded.role, status=excluded.status, "
+                "meta_json=excluded.meta_json, revoked_at=excluded.revoked_at",
+                (principal_id, issuer, subject, kind, role, status, canonical(meta or {}), revoked_at),
+            )
+
+    def get_principal(self, issuer: str, subject: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            r = con.execute(
+                "SELECT principal_id, issuer, subject, kind, role, status, meta_json, revoked_at "
+                "FROM principals WHERE issuer=? AND subject=?",
+                (issuer, subject),
+            ).fetchone()
+            if not r:
+                return None
+            return {
+                "principal_id": str(r[0]),
+                "issuer": str(r[1]),
+                "subject": str(r[2]),
+                "kind": str(r[3] or ""),
+                "role": str(r[4] or ""),
+                "status": str(r[5] or ""),
+                "meta": json.loads(r[6]) if r[6] else {},
+                "revoked_at": str(r[7]) if r[7] else None,
+            }
+
+    def list_principals(self, issuer: str) -> list[dict[str, Any]]:
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT principal_id, issuer, subject, kind, role, status, meta_json, revoked_at "
+                "FROM principals WHERE issuer=? ORDER BY subject ASC",
+                (issuer,),
+            ).fetchall()
+            return [
+                {
+                    "principal_id": str(r[0]),
+                    "issuer": str(r[1]),
+                    "subject": str(r[2]),
+                    "kind": str(r[3] or ""),
+                    "role": str(r[4] or ""),
+                    "status": str(r[5] or ""),
+                    "meta": json.loads(r[6]) if r[6] else {},
+                    "revoked_at": str(r[7]) if r[7] else None,
+                }
+                for r in rows
+            ]
+
+    def read_live_quota_snapshot(self) -> dict[str, Any]:
+        """Read threads, messages, and permissions directly from SQLite tables for accurate quota digests."""
+        with self._connection() as con:
+            con.execute("BEGIN")
+            threads = {str(tid): json.loads(body) for tid, body in con.execute("SELECT id, body_json FROM threads")}
+            messages = [json.loads(body) for (body,) in con.execute("SELECT body_json FROM messages ORDER BY seq")]
+            permissions = [json.loads(body) for (body,) in con.execute("SELECT body_json FROM permissions ORDER BY seq")]
+            return {"threads": threads, "messages": messages, "permissions": permissions}
+
+
+def thread_rollup_summary(
+    thread_id: str,
+    body: dict[str, Any],
+    *,
+    board_id: str,
+    rev: int,
+    waiting_cards: int = 0,
+    spend_usd: float = 0.0,
+    message_count: int = 0,
+    last_message_at: str = "",
+    quota: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a bounded, compact per-thread roll-up for changes (zero raw agent stdout or message history)."""
+    summary: dict[str, Any] = {
+        "board_id": str(board_id),
+        "thread_id": str(thread_id),
+        "rev": int(rev),
+        "status": str(body.get("status") or ""),
+        "title": str(body.get("title") or "")[:200],
+        "needs": str(body.get("needs") or "")[:240],
+        "run": str(body.get("run") or "idle"),
+        "engine": str(body.get("engine") or ""),
+        "model": str(body.get("model") or ""),
+        "where": str(body.get("where") or ""),
+        "waiting_cards": max(0, int(waiting_cards)),
+        "spend_usd": round(max(0.0, float(spend_usd)), 6),
+        "message_count": max(0, int(message_count)),
+        "last_message_at": str(last_message_at or ""),
+        "updated_at": utc_stamp(body.get("updatedAt") or body.get("updated")),
+    }
+    if quota is not None:
+        summary["quota"] = quota
+    return summary
 
 
 def main() -> None:
     """Offline migration tool: stop Board before importing; export is a consistent read."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Import, export or verify a lossless Board snapshot")
-    parser.add_argument("operation", choices=("import", "export", "verify"))
+    parser = argparse.ArgumentParser(description="Import, export, verify or roll back a lossless Board snapshot")
+    parser.add_argument("operation", choices=("import", "export", "verify", "export-cloud-requests", "rollback"))
     parser.add_argument("database", type=Path)
-    parser.add_argument("json_file", type=Path)
+    parser.add_argument("target", type=Path)
     args = parser.parse_args()
-    repository: BoardStore = SqliteBoardStore(args.database)
+    repository = SqliteBoardStore(args.database)
     if args.operation == "import":
-        import_json(repository, args.json_file)
+        import_json(repository, args.target)
     elif args.operation == "export":
-        export_json(repository, args.json_file)
+        export_json(repository, args.target)
+        if args.target.name == "state.json":
+            export_cloud_requests(repository, args.target.parent)
+    elif args.operation == "export-cloud-requests":
+        export_cloud_requests(repository, args.target)
+    elif args.operation == "rollback":
+        data_dir = args.target.parent if args.target.name == "state.json" else args.target
+        rollback_json(repository, data_dir)
     else:
-        verify_parity(repository, json.loads(args.json_file.read_text(encoding="utf-8")))
+        verify_parity(repository, json.loads(args.target.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

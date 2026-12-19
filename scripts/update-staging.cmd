@@ -1,5 +1,5 @@
 @echo off
-rem Fetches origin/main (or a branch via --ref <branch>) into board-staging and restarts it if running.
+rem Fetches origin/staging (or a branch via --ref <branch>) into board-staging and restarts it if running.
 setlocal
 for %%I in ("%~dp0..") do set "HERE=%%~fI"
 set "TARGET=%HERE%"

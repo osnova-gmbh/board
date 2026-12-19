@@ -23,9 +23,10 @@ def deciding(t: Thread) -> bool:
 
 
 ASKS_USER_KINDS = ("ask-user", "pause")
+_UNSET: Any = object()
 
 
-def asks_user(tid: str, t: Thread | None = None) -> bool:
+def asks_user(tid: str, t: Thread | None = None, *, last_msg: Any = _UNSET) -> bool:
     """The thread's open question is the user's: its last decision put a question (or a pause) to them, nothing has run,
     been queued or been written in it since, and its row still shows that question. Nothing may re-run, re-decide or
     nudge such a thread until the user writes or clicks (a new message in it ends this). The thread a decision is still
@@ -41,8 +42,11 @@ def asks_user(tid: str, t: Thread | None = None) -> bool:
     needs = (t.get("needs") or "").strip()
     if textrules.is_none(needs) or needs == DECIDING_NOTE or needs.startswith("the board restarted while"):
         return False
-    last = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
-                 and not m.get("review") and not m.get("reviewThread")), None)
+    if last_msg is _UNSET:
+        last = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
+                     and not m.get("review") and not m.get("reviewThread")), None)
+    else:
+        last = last_msg
     if last is None:
         return True
     if last.get("state") in ("queued", "running", "steering", "pending", "intake"):
@@ -192,6 +196,131 @@ def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [o for o in opts if not (isinstance(o, dict) and close_label(o))]
 
 
+_STALE_COMPLETE_LABELS = frozenset({
+    "continue",
+    "retry",
+    "continue with left",
+    "continue here",
+    "where are you?",
+    "where did you stop?",
+    "finish what's left",
+})
+
+
+def strip_stale_complete_options(opts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Drop stale continue/retry/recovery/close buttons when a thread is ready to accept as complete."""
+    cleaned: list[dict[str, Any]] = []
+    for o in opts or []:
+        if not isinstance(o, dict):
+            continue
+        label = " ".join(str(o.get("label") or "").split()).strip().lower()
+        if not label or label in _STALE_COMPLETE_LABELS or close_label(o):
+            continue
+        cleaned.append(dict(o, rec=False))
+    return cleaned
+
+
+_PR_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+_PR_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.I)
+
+
+def bind_pr(
+    t: Thread | dict[str, Any] | None,
+    repo: str,
+    pr: int,
+    *,
+    branch: str = "",
+    head: str = "",
+    state: str = "",
+    merge_commit: str = "",
+    merged_at: str = "",
+    url: str = "",
+    verified: bool = False,
+) -> dict[str, Any] | None:
+    """Bind or update canonical PR metadata on t['pr'] without downgrading verified or MERGED state.
+
+    Unverified text-extracted PR references keep verified=False and never populate branch/headRefName
+    so continuity._pr_branch() stays fail-closed for branch ownership. Call under store.lock.
+    """
+    if not isinstance(t, dict):
+        return None
+    repo_norm = str(repo or "").strip().lower()
+    if not _PR_REPO_RE.fullmatch(repo_norm):
+        return None
+    try:
+        pr_num = int(pr)
+    except (TypeError, ValueError):
+        return None
+    if pr_num <= 0:
+        return None
+
+    ref = f"{repo_norm}#{pr_num}"
+    state_norm = str(state or "").strip().upper()
+    if state_norm not in ("OPEN", "MERGED", "CLOSED"):
+        state_norm = ""
+    head_norm = str(head or "").strip().lower()
+    if head_norm and not _PR_SHA_RE.fullmatch(head_norm):
+        head_norm = ""
+    mc_norm = str(merge_commit or "").strip().lower()
+    if mc_norm and not _PR_SHA_RE.fullmatch(mc_norm):
+        mc_norm = ""
+    branch_norm = str(branch or "").strip().removeprefix("refs/heads/")
+    url_norm = str(url or "").strip() or f"https://github.com/{repo_norm}/pull/{pr_num}"
+    now_iso = store.now()
+
+    existing = t.get("pr") if isinstance(t.get("pr"), dict) else None
+    same = bool(
+        existing
+        and str(existing.get("repo") or "").strip().lower() == repo_norm
+        and int(existing.get("number") or existing.get("pr") or 0) == pr_num
+    )
+    if existing and not same:
+        # Never overwrite a verified or merged PR binding with an unverified text mention.
+        if not verified and (existing.get("verified") is True or str(existing.get("state") or "").upper() == "MERGED"):
+            return existing
+        base: dict[str, Any] = {}
+    else:
+        base = dict(existing) if existing else {}
+
+    is_verified = bool(verified or (same and base.get("verified") is True))
+    prev_state = str(base.get("state") or "").strip().upper() if same else ""
+    if prev_state == "MERGED" and state_norm != "MERGED":
+        effective_state = "MERGED"
+    else:
+        effective_state = state_norm or prev_state
+
+    rec: dict[str, Any] = {
+        "repo": repo_norm,
+        "number": pr_num,
+        "pr": pr_num,
+        "ref": ref,
+        "url": url_norm if (url or not base.get("url")) else str(base["url"]),
+        "verified": is_verified,
+        "updatedAt": now_iso,
+    }
+    if effective_state:
+        rec["state"] = effective_state
+    eff_head = head_norm or (str(base.get("head") or "") if same else "")
+    if eff_head:
+        rec["head"] = eff_head
+    if is_verified:
+        eff_branch = branch_norm or (str(base.get("headRefName") or base.get("branch") or "") if same else "")
+        if eff_branch:
+            rec["branch"] = eff_branch
+            rec["headRefName"] = eff_branch
+    eff_mc = mc_norm or (str(base.get("mergeCommit") or "") if same else "")
+    if eff_mc:
+        rec["mergeCommit"] = eff_mc
+    eff_merged_at = str(merged_at or "").strip() or (str(base.get("mergedAt") or "") if same else "")
+    if eff_merged_at:
+        rec["mergedAt"] = eff_merged_at
+    elif effective_state == "MERGED":
+        rec["mergedAt"] = now_iso
+
+    t["pr"] = rec
+    return rec
+
+
 def parked_to_needs() -> list[str]:
     """At startup: threads parked before there was no "waiting" state show what is open in "needs you" now. A thread
     waiting for the usage limit to reset, or one whose open item the orchestrator has, is left alone. Under the lock."""
@@ -224,7 +353,7 @@ def surface_stagnant_at_start() -> list[str]:
             if not t.get("options"):
                 t["options"] = [{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}]
                 changed = True
-        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")) and not (
+        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")) and not (
                 isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued"):
             lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
             parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
@@ -287,8 +416,16 @@ def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
     return cast(list[Option], out)
 
 
+CLOUD_BLOCKED_PREFIXES = ("Cloud request unresolved:", "Cloud request already collected/retired")
+
+
+def cloud_blocked(t: dict[str, Any]) -> bool:
+    """True when submission is blocked waiting on an unresolved or already-retired remote cloud request."""
+    return str(t.get("needs") or "").startswith(CLOUD_BLOCKED_PREFIXES)
+
+
 def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
-              now_s: float | None = None) -> str:
+              now_s: float | None = None, *, waiting_cards: set[str] | frozenset[str] | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
 
     Genuinely running or runnable work stays in working. Legitimate active waits
@@ -301,9 +438,13 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
     Stored status=working alone is not evidence that any work is running.
     """
     now_s = time.time() if now_s is None else now_s
-    snoozed = store.ts(t.get("snoozeUntil")) > now_s
+    snooze_raw = t.get("snoozeUntil")
+    snoozed = bool(snooze_raw) and store.ts(snooze_raw) > now_s
     tid = t.get("id")
-    if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
+    has_card = (str(tid) in waiting_cards) if waiting_cards is not None else any(
+        p.get("thread") == tid and p.get("state") == "waiting" for p in permissions
+    )
+    if has_card:
         return "waiting" if snoozed else "need"
     hold = t.get("hold") if t.get("status") != "done" else None
     summary = False
@@ -313,7 +454,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
                        and (not m.get("answeredAt") or now_s - store.ts(m.get("answeredAt")) <= 240))
             break
     runnable = {"running", "steering", "intake"}
-    if not t.get("startWhen") and not hold and not t.get("held"):
+    if not t.get("startWhen") and not hold and not t.get("held") and not cloud_blocked(t):
         runnable.add("queued")
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
             or any(m.get("thread") == tid and m.get("state") in runnable for m in messages)):
@@ -326,9 +467,54 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "need"
     if (t.get("startWhen") or {}).get("blocked"):
         return "need"
-    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe"))
+    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify"))
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return "waiting"
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
         return "waiting"
     return "need"
+
+
+def _waiting_eligible(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                      now_s: float | None = None) -> bool:
+    tid = str(t.get("id") or "")
+    if not tid or tid == "ORCH" or t.get("status") == "done" or t.get("driver") != "board":
+        return False
+    if t.get("localWorktreePending"):
+        return False
+    if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
+        return False
+    return board_tab(t, messages, permissions, now_s) == "waiting"
+
+
+def waiting_dependency(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                       now_s: float | None = None) -> bool:
+    """Thread on the Waiting tab gated by startWhen or waitFor dependencies."""
+    if not _waiting_eligible(t, messages, permissions, now_s):
+        return False
+    return isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict)
+
+
+def waiting_held(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                 now_s: float | None = None) -> bool:
+    """Held thread on the Waiting tab that can resume without touching startWhen/waitFor dependencies."""
+    if not _waiting_eligible(t, messages, permissions, now_s):
+        return False
+    if isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict):
+        return False
+    return bool(t.get("held") or isinstance(t.get("hold"), dict))
+
+
+def waiting_runnable(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                     now_s: float | None = None) -> bool:
+    """Thread on the Waiting tab that Run All can start (held, startWhen, waitFor, limit, handoff, or snoozed)."""
+    if not _waiting_eligible(t, messages, permissions, now_s):
+        return False
+    if (t.get("held") or isinstance(t.get("hold"), dict)
+            or isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict)):
+        return True
+    if (t.get("waitingReview") or t.get("waitingProbe") or t.get("waitingWinVerify")
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
+        return False
+    return True
+

@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -15,14 +16,122 @@ from . import config, policy
 # Serialize the read/comment pair across cloud workers. Never hold store.lock during gh calls.
 _TRUNK_LOCK = threading.Lock()
 _MISSING = object()
+BOARD_REPO = "osnova-gmbh/board"
+DEFAULT_INTEGRATION_BRANCH = "staging"
 TRUNK_MODES = ("trunk", "trunk-direct")
 _TRUNK_COMMANDS = frozenset({"/trunk merge", "/trunk merge --direct"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
 _ISSUE_COMMENT_RE = re.compile(r"https?://\S+#issuecomment-(\d+)\b", re.IGNORECASE)
 _TRUNK_CHECK_RE = re.compile(r"(?i)^(?:trunk-merge|trunk merge queue\b)")
 _ACTIVE_STATUSES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "RUNNING", "WAITING", "REQUESTED"})
+
+
+def _valid_branch(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    name = value.strip()
+    if (
+        not name
+        or not _BRANCH_NAME_RE.fullmatch(name)
+        or name.startswith(("-", "/", "."))
+        or name.endswith(("/", "."))
+        or ".." in name
+        or "//" in name
+    ):
+        return ""
+    return name
+
+
+def has_origin_branch(cwd: str, branch: str = DEFAULT_INTEGRATION_BRANCH) -> bool:
+    """Return True when `origin/<branch>` resolves to a commit in `cwd` (safe git flags, no store.lock)."""
+    clean = _valid_branch(branch)
+    if not cwd or not clean:
+        return False
+    try:
+        res = subprocess.run(
+            ["git", *config.GIT_SAFE, "-C", cwd, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{clean}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=config.NO_WINDOW if os.name == "nt" else 0,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _lookup_branch_map(raw: Any, repo: str) -> str:
+    if isinstance(raw, str):
+        return _valid_branch(raw)
+    if isinstance(raw, dict):
+        repos = raw.get("repos")
+        if isinstance(repos, dict):
+            matched = next((v for k, v in repos.items() if isinstance(k, str) and k.lower() == repo.lower()), _MISSING)
+            if matched is not _MISSING:
+                return _valid_branch(matched)
+        matched_direct = next(
+            (v for k, v in raw.items() if isinstance(k, str) and "/" in k and k.lower() == repo.lower()),
+            _MISSING,
+        )
+        if matched_direct is not _MISSING:
+            return _valid_branch(matched_direct)
+        if "default" in raw:
+            return _valid_branch(raw.get("default"))
+    return ""
+
+
+def _configured_target_branch(repo: str, settings: dict) -> str:
+    env_branch = _valid_branch(os.getenv("BOARD_TARGET_BRANCH"))
+    if env_branch:
+        return env_branch
+    mq = settings.get("merge_queue")
+    if isinstance(mq, dict):
+        for key in ("target_branches", "target_branch"):
+            if key in mq:
+                found = _lookup_branch_map(mq.get(key), repo)
+                if found:
+                    return found
+    for key in ("target_branches", "target_branch"):
+        if key in settings:
+            found = _lookup_branch_map(settings.get(key), repo)
+            if found:
+                return found
+    return ""
+
+
+def target_branch_for(
+    repo: str,
+    settings: dict | None = None,
+    *,
+    default_branch: str = "",
+    cwd: str = "",
+    origin_staging: bool | None = None,
+) -> str:
+    """Resolve the integration/target branch for feature/fix PRs in `repo`.
+
+    Honors explicit configuration (`BOARD_TARGET_BRANCH`, `merge_queue.target_branches`,
+    `merge_queue.target_branch`, or top-level `target_branches`/`target_branch`).
+    When unconfigured, defaults to `staging` for `osnova-gmbh/board` whenever `origin/staging`
+    exists, otherwise falls back to `default_branch`.
+    """
+    settings = config.settings() if settings is None else settings
+    configured = _configured_target_branch(repo, settings)
+    if configured:
+        return configured
+    if repo.strip().lower() == BOARD_REPO:
+        has_staging = (
+            bool(origin_staging)
+            if origin_staging is not None
+            else (has_origin_branch(cwd, DEFAULT_INTEGRATION_BRANCH) if cwd else False)
+        )
+        if has_staging:
+            return DEFAULT_INTEGRATION_BRANCH
+    return _valid_branch(default_branch)
 
 
 def _parse_bool(value: Any) -> bool | None:
@@ -100,7 +209,20 @@ def _trunk(check: dict) -> bool:
     return bool(_TRUNK_CHECK_RE.search(name)) or "app.trunk.io" in url
 
 
-def mode_for(repo: str, settings: dict | None = None, pr_info: dict | None = None) -> str:
+def mode_for(
+    repo: str,
+    settings: dict | None = None,
+    pr_info: dict | None = None,
+    *,
+    base_branch: str = "",
+    default_branch: str = "",
+) -> str:
+    base = _valid_branch(base_branch or (pr_info or {}).get("baseRefName"))
+    default = _valid_branch(default_branch)
+    # Dedicated integration branches (e.g. staging when default is main) land directly so they
+    # do not hit main's Trunk/admin bottlenecks; main remains gated for explicit promotions.
+    if base and default and base != default:
+        return "direct"
     settings = config.settings() if settings is None else settings
     mode = _configured(repo, settings)
     if mode == "auto":
@@ -272,22 +394,54 @@ def _item_sha(item: dict[str, Any]) -> str:
     return ""
 
 
+CLOCK: Callable[[], float] = time.time
+TRUNK_RECEIPT_STALE_S = 1800.0
+
 _TRUNK_EJECT_RE = re.compile(
-    r"(?i)(?:removed from the merge queue|failed to merge|could not be merged|could not start testing|ejected from|merge queue failure|❌)"
+    r"(?i)(?:removed from the merge queue|failed to merge|could not be merged|could not start testing|"
+    r"ejected from|merge queue failure|cannot be (?:added|merged|queued)|unable to (?:submit|merge|queue)|"
+    r"not ready to merge|was cancel(?:l)?ed|❌)"
+)
+_TRUNK_ACK_RE = re.compile(
+    r"(?i)(?:running tests on this pull request|waiting to start tests|submitted to the merge queue|"
+    r"queued for merge|testing on PR|🧪|⏳)"
 )
 _TRUNK_BOT_AUTHORS = frozenset({"trunk-io", "trunk-io[bot]", "trunk[bot]"})
 
 
-def _is_trunk_ejection_comment(comment: dict[str, Any]) -> bool:
+def _is_trunk_bot_comment(comment: dict[str, Any]) -> bool:
     author = comment.get("author")
     login = str(author.get("login") if isinstance(author, dict) else author or "").strip().lower()
     body = str(comment.get("body") or "")
-    is_trunk = (
+    return (
         login in _TRUNK_BOT_AUTHORS
         or "<!-- trunk merge -->" in body.lower()
         or ("app.trunk.io" in body.lower() and "merge-queue" in body.lower())
     )
-    return is_trunk and bool(_TRUNK_EJECT_RE.search(body))
+
+
+def _is_trunk_ejection_comment(comment: dict[str, Any]) -> bool:
+    body = str(comment.get("body") or "")
+    return _is_trunk_bot_comment(comment) and bool(_TRUNK_EJECT_RE.search(body))
+
+
+def _is_trunk_ack_comment(comment: dict[str, Any]) -> bool:
+    body = str(comment.get("body") or "")
+    return _is_trunk_bot_comment(comment) and bool(_TRUNK_ACK_RE.search(body)) and not bool(_TRUNK_EJECT_RE.search(body))
+
+
+def _receipt_stale(rec: dict[str, Any], later_comments: list[dict[str, Any]]) -> bool:
+    """True when a local receipt is older than TRUNK_RECEIPT_STALE_S and Trunk never acknowledged queueing."""
+    raw = str(rec.get("queuedAt") or "").strip()
+    if not raw:
+        return False
+    try:
+        queued_ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    if CLOCK() - queued_ts < TRUNK_RECEIPT_STALE_S:
+        return False
+    return not any(_is_trunk_ack_comment(later) for later in later_comments)
 
 
 def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str, Any]) -> bool:
@@ -304,7 +458,10 @@ def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str,
                 continue
             toks = _comment_tokens(comment)
             if (rec_id and rec_id in toks) or (rec_url and rec_url in toks) or (rec_uid and rec_uid in toks):
-                return not any(_is_trunk_ejection_comment(later) for later in comments[idx + 1:])
+                later = comments[idx + 1:]
+                if any(_is_trunk_ejection_comment(c) for c in later):
+                    return False
+                return not _receipt_stale(rec, later)
         return False
     raw_min = rec.get("minCommentCount")
     if not (isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min > 0 and len(matching) >= raw_min):
@@ -313,7 +470,10 @@ def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str,
         i for i, comment in enumerate(comments)
         if any(_is_trunk_merge_line(line) for line in (comment.get("body") or "").splitlines())
     )
-    return not any(_is_trunk_ejection_comment(later) for later in comments[last_idx + 1:])
+    later = comments[last_idx + 1:]
+    if any(_is_trunk_ejection_comment(c) for c in later):
+        return False
+    return not _receipt_stale(rec, later)
 
 
 def _verified_receipts(repo: str, pr: int, comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -353,7 +513,7 @@ def trunk_running(info: dict, sha: str) -> bool:
 
 
 def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callable,
-         mode: str | None = None, pr_info: dict | None = None) -> dict[str, Any]:
+         mode: str | None = None, pr_info: dict | None = None, default_branch: str = "") -> dict[str, Any]:
     """The caller has verified ownership and CI. A failed queue operation never retries with --admin."""
     target = [str(pr), "-R", repo]
     if mode is not None:
@@ -367,10 +527,10 @@ def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callabl
             else:
                 settings = {**settings, "merge_queue": "auto"}
         if _configured(repo, settings) == "auto" and pr_info is None:
-            pr_info = view(["pr", "view", *target, "--json", "headRefOid,statusCheckRollup"], cwd)
+            pr_info = view(["pr", "view", *target, "--json", "headRefOid,baseRefName,statusCheckRollup"], cwd)
             if not isinstance(pr_info, dict) or pr_info.get("headRefOid") != sha:
                 return dict(ok=False, queued=False, queue="auto", commit="", reason="Could not verify queue status for this head")
-        mode = mode_for(repo, settings, pr_info)
+        mode = mode_for(repo, settings, pr_info, default_branch=default_branch)
     result: dict[str, Any] = dict(ok=False, queued=False, queue=mode, commit="", reason="")
     if mode in TRUNK_MODES:
         if pr_info and trunk_running(pr_info, sha):

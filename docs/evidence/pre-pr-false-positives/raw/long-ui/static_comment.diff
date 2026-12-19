@@ -1,0 +1,12 @@
+diff --git a/static/board.js b/static/board.js
+index d0d7a513..8b62b3e1 100644
+--- a/static/board.js
++++ b/static/board.js
+@@ -2593,5 +2593,7 @@ ${note}${d.scorecard?"</details>":""}`; }
+   let checkPageBusy=false;
+   checkPage(); setInterval(checkPage,4000);
+   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+   connect(); tick();
+ })();
++
++// Clarify browser documentation.

@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from . import config, events, reviews, status, store, textrules, threads, useronly
+from . import agents, config, engines, events, reviews, status, store, textrules, threads, useronly
 from .shapes import Thread, Message, Summary, Option, Spawn
 
 CHANGE_REQUEST = re.compile(r"(?i)^\W*(?:(?:please|now|then|ok(?:ay)?|yes|go ahead(?: and)?|so)[,:]?\s+)*"
@@ -100,6 +100,17 @@ def spawn_check(tid: str, t: Thread, spec: Spawn | None, now_s: float | None = N
     return folder, ""
 
 
+def probe_engine() -> str:
+    """Engine for a new probe thread: active continuity.order.probe, Antigravity when board own runs use
+    Antigravity, else config.PROBE_ENGINE (Claude by default so --max-budget-usd enforces the cap)."""
+    cont = agents._continuity_own_order("probe")
+    if cont:
+        return cont[0]
+    if agents.own_engine("probe") == engines.ANTIGRAVITY:
+        return engines.ANTIGRAVITY
+    return str(config.PROBE_ENGINE.get("engine") or engines.CLAUDE)
+
+
 def start_probe(tid: str, t: Thread, spec: Spawn, folder: pathlib.Path, reason: str,
                 eligible: Callable[[], bool] | None = None) -> str:
     """Create the probe thread (kind probe, spawned_by the parent); its first run starts at once.
@@ -121,10 +132,11 @@ def start_probe(tid: str, t: Thread, spec: Spawn, folder: pathlib.Path, reason: 
         t["needs"] = f"waiting for probe {ptid}"
         t["status"] = "working"
 
+    probe_opts = {**config.PROBE_ENGINE, "engine": probe_engine()}
     try:
         return threads.new_thread("probe: " + spec["title"], spec["question"], str(folder), first, f"probe for {tid} · {folder.name}",
                           on_created=parent_waits, eligible=eligible,
-                          kind="probe", spawned_by=tid, probeQuestion=spec["question"], **config.PROBE_ENGINE,
+                          kind="probe", spawned_by=tid, probeQuestion=spec["question"], **probe_opts,
                           probeScratch=scratch, **read_only)
     except Exception:
         with store.lock:                                   # the probe never started: its parent doesn't wait for it

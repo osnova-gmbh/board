@@ -1,6 +1,7 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
 import itertools
 import json
+import logging
 import os
 import pathlib
 import re
@@ -53,8 +54,8 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
 ENGINE_SID = engines.sid_fields()   # each engine's own conversation id (engines/caps.py)
 
 
-def change_engine(tid: str, engine: str, model: str) -> str:
-    """The user's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
+def change_engine(tid: str, engine: str, model: str, source: str = "user") -> str:
+    """The user's or orchestrator's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
     can't move between engines: the next run starts a fresh one on the new engine, which is handed where the thread
     stands and where the earlier agent's history is (runs.start_run). Returns '' when changed, else why not. Under the lock."""
     t = store.state["threads"].get(tid)
@@ -71,7 +72,9 @@ def change_engine(tid: str, engine: str, model: str) -> str:
         from . import cloud
         cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
     if t.get("engine") != engine:
-        t.pop(ENGINE_SID[engine], None)              # never resume an older conversation of that engine: start fresh
+        sid_field = ENGINE_SID.get(engine) or engines.caps(engine).sid_field
+        if sid_field:
+            t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
     if was_cloud:
         from . import cloud
@@ -81,7 +84,7 @@ def change_engine(tid: str, engine: str, model: str) -> str:
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
-    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": "user"})
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
     return ""
 
 
@@ -175,7 +178,8 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
-        waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"
+        waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
+                   or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
     store.save_and_push()
     if not busy:
@@ -235,20 +239,40 @@ def history_page(t, before="", limit=40):
         live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
         permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
     records = {}
-    starts = {}
+    starts: dict[str, str] = {}
     ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
+    tid_prefix = str(t["id"])
     for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
         if not folder.exists():
             continue
         for path in sorted(folder.glob("*.json")):
-            data = json.loads(path.read_text(encoding="utf-8"))
-            msgs = data if isinstance(data, list) else data.get("messages", [])
-            relevant = [m for m in msgs if isinstance(m, dict) and m.get("thread") == t["id"]]
-            if isinstance(data, dict) and data.get("thread") == t["id"] and data.get("ccid"):
+            stem_match = re.match(r"^(ORCH|T\d+)[-.]", path.name)
+            if stem_match and stem_match.group(1) != tid_prefix:
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as ex:
+                logging.getLogger(__name__).warning("Cannot read history archive %s: %s", path, ex)
+                continue
+            msgs = data if isinstance(data, list) else data.get("messages", []) if isinstance(data, dict) else None
+            if not isinstance(msgs, list):
+                logging.getLogger(__name__).warning("Invalid message list in history archive %s", path)
+                continue
+            relevant = []
+            for m in msgs:
+                if not isinstance(m, dict) or m.get("thread") != t["id"]:
+                    continue
+                if not isinstance(m.get("id"), str) or not m["id"]:
+                    logging.getLogger(__name__).warning("Missing or invalid message id in history archive %s", path)
+                    continue
+                relevant.append(m)
+            if (isinstance(data, dict) and data.get("thread") == t["id"]
+                    and isinstance(data.get("ccid"), str) and data["ccid"]):
                 cid = data["ccid"]
                 ccids.append(cid)
                 if relevant:
-                    starts[cid] = min(m.get("at", "") for m in relevant)
+                    start = min(m.get("at", "") for m in relevant)
+                    starts[cid] = min(starts.get(cid, start), start)
             for m in relevant:
                 if not m.get("principal"):
                     m["principal"] = senders.legacy(m)
@@ -258,7 +282,8 @@ def history_page(t, before="", limit=40):
             records[str(m["id"])] = m
     current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
     if current and t.get("ccid"):
-        starts[t["ccid"]] = min(current)
+        start = min(current)
+        starts[t["ccid"]] = min(starts.get(t["ccid"], start), start)
     board_start = min((m.get("at", "") for m in records.values()), default=None)
     for cid in dict.fromkeys(ccids):
         path = conversation_file(cid)
@@ -334,7 +359,7 @@ def ensure_orch() -> bool:
     with store.lock:
         if "ORCH" in store.state["threads"]:
             return False
-    engine = agents.agents_engine()
+    engine = agents.own_engine("orch")
     orch_t: dict[str, Any] = {
         "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
