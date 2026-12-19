@@ -1273,7 +1273,7 @@ class ReHome(Base):
         return t, msg
 
     def test_a_thread_that_waited_for_its_own_reset_moves_when_another_engine_is_back_sooner(self):
-        t, msg = self.codex_ran_out()
+        t, _ = self.codex_ran_out()
         # what the board did on 18 Dec: every engine out, so the thread waits for Codex's reset, days away
         self.assertEqual(t["engine"], "codex")
         self.assertEqual(t["limit"]["engine"], "codex")
