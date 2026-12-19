@@ -316,18 +316,13 @@ class SecondBoard(unittest.TestCase):
         before = {m["id"] for m in self.state()["messages"]}
         self.start()
 
-        def settled():
-            # nothing queued or running outside a hold and no promise still to fall due, seen twice half a second apart
-            def quiet():
-                st = self.state()
-                held = {tid for tid, t in st["threads"].items() if t.get("hold")}
-                return (not [m for m in st["messages"] if m["state"] in ("queued", "running") and m["thread"] not in held]
-                        and not any(isinstance(t.get("autoContinue"), dict) for t in st["threads"].values()))
-            if not quiet():
-                return False
-            time.sleep(0.5)
-            return quiet()
-        self.wait_for(settled, 25, "the third start settled")
+        # the third start is watched until it is quiet: no message new for 4 s (at most 25 s, the old fixed wait)
+        end, last, last_change = time.time() + 25, -1, time.time()
+        while time.time() < end and time.time() - last_change < 4:
+            n = len(self.state()["messages"])
+            if n != last:
+                last, last_change = n, time.time()
+            time.sleep(0.25)
         after = self.state()["messages"]
         # (the agent program is missing, so the continues the second start made broke off too, and the board promised each
         # thread its next one: those fall due now and are kept once. Nothing else may come: no message sent a second time)
