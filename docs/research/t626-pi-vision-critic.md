@@ -54,9 +54,9 @@ because Pi has no sandbox and Board's own gate is the only check (`pi_gate.ts`).
 arbitrary code. If one is adopted, pin the exact version, read its source first, and load it with `-e <path>`
 alongside `--no-extensions`, the same way Board loads `pi_gate.ts`. The recommended path below needs no plugin.
 
-## Not verified
+## Out of scope for this research
 
-No `OPENROUTER_API_KEY` exists in the cloud VM, so these were not tested live:
+This thread is research plus a recommendation. The cloud VM has no `OPENROUTER_API_KEY`, so a live test is not part of this goal. It is the recommended first step of the implementation thread (follow-up 0 below). Not tested live:
 
 - The `images` flags of the OpenRouter catalog (`--list-models openrouter` returned nothing offline).
 - That a real vision model actually reads the pixels of a PNG Pi sends.
@@ -65,7 +65,7 @@ Only Pi's request construction was verified, against a local mock server.
 
 ## Recommended follow-ups
 
-0. **First, once a key is available** (the implementation thread, not this one): run a live smoke test.
+0. **First step of the implementation thread** (not this one; needs an OpenRouter key): run a live smoke test.
    `OPENROUTER_API_KEY=... pi --list-models openrouter | grep -iE "gemini|claude|gpt"` to read the `images` column, then
    `pi -p --no-session --no-extensions --tools read --model openrouter/<vision-slug> "Read shot.png and name the dominant color and any text in it"`
    on a screenshot of known content (for example solid red with a printed word). Repeat with `openrouter/deepseek/deepseek-v4.1-flash` to confirm the text-only case drops the image.
