@@ -26,7 +26,7 @@ for _name in list(sys.modules):
     if _name == "board" or _name.startswith("board."):
         del sys.modules[_name]
 
-from board import config, engines, measurements as m, periods, quality, scorecard, statscache, store, tokenstats, usage, web
+from board import config, engines, measurements as m, periods, pricing, quality, scorecard, statscache, store, tokenstats, usage, web
 
 assert config.DATA == DATA, "tests must isolate BOARD_DATA"
 
@@ -152,7 +152,9 @@ def test_antigravity_cloud_and_claude_result_usage_and_reconcile_v2(tmp_path):
     tc_ag.see({"type": "board.usage", "model": "gemini-3-pro", "scope": "delta", "in": 500, "cw": 0, "out": 300, "cr": 4000, "usd": None})
     tc_ag.see({"type": "result", "is_error": False, "result": "ok",
                "usage": {"input_tokens": 4500, "output_tokens": 200, "cache_read_input_tokens": 4000, "thought_tokens": 100}})
-    assert tc_ag.fields()["use"]["gemini-3-pro"] == {"in": 500, "cw": 0, "out": 300, "cr": 4000, "usd": None}
+    # tokens with no dollars are priced as the API-equivalent estimate (board/pricing.py)
+    assert tc_ag.fields()["use"]["gemini-3-pro"] == {"in": 500, "cw": 0, "out": 300, "cr": 4000,
+                                                     "usd": pricing.estimate("gemini-3-pro", 500, 0, 300, 4000)}
 
     # 2. Historical Antigravity Cloud log (ONLY result.usage, no board.usage)
     logs = tmp_path / "logs"
@@ -194,7 +196,8 @@ def test_antigravity_cloud_and_claude_result_usage_and_reconcile_v2(tmp_path):
             usage.ensure_backfill()
             usage.ensure_backfill()  # idempotent
         runs_loaded, _ = usage.load(ledger)
-        assert runs_loaded["agold"]["use"]["gemini-3-pro"] == {"in": 3000, "cw": 0, "out": 800, "cr": 7000, "usd": None}
+        assert runs_loaded["agold"]["use"]["gemini-3-pro"] == {"in": 3000, "cw": 0, "out": 800, "cr": 7000,
+                                                               "usd": pricing.estimate("gemini-3-pro", 3000, 0, 800, 7000)}
         assert runs_loaded["clold"]["use"]["claude-haiku-5-5"]["in"] == 1_000_000
         assert runs_loaded["clold"]["use"]["claude-haiku-5-5"]["usd"] == 0.6  # haiku: $0.10 in + $0.50 out
         assert ledger.read_text(encoding="utf-8").count('"usage-reconcile-v2"') == 1

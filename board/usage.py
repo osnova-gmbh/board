@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import config, engines, generations, store
+from . import config, engines, generations, pricing, store
 from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
@@ -622,6 +622,15 @@ def _use_row(model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float
     return {"model": model, "in": int(n_in), "cw": int(n_cw), "out": int(n_out), "cr": int(n_cr), "usd": usd}
 
 
+def _reasoning(u: dict[str, Any]) -> int:
+    """Reasoning/thought tokens a usage dict reports, under the names Codex and Antigravity use. They are part of the
+    output count (reported apart, never added to it again)."""
+    for k in ("reasoning_output_tokens", "reasoningOutputTokens", "reasoning_tokens", "thoughtTokens", "thinking_tokens"):
+        if isinstance(u.get(k), (int, float)):
+            return max(0, int(u[k]))
+    return 0
+
+
 class TokenCount:
     """The tokens a run used, from its log lines, in two forms.
 
@@ -662,8 +671,12 @@ class TokenCount:
         self.use: dict[str, dict[str, Any]] = {}
         self.use_ok = True               # false once a Claude result has no own share to add (see the class doc)
 
-    def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None) -> None:
+    def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None, n_re: int = 0) -> None:
         r = self.use.setdefault(model, _use_row(model, 0, 0, 0, 0, None))
+        if usd is None:                              # a CLI that reports tokens but no dollars: the API-equivalent estimate
+            usd = pricing.estimate(model, int(n_in), int(n_cw), int(n_out), int(n_cr))
+        if n_re:
+            r["re"] = r.get("re", 0) + int(n_re)
         r["in"] += int(n_in)
         r["cw"] += int(n_cw)
         r["out"] += int(n_out)
@@ -756,15 +769,18 @@ class TokenCount:
                         self.session_id = str(ev["session"])
                     self.turns = new_in + out_tok
                     self.use[""] = _use_row("", new_in, 0, out_tok, cached, None)
+                    if _reasoning(u):
+                        self.use[""]["re"] = _reasoning(u)
                 else:
                     self.turns += new_in + out_tok
-                    self.add("", new_in, 0, out_tok, cached, None)
+                    self.add(str(ev.get("model") or u.get("model") or ""), new_in, int(u.get("cache_write_input_tokens") or 0),
+                             out_tok, cached, None, _reasoning(u))
             else:
                 self.turns += new_in + out_tok
         elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi, Antigravity)
             self.seen_board_usage = True
             self.add(str(ev.get("model") or self.model_hint or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
-                     ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None)
+                     ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0)
         elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
             m = ev["message"]                                                  # Pi's print mode (the decision engine)
             u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
@@ -1392,13 +1408,22 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
         helpers = [r for r in calls if r.get("engine") == engine]
+        paid = engines.caps(engine).paid
+        parts = {"in": 0, "cr": 0, "cw": 0, "out": 0, "re": 0}
+        for r in mine:
+            for u in (r.get("use") or {}).values() if isinstance(r.get("use"), dict) else ():
+                for k in parts:
+                    parts[k] += int(u.get(k) or 0) if isinstance(u, dict) else 0
         rows.append({"engine": engine, "runs": len(mine),
                      "tokens": sum(r.get("own", 0) or 0 for r in mine),
+                     "input_tokens": parts["in"], "cached_input_tokens": parts["cr"], "cache_write_tokens": parts["cw"],
+                     "output_tokens": parts["out"], "reasoning_tokens": parts["re"],
                      "measured_runs": sum(isinstance(r.get("own"), (int, float)) for r in mine),
                      "measured_calls": len(helpers),
-                     "estimated_spend": round(sum(r["cost"] for r in helpers) + sum(r.get("spend", r.get("cost", 0) if engine == engines.PI else 0) or 0 for r in mine), 6),
-                     "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if engine == engines.PI else None), (int, float)) for r in mine),
-                     "tracking": "enforced paid usage" if engine == engines.PI else "subscription · no enforced USD tracking"})
+                     "estimated_spend": round(sum(r["cost"] for r in helpers) + sum(r.get("spend", r.get("cost", 0) if paid else 0) or 0 for r in mine), 6),
+                     "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if paid else None), (int, float)) for r in mine),
+                     **pricing.tag(paid),
+                     "tracking": "enforced paid usage" if paid else "subscription · API-equivalent estimate, not billed"})
     return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}
 
 

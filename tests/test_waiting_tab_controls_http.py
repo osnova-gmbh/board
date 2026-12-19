@@ -182,10 +182,10 @@ class WaitingTabControlsHTTP(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="board-waiting-release-", ignore_cleanup_errors=True) as td:
             with _LiveBoard(pathlib.Path(td), seed) as board:
                 initial = board.get_state()["threads"]
-                self.assertEqual(initial["T_HELD"]["tab"], "waiting")
+                self.assertEqual(initial["T_HELD"]["tab"], "paused")
                 self.assertEqual(initial["T_SNOOZE_USER"]["tab"], "waiting")
                 self.assertEqual(initial["T_SNOOZE_ORCH"]["tab"], "waiting")
-                self.assertEqual(initial["T_HOLD_NEED"]["tab"], "need")
+                self.assertEqual(initial["T_HOLD_NEED"]["tab"], "paused")
                 self.assertEqual(initial["T_START_WHEN"]["tab"], "waiting")
                 self.assertEqual(initial["T_WAIT_FOR"]["tab"], "waiting")
 
@@ -196,20 +196,24 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                 code, res = board.post("/api/waiting/release-hold", {})
                 self.assertEqual(code, 200, res)
                 self.assertTrue(res["ok"])
-                self.assertEqual(set(res["released"]), {"T_HELD", "T_SNOOZE_USER", "T_SNOOZE_ORCH"})
+                self.assertEqual(set(res["released"]), {"T_SNOOZE_USER", "T_SNOOZE_ORCH"})
                 self.assertEqual(res["errors"], [])
 
                 saved, run_texts = board.wait_for_runs(
-                    {"T_HELD", "T_SNOOZE_USER", "T_SNOOZE_ORCH"},
-                    ("Start held proposal task.", "The hold is lifted"),
+                    {"T_SNOOZE_USER", "T_SNOOZE_ORCH"},
+                    ("The hold is lifted",),
                 )
                 after = board.get_state()["threads"]
-                for tid in ("T_HELD", "T_SNOOZE_USER", "T_SNOOZE_ORCH"):
+                for tid in ("T_SNOOZE_USER", "T_SNOOZE_ORCH"):
                     self.assertNotIn("hold", after[tid], tid)
                     self.assertFalse(after[tid].get("held"), tid)
                     self.assertNotIn("snoozeUntil", after[tid], tid)
 
-                # startWhen, waitFor, unsnoozed Needs You hold, and waitingReview remain untouched.
+                # Unsnoozed Paused holds, startWhen, waitFor, and waitingReview remain untouched.
+                self.assertEqual(after["T_HELD"]["tab"], "paused")
+                self.assertTrue(after["T_HELD"].get("held"))
+                self.assertFalse(saved["threads"]["T_HELD"].get("runId"))
+
                 self.assertEqual(after["T_START_WHEN"]["tab"], "waiting")
                 self.assertEqual(after["T_START_WHEN"]["startWhen"]["text"], "T_UP is done")
                 self.assertFalse(saved["threads"]["T_START_WHEN"].get("runId"))
@@ -220,7 +224,7 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                 self.assertEqual(after["T_WAIT_FOR"]["waitFor"]["text"], "T_UP is done")
                 self.assertFalse(saved["threads"]["T_WAIT_FOR"].get("runId"))
 
-                self.assertEqual(after["T_HOLD_NEED"]["tab"], "need")
+                self.assertEqual(after["T_HOLD_NEED"]["tab"], "paused")
                 self.assertEqual(after["T_HOLD_NEED"]["hold"]["by"], "user")
                 self.assertFalse(saved["threads"]["T_HOLD_NEED"].get("runId"))
 
@@ -236,7 +240,8 @@ class WaitingTabControlsHTTP(unittest.TestCase):
             "threads": {
                 "ORCH": {**base, "id": "ORCH", "title": "orchestrator"},
                 "T_UP": {**base, "id": "T_UP", "title": "upstream task"},
-                "T_HELD": {**base, "id": "T_HELD", "title": "held thread", "held": True},
+                "T_HELD_PAUSED": {**base, "id": "T_HELD_PAUSED", "title": "unsnoozed paused held thread", "held": True},
+                "T_HELD": {**base, "id": "T_HELD", "title": "snoozed held waiting thread", "held": True, "snoozeUntil": future},
                 "T_START_WHEN": {
                     **base, "id": "T_START_WHEN", "title": "startWhen thread",
                     "startWhen": {"conds": [{"thread": "T_UP", "is": "done"}], "text": "T_UP is done", "set": now},
@@ -275,13 +280,15 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                     self.assertIn("confirm", err.get("error", "").lower())
 
                 mid = board.get_state()["threads"]
+                self.assertEqual(mid["T_HELD_PAUSED"]["tab"], "paused")
+                self.assertEqual(mid["T_HELD"]["tab"], "waiting")
                 self.assertTrue(mid["T_HELD"].get("held"))
                 self.assertIn("startWhen", mid["T_START_WHEN"])
                 self.assertIn("waitFor", mid["T_WAIT_FOR"])
                 self.assertIn("limit", mid["T_RATE"])
                 self.assertEqual([c for c in board.calls() if c.get("kind") == "run"], [])
 
-                # Confirmed Run All starts held, startWhen, waitFor, and rate-rested threads, while leaving active review untouched.
+                # Confirmed Run All starts Waiting threads while leaving Paused holds and active review untouched.
                 code, res = board.post("/api/waiting/run-all", {"confirm": True})
                 self.assertEqual(code, 200, res)
                 self.assertTrue(res["ok"])
@@ -295,6 +302,9 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                     ("Run held thread.", "Force-started startWhen task.", "Continue now after override."),
                 )
                 after = board.get_state()["threads"]
+                self.assertEqual(after["T_HELD_PAUSED"]["tab"], "paused")
+                self.assertTrue(after["T_HELD_PAUSED"].get("held"))
+                self.assertFalse(saved["threads"]["T_HELD_PAUSED"].get("runId"))
                 self.assertFalse(after["T_HELD"].get("held"))
                 self.assertNotIn("startWhen", after["T_START_WHEN"])
                 self.assertNotIn("waitFor", after["T_WAIT_FOR"])
