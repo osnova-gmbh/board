@@ -488,6 +488,9 @@ def due(t: dict[str, Any], cls: str, now_s: float) -> bool:
     """Whether the decider settles this routine class now. A rest, an outage wait or an outside park is the board's own
     wait first (limits.resume_due, continuity): the decider continues it only once that wait ran out and GRACE_S
     passed without the board's own resume, or, with no end known, CHAIN_COOLDOWN_S after it began."""
+    ac = t.get("autoContinue")
+    if isinstance(ac, dict):                          # the board's own promised continue (runs.auto_continue_due) first
+        return now_s - store.ts(ac.get("due")) >= GRACE_S
     if cls in ("continue-outage", "continue-brake"):
         raw = t.get("limit")
         lim: dict[str, Any] = raw if isinstance(raw, dict) else {}
