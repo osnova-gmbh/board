@@ -569,6 +569,17 @@ class Cloud(Base):
         self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid="T2")
         self.assertEqual((t2["engine"], t2["cloudProvider"], self.started), ("codex", "codex", []))
 
+    def test_cloud_provider_missing_from_the_order_waits_instead_of_failing_over(self) -> None:
+        # documented in docs/continuity.md: the user's order decides; an engine left out of it is waited for
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "claude"]
+        self.t.update(engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-sid")
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"], self.t["cloudSid"]), ("codex", "codex", "codex-sid"))
+        self.assertEqual(self.started, [])
+        self.assertIn("limit", self.t)
+
     def test_cloud_failover_uses_verified_pr_head_ref_when_ownbranches_is_empty(self) -> None:
         self._stub_cloud_providers(codex="", antigravity="")
         self.cfg["order"]["work"] = ["codex", "antigravity"]

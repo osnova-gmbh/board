@@ -298,17 +298,25 @@ def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
-    expect(cards.nth(1).locator("strong")).to_have_text("80%")
+    expect(cards.first).to_contain_text("Power of the Swarm")
+    expect(cards.first.locator("strong")).to_contain_text("pts/day")
+    expect(cards.nth(1)).to_contain_text("/thread")
+    expect(cards.nth(1)).to_contain_text("/day")
+    cost, green = cards.nth(2), cards.nth(3)
+    expect(green.locator("strong")).to_have_text("80%")
+    engines = page.locator('section.sc-engines[data-evidence="tokens"]')
+    expect(engines).to_be_visible()
+    expect(engines.locator("tbody tr").last).to_contain_text("Total")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
-    cards.first.locator("summary").press("Enter")
-    expect(cards.first.locator("p").first).to_contain_text("API-equivalent")
-    expect(cards.first).to_contain_text("known USD $2.00", use_inner_text=True)
-    expect(cards.first.locator("summary")).to_contain_text("merged PR", use_inner_text=True)
-    expect(cards.first.locator("small")).to_have_text("-$3.00 vs previous")
+    cost.locator("summary").press("Enter")
+    expect(cost.locator("p").first).to_contain_text("API-equivalent")
+    expect(cost).to_contain_text("known USD $2.00", use_inner_text=True)
+    expect(cost.locator("summary")).to_contain_text("merged PR", use_inner_text=True)
+    expect(cost.locator("small")).to_have_text("-$3.00 vs previous")
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
-    expect(cards.first).to_have_attribute("open", "")
+    expect(cost).to_have_attribute("open", "")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
     expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
@@ -316,11 +324,11 @@ def check_controls(page, screenshots):
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
     expect(cards.first).to_be_in_viewport()
-    expect(cards.first).to_contain_text("API-equivalent", use_inner_text=True)
+    expect(cost).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
-    expect(cards.nth(1).locator("strong")).to_have_text("70%")
+    expect(green.locator("strong")).to_have_text("70%")
     page.locator('[data-evidence="cycle"] > summary').click()
     quota = page.locator('[data-evidence="quota"]')
     quota.locator("summary").click()
@@ -332,7 +340,7 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "04_desktop_1440_quota.png", "quota comparison")
     page.locator("[data-sc-baseline]").select_option("legacy")
     expect(cells.nth(2)).to_have_text("Unavailable")
-    expect(cards.nth(1)).to_contain_text("Not comparable")
+    expect(green).to_contain_text("Not comparable")
     page.locator('[data-dash-period="week"]').click()
     expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
     expect(cells.nth(1)).to_contain_text("16.67 pp/day")
@@ -345,10 +353,10 @@ def check_controls(page, screenshots):
     engine.select_option("")
     expect(page.locator(".sc > p")).not_to_contain_text("filtered")
     page.locator("[data-sc-baseline]").select_option("")
-    expect(cards.nth(1)).not_to_contain_text("Not comparable")
-    for name in ("cycle", "wip", "tokens"):
+    expect(green).not_to_contain_text("Not comparable")
+    for name in ("cycle", "wip"):
         page.locator(f'[data-evidence="{name}"] > summary').click()
-    expect(page.locator('[data-evidence="tokens"] h4')).to_have_count(2)
+    expect(page.locator('[data-evidence="tokens"] h3')).to_have_count(1)
     page.locator('[data-evidence="runs"] > summary').click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
@@ -1952,8 +1960,14 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 return c.scrollTop > 0 && Math.abs(c.scrollHeight - c.clientHeight - c.scrollTop) <= 1;
             }""")
 
-        def select(tid, screens):
-            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+        def select(tid, screens, how="click"):
+            if how == "keyboard":
+                page.locator(f'#rows [data-t="{tid}"]').focus()
+                page.keyboard.press("Enter")
+            elif how == "hash":
+                page.evaluate(f"location.hash = '{tid}'")
+            else:
+                page.locator(f'#rows [data-t="{tid}"] .row-name').click()
             expect(toggle).to_have_attribute("aria-pressed", str(screens).lower())
             assert page.evaluate("localStorage.getItem('board.view') || 'screens'") == ("screens" if screens else "chat")
             if screens:
@@ -1965,8 +1979,8 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
 
         for screens in (True, False):
             page.locator('[data-f="all"]').click()
-            for tid in ids:
-                select(tid, screens)
+            for n, tid in enumerate(ids):
+                select(tid, screens, ("click", "keyboard", "hash")[n % 3])
             if screens:
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
                 expect(card.locator(".scr-sub")).to_have_text("Export checked")

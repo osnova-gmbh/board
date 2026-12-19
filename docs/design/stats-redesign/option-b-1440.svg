@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 916" width="1440" height="916" role="img" aria-label="Option B — Sticky KPI Rail + Tabbed Workspace (1440px Desktop)">
+<title>Option B — Sticky KPI Rail + Tabbed Workspace (1440px Desktop)</title>
+
+  <style>
+    .bg { fill: #f4f2eb; }
+    .paper { fill: #fbfaf5; stroke: #d9d9cd; stroke-width: 1; }
+    .hero { fill: #fbfaf5; stroke: #939d84; stroke-width: 1.2; }
+    .wash { fill: #e7ecdf; }
+    .pill { fill: #eceee2; stroke: #939d84; stroke-width: 1; }
+    .pill-on { fill: #3b5948; stroke: #2f493a; stroke-width: 1; }
+    .rule { stroke: #939d84; stroke-width: 1; }
+    .hair { stroke: #d9d9cd; stroke-width: 1; }
+    .serif { font-family: Newsreader, Georgia, serif; fill: #292d27; }
+    .kpi { font-family: Newsreader, Georgia, serif; fill: #3b5948; }
+    .sans { font-family: 'DM Sans', system-ui, sans-serif; fill: #292d27; }
+    .muted { font-family: 'DM Sans', system-ui, sans-serif; fill: #595c53; }
+    .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #292d27; }
+    .mono-m { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #595c53; }
+    .green-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #3b5948; font-weight: 600; }
+    .orange-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #ad5c3a; font-weight: 600; }
+    .btn-on-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #fbfaf5; font-weight: 600; }
+    .bar-g { fill: #3b5948; }
+    .bar-s { fill: #8aa07a; }
+    .bar-o { fill: #ad5c3a; }
+    .bar-m { fill: #e0e3d6; }
+  </style>
+
+<rect class="bg" x="0" y="0" width="1440" height="916"/>
+<rect class="paper" x="120" y="28" width="340" height="860" rx="10"/>
+<text class="serif" x="140" y="68" font-size="32">stats</text>
+<rect class="pill" x="288" y="42" width="72" height="28" rx="6"/>
+<text class="sans" x="324" y="61" font-size="12" text-anchor="middle">24h</text>
+<rect class="pill-on" x="366" y="42" width="74" height="28" rx="6"/>
+<text class="btn-on-t" x="403" y="61" font-size="12" text-anchor="middle">7 days</text>
+<text class="muted" x="140" y="94" font-size="11">10–17 Dec UTC · vs Previous period ▾</text>
+<line class="rule" x1="140" y1="108" x2="440" y2="108"/>
+<rect x="140" y="128" width="3" height="148" fill="#3b5948" rx="1"/>
+<text class="muted" x="152" y="144" font-size="10">POWER OF THE SWARM</text>
+<text class="kpi" x="152" y="188" font-size="30">6.43 pts/day</text>
+<text class="green-t" x="152" y="212" font-size="12">+1.29 vs prev</text>
+<text class="muted" x="152" y="236" font-size="11">12 PRs (28p) + 7 done (17p) · avg 2.37</text>
+<text class="mono-m" x="152" y="260" font-size="10">▸ inspect formula &amp; cohort</text>
+<line class="hair" x1="140" y1="286" x2="440" y2="286"/>
+<rect x="140" y="302" width="3" height="148" fill="#ad5c3a" rx="1"/>
+<text class="muted" x="152" y="318" font-size="10">DECISIONS REACHING YOU</text>
+<text class="kpi" x="152" y="362" font-size="30">0.64 /th · 3.14 /d</text>
+<text class="green-t" x="152" y="386" font-size="12">−0.18 /th · −0.72 /d</text>
+<text class="muted" x="152" y="410" font-size="11">18 work · 3 ORCH · 1 stale (22 total)</text>
+<text class="mono-m" x="152" y="434" font-size="10">▸ inspect formula &amp; cohort</text>
+<line class="hair" x1="140" y1="460" x2="440" y2="460"/>
+<rect x="140" y="476" width="3" height="148" fill="#3b5948" rx="1"/>
+<text class="muted" x="152" y="492" font-size="10">COST / CLEAN MERGED PR</text>
+<text class="kpi" x="152" y="536" font-size="30">$8.40</text>
+<text class="green-t" x="152" y="560" font-size="12">−$1.70 vs prev</text>
+<text class="muted" x="152" y="584" font-size="11">$84 known API / 10 clean · 2 sub runs</text>
+<text class="mono-m" x="152" y="608" font-size="10">▸ inspect formula &amp; cohort</text>
+<line class="hair" x1="140" y1="634" x2="440" y2="634"/>
+<rect x="140" y="650" width="3" height="148" fill="#3b5948" rx="1"/>
+<text class="muted" x="152" y="666" font-size="10">FIRST-PASS GREEN</text>
+<text class="kpi" x="152" y="710" font-size="30">86%</text>
+<text class="green-t" x="152" y="734" font-size="12">+8 pp vs prev</text>
+<text class="muted" x="152" y="758" font-size="11">12 / 14 first check attempts · 2 pending</text>
+<text class="mono-m" x="152" y="782" font-size="10">▸ inspect formula &amp; cohort</text>
+<line class="hair" x1="140" y1="808" x2="440" y2="808"/>
+<rect class="paper" x="484" y="28" width="836" height="860" rx="10"/>
+<rect class="pill-on" x="508" y="44" width="178" height="42" rx="6"/>
+<rect class="bar-o" x="508" y="86" width="178" height="3"/>
+<text class="btn-on-t" x="597" y="70" font-size="15" text-anchor="middle">engines &amp; tokens</text>
+<text class="muted" x="773" y="70" font-size="13" text-anchor="middle">quality &amp; delivery</text>
+<text class="muted" x="927" y="70" font-size="13" text-anchor="middle">cycle &amp; velocity</text>
+<text class="muted" x="1074" y="70" font-size="13" text-anchor="middle">compare &amp; runs</text>
+<line class="rule" x1="508" y1="89" x2="1296" y2="89"/>
+<text class="sans" x="508" y="122" font-size="15" font-weight="600">Verified 4-engine token &amp; spend ledger (7 days)</text>
+<text class="muted" x="508" y="142" font-size="12">Cumulative Codex sessions differenced · Antigravity Cloud &amp; Claude result.usage reconciled · poll helpers isolated</text>
+<rect class="wash" x="508" y="158" width="188" height="62" rx="8"/>
+<text class="sans" x="520" y="180" font-size="13" font-weight="600">Claude</text>
+<text class="mono" x="520" y="200" font-size="12">2.48M · $34.80</text>
+<text class="muted" x="682" y="180" font-size="11" text-anchor="end">64 runs</text>
+<rect class="wash" x="707" y="158" width="188" height="62" rx="8"/>
+<text class="sans" x="719" y="180" font-size="13" font-weight="600">Codex</text>
+<text class="mono" x="719" y="200" font-size="12">4.12M · sub</text>
+<text class="muted" x="881" y="180" font-size="11" text-anchor="end">52 runs</text>
+<rect class="wash" x="906" y="158" width="188" height="62" rx="8"/>
+<text class="sans" x="918" y="180" font-size="13" font-weight="600">Antigravity</text>
+<text class="mono" x="918" y="200" font-size="12">3.26M · sub</text>
+<text class="muted" x="1080" y="180" font-size="11" text-anchor="end">48 runs</text>
+<rect class="wash" x="1105" y="158" width="188" height="62" rx="8"/>
+<text class="sans" x="1117" y="180" font-size="13" font-weight="600">Pi</text>
+<text class="mono" x="1117" y="200" font-size="12">620K · $1.84</text>
+<text class="muted" x="1279" y="180" font-size="11" text-anchor="end">19 runs</text>
+<line class="rule" x1="508" y1="256" x2="1296" y2="256"/>
+<text class="muted" x="508" y="250" font-size="12" text-anchor="start">Engine / model</text>
+<text class="muted" x="814" y="250" font-size="12" text-anchor="end">Runs</text>
+<text class="muted" x="924" y="250" font-size="12" text-anchor="end">New + CW</text>
+<text class="muted" x="1019" y="250" font-size="12" text-anchor="end">Output</text>
+<text class="muted" x="1134" y="250" font-size="12" text-anchor="end">Cache reads</text>
+<text class="muted" x="1280" y="250" font-size="12" text-anchor="end">API USD</text>
+<text class="sans" x="508" y="282" font-size="13">Claude · claude-opus-5-5</text>
+<text class="mono" x="814" y="282" font-size="12" text-anchor="end">64</text>
+<text class="mono" x="924" y="282" font-size="12" text-anchor="end">2.10M</text>
+<text class="mono" x="1019" y="282" font-size="12" text-anchor="end">380K</text>
+<text class="mono" x="1134" y="282" font-size="12" text-anchor="end">18.4M</text>
+<text class="mono" x="1280" y="282" font-size="12" text-anchor="end">$34.80</text>
+<line class="hair" x1="508" y1="292" x2="1296" y2="292"/>
+<text class="sans" x="508" y="314" font-size="13">Codex cloud · gpt-6.1-sol</text>
+<text class="mono" x="814" y="314" font-size="12" text-anchor="end">52</text>
+<text class="mono" x="924" y="314" font-size="12" text-anchor="end">3.42M</text>
+<text class="mono" x="1019" y="314" font-size="12" text-anchor="end">700K</text>
+<text class="mono" x="1134" y="314" font-size="12" text-anchor="end">39.6M</text>
+<text class="mono" x="1280" y="314" font-size="12" text-anchor="end">— (sub)</text>
+<line class="hair" x1="508" y1="324" x2="1296" y2="324"/>
+<text class="sans" x="508" y="346" font-size="13">Antigravity cloud · gemini-3-pro</text>
+<text class="mono" x="814" y="346" font-size="12" text-anchor="end">48</text>
+<text class="mono" x="924" y="346" font-size="12" text-anchor="end">2.71M</text>
+<text class="mono" x="1019" y="346" font-size="12" text-anchor="end">550K</text>
+<text class="mono" x="1134" y="346" font-size="12" text-anchor="end">24.1M</text>
+<text class="mono" x="1280" y="346" font-size="12" text-anchor="end">— (sub)</text>
+<line class="hair" x1="508" y1="356" x2="1296" y2="356"/>
+<text class="sans" x="508" y="378" font-size="13">Pi · openrouter/deepseek/r1</text>
+<text class="mono" x="814" y="378" font-size="12" text-anchor="end">19</text>
+<text class="mono" x="924" y="378" font-size="12" text-anchor="end">490K</text>
+<text class="mono" x="1019" y="378" font-size="12" text-anchor="end">130K</text>
+<text class="mono" x="1134" y="378" font-size="12" text-anchor="end">1.9M</text>
+<text class="mono" x="1280" y="378" font-size="12" text-anchor="end">$1.84</text>
+<line class="hair" x1="508" y1="388" x2="1296" y2="388"/>
+<text class="sans" x="508" y="410" font-size="13">Core helpers (decider · summary)</text>
+<text class="mono" x="814" y="410" font-size="12" text-anchor="end">184</text>
+<text class="mono" x="924" y="410" font-size="12" text-anchor="end">260K</text>
+<text class="mono" x="1019" y="410" font-size="12" text-anchor="end">80K</text>
+<text class="mono" x="1134" y="410" font-size="12" text-anchor="end">2.8M</text>
+<text class="mono" x="1280" y="410" font-size="12" text-anchor="end">$1.42</text>
+<line class="hair" x1="508" y1="420" x2="1296" y2="420"/>
+<rect class="wash" x="504" y="426" width="796" height="32" rx="4"/>
+<text class="sans" x="508" y="446" font-size="13" font-weight="600">Total · 10.82M primary · 86.8M cache reads · $38.06 known API USD</text>
+<text class="sans" x="508" y="510" font-size="14" font-weight="600">By run kind</text>
+<rect class="paper" x="508" y="524" width="252" height="72" rx="8"/>
+<text class="sans" x="522" y="548" font-size="13" font-weight="500">Work runs (142)</text>
+<text class="mono" x="522" y="576" font-size="12">8.90M tokens · $29.40 known</text>
+<rect class="paper" x="776" y="524" width="252" height="72" rx="8"/>
+<text class="sans" x="790" y="548" font-size="13" font-weight="500">Reviews (29)</text>
+<text class="mono" x="790" y="576" font-size="12">1.24M tokens · $6.10 known</text>
+<rect class="paper" x="1044" y="524" width="252" height="72" rx="8"/>
+<text class="sans" x="1058" y="548" font-size="13" font-weight="500">Orchestrator (12)</text>
+<text class="mono" x="1058" y="576" font-size="12">340K tokens · $1.14 known</text>
+<line class="rule" x1="508" y1="624" x2="1296" y2="624"/>
+<text class="sans" x="508" y="652" font-size="13">▸ Cloud relay poll helpers · 3,120 calls · $0.94 known · 0 unmatched · 4 failed</text>
+<line class="rule" x1="508" y1="670" x2="1296" y2="670"/>
+<text class="sans" x="508" y="698" font-size="13">▸ Runtime generations (2 matched) · Methodology</text>
+</svg>

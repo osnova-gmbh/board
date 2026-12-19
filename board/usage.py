@@ -307,10 +307,10 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
     _safe(go)
 
 
-def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "") -> str:
+def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "", call_id: str | None = None) -> str:
     """A short engine call that is no thread's run (the decider, a summary): its engine, model and effort as its
     command line says. Kept as "call" lines, which load() and the dashboard's run counts leave out."""
-    call_id = uuid.uuid4().hex
+    cid = str(call_id or uuid.uuid4().hex)
     def go():
         row = {"ev": "call", "kind": kind, "at": now_s(), "engine": facts.get("engine") or "",
                "model": facts.get("model") or "", "effort": facts.get("effort") or "", "cwd": str(cwd or "")}
@@ -328,10 +328,10 @@ def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "
         gone = missing(row)
         if gone:
             row["missing"] = gone
-        row.update(callId=call_id, gen=generations._last)
+        row.update(callId=cid, gen=generations._last)
         _append([row])
     _safe(go)
-    return call_id
+    return cid
 
 
 def record_call_use(kind: str, facts: dict[str, Any], tc: TokenCount, thread: str = "", call_id: str = "") -> None:
@@ -350,6 +350,22 @@ def record_call_use(kind: str, facts: dict[str, Any], tc: TokenCount, thread: st
         if got.get("spend") is not None:
             row["spend"] = got["spend"]
         row.update(callId=call_id, gen=generations._last)
+        _append([row])
+    _safe(go)
+
+
+def record_call_end(call_id: str, kind: str, facts: dict[str, Any], outcome: str = "error", reason: str = "",
+                    thread: str = "") -> None:
+    """Record that a helper call finished without usage telemetry (failed, rate-limited, or empty reply)."""
+    if not call_id:
+        return
+    def go():
+        row: dict[str, Any] = {"ev": "call-end", "callId": call_id, "at": now_s(), "kind": kind,
+                               "engine": facts.get("engine") or "", "outcome": str(outcome or "error")}
+        if reason:
+            row["reason"] = str(reason)[:160]
+        if thread:
+            row["thread"] = thread
         _append([row])
     _safe(go)
 
@@ -571,7 +587,12 @@ def codex_reported(sid: str, find: Callable[[str], str] | None = None) -> dict[s
 
 # API list prices per million tokens, for a log line whose model usage carries no costUSD of its own (Claude's lines
 # do). A cache write is priced as input: x1.25 for the 5-minute cache, x2 for the 1-hour one.
-PRICES = {"opus": {"in": 4.0, "out": 20.0, "cache_read": 0.2}, "sonnet": {"in": 2.0, "out": 10.0, "cache_read": 0.1}}
+PRICES = {
+    "fable": {"in": 8.0, "out": 40.0, "cache_read": 0.2},
+    "opus": {"in": 4.0, "out": 20.0, "cache_read": 0.2},
+    "sonnet": {"in": 2.0, "out": 10.0, "cache_read": 0.1},
+    "haiku": {"in": 0.10, "out": 0.50, "cache_read": 0.01},
+}
 
 
 def usage_usd(model: str, u: dict[str, Any]) -> float | None:
@@ -614,28 +635,35 @@ class TokenCount:
     """The tokens a run used, from its log lines, in two forms.
 
     "use": the run's own share by model: new input ("in"), cache writes ("cw"), output ("out"), cache reads ("cr") and
-    the dollars at API list prices ("usd", None where nothing prices the model). It is never a running total, so
-    runs can be added up:
-    - Claude: the sum of every result line's model_usage_since_last_result. A result's modelUsage and total_cost_usd are
-      the running total of the *process*, which starts from the session's saved total when it resumes a session: two
-      processes on one session at once each start from the same saved total and the later one overwrites the other's
-      share, so the step from one run's total to the next is wrong (negative, or twice the truth). A log with no
-      model_usage_since_last_result has no "use" (its tokens stay the old running total, cum=True);
-    - Codex and Pi: the runners write a "board.usage" line for every model call (codex_runner.py: the app-server's
-      thread/tokenUsage/updated; steer_runner.py: Pi's message_end), a "codex exec" turn.completed carries its usage;
-    - cloud: the result's board_usage (the turn's tokens by model, cloud_runner.py).
-    fresh: a single call that starts its own session (the decider, a summary): its modelUsage is its own share.
+    the dollars at API list prices ("usd", None where nothing prices the model). It is never a running total unless
+    cum=True is explicitly set (resumed codex exec / codex cloud sessions whose turn.completed carries session totals,
+    which downstream aggregators difference by (engine, session or thread)):
+    - Claude: the sum of every result line's model_usage_since_last_result, else modelUsage when fresh=True, else
+      per-run result.usage attributed to the run's model. A log with none of those keeps the running total (cum=True);
+    - Codex, Antigravity and Pi: the runners write a "board.usage" line for every model call (codex_runner.py: the
+      app-server's thread/tokenUsage/updated; antigravity_cloud_runner.py: ACP prompt usage; steer_runner.py: Pi/agy),
+      a "codex exec" turn.completed carries its usage (marked cum=True when resuming a session);
+    - cloud: the result's board_usage (the turn's tokens by model, cloud_runner.py) or Antigravity Cloud result.usage.
+    fresh: a single call that starts its own session (the decider, a summary, an unresumed run or review): its
+    modelUsage is its own share.
 
-    "tokens": new input + cache writes + output (cache reads are the same context read again); with "use" it is the
-    run's own share and cum is False. Without it (an old log) it is Claude's conversation total (cum=True: the run's
-    share is the step from the thread's run before, board/stats.py).
+    "tokens": new input + cache writes + output (cache reads are the same context read again); with "use" and cum=False
+    it is the run's own share. With cum=True it is a session running total (differenced from the prior run of the same
+    session/thread by resolve_own_use / resolve_own_tokens).
 
     And what the run cost at API list prices (spend, by model): the sum of every result line's
-    model_usage_since_last_result; a log without that field gets its LAST result's modelUsage, which is already the
-    running total of the whole log (adding those up counts every earlier result again)."""
+    model_usage_since_last_result (or per-run result.usage); a log without those gets its LAST result's modelUsage,
+    which is already the running total of the whole log."""
 
-    def __init__(self, fresh: bool = False) -> None:
+    def __init__(self, fresh: bool = False, resumed_codex: bool = False, session_id: str = "") -> None:
         self.fresh = fresh
+        self.resumed_codex = resumed_codex
+        self.codex_cum = False
+        self.session_id = str(session_id or "")
+        self.model_hint = ""
+        self.provider = ""
+        self.seen_board_usage = False
+        self.use_source = ""
         self.claude: int | None = None
         self.turns = 0
         self.since: dict[str, float] | None = None
@@ -663,8 +691,36 @@ class TokenCount:
                 self.add(str(m), v.get("inputTokens") or 0, v.get("cacheCreationInputTokens") or 0,
                          v.get("outputTokens") or 0, v.get("cacheReadInputTokens") or 0, usage_usd(m, v))
 
+    def _add_result_usage(self, u: dict[str, Any], model: str, *, claude_semantics: bool) -> bool:
+        raw_in = int(u.get("input_tokens") or 0)
+        cached = int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens") or 0)
+        cw = int(u.get("cache_creation_input_tokens") or u.get("cache_write_tokens") or 0)
+        out_tok = int(u.get("output_tokens") or 0) + int(u.get("thought_tokens") or u.get("thinking_tokens") or 0)
+        if not any((raw_in, cached, cw, out_tok)):
+            return False
+        new_in = raw_in if (claude_semantics or cw > 0 or raw_in < cached) else max(0, raw_in - cached)
+        usd = usage_usd(model, {"inputTokens": new_in, "cacheCreationInputTokens": cw,
+                                "outputTokens": out_tok, "cacheReadInputTokens": cached}) if model else None
+        self.add(model, new_in, cw, out_tok, cached, usd)
+        if usd is not None:
+            self.since = self.since if self.since is not None else {}
+            self.since[model] = self.since.get(model, 0.0) + usd
+        if not self.use_source:
+            self.use_source = "result.usage"
+        return True
+
     def see(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
+        if t in ("board.run", "board.cloud", "board.engine") and ev.get("model"):
+            self.model_hint = str(ev["model"])
+        elif t == "system" and ev.get("subtype") == "init" and ev.get("model"):
+            self.model_hint = str(ev["model"])
+        if t == "board.cloud" and ev.get("provider"):
+            self.provider = str(ev["provider"])
+        if t == "board.cloud" and ev.get("session") and not self.session_id:
+            self.session_id = str(ev["session"])
+        elif t == "thread.started" and ev.get("thread_id") and not self.session_id:
+            self.session_id = str(ev["thread_id"])
         if t == "result" and isinstance(ev.get("modelUsage"), dict):
             n = 0
             for v in ev["modelUsage"].values():
@@ -679,6 +735,12 @@ class TokenCount:
                 self._add_claude(ev["model_usage_since_last_result"])
             elif self.fresh:
                 self._add_claude(ev["modelUsage"])
+            elif isinstance(ev.get("usage"), dict) and ev["usage"]:
+                mu_keys = [str(k) for k in ev["modelUsage"]]
+                model = self.model_hint if (self.model_hint and (not mu_keys or self.model_hint in mu_keys)) else (
+                    mu_keys[0] if mu_keys else self.model_hint)
+                if not self._add_result_usage(ev["usage"], model, claude_semantics=True):
+                    self.use_ok = False
             else:
                 self.use_ok = False
         elif t == "result" and isinstance(ev.get("board_usage"), dict):       # a cloud run (cloud_runner.py)
@@ -695,15 +757,35 @@ class TokenCount:
                         usd = usage_usd(str(m), {"inputTokens": a[0], "outputTokens": a[1], "cacheCreationInputTokens": a[2],
                                                  "cacheReadInputTokens": a[3]})
                     self.add(str(m), a[0], a[2], a[1], a[3], float(usd) if isinstance(usd, (int, float)) else None)
+        elif t == "result" and isinstance(ev.get("usage"), dict) and not self.seen_board_usage:
+            model = str(ev.get("model") or self.model_hint or "")
+            # Claude and Antigravity report input without the cache reads (Antigravity: inputTokens + outputTokens +
+            # cachedReadTokens == totalTokens, tests/fixtures/usage_streams/agy_acp_cache_read.jsonl); Codex includes them
+            self._add_result_usage(ev["usage"], model,
+                                   claude_semantics="claude" in model.lower() or self.provider == "antigravity")
         elif t == "turn.completed" and isinstance(ev.get("usage"), dict):
             u = ev["usage"]
             cached = int(u.get("cached_input_tokens") or 0)
-            self.turns += max(0, int(u.get("input_tokens") or 0) - cached) + int(u.get("output_tokens") or 0)
+            new_in = max(0, int(u.get("input_tokens") or 0) - cached)
+            out_tok = int(u.get("output_tokens") or 0)
             if ev.get("source") != "board-usage":                              # (a cloud run's own turn line: its result says it)
-                self.add(str(ev.get("model") or u.get("model") or ""), max(0, int(u.get("input_tokens") or 0) - cached),
-                         int(u.get("cache_write_input_tokens") or 0), int(u.get("output_tokens") or 0), cached, None, _reasoning(u))
-        elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi)
-            self.add(str(ev.get("model") or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
+                if self.resumed_codex or ev.get("cumulative"):
+                    self.codex_cum = True
+                    if ev.get("session"):
+                        self.session_id = str(ev["session"])
+                    self.turns = new_in + out_tok
+                    self.use[""] = _use_row("", new_in, 0, out_tok, cached, None)
+                    if _reasoning(u):
+                        self.use[""]["re"] = _reasoning(u)
+                else:
+                    self.turns += new_in + out_tok
+                    self.add(str(ev.get("model") or u.get("model") or ""), new_in, int(u.get("cache_write_input_tokens") or 0),
+                             out_tok, cached, None, _reasoning(u))
+            else:
+                self.turns += new_in + out_tok
+        elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi, Antigravity)
+            self.seen_board_usage = True
+            self.add(str(ev.get("model") or self.model_hint or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
                      ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0)
         elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
             m = ev["message"]                                                  # Pi's print mode (the decision engine)
@@ -728,11 +810,20 @@ class TokenCount:
     def fields(self) -> dict[str, Any]:
         if self.use_ok and self.use:
             tokens = sum(r["in"] + r["cw"] + r["out"] for r in self.use.values())
-            return {"tokens": tokens, "cum": False, "use": {m: {k: v for k, v in r.items() if k != "model"}
-                                                            for m, r in self.use.items()}, **self.spend()}
+            out: dict[str, Any] = {
+                "tokens": tokens,
+                "cum": bool(self.codex_cum),
+                "use": {m: {k: v for k, v in r.items() if k != "model"} for m, r in self.use.items()},
+                **self.spend(),
+            }
+            if self.session_id:
+                out["session"] = self.session_id
+            if self.use_source:
+                out["useSource"] = self.use_source
+            return out
         if self.claude is not None:
             return {"tokens": self.claude, "cum": True, **self.spend()}
-        return {"tokens": self.turns, "cum": False} if self.turns else {}
+        return {"tokens": self.turns, "cum": bool(self.codex_cum)} if self.turns else {}
 
 
 def _audit_end(run_id: str, msg: dict[str, Any], row: dict[str, Any]) -> None:
@@ -755,21 +846,30 @@ def _audit_end(run_id: str, msg: dict[str, Any], row: dict[str, Any]) -> None:
     store.board_store().event(tid, "peer:" + tid, "run.finished", run_id, str(msg.get("id") or run_id), ext)
 
 
+def _wake_stats() -> None:
+    from . import statscache
+    statscache._wake.set()
+
+
 def record_end(run_id: str, msg: dict[str, Any], tokens: TokenCount | None = None) -> None:
     cost = msg.get("cost")
     row = {"ev": "end", "run": run_id, "end": now_s(), "outcome": str(msg.get("state") or ""),
            "cost": cost if isinstance(cost, (int, float)) else None, **(tokens.fields() if tokens else {})}
     _safe(lambda: _append([row]))
+    _safe(_wake_stats)
     _safe(lambda: _audit_end(run_id, msg, row))
 
 
-def log_tokens(path: pathlib.Path) -> dict[str, Any]:
-    """TokenCount over a whole log (only the lines that can carry usage are parsed)."""
-    tc = TokenCount()
+def log_tokens(path: pathlib.Path, *, fresh: bool = False, resumed_codex: bool = False) -> dict[str, Any]:
+    """TokenCount over a whole log (only the lines that can carry usage or model/session hints are parsed)."""
+    tc = TokenCount(fresh=fresh, resumed_codex=resumed_codex)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if '"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line or "board_usage" in line:
+                if ('"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line
+                        or "board_usage" in line or '"usage"' in line or '"board.run"' in line
+                        or '"board.cloud"' in line or '"board.engine"' in line or '"init"' in line
+                        or '"thread.started"' in line):
                     try:
                         ev = json.loads(line)
                     except ValueError:
@@ -977,7 +1077,7 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
 def ensure_backfill() -> None:
     """Fill the ledger from the old logs once (a "backfill" line marks it done). A ledger filled before runs counted
     their tokens gets them added once from the same logs, and one written before runs kept their spend gets that."""
-    if _tokens_filled and _spend_filled and _use_filled:
+    if _tokens_filled and _spend_filled and _use_filled and _reconcile_v2_ledger == str(LEDGER):
         return
     with _fill_lock:
         runs, filled = load()
@@ -985,6 +1085,7 @@ def ensure_backfill() -> None:
             _fill_tokens(runs)
             _fill_spend(runs)
             _fill_use(runs)
+            _reconcile_v2(runs)
             return
         with store.lock:
             snap = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
@@ -993,16 +1094,102 @@ def ensure_backfill() -> None:
         started = load()[0]                  # runs that started while the old logs were read keep their own lines
         rows = [r for r in rows if r["run"] not in started]
         _append([*rows, {"ev": "backfill", "at": now_s(), "runs": len(rows)}, {"ev": "tokens-filled", "at": now_s()},
-                 {"ev": "spend-filled", "at": now_s()}, {"ev": "use-filled", "at": now_s()}])
+                 {"ev": "spend-filled", "at": now_s()}, {"ev": "use-filled", "at": now_s()},
+                 {"ev": "usage-reconcile-v2", "at": now_s()}])
         _mark_tokens()
         _mark_spend()
         _mark_use()
+        _mark_reconcile_v2()
 
 
 _fill_lock = threading.Lock()
 _tokens_filled = False
 _spend_filled = False
 _use_filled = False
+_reconcile_v2_ledger = ""
+
+
+def _mark_reconcile_v2() -> None:
+    global _reconcile_v2_ledger
+    _reconcile_v2_ledger = str(LEDGER)
+
+
+def _inspect_codex_log(path: pathlib.Path) -> tuple[bool, bool, bool, str]:
+    """Return (has_turn_completed, has_board_usage, has_oscillation_spike, session_id) for one Codex log."""
+    has_tc = has_bu = spike = False
+    sid = ""
+    prev_primary = 0
+    saw_drop = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "turn.completed" not in line and '"board.usage"' not in line and '"board.cloud"' not in line and '"thread.started"' not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                t = ev.get("type")
+                if t == "board.cloud" and ev.get("session") and not sid:
+                    sid = str(ev["session"])
+                elif t == "thread.started" and ev.get("thread_id") and not sid:
+                    sid = str(ev["thread_id"])
+                elif t == "turn.completed" and ev.get("source") != "board-usage":
+                    has_tc = True
+                elif t == "board.usage" and not ev.get("kind"):
+                    has_bu = True
+                    prim = int(ev.get("in") or 0) + int(ev.get("cw") or 0) + int(ev.get("out") or 0)
+                    if prev_primary > 0 and prim < prev_primary * 0.2:
+                        saw_drop = True
+                    if saw_drop and prim >= 50_000_000:
+                        spike = True
+                    prev_primary = prim
+    except OSError:
+        pass
+    return has_tc, has_bu, spike, sid
+
+
+def _reconcile_v2(runs: dict[str, dict[str, Any]]) -> None:
+    """One-time idempotent repair for historical ledger rows:
+    1. Backfill missing 'use' from historical Antigravity Cloud / Claude result.usage logs;
+    2. Mark historical resumed codex exec / codex cloud runs as cum=True so totals difference cleanly;
+    3. Flag historical codex app-server logs with extreme subagent baseline oscillation spikes as suspect=True."""
+    if _reconcile_v2_ledger == str(LEDGER):
+        return
+    if LEDGER.exists() and '"usage-reconcile-v2"' in LEDGER.read_text(encoding="utf-8", errors="replace"):
+        return _mark_reconcile_v2()
+    rows: list[dict[str, Any]] = []
+    codex_thread_counts: dict[str, int] = {}
+    for r in runs.values():
+        if r.get("engine") == engines.CODEX and r.get("kind") != "review" and r.get("thread"):
+            tid = str(r["thread"])
+            codex_thread_counts[tid] = codex_thread_counts.get(tid, 0) + 1
+    for rid, r in runs.items():
+        if not r.get("end") or not r.get("thread"):
+            continue
+        log_path = config.LOGS / f"{r.get('thread')}-{rid}.jsonl"
+        if "use" not in r:
+            got = log_tokens(log_path, fresh=r.get("kind") == "review")
+            if got.get("use"):
+                upd: dict[str, Any] = {"ev": "update", "run": rid, "tokens": got["tokens"], "cum": bool(got.get("cum")), "use": got["use"]}
+                for k in ("spend", "spendBy", "useSource", "session"):
+                    if k in got:
+                        upd[k] = got[k]
+                rows.append(upd)
+            continue
+        if r.get("engine") == engines.CODEX and r.get("kind") != "review" and not r.get("suspect"):
+            has_tc, has_bu, spike, sid = _inspect_codex_log(log_path)
+            if spike:
+                rows.append({"ev": "update", "run": rid, "suspect": True})
+            elif has_tc and not has_bu and not r.get("cum") and codex_thread_counts.get(str(r["thread"]), 0) > 1:
+                upd_c: dict[str, Any] = {"ev": "update", "run": rid, "cum": True}
+                if sid:
+                    upd_c["session"] = sid
+                rows.append(upd_c)
+    _append([*rows, {"ev": "usage-reconcile-v2", "at": now_s(), "repaired": len(rows)}])
+    _mark_reconcile_v2()
 
 
 def _mark_use() -> None:
@@ -1023,7 +1210,7 @@ def _fill_use(runs: dict[str, dict[str, Any]]) -> None:
         if "use" not in r and r.get("end") and r.get("thread"):
             got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
             if got.get("use"):
-                rows.append({"ev": "update", "run": rid, "tokens": got["tokens"], "cum": False, "use": got["use"]})
+                rows.append({"ev": "update", "run": rid, "tokens": got["tokens"], "cum": bool(got.get("cum")), "use": got["use"]})
     _append([*rows, {"ev": "use-filled", "at": now_s()}])
     _mark_use()
 
@@ -1071,6 +1258,80 @@ def _fill_tokens(runs: dict[str, dict[str, Any]]) -> None:
                 rows.append({"ev": "update", "run": rid, **got})
     _append([*rows, {"ev": "tokens-filled", "at": now_s()}])
     _mark_tokens()
+
+
+# ---- cumulative session differencing (shared by summary, stats, and tokenstats) ------------------------------------
+
+def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float | None, dict[str, dict[str, Any]] | None]]:
+    """Derive each run's own (tokens, use) share.
+
+    Runs with cum=True (resumed codex exec / codex cloud sessions, or legacy Claude running totals) are differenced
+    against the previous run in the same (engine, session or thread) stream sorted by start time. If primary tokens
+    drop by >5% (new session or compaction reset), the baseline resets to the new run's counts."""
+    groups: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    out: dict[str, tuple[float | None, dict[str, dict[str, Any]] | None]] = {}
+    for rid, r in runs.items():
+        if r.get("suspect"):
+            out[rid] = (None, None)
+            continue
+        eng = str(r.get("engine") or engines.CLAUDE)
+        key = (eng, str(r.get("session") or r.get("thread") or rid))
+        groups.setdefault(key, []).append((rid, r))
+    for items in groups.values():
+        items.sort(key=lambda pair: (float(pair[1].get("at") or pair[1].get("end") or 0.0), pair[0]))
+        prev_tok: float = 0.0
+        prev_use: dict[str, dict[str, Any]] | None = None
+        prev_primary: int = 0
+        for rid, r in items:
+            raw_use = r.get("use") if isinstance(r.get("use"), dict) and r["use"] else None
+            tok = r.get("tokens")
+            if r.get("cum") and r.get("kind") != "review":
+                if raw_use is not None:
+                    cur_primary = sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
+                                      for u in raw_use.values() if isinstance(u, dict))
+                    reset = prev_use is None or (prev_primary > 0 and cur_primary < prev_primary * 0.95)
+                    own_use: dict[str, dict[str, Any]] = {}
+                    for m, u in raw_use.items():
+                        if not isinstance(u, dict):
+                            continue
+                        pu = {} if reset else (prev_use or {}).get(m, {})
+                        row: dict[str, Any] = {
+                            "in": max(0, int(u.get("in") or 0) - int(pu.get("in") or 0)),
+                            "cw": max(0, int(u.get("cw") or 0) - int(pu.get("cw") or 0)),
+                            "out": max(0, int(u.get("out") or 0) - int(pu.get("out") or 0)),
+                            "cr": max(0, int(u.get("cr") or 0) - int(pu.get("cr") or 0)),
+                            "usd": None,
+                        }
+                        if u.get("re") or pu.get("re"):
+                            row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
+                        if isinstance(u.get("usd"), (int, float)):
+                            p_usd = float(pu["usd"]) if isinstance(pu.get("usd"), (int, float)) else 0.0
+                            row["usd"] = round(max(0.0, float(u["usd"]) - p_usd), 6)
+                        own_use[m] = row
+                    prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
+                    prev_primary = cur_primary
+                    own_tok = float(sum(u["in"] + u["cw"] + u["out"] for u in own_use.values()))
+                    prev_tok = float(cur_primary)
+                    out[rid] = (own_tok, own_use)
+                elif isinstance(tok, (int, float)):
+                    own_tok = float(tok) - prev_tok if tok >= prev_tok else float(tok)
+                    prev_tok = float(tok)
+                    out[rid] = (own_tok, None)
+                else:
+                    out[rid] = (None, None)
+            else:
+                # A non-cumulative first turn on a session (e.g. initial codex exec --cloud before resume) seeds the
+                # baseline so a subsequent cum=True resumed turn subtracts turn 1 instead of counting turn 1 twice.
+                if raw_use is not None and r.get("kind") != "review":
+                    cur_primary = sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
+                                      for u in raw_use.values() if isinstance(u, dict))
+                    if prev_use is None:
+                        prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
+                        prev_primary = cur_primary
+                if isinstance(tok, (int, float)) and prev_tok == 0.0 and r.get("kind") != "review":
+                    prev_tok = float(tok)
+                out[rid] = (float(tok) if isinstance(tok, (int, float)) else None, raw_use)
+    return out
 
 
 # ---- the dashboard's numbers ---------------------------------------------------------------------------------------
@@ -1145,23 +1406,12 @@ def stats(period: str = "week", by: str = "engine", filters: dict[str, list[str]
 
 def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate per-engine runs, own tokens, measured runs/calls, and estimated spend."""
-    by_thread: dict[str, list[dict[str, Any]]] = {}
-    for r in ledger.values():
-        if isinstance(r.get("at"), (int, float)):
-            by_thread.setdefault(str(r.get("thread")), []).append(r)
+    resolved = resolve_own_runs({rid: r for rid, r in ledger.items() if isinstance(r.get("at"), (int, float))})
     measured: list[dict[str, Any]] = []
-    for rs in by_thread.values():
-        prev: float = 0
-        for r in sorted(rs, key=lambda x: x["at"]):
-            tok = r.get("tokens")
-            own = None
-            if isinstance(tok, (int, float)):
-                if r.get("cum") and r.get("kind") != "review":
-                    own = tok - prev if tok >= prev else tok
-                    prev = tok
-                else:
-                    own = tok
-            measured.append(dict(r, own=own))
+    for rid, r in ledger.items():
+        if isinstance(r.get("at"), (int, float)):
+            own, own_use = resolved.get(rid, (None, None))
+            measured.append(dict(r, own=own, own_use=own_use))
     rows = []
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
@@ -1169,14 +1419,14 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
         paid = engines.caps(engine).paid
         parts = {"in": 0, "cr": 0, "cw": 0, "out": 0, "re": 0}
         for r in mine:
-            for u in (r.get("use") or {}).values() if isinstance(r.get("use"), dict) else ():
+            for u in (r.get("own_use") or {}).values() if isinstance(r.get("own_use"), dict) else ():  # not session totals
                 for k in parts:
                     parts[k] += int(u.get(k) or 0) if isinstance(u, dict) else 0
         rows.append({"engine": engine, "runs": len(mine),
                      "tokens": sum(r.get("own", 0) or 0 for r in mine),
                      "input_tokens": parts["in"], "cached_input_tokens": parts["cr"], "cache_write_tokens": parts["cw"],
                      "output_tokens": parts["out"], "reasoning_tokens": parts["re"],
-                     "measured_runs": sum(isinstance(r.get("tokens"), (int, float)) for r in mine),
+                     "measured_runs": sum(isinstance(r.get("own"), (int, float)) for r in mine),
                      "measured_calls": len(helpers),
                      "estimated_spend": round(sum(r["cost"] for r in helpers) + sum(r.get("spend", r.get("cost", 0) if paid else 0) or 0 for r in mine), 6),
                      "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if paid else None), (int, float)) for r in mine),

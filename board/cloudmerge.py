@@ -132,8 +132,9 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
-    from . import pr_recovery, winverify
+    from . import measurements, pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, target)
+    measurements.emit_pr_observation(repo, pr, thread=tid, episode_id=str(t.get("episodeId") or tid), info=info, source="GitHub")
     with store.lock:
         live_t = store.state["threads"].get(tid)
         if isinstance(live_t, dict):
@@ -193,6 +194,12 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
         store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
+        if not res["queued"]:
+            from . import measurements
+            with store.lock:
+                ep = str((store.state["threads"].get(tid) or {}).get("episodeId") or tid or "")
+            measurements.emit_merge_and_allocations(
+                repo, int(pr), thread=str(tid or ""), episode_id=ep, commit=str(res.get("commit") or ""), source="GitHub")
         if tid and tid != "ORCH":
             with store.lock:
                 live_t = store.state["threads"].get(tid)
