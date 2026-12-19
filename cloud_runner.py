@@ -303,6 +303,10 @@ def _launch_state(path, change=None):
             pass
 
 
+def now_utc():
+    return datetime.datetime.now(datetime.UTC)
+
+
 def launch_slot(path):
     """Wait for this run's turn to create a session: no sooner than LAUNCH_GAP seconds after the one before, and not
     before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one."""
@@ -331,6 +335,8 @@ def create(cfg, body):
     """Create the one-off cloud task, spaced out from the board's other launches and tried again after a 429."""
     for attempt in range(CREATE_TRIES):
         launch_slot(cfg.get("launch_file"))
+        # the slot may have taken minutes: the run time is set only now, so it lies ahead when the create goes in
+        body["run_once_at"] = (now_utc() + datetime.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
         answer = remote(cfg["claude"], {"action": "create", "body": body})
         if not answer.startswith("HTTP 429"):
             return api_json(answer)
@@ -339,9 +345,6 @@ def create(cfg, body):
         wait = min(int(m.group(1)) + 1, MAX_WAIT) if m else min(30 * 2 ** attempt, MAX_WAIT)
         say(f"· the cloud refused a new session for now (rate limit); trying again in {wait} s")
         rate_limited(cfg.get("launch_file"), wait)
-        # the body's run time must still lie ahead when the create finally goes in
-        body["run_once_at"] = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90 + wait)
-                               ).strftime("%Y-%m-%dT%H:%M:%SZ")
     raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
 
 
