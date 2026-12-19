@@ -298,7 +298,9 @@ def spawn_review(tid, msg, kind):
         store.save_and_push()
         return ""
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
-    level = msg.get("reviewLevel") or ""
+    # a review the board starts by itself (the PR sweep, PR recovery) is a gated one, whatever path asked: it is counted
+    # against MAX_REVIEWS and stopped by it. Only a review someone asked for on the board stays out of the count.
+    level = msg.get("reviewLevel") or ("deep" if msg.get("auto") else "")
     engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
     pick = reviewgate.tier(engine, "deep", t)
     local = local_review_folder(t, seen)
@@ -512,7 +514,8 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         level = str((rt or {}).get("reviewLevel") or "")
         if rt is not None:
             rt["reviewPassed"] = ok
-        if failed and level and last.get("state") != "stopped":
+        # a review that ran and answered without a verdict did start: it stays counted (only an engine break-off is refunded)
+        if failed and level and not cause and last.get("state") != "stopped":
             reviewgate.refund(pt, MAX_BROKEN)
         empties = reviewgate.empty_verdict(pt, reviewgate.empty_key(kind, seen)) if cause else 0
     if pm and pm.get("summarizing"):

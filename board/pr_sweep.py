@@ -253,11 +253,12 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
             repair(repo, cwd, p, "independent review required before landing", key, "")
             return False
     if tid and pr_recovery.review_required(repo, number, tid, head):
-        if reviewgate.empty_exhausted(t, "quality", head):
+        if reviewgate.empty_exhausted(t, "quality", head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
             return False
         if t.get("adoptedPr") and t.get("sweepReview") != head:
             msg = threads.enqueue(tid, f"Independently review https://github.com/{repo}/pull/{number} at {head}.",
-                                  auto=True, review="quality", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+                                  auto=True, review="quality", reviewLevel="deep", recoveryHead=head, recoveryPr=number,
+                                  recoveryRepo=repo)
             if msg and msg.get("reviewThread"):
                 with store.lock:
                     store.state["threads"][tid]["sweepReview"] = head
@@ -267,7 +268,7 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         return False
     if gate.get("review"):
         threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
-                        auto=True, review=gate["review"], recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+                        auto=True, review=gate["review"], reviewLevel=gate.get("level") or "deep", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
         return False
     if gate.get("stop"):
         return False
