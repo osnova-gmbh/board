@@ -59,6 +59,8 @@ def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
                     "cloud_identity_mismatch": True}
         return {"type": "board.cloud", "provider": PROVIDER, "session": sid, "url": "", "trigger": "",
                 "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False}
+    if event.get("type") == "turn.completed" and not event.get("model"):
+        event = {**event, "model": str((event.get("usage") or {}).get("model") or cfg.get("model") or "")}
     return event
 
 
@@ -88,6 +90,7 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     threading.Thread(target=_lines, args=(child.stdout, lines), daemon=True).start()
     ended, reported_error = False, False
     stream_cfg = dict(cfg)
+    resumed = bool(cfg.get("session"))
     cfg["native_event"] = False
     cfg["turn_submitted"] = False
     cfg["reported_errors"] = []
@@ -108,6 +111,12 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             etype = event.get("type")
             if etype in ("board.submitting", "board.submitted", "turn.started", "turn.completed"):
                 cfg["turn_submitted"] = True
+            if etype == "turn.completed":
+                sid = str(stream_cfg.get("session") or cfg.get("session") or "")
+                if sid:
+                    event = {**event, "session": sid}
+                if resumed:
+                    event = {**event, "cumulative": True}
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
             if etype == "board.cloud":
                 stream_cfg["session"] = event["session"]

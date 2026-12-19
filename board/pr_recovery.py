@@ -75,11 +75,19 @@ def reconcile(row, now):
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,mergeCommit,mergedAt,url"], timeout=12)
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,mergeCommit,mergedAt,url"], timeout=12)
     if not isinstance(info, dict):
         return
+    from . import measurements
+    ep = str(t.get("episodeId") or tid)
+    measurements.emit_pr_observation(repo, int(pr), thread=tid, episode_id=ep, info=info, source="GitHub")
     pr_state = str(info.get("state") or "").upper()
     if pr_state in ("CLOSED", "MERGED"):
+        if pr_state == "MERGED":
+            mc0 = info.get("mergeCommit")
+            commit0 = str(mc0.get("oid") or "") if isinstance(mc0, dict) else ""
+            measurements.emit_merge_and_allocations(repo, int(pr), thread=tid, episode_id=ep, commit=commit0,
+                                                    merged_at=store.ts(info.get("mergedAt")) or now, source="GitHub")
         SqliteBoardStore.finish_pr(config.DATA, repo, pr)
         mc = info.get("mergeCommit")
         merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
@@ -159,10 +167,11 @@ def reconcile(row, now):
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:
-        if not review_required(repo, pr, tid, head):
+        if (not review_required(repo, pr, tid, head) or reviewgate.empty_exhausted(t, "quality", head)
+                or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS):
             return
         msg = threads.enqueue(tid, f"Independently review repaired PR {ref}.", auto=True, review="quality",
-                              recoveryHead=head, recoveryPr=pr, recoveryRepo=repo, eligible=eligible)
+                              reviewLevel="deep", recoveryHead=head, recoveryPr=pr, recoveryRepo=repo, eligible=eligible)
         if msg and msg.get("recoveryHead") == head and msg.get("reviewThread"):
             SqliteBoardStore.reviewed_pr(config.DATA, repo, pr, head)
         return

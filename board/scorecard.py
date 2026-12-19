@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from . import cycle, measurements as m, periods, statsview, tokenstats
+from . import cycle, measurements as m, periods, stats, statsview, tokenstats
 from .measurements import Row
 
 
@@ -24,7 +24,8 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
         if k == "review-fixed":
             fixed.add(rid)
         if k == "review-result" and rid and not d.get("failed") and type(d.get("must_count")) is int:
-            results.setdefault((rid, d.get("headSha")), d)
+            dedup_key = (rid, d.get("headSha") or d.get("run") or at)
+            results.setdefault(dedup_key, d)
         if k == "review-findings" and d.get("reopens") and lo <= at:
             rework.add(tid)
     reviewers = statsview.review_threads(facts, lo, hi, filters) if filters else None
@@ -53,6 +54,127 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
     return out
 
 
+def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> Row:
+    """Power of the Swarm: complexity-weighted merged PRs + non-PR completed work threads per day (no double-count)."""
+    days = max((hi - lo) / m.DAY, 1e-9)
+    sizes = facts.get("stats", {}).get("sizes") or {}
+    thread_kind = {str(r.get("thread")): str(r.get("kind") or "work") for r in facts.get("runList") or [] if r.get("thread")}
+
+    def is_work_tid(tid: str) -> bool:
+        if not tid or tid == "ORCH":
+            return False
+        return thread_kind.get(tid, "work") not in ("review", "probe", "orchestrator")
+
+    def allowed_tid(tid: str) -> bool:
+        return (not filters) or (tid in work)
+
+    def size_info(tid: str) -> tuple[int, bool]:
+        entry = sizes.get(tid)
+        if isinstance(entry, tuple) and len(entry) == 2 and entry[0] in stats.SIZE_SCORE:
+            return stats.SIZE_SCORE[entry[0]], bool(entry[1])
+        return 1, True
+
+    # 1. Completed work threads in [lo, hi): thread-accepted-done (quality.jsonl) U decision=="complete" (decisions.jsonl)
+    completed: set[str] = set()
+    for r in rows:
+        if r.get("metric") == "thread-accepted-done" and lo <= r["at"] < hi:
+            tid = str(r.get("thread") or "")
+            if is_work_tid(tid) and allowed_tid(tid):
+                completed.add(tid)
+    for d in facts.get("decisions") or []:
+        at = periods._at(d)
+        if d.get("decision") == "complete" and lo <= at < hi:
+            tid = str(d.get("thread") or "")
+            if is_work_tid(tid) and allowed_tid(tid):
+                completed.add(tid)
+
+    # 2. Canonical merged PRs in [lo, hi): quality merge U cloud-merge U trunk-pr-merged; heuristic fallback if zero canonical
+    merged_prs: dict[str, str] = {}
+    for r in rows:
+        if r.get("metric") == "merge" and r.get("repo") and type(r.get("pr")) is int and lo <= r["at"] < hi:
+            tid = str(r.get("thread") or "")
+            if not filters or tid in work:
+                merged_prs[f"{str(r['repo']).lower()}#{r['pr']}"] = tid
+    for d in facts.get("decisions") or []:
+        at = periods._at(d)
+        if d.get("decision") in ("cloud-merge", "trunk-pr-merged") and d.get("repo") and type(d.get("pr")) is int and lo <= at < hi:
+            tid = str(d.get("thread") or "")
+            if not filters or tid in work:
+                merged_prs.setdefault(f"{str(d['repo']).lower()}#{d['pr']}", tid)
+    pr_source = "canonical"
+    if not merged_prs:
+        for p in facts.get("stats", {}).get("prs") or []:
+            mat = p.get("merged")
+            tid = str(p.get("thread") or "")
+            if mat and lo <= mat < hi and (not filters or tid in work):
+                merged_prs[str(p["pr"])] = tid
+        if merged_prs:
+            pr_source = "heuristic"
+
+    pr_owner_threads = {tid for tid in merged_prs.values() if tid}
+    no_pr_completed = completed - pr_owner_threads
+    weighted_prs = 0
+    unweighted_prs = 0
+    triaged_count = 0
+    estimated_count = 0
+    weights_used: list[int] = []
+    for tid in merged_prs.values():
+        if tid:
+            w, est = size_info(tid)
+            weighted_prs += w
+            weights_used.append(w)
+            triaged_count += int(not est)
+            estimated_count += int(est)
+        else:
+            weighted_prs += 1
+            unweighted_prs += 1
+            weights_used.append(1)
+            estimated_count += 1
+    weighted_no_pr = 0
+    for tid in no_pr_completed:
+        w, est = size_info(tid)
+        weighted_no_pr += w
+        weights_used.append(w)
+        triaged_count += int(not est)
+        estimated_count += int(est)
+    weighted_comp_total = sum(size_info(tid)[0] for tid in completed)
+    swarm_points = weighted_prs + weighted_no_pr
+    deliverables = len(merged_prs) + len(no_pr_completed)
+    has_activity = bool(work or deliverables)
+    val = round(swarm_points / days, 2) if has_activity else None
+    mean_c = round(sum(weights_used) / len(weights_used), 2) if weights_used else None
+    triaged_share = round(triaged_count / len(weights_used), 3) if weights_used else None
+    return m.metric(
+        lo,
+        hi,
+        "pts/day",
+        "Swarm delivery",
+        deliverables,
+        val,
+        numerator=swarm_points,
+        denominator=round(days, 2),
+        missing=unweighted_prs,
+        swarmPoints=swarm_points,
+        days=round(days, 2),
+        components={
+            "mergedPRs": len(merged_prs),
+            "weightedMergedPRs": weighted_prs,
+            "completedThreadsTotal": len(completed),
+            "completedThreadsWithoutPR": len(no_pr_completed),
+            "weightedCompletedThreadsWithoutPR": weighted_no_pr,
+            "weightedCompletedThreadsTotal": weighted_comp_total,
+            "activeWorkThreads": len(work),
+        },
+        complexity={
+            "mean": mean_c,
+            "triagedCount": triaged_count,
+            "estimatedCount": estimated_count,
+            "triagedShare": triaged_share,
+        },
+        prSource=pr_source,
+    )
+
+
 def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | None = None) -> Row:
     filters = {k: v for k, v in (filters or {}).items() if v}
     work = statsview.work_threads(facts, lo, hi, filters)
@@ -73,8 +195,30 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     metrics = m.audit(rows, lo, hi)
     metrics.update(m.delivery(rows, lo, hi, facts["at"]))
     metrics.update(reviews(facts, lo, hi, work, filters))
-    decisions = sum(1 for e in facts["stats"]["events"] if lo <= e["at"] < hi and e["thread"] in work)
-    metrics["decisionsPerThread"] = m.rate(lo, hi, "active work", decisions, len(work), unit="/thread")
+    all_events = [e for e in facts["stats"]["events"] if lo <= e["at"] < hi and (not filters or e["thread"] in work)]
+    work_events = [e for e in all_events if e["thread"] in work]
+    orch_events = [e for e in all_events if e["thread"] == "ORCH"]
+    stale_events = [e for e in all_events if e["thread"] not in work and e["thread"] != "ORCH"]
+    decisions_by = {k: sum(1 for e in all_events if e.get("why") == k) for k in stats.REASONS}
+    decisions_scope = {"work": len(work_events), "orch": len(orch_events), "stale": len(stale_events)}
+    days = max((hi - lo) / m.DAY, 1e-9)
+    agent_hours = sum(
+        max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"])
+        for r in runs if lo <= r["at"] < hi
+    ) / 3600
+    metrics["decisionsPerThread"] = m.rate(
+        lo, hi, "active work", len(work_events), len(work), unit="/thread",
+        decisionsBy={k: sum(1 for e in work_events if e.get("why") == k) for k in stats.REASONS},
+        decisionsScope=decisions_scope,
+    )
+    metrics["decisionsPerDay"] = m.rate(
+        lo, hi, "all user decisions", len(all_events), round(days, 2), unit="/day",
+        decisionsBy=decisions_by,
+        decisionsScope=decisions_scope,
+        decisionsPerWorkHour=round(len(all_events) / agent_hours, 2) if agent_hours > 0.01 else None,
+        agentHours=round(agent_hours, 1),
+    )
+    metrics["powerOfSwarm"] = _power_of_swarm(facts, rows, lo, hi, work, filters)
     via = Counter(e["via"] for e in facts["stats"]["answers"] if lo <= e["at"] < hi and (not filters or e["thread"] in work))
     generations = Counter(r.get("gen") or "unknown" for r in runs if lo <= r["at"] < hi)
     scope = sorted(generations)

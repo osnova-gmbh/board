@@ -82,7 +82,9 @@ def read(ev: Any) -> list[Event]:
             "model_usage": ev.get("modelUsage") if isinstance(ev.get("modelUsage"), dict) else None,
             "since": ev.get("model_usage_since_last_result") if isinstance(ev.get("model_usage_since_last_result"), dict) else None,
             "turns": ev.get("num_turns") if isinstance(ev.get("num_turns"), int) else None,
-            "denials": ev.get("permission_denials")}))
+            "denials": ev.get("permission_denials"),
+            # cloud_runner.py: the reply is cut and its rest could not be read ({"why", "shown", "missing"})
+            "incomplete": ev.get("board_incomplete") if isinstance(ev.get("board_incomplete"), dict) else None}))
     elif ty == "turn.completed" and (isinstance(ev.get("usage"), dict) or isinstance(ev.get("total_cost_usd"), (int, float))):
         # a Codex-shaped turn reports its own tokens (Pi's runner also gives its cost, with or without the tokens)
         out.append(Event("turn_usage", data={"usage": ev["usage"] if isinstance(ev.get("usage"), dict) else None,

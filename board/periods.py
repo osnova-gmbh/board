@@ -123,7 +123,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
     group_of.update({t: max(v, key=lambda g: v[g]) for t, v in votes.items()})
     review_group = {}
     for r in runs:
-        if r.get("kind") == "review":
+        if r.get("kind") == "review" and r["at"] < hi:
             review_group[str(r.get("thread"))] = _group(r)
 
     dec = [d for d in data["decisions"] if lo <= _at(d) < hi]
@@ -141,9 +141,13 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
             engine[str(d.get("thread") or "")] = engine.get(str(d.get("thread") or ""), 0.0) + float(d["cost_usd"])
     kind_of = {str(r.get("thread")): str(r.get("kind") or "work") for r in runs}
     review_spend: dict[str, float] = {}
+    unpriced_review_runs = 0
     for r in inside:
         if r.get("kind") == "review":
-            review_spend[str(r.get("thread"))] = review_spend.get(str(r.get("thread")), 0.0) + float(r.get("spend") or 0)
+            if isinstance(r.get("spend"), (int, float)):
+                review_spend[str(r.get("thread"))] = review_spend.get(str(r.get("thread")), 0.0) + float(r["spend"])
+            else:
+                unpriced_review_runs += 1
 
     work_at: dict[str, list[float]] = {}          # when each thread's work runs started (a fix run followed a verdict)
     for x in runs:
@@ -211,6 +215,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         }
 
     total = numbers(lambda r: True, lambda t: True, lambda d: True, everything=True)
+    total["unpricedReviewRuns"] = unpriced_review_runs
     groups = sorted({group_of[str(r.get("thread"))] for r in inside if r.get("kind") == "work"})
     by = []
     for g in groups:
@@ -222,11 +227,16 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         model, effort = g.split(" · ", 1)
         by.append({"model": model, "effort": effort, **row})
     reviewers: dict[str, dict[str, Any]] = {}
+    reviewer_seen: dict[str, set[str]] = {}
     for d in results:
-        g = review_group.get(str(d.get("from")), "(unknown) · (unknown)")
+        rtid = str(d.get("from") or "")
+        g = review_group.get(rtid, "(unknown) · (unknown)")
         x = reviewers.setdefault(g, {"reviews": 0, "cost": 0.0, "passed": 0, "mustFix": 0, "nothing": 0})
+        seen_t = reviewer_seen.setdefault(g, set())
         x["reviews"] += 1
-        x["cost"] += review_spend.get(str(d.get("from")), 0.0)
+        if rtid and rtid not in seen_t:
+            seen_t.add(rtid)
+            x["cost"] += review_spend.get(rtid, 0.0)
         x["passed"] += 1 if d.get("passed") else 0
         x["mustFix"] += 1 if _must(d) > 0 else 0
         x["nothing"] += 1 if nothing(d) else 0

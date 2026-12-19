@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 845" width="390" height="845" role="img" aria-label="Option A — Editorial Two-Tier Hierarchy (390px Phone)">
+<title>Option A — Editorial Two-Tier Hierarchy (390px Phone)</title>
+
+  <style>
+    .bg { fill: #f4f2eb; }
+    .paper { fill: #fbfaf5; stroke: #d9d9cd; stroke-width: 1; }
+    .hero { fill: #fbfaf5; stroke: #939d84; stroke-width: 1.2; }
+    .wash { fill: #e7ecdf; }
+    .pill { fill: #eceee2; stroke: #939d84; stroke-width: 1; }
+    .pill-on { fill: #3b5948; stroke: #2f493a; stroke-width: 1; }
+    .rule { stroke: #939d84; stroke-width: 1; }
+    .hair { stroke: #d9d9cd; stroke-width: 1; }
+    .serif { font-family: Newsreader, Georgia, serif; fill: #292d27; }
+    .kpi { font-family: Newsreader, Georgia, serif; fill: #3b5948; }
+    .sans { font-family: 'DM Sans', system-ui, sans-serif; fill: #292d27; }
+    .muted { font-family: 'DM Sans', system-ui, sans-serif; fill: #595c53; }
+    .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #292d27; }
+    .mono-m { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #595c53; }
+    .green-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #3b5948; font-weight: 600; }
+    .orange-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #ad5c3a; font-weight: 600; }
+    .btn-on-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #fbfaf5; font-weight: 600; }
+    .bar-g { fill: #3b5948; }
+    .bar-s { fill: #8aa07a; }
+    .bar-o { fill: #ad5c3a; }
+    .bar-m { fill: #e0e3d6; }
+  </style>
+
+<rect class="bg" x="0" y="0" width="390" height="845"/>
+<text class="serif" x="14" y="42" font-size="28">stats</text>
+<rect class="pill" x="200" y="18" width="76" height="30" rx="6"/>
+<text class="sans" x="238" y="38" font-size="12" text-anchor="middle">24 hours</text>
+<rect class="pill-on" x="284" y="18" width="66" height="30" rx="6"/>
+<text class="btn-on-t" x="317" y="38" font-size="12" text-anchor="middle">7 days</text>
+<text class="muted" x="14" y="64" font-size="11">10–17 Dec UTC · compare: Previous period ▾</text>
+<rect class="hero" x="14" y="78" width="362" height="126" rx="10"/>
+<rect class="bar-g" x="14" y="78" width="362" height="3" rx="1"/>
+<text class="muted" x="28" y="99" font-size="10">NORTH STAR · OUTPUT</text>
+<text class="sans" x="28" y="117" font-size="14" font-weight="600">Power of the Swarm</text>
+<text class="kpi" x="28" y="156" font-size="34">6.43</text>
+<text class="muted" x="102" y="156" font-size="13">pts/day</text>
+<text class="green-t" x="164" y="155" font-size="12">+1.29 vs prev</text>
+<text class="mono-m" x="28" y="184" font-size="10">12 PRs (28p) + 7 done (17p) · avg 2.37 · 74% triaged</text>
+<rect class="hero" x="14" y="214" width="362" height="134" rx="10"/>
+<rect class="bar-o" x="14" y="214" width="362" height="3" rx="1"/>
+<text class="muted" x="28" y="235" font-size="10">NORTH STAR · AUTONOMY</text>
+<text class="sans" x="28" y="253" font-size="14" font-weight="600">Decisions reaching you</text>
+<text class="kpi" x="28" y="292" font-size="34">0.64</text>
+<text class="muted" x="100" y="292" font-size="12">/thread</text>
+<line class="hair" x1="182" y1="264" x2="182" y2="300"/>
+<text class="kpi" x="198" y="292" font-size="34">3.14</text>
+<text class="muted" x="270" y="292" font-size="12">/day</text>
+<rect class="bar-g" x="28" y="308" width="140" height="7" rx="2"/>
+<rect class="bar-s" x="172" y="308" width="76" height="7" rx="2"/>
+<rect class="bar-o" x="252" y="308" width="46" height="7" rx="2"/>
+<text class="mono-m" x="28" y="335" font-size="10">18 work · 3 ORCH · 1 stale · −0.18/th vs prev</text>
+<rect class="paper" x="14" y="358" width="176" height="92" rx="10"/>
+<text class="muted" x="26" y="378" font-size="11">Cost / clean PR</text>
+<text class="kpi" x="26" y="414" font-size="28">$8.40</text>
+<text class="green-t" x="26" y="436" font-size="11">−$1.70 · 10 clean</text>
+<rect class="paper" x="200" y="358" width="176" height="92" rx="10"/>
+<text class="muted" x="212" y="378" font-size="11">First-pass green</text>
+<text class="kpi" x="212" y="414" font-size="28">86%</text>
+<text class="green-t" x="212" y="436" font-size="11">+8 pp · 12 / 14</text>
+<rect class="paper" x="14" y="462" width="362" height="214" rx="10"/>
+<text class="sans" x="28" y="486" font-size="14" font-weight="600">Engines &amp; tokens · 7d</text>
+<line class="rule" x1="28" y1="500" x2="362" y2="500"/>
+<text class="sans" x="28" y="520" font-size="12">Claude · opus-5-5</text>
+<text class="mono" x="284" y="520" font-size="11" text-anchor="end">2.48M</text>
+<text class="mono-m" x="362" y="520" font-size="11" text-anchor="end">$34.80</text>
+<line class="hair" x1="28" y1="527" x2="362" y2="527"/>
+<text class="sans" x="28" y="544" font-size="12">Codex cloud · gpt-6.1</text>
+<text class="mono" x="284" y="544" font-size="11" text-anchor="end">4.12M</text>
+<text class="mono-m" x="362" y="544" font-size="11" text-anchor="end">sub</text>
+<line class="hair" x1="28" y1="551" x2="362" y2="551"/>
+<text class="sans" x="28" y="568" font-size="12">Antigravity · gemini-3</text>
+<text class="mono" x="284" y="568" font-size="11" text-anchor="end">3.26M</text>
+<text class="mono-m" x="362" y="568" font-size="11" text-anchor="end">sub</text>
+<line class="hair" x1="28" y1="575" x2="362" y2="575"/>
+<text class="sans" x="28" y="592" font-size="12">Pi · deepseek/r1</text>
+<text class="mono" x="284" y="592" font-size="11" text-anchor="end">620K</text>
+<text class="mono-m" x="362" y="592" font-size="11" text-anchor="end">$1.84</text>
+<line class="hair" x1="28" y1="599" x2="362" y2="599"/>
+<text class="sans" x="28" y="616" font-size="12">Core helpers</text>
+<text class="mono" x="284" y="616" font-size="11" text-anchor="end">340K</text>
+<text class="mono-m" x="362" y="616" font-size="11" text-anchor="end">$1.42</text>
+<line class="hair" x1="28" y1="623" x2="362" y2="623"/>
+<rect class="wash" x="24" y="628" width="342" height="24" rx="4"/>
+<text class="sans" x="28" y="644" font-size="12" font-weight="600">Total · 10.82M · $38.06 known</text>
+<text class="mono-m" x="28" y="666" font-size="10">▸ Poll helpers (3,120) · ▸ By kind · ← scroll cols</text>
+<line class="rule" x1="14" y1="692" x2="376" y2="692"/>
+<text class="sans" x="18" y="716" font-size="13" font-weight="500">▸ Leading quality · 9 measures</text>
+<line class="rule" x1="14" y1="728" x2="376" y2="728"/>
+<text class="sans" x="18" y="752" font-size="13" font-weight="500">▸ Delivery &amp; cycle clocks</text>
+<line class="rule" x1="14" y1="764" x2="376" y2="764"/>
+<text class="sans" x="18" y="788" font-size="13" font-weight="500">▸ Run breakdown &amp; filters</text>
+<line class="rule" x1="14" y1="800" x2="376" y2="800"/>
+<text class="sans" x="18" y="824" font-size="13" font-weight="500">▸ Methodology</text>
+</svg>

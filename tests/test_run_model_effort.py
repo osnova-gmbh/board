@@ -228,6 +228,7 @@ class EveryKindOfRun(unittest.TestCase):
         with mock.patch.object(runs, "spawn", side_effect=lambda args, *a, **k: seen.append(args) or P()), \
                 mock.patch.object(agents, "engine_missing", return_value=""), mock.patch.object(intake.threading, "Thread"), mock.patch.object(intake.threading, "Timer"), \
                 mock.patch.object(store, "save_and_push"), mock.patch.object(intake.orch, "board_view", return_value=""):
+            intake.box()["cur"] = {"run": "ir1", "msgs": [lead["id"]]}
             intake.start("ir1", [lead])
         r = usage.load()[0]["ir1"]
         self.assertEqual((r["thread"], r["kind"], r["engine"]), (intake.LANE, "orchestrator", "claude"))

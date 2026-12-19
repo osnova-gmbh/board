@@ -47,6 +47,52 @@ class PageNeverStuck(unittest.TestCase):
                      " console.log(JSON.stringify({a,b})); })();")
         self.assertEqual(got, {"a": {"ok": True, "queued": True}, "b": True})
 
+    def test_send_clears_sending_after_error_so_next_send_works(self):
+        # Running threads never disable the composer; a failed send must reset
+        # `sending` in finally so the send button re-enables and a retry sends.
+        got = ui.page_run("""
+          t.run = "running";
+          renderPanel();
+          const runningState = [$("msg").disabled, $("orb").disabled];
+          const calls = [];
+          let inFlightOrbDisabled = null;
+          post = async (path, body) => {
+            calls.push([path, body.text]);
+            inFlightOrbDisabled = $("orb").disabled;
+            if (calls.length === 1) throw new Error("server refused");
+            return {
+              ok: true,
+              queued: true,
+              id: "m2",
+              message: {id: "m2", thread: "T1", text: body.text, state: "queued"},
+              thread: t,
+            };
+          };
+          $("msg").value = "first";
+          await send("first", true);
+          const afterFail = [$("msg").disabled, $("orb").disabled, sending];
+          $("msg").value = "second";
+          await send("second", true);
+          const afterRetry = [$("msg").disabled, $("orb").disabled, sending];
+          sel = null;
+          renderPanel();
+          const noThread = [$("msg").disabled, $("orb").disabled];
+          sel = "T1";
+          t.driver = "manual";
+          renderPanel();
+          const manualThread = [$("msg").disabled, $("orb").disabled];
+          console.log(JSON.stringify({
+            runningState, inFlightOrbDisabled, calls, afterFail, afterRetry, noThread, manualThread
+          }));
+        """)
+        self.assertEqual(got["runningState"], [False, False])
+        self.assertTrue(got["inFlightOrbDisabled"])
+        self.assertEqual(got["afterFail"], [False, False, False])
+        self.assertEqual(got["afterRetry"], [False, False, False])
+        self.assertEqual(got["calls"], [["/api/send", "first"], ["/api/send", "second"]])
+        self.assertEqual(got["noThread"], [True, True])
+        self.assertEqual(got["manualThread"], [True, True])
+
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")
