@@ -339,6 +339,13 @@ def check_controls(page, screenshots):
     expect(cards.first).to_be_in_viewport()
     expect(cost).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    # the narrow-screen rule that hides the thread list's third column leaves the token table's Input column alone
+    input_th = engines.locator("thead th").nth(2)
+    expect(input_th).to_have_text("Input")
+    engines.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    expect(input_th).to_be_visible()
+    expect(engines.locator("tbody tr").first.locator("td").nth(2)).to_be_visible()
+    expect(engines.locator("tbody tr").last.locator("td").nth(2)).to_be_visible()
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
     expect(green.locator("strong")).to_have_text("70%")
@@ -2222,7 +2229,8 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
                "parked": {"on": "outside", "note": "Azure quota exceeded", "why": "external outage", "at": stamp}},
         "T2": {"id": "T2", "title": "Continue brake", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
                "needs": "", "options": [],
-               "limit": {"until": future, "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
+               # past its end and still stopped: stagnant, so it shows (a brake still resting is waiting)
+               "limit": {"until": "2001-01-01T00:00:00Z", "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
                "parked": {"on": "board", "note": "a brake of the decision engine", "at": stamp}},
         "T3": {"id": "T3", "title": "Held task", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
                "needs": "", "options": [],

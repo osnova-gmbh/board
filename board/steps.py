@@ -358,9 +358,12 @@ def _decide(rid: str) -> None:
         info = info or {}
         if info.get("usage_limit"):
             inputs = {"run": run, "request": rid}
-            store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
-                                "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
-                                **brakes.cost_fields(info), "inputs": inputs})
+            if not info.get("skipped"):
+                # a real try that met the limit. An engine already known to be out was not called at all
+                # (decider.known_limit): no retry happened, so none is logged; the order goes on at once
+                store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
+                                    "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
+                                    **brakes.cost_fields(info), "inputs": inputs})
             text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
     d = parse_step(text)
     reason = d["reason"] or ""
