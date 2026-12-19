@@ -1,4 +1,5 @@
 """UUID persistence and legacy lookup against live SQLite files and HTTP sockets."""
+import contextlib
 import json
 import sqlite3
 from uuid import UUID, uuid4
@@ -10,7 +11,7 @@ from http_board import HTTPBoard
 
 
 def legacy(path):
-    with sqlite3.connect(path) as con:
+    with contextlib.closing(sqlite3.connect(path)) as con, con:
         con.executescript("""
             PRAGMA user_version=2;
             CREATE TABLE threads(id TEXT PRIMARY KEY, rev INTEGER, body_json TEXT, status TEXT, updated_at TEXT);
@@ -49,7 +50,7 @@ def test_upgrade_backup_reopen_and_immutable_identity(tmp_path):
     assert UUID(uid).version == 4 and uid != ids["ORCH"]
     assert repo.get_thread(uid) == repo.get_thread("T999") == (body, 7)
     assert repo.read_state()["messages"][0]["answer"] == "history"
-    with sqlite3.connect(path) as con:
+    with contextlib.closing(sqlite3.connect(path)) as con, con:
         for table in ("messages", "permissions", "runs", "inbox"):
             assert con.execute(f"SELECT thread_id FROM {table}").fetchone() == (uid,)  # noqa: S608
         # Native deliveries bind to the local UUID; federation rows keep the peer-visible code.
@@ -68,7 +69,7 @@ def test_upgrade_backup_reopen_and_immutable_identity(tmp_path):
     assert repo.put_thread(uid, {**body, "title": "renamed"}, 7) == 8
     assert SqliteBoardStore(path).thread_ids() == ids
     backup, = tmp_path.glob("board.db.pre-uuid-*.bak")
-    with sqlite3.connect(backup) as con:
+    with contextlib.closing(sqlite3.connect(backup)) as con, con:
         assert con.execute("PRAGMA user_version").fetchone() == (2,)
         assert con.execute("SELECT thread_id FROM messages").fetchone() == ("T999",)
 
@@ -76,11 +77,11 @@ def test_upgrade_backup_reopen_and_immutable_identity(tmp_path):
 def test_failed_upgrade_rolls_back_schema_and_data(tmp_path):
     path = tmp_path / "board.db"
     legacy(path)
-    with sqlite3.connect(path) as con:
+    with contextlib.closing(sqlite3.connect(path)) as con, con:
         con.execute("CREATE TRIGGER blocked BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT,'blocked'); END")
     with pytest.raises(sqlite3.IntegrityError, match="blocked"):
         SqliteBoardStore(path)
-    with sqlite3.connect(path) as con:
+    with contextlib.closing(sqlite3.connect(path)) as con, con:
         assert con.execute("PRAGMA user_version").fetchone() == (2,)
         assert "display_id" not in {row[1] for row in con.execute("PRAGMA table_info(threads)")}
         assert con.execute("SELECT id FROM threads WHERE rev=7").fetchone() == ("T999",)
@@ -102,7 +103,7 @@ class IdentityHTTP(HTTPBoard):
         assert self.snapshot()["threads"]["T5"]["status"] == "done"
         self.request("/api/status", {"thread": self.uid, "status": "need", "by": "you"})
         assert self.snapshot()["threads"]["T5"]["status"] == "need"
-        with sqlite3.connect(self.data / "board.db") as con:
+        with contextlib.closing(sqlite3.connect(self.data / "board.db")) as con, con:
             assert con.execute("SELECT thread_id FROM inbox WHERE idempotency_key='once'").fetchall() == [(self.uid,)]
         restarted = self.evaluate('from board import store; print(json.dumps(store.state["threads"]["T5"]))')
         assert restarted["uuid"] == self.uid

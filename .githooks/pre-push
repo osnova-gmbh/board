@@ -35,7 +35,16 @@ fi
 # Never allow an untrusted caller environment to bypass the hook via recursion-guard variables.
 unset BOARD_PRE_PR_ROOT BOARD_PRE_PR_TOKEN || true
 
-if command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then
+# The board's own environment (.venv from pyproject.toml/uv.lock, with pytest-xdist) runs the checks, never whichever
+# Python comes first on PATH: one without pytest-xdist ran every test one at a time.
+if [ -f "$ROOT/uv.lock" ] && command -v uv >/dev/null 2>&1; then
+    (cd "$ROOT" && uv sync --locked --quiet) || { echo "[pre-push] Blocked push: uv sync --locked failed in $ROOT" >&2; exit 1; }
+fi
+VENV_PY="$ROOT/.venv/Scripts/python.exe"
+[ -x "$VENV_PY" ] || VENV_PY="$ROOT/.venv/bin/python"
+if [ -x "$VENV_PY" ]; then
+    PY="$VENV_PY"
+elif command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then
     PY=python3
 elif command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then
     PY=python
@@ -45,6 +54,6 @@ else
 fi
 
 if ! "$PY" "$CHECK_SCRIPT" --from-hook; then
-    echo "[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: python -I scripts/pre_pr_check.py" >&2
+    echo "[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: uv run python -I scripts/pre_pr_check.py" >&2
     exit 1
 fi

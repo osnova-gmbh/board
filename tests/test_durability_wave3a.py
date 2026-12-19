@@ -223,6 +223,7 @@ def test_stats_snapshot(board_state, monkeypatch):
 
 
 def test_live_intake():
+    intake.box()["cur"] = {"run": "run"}
     with (patch.object(intake.runs, "tail", return_value=['{"type":"assistant"}']), patch.object(intake, "finish"),
           patch.object(intake.usage, "record_end"), patch.object(store, "save_soon") as soon, patch.object(store, "save_and_push") as save):
         intake.read("run", [{}], 1, None)
