@@ -813,6 +813,14 @@ SLEEP_GAP = float(os.environ.get("BOARD_SLEEP_GAP_S") or 60)
 # notice (continuity.classify), the silence clock waits until the reset it names (limits.until), and starts again from
 # there: the runner reads the session again, and a session still silent after that is closed as before. Failed reads
 # are never output themselves.
+# A cloud run waiting for its launch slot is nobody's silence either, up to a bound (19 Dec: runs waiting up to 53 min
+# for a slot of the board's spaced session creations wrote nothing but their first line, were closed after 15 quiet
+# minutes and retried, and every retry claimed one more slot). The runner says it waits ("board.waiting", with the
+# slot's time, every minute); the silence clock waits until that time plus SLOT_MARGIN and starts again from there, so
+# a runner that never starts its session after its slot is closed as before. Its "waiting" lines are no output
+# themselves. When the board closes a run that still held a slot, the slot is freed once its process is gone
+# (cloud.release_launch), and a silent run's retry waits for the launch queue (limits.retry_run).
+SLOT_MARGIN = float(os.environ.get("BOARD_SLOT_MARGIN_S") or 5 * 60)
 
 
 class RunActivity:
@@ -829,6 +837,10 @@ class RunActivity:
         self.gate_file = None         # a Codex run with the board's command check: the file that check touches at every call
         self.command_at = 0.0         # ... when its first command started (monotonic); 0 until then
         self.remote_pending = False  # a remote RPC awaits its turn result; some providers omit individual tool events
+        self.slot_until = 0.0         # a cloud runner waits for its launch slot until then (epoch seconds); 0: not waiting
+        self.slot_why = ""            # ... "queue" (other launches before it) or "rate limit" (the cloud refused for now)
+        self.slot_token = ""          # ... its claim in the launch file, freed when the board closes the run
+        self.slot_file = ""
 
     def see(self, ev):
         ty = ev.get("type")
@@ -839,6 +851,15 @@ class RunActivity:
             self.unreadable = True
             self._limit(str(ev.get("said") or ""), ev.get("at"))
             return
+        if ty == "board.waiting":
+            until = ev.get("until")
+            self.slot_until = float(until) if isinstance(until, (int, float)) and not isinstance(until, bool) else 0.0
+            self.slot_why = str(ev.get("why") or "")[:40]
+            self.slot_token = str(ev.get("slot") or "")[:64]
+            self.slot_file = str(ev.get("file") or "")[:500]
+            return
+        if self.slot_until and ty not in ("board.run",):
+            self.slot_until, self.slot_token = 0.0, ""   # the runner went on: its slot came and is used
         self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
         for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
             if e.kind == "tool_start":
@@ -933,7 +954,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                 return ""
             if grown != size:
                 size = grown
-                if not act.unreadable:              # a failed read of a cloud session is no sign of life
+                if not act.unreadable and not act.slot_until:   # a failed read or a wait for a slot is no output
                     quiet_from = now()
                     store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
             if card_open(tid):
@@ -946,6 +967,9 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                        ": the board reads it again after the reset; the run stays open"
                 if note not in (msg.get("live") or ""):
                     msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
+                continue
+            if act.slot_until and wall() < act.slot_until + SLOT_MARGIN:   # waiting for its launch slot: alive
+                quiet_from = now()
                 continue
             quiet = now() - quiet_from
             if act.command_at and now() - act.command_at >= GATE_WAIT and not pathlib.Path(act.gate_file).exists():
@@ -960,15 +984,35 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                 what = "stalled"
                 mins = max(1, round(quiet / 60))
                 msg["stalled"] = mins
-                note = f"· no output for {mins} min" + (" inside a tool call" if act.tools else " waiting for a remote reply" if act.remote_pending else "") + \
+                note = f"· no output for {mins} min" + (" inside a tool call" if act.tools else " waiting for a remote reply" if act.remote_pending else
+                                                         f" after its cloud launch slot ({slot_clock(act.slot_until)})" if act.slot_until else "") + \
                        ": the board closed this run so the queue goes on"
                 msg["live"] = ((msg.get("live") or "") + "\n" + note)[-4000:]
             else:
                 continue
         store.save_and_push()
         _end_process(tid, pid, what)
+        free_slot(act, pid)
         return what
     return ""
+
+
+def slot_clock(at: float) -> str:
+    """A launch slot's time as the page shows it: the board PC's local HH:MM."""
+    return time.strftime("%H:%M", time.localtime(at))
+
+
+def slot_note(act: "RunActivity") -> str:
+    return (f"· waiting for a cloud launch slot until {slot_clock(act.slot_until)}"
+            + (" (the cloud's rate limit)" if act.slot_why == "rate limit" else " (other launches go first)"))
+
+
+def free_slot(act: "RunActivity", pid) -> None:
+    """The board closed a run that still held a launch slot: once its process is really gone, the slot is freed so
+    nothing queues behind it (call without the lock). A process still alive keeps its slot: it may yet launch."""
+    if act.slot_token and not pid_alive(pid):
+        cloud.release_launch(act.slot_file, act.slot_token)
+        act.slot_token = ""
 
 
 GATE_WAIT = 20.0          # seconds a started Codex command may go without a sign of life from the board's check
@@ -1015,6 +1059,7 @@ def read_run(tid, msg, pid, log_path, resume=False):
         _read_run(tid, msg, pid, log_path, act, watch, resume)
     finally:
         act.done = True
+        free_slot(act, pid)                             # stopped or ended while it still waited for its slot
 
 
 # A restart must not read every running agent's log again from its first byte (13 Dec: each of 8 restarts re-read
@@ -1394,6 +1439,18 @@ def _read_run(
                     keep_place()
             if not quiet:
                 store.save_and_push()
+        elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
+            note = slot_note(act) if act.slot_until else ""
+            if note and (not live or live[-1] != note):
+                if live and live[-1].startswith("· waiting for a cloud launch slot"):
+                    live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
+                else:
+                    live.append(note)
+                if not quiet:
+                    with store.lock:
+                        msg["live"] = "\n".join(live)[-4000:]
+                        keep_place()
+                    store.save_soon(tid)
         elif ev.get("type") == "board.cloud-stopped":
             with store.lock:
                 msg["remoteCancelConfirmed"] = ev.get("remote_cancel_confirmed") is True

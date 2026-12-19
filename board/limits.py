@@ -275,7 +275,13 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     if tries >= len(RETRY_SECS_RUN):
         broke_off_again(tid, t, msg, tries + 1, why_text)
         return True
-    rest(tid, t, msg, time.time() + RETRY_SECS_RUN[tries], "retry", why_text, what="retry")
+    until = time.time() + RETRY_SECS_RUN[tries]
+    from . import cloud
+    if t.get("cloud") and cloud.provider(t) == cloud.CLAUDE and not cloud.session(t):
+        # the retry needs a new cloud session, so a launch slot: while the board's launch queue is backed off past the
+        # usual wait, the retry waits for the queue instead of claiming one more slot behind it (19 Dec)
+        until = max(until, cloud.launch_queue_until())
+    rest(tid, t, msg, until, "retry", why_text, what="retry")
     return True
 
 

@@ -21,7 +21,10 @@ How (the route a board thread proved on 11 Dec 2026):
           slower, until one gets through.
   launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
-          once got 429 for half of them (Dec 2026).
+          once got 429 for half of them (Dec 2026). A run waiting for its slot says so every WAIT_REPORT seconds
+          ({"type": "board.waiting", "until": <epoch>, "why": "queue" | "rate limit", "slot", "file"}): it has no
+          session yet and nothing else to say, and the board took that silence for a dead run (19 Dec: runs waiting
+          up to 53 min for a slot were closed as silent and retried, each retry claiming one more slot).
   skills  a thread that asks for skills (skills_check) has its session opened with a check instead of "ready": one
           Skill call to skill_check.skill and a reply holding skill_check.expect, the first sentence of that skill's
           body. Anything else ends the run before the task is sent: the environment did not load the plugin (a plugin
@@ -74,6 +77,7 @@ LAUNCH_GAP = 30                           # seconds between two session creation
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
+WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run waiting for its launch slot says so this often
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
 SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
                 "of its body.")
@@ -356,28 +360,54 @@ def now_utc():
     return datetime.datetime.now(datetime.UTC)
 
 
+def _recount(state, now):
+    """The launch file's queue, made whole again: "slots" holds every waiting run's claimed time (token: epoch
+    seconds), "limited" the end of the last rate limit any run met, "next" when a new claim may go (kept for readers).
+    A slot whose gap after it has passed is dropped. A file from before slots were kept counts its "next" as a limit."""
+    slots = state.get("slots")
+    limited = float(state.get("limited") or 0)
+    if not isinstance(slots, dict):
+        slots, limited = {}, max(limited, float(state.get("next") or 0))
+    slots = {str(k): float(v) for k, v in slots.items() if isinstance(v, (int, float)) and float(v) + LAUNCH_GAP >= now}
+    nxt = max([limited] + [at + LAUNCH_GAP for at in slots.values()])
+    return {**state, "slots": slots, "limited": limited, "next": nxt}
+
+
 def launch_slot(path):
     """Wait for this run's turn to create a session: no sooner than LAUNCH_GAP seconds after the one before, and not
-    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one."""
+    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one.
+    While it waits, the run says so every WAIT_REPORT seconds ({"type": "board.waiting", "until", "why", "slot",
+    "file"}): the board takes a run waiting for its slot as alive until a little after that time, and frees the slot
+    when it closes the run before then (board/cloud.py release_launch)."""
     if not path:
         return
     taken = {}
+    token = uuid.uuid4().hex[:16]
 
     def take(state):
         now = clock()
-        at = max(now, float(state.get("next") or 0))
+        state = _recount(state, now)
+        at = max(now, state["next"])
         taken["at"] = at
-        return {**state, "next": at + LAUNCH_GAP}
+        taken["why"] = "rate limit" if state["limited"] >= at - 1 and state["limited"] > now else "queue"
+        return _recount({**state, "slots": {**state["slots"], token: at}}, now)
     _launch_state(path, take)
-    wait = taken["at"] - clock()
-    if wait > 0:
-        nap(wait)
+    while True:
+        wait = taken["at"] - clock()
+        if wait <= 0:
+            return
+        emit({"type": "board.waiting", "for": "launch", "until": round(taken["at"], 3), "why": taken["why"],
+              "slot": token, "file": path})
+        nap(min(wait, WAIT_REPORT))
 
 
 def rate_limited(path, seconds):
     """A create got HTTP 429: no run of the board creates a session again for `seconds`."""
+    def limit(state):
+        state = _recount(state, clock())
+        return _recount({**state, "limited": max(state["limited"], clock() + seconds)}, clock())
     if path:
-        _launch_state(path, lambda s: {**s, "next": max(float(s.get("next") or 0), clock() + seconds)})
+        _launch_state(path, limit)
 
 
 def create(cfg, body):
