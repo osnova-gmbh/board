@@ -23,7 +23,7 @@ def test_scratch_dir_gives_up_quietly_when_a_handle_is_never_released():
     holder = None
     try:
         with scratch_dir("board-scratch-held-", wait_s=0.5) as path:
-            holder = open(path / "held.bin", "wb")  # noqa: SIM115 - the handle must outlive the context
+            holder = open(path / "held.bin", "wb")  # the handle must outlive the context
         assert time.monotonic() - started < 15
     finally:
         if holder:
