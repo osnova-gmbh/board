@@ -458,3 +458,71 @@ CI results are reported separately in the delivery receipt; unavailable local
 checks are not counted as passes. No fresh native/model/browser trial was run.
 
 Decision 43gmms22 adds [live Git/disk/HTTP/SQLite verification](t765-live-verification.md), including exact executed scripts and outputs. The report delivery path passed; real isolated Board startup/restart returned HTTP 401, so authorized UI/queue/engine behavior remains blocked. The initial readiness timeout is retained as a failed harness attempt. No mock result or process availability is counted as a model trial.
+
+---
+
+## 8. Staging re-check, 2026-12-19 (cloud continuation)
+
+Sections 1–7 audited `main @ f03cdc9` (2026-12-16). This section re-checks every P0/P1 finding against
+`staging @ 877b569` by reading the current code and driving a live isolated `server.py` (temp `BOARD_DATA`,
+`BOARD_SELF_UPDATE=0`, `BOARD_NO_BROWSER=1`) in Chromium, Desktop `1440x900` and Mobile `390x844`, Chat and
+Screen mode. The engines are controlled fakes (no real `claude`/`codex`/`agy` CLI or cloud account exists in
+this VM); the board, its runners, queue, intake lane and UI are real. Evidence lives in
+[`t683-artifacts/staging-2026-12-19/`](t683-artifacts/staging-2026-12-19/). The probe script is
+[`probe_staging_recheck.py.txt`](t683-artifacts/staging-2026-12-19/probe_staging_recheck.py.txt) (copy to `.py`;
+it reuses `live_board()` from `tests/browser/test_concurrency_steering_ui.py` and swaps in a 12 s
+`codex exec` fake). The raw per-step state dumps are `intake-on/observations.json` and `intake-off/observations.json`.
+
+### 8.1 Status of each finding on staging
+
+| Finding | Status on `staging @ 877b569` | Evidence |
+|---|---|---|
+| A1 `fail_start` strands merged messages | **Fixed.** `fail_start` now calls `intake.settle_merged(msg)` for ORCH (`board/runs.py:100-101`), and `settle_merged` puts merged follow-ups back to `queued` when the lead did not answer (`board/intake.py:157-170`). | code |
+| A2 `.taken` rename before steer confirmed | **Fixed.** Both runners rename to `.inflight` first and to `.taken` only after `adapter.steer()` returned; failures go to `.rejected` (`steer_runner.py:540-557`, `codex_runner.py:510-522`). | code |
+| A3 false "it's busy" banner while idle | **Fixed.** The banner now needs `j.queued && run==="running"` (`static/board.js:1792`); `/api/send` reports `queued: busy` on the fast path (`board/web.py:1560`). Live: an idle send shows `started.` (`intake-on/s1_idle_send_running.png`). | live |
+| C1 intake only on local Claude | **Fixed for the fallback.** `_local_engine()` now runs a fresh intake run for a non-steerable local Codex/Antigravity/Pi ORCH and for a cloud ORCH with a local working folder (`board/intake.py:236-252`). The `--fork-session` path is still Claude-only (`board/intake.py:74`), which is by design (no other CLI can fork a session). Live, non-steerable Codex ORCH: the 2nd busy message went `intake` ("taken by parallel intake."), the 3rd waited `queued`, and all three were answered 12.4 s after the main turn ended (`intake-on/s2_busy_two_more.png`, `intake-on/observations.json` `s3_idle_after_s`). | live |
+| (a) queued messages never auto-send | **Not reproduced.** In every run, intake on and off, queued messages started by themselves when the turn ended. With intake off, the two busy messages were merged into one follow-up run ("read together with the message of 07:01 pm: one answer for both") and answered. Note: a merged message keeps `state="merged"` plus `answeredAt` when its lead is answered (`board/intake.py:163-164`); that is its terminal state, and the probe's idle check counted it as pending, hence `s*_idle_after_s: null` in `intake-off/observations.json`. | live |
+| B1 "Send now" kills non-steerable runs | **Still open (P0).** `/api/send-now` still marks the running message `stopped` and calls `runs.kill_tree(p)` when `steer.send_now()` returns False (`board/web.py:2486-2512`). It does not try the intake lane, which now exists for exactly this case. Live, Codex `exec` ORCH, intake off: clicking ➤ on the waiting `TAG5` turned the 12 s `SLOW TAG4` turn into `stopped`, with the chat card reading **"you stopped this run. pick continue below, or ask where it stood."** The user never pressed stop. `TAG5` then ran with `now=true` and was answered; `TAG4` stays `stopped` and is not resumed (`intake-off/s4a_before_send_now.png` → `intake-off/s4b_after_send_now.png`). The ➤ control looks identical whether it will steer or kill. | live |
+| B2 auto-steer on busy steerable ORCH | **Behaves as designed.** `tests/browser/test_concurrency_steering_ui.py` (both tests) passes on staging: a busy steerable Codex ORCH takes typed messages live ("sent into the running turn."), and Claude intake survives the main turn ending (`01_desktop_codex_orch_concurrent_steer.png`, `05_desktop_claude_intake_after_main_finishes.png`). | live |
+| Screen mode drops `merged` messages | **Fixed.** `scrMine()` keeps a merged message while its lead is still queued, running, intake or steering (`static/board.js:2217-2221`). | code |
+| Screen mode has no queue controls | **Still open (P2).** `.scr-mine` lists "your 2 messages wait for an answer" with their states but has 0 buttons (no edit, send now or remove) (`intake-off/s5a_screen_mode_midturn.png`, `s5_screen_queue_controls: 0`). | live |
+| Mobile `.qb` touch targets | **Still open (P2).** Edit, send now and remove measure 20×20 px with 2 px gaps at 390×844 (`s6_mobile_qb_sizes`, `intake-off/s6a_mobile_chat_queued.png`). | live |
+
+### 8.2 New observation: browser tests fail in this cloud VM's default Chromium
+
+On staging, `tests/browser/test_concurrency_steering_ui.py` fails with Playwright's default `chromium.launch()`.
+Every typed ORCH message is then stored as `principal="unknown"`, `from_agent=True` and rendered as
+**"From an agent (a thread's note, not the user's words)"**, so it is never auto-steered. The cause is the
+environment, not production: `peers.browser_peer()` (`board/peers.py:473-475`) accepts only known browser
+executable basenames, and this VM's headless shell runs as `chrome-headless-shell.real` (a wrapper renames the
+binary). With `BOARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome` both tests pass (2 passed,
+35.4 s). Accepting a `.real` suffix in that allow-list, or setting `BOARD_CHROMIUM` in cloud test setup, would
+make cloud test runs match local ones.
+
+### 8.3 Revised fix plan (what is left)
+
+1. **Send now, non-steerable ORCH (P0, code):** in `/api/send-now`, when `steer.send_now()` is False and the
+   thread is ORCH, start the message in the intake lane (`intake.can_intake()` / the same path `_after_send`
+   uses) instead of stopping the run. Kill only when no intake lane exists, behind a confirmation that says the
+   current run will be stopped. For a cloud run, stop it through `cloudStopFile`, not `kill_tree`. A stop caused
+   by Send now should say so on the stopped card instead of "you stopped this run".
+2. **Show which ➤ you get (P1, UI, through `design-board`):** a different title and icon for "send into the
+   running turn" vs. "stop the run and send this".
+3. **Screen mode queue controls and mobile touch targets (P2, UI, through `design-board`):** add edit, send now and
+   remove to `.scr-mine`, and grow `.qb` to at least 32 px targets on touch screens.
+4. **Cloud test harness (P3):** accept `chrome-headless-shell.real` in `peers.browser_peer()` or set
+   `BOARD_CHROMIUM` for cloud runs, so the browser suite does not fail in cloud VMs for a reason unrelated to the change.
+
+Real-engine checks (actual Codex `turn/steer`, Antigravity, cloud providers) remain outside what this VM can run;
+section 2.2 still applies.
+
+### 8.4 Videos (not committed, 0.6–6.5 MB each, kept in the session scratchpad)
+
+- intake on: desktop `out2/video_desktop/*.webm` (3.1 MB), mobile `out2/video_mobile/*.webm` (0.6 MB)
+- intake off: desktop `out3/video_desktop/*.webm` (6.5 MB), mobile `out3/video_mobile/*.webm` (0.9 MB)
+
+What the desktop intake-off video shows, step by step (matching the PNGs): (1) `SLOW TAG1` running, "working on it…";
+(2) two quick messages appear as waiting rows with ✎ ➤ ✕, banner "it's busy; this starts as soon as the current
+run ends."; (3) the turn ends, `TAG2` starts by itself with `TAG3` merged into it; (4) `SLOW TAG4` running, `TAG5`
+waiting; (5) after ➤, `TAG4` flips to "stopped" with "you stopped this run…" and `TAG5` shows "running since";
+(6) Screen mode mid-turn shows the dashed "your 2 messages wait for an answer" box with only a `stop` button under it.
