@@ -1951,8 +1951,16 @@ def _eslint_command(root: Path) -> list[str] | None:
     return None
 
 
+# Variables Git exports to hooks when it pushes from a linked worktree; a child test that makes its own
+# temporary repositories must not inherit them, or its Git calls land in the repository being pushed.
+_GIT_REPO_ENV = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+)
+
+
 def _child_env(root: Path, extra: dict[str, str] | None = None, active_token: str | None = None) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV}
     if extra:
         env.update(extra)
     active = [p for p in env.get("BOARD_PRE_PR_ROOT", "").split(os.pathsep) if p]

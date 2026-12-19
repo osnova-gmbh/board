@@ -825,3 +825,16 @@ def test_check_test_quality_working_tree_catches_uncommitted_source_grep_test(tm
     assert ok_proc.returncode == 0, ok_proc.stdout + ok_proc.stderr
 
 
+def test_child_env_drops_repository_variables_git_exports_to_hooks(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "index"))
+    env = pre_pr_check._child_env(ROOT)
+    assert "GIT_DIR" not in env and "GIT_INDEX_FILE" not in env
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    out = subprocess.run(
+        ["git", *config.GIT_SAFE, "init", "-q", str(repo)], env=env, capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0, out.stderr
+    assert (repo / ".git").is_dir()
+    assert not (tmp_path / "elsewhere.git").exists()
