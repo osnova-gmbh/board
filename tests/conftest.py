@@ -6,7 +6,21 @@ local setting (continuity on, another engine order) never changes a result, and 
 A test that needs a setting sets config.SETTINGS_FILE or config.setting itself."""
 import os
 import pathlib
+import subprocess
 import tempfile
+
+# Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
+# program it starts a window of its own (19 Dec: dozens popped up on the owner's desktop during test runs). A hidden
+# console (CREATE_NO_WINDOW) is shared by the child's own children, so nothing shows. A call that chose flags keeps them.
+if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_init(self, *args, **kw):
+        if len(args) < 13 and not kw.get("creationflags"):   # creationflags is Popen's 13th positional argument
+            kw["creationflags"] = 0x08000000                # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kw)
+    subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
+    subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
 
 # First, before any mkdtemp below and before pytest imports the test files (each makes a module-level folder): every
 # temp folder of the run goes into the one folder run_tmp makes and removes when the run ends, however it was started.
