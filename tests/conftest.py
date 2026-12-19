@@ -8,6 +8,14 @@ import os
 import pathlib
 import tempfile
 
+# Git hooks (pre-push, pre-commit) export variables that point git at the repository being pushed. A test that runs
+# `git init` or `git config user.name test` in a temporary folder then writes into that real repository instead: the
+# shared .git/config got core.bare=true, core.worktree=<a worktree> and user.name=test that way (Dec 2026). Every
+# test's git works on the folder it names, however pytest was started.
+for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+           "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"):
+    os.environ.pop(_k, None)
+
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
