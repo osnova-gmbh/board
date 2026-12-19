@@ -284,13 +284,11 @@ def _run_cloud_blocked_and_drafts_scenario():
         "agents": "antigravity",
         "continuity": {"enabled": True, "order": {"work": ["antigravity", "codex", "claude"]}},
     }))
-    orig_missing = agents.engine_missing
+    # Pin which engine CLIs "exist" for the whole scenario so it doesn't depend on the host's installed programs
+    # (a VM with only `claude` on PATH would otherwise route the repair thread to claude instead of antigravity).
     agents.engine_missing = lambda e: "" if e in ("antigravity", "claude") else "missing"
-    try:
-        assert pr_sweep._repair_engine() == ("antigravity", "antigravity")
-        assert pr_sweep._repair_engine(exclude={"antigravity"})[0] == "claude"
-    finally:
-        agents.engine_missing = orig_missing
+    assert pr_sweep._repair_engine() == ("antigravity", "antigravity")
+    assert pr_sweep._repair_engine(exclude={"antigravity"})[0] == "claude"
 
     store.state.update(
         threads={
