@@ -322,13 +322,18 @@ def turn(cfg: dict[str, Any], env: dict[str, str], marker: str) -> int:
         if result.get("stopReason") != "end_turn":
             raise RuntimeError("Antigravity ended without completing: " + str(result.get("stopReason")))
         usage = result.get("usage") or acp.turn_usage or {}
+        in_tok = int(usage.get("inputTokens") or 0)
+        out_tok = int(usage.get("outputTokens") or 0)
+        cached_tok = int(usage.get("cachedReadTokens") or 0)
+        thought_tok = int(usage.get("thoughtTokens") or 0)
         if usage:
-            read, wrote = int(usage.get("cachedReadTokens") or 0), int(usage.get("cachedWriteTokens") or 0)
-            emit({"type": "board.usage", "model": model or "", "in": int(usage.get("inputTokens") or 0), "cw": wrote,
-                  "out": int(usage.get("outputTokens") or 0), "cr": read, "re": int(usage.get("thoughtTokens") or 0)})
+            # inputTokens leaves out the cache reads and outputTokens holds the thought tokens already (totalTokens is
+            # input + cache reads + output): reported apart, never added again
+            emit({"type": "board.usage", "model": model or "", "scope": "delta", "in": in_tok,
+                  "cw": int(usage.get("cachedWriteTokens") or 0), "out": out_tok, "cr": cached_tok, "re": thought_tok})
         emit({"type": "result", "is_error": False, "result": acp.answer,
-              "usage": {"input_tokens": usage.get("inputTokens", 0), "output_tokens": usage.get("outputTokens", 0),
-                        "cache_read_input_tokens": usage.get("cachedReadTokens", 0)}})
+              "usage": {"input_tokens": in_tok, "output_tokens": out_tok,
+                        "cache_read_input_tokens": cached_tok, "thought_tokens": thought_tok}})
         return 0
     finally:
         emit({"type": "board.remote-request", "pending": False})

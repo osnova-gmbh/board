@@ -16,7 +16,7 @@ so the findings carry over. What the mock cannot show is how well a real model r
 ## Live probe (real OpenRouter models, from the probe summary)
 
 Run on the user's PC (thread T1317) with Pi 1.6.1 and the OpenRouter key. The cloud VM had no key and cannot reach `openrouter.ai`.
-These results are quoted from the T1317 probe summary, not re-derived from its raw files (r1–r5, a1–a4, c1). Thread T1317 holds the raw files.
+These results are quoted from the T1317 probe summary, not re-derived from its raw files (r1–r5, a1–a4, c1). Thread T1317 holds the raw files; they are not copied into this report.
 Commands: `pi -p --no-session --no-extensions --no-context-files --no-skills --tools read --model openrouter/<slug> "Read shot.png …"`, and the `@shot.png` / `@clip.webm --no-tools` variants.
 
 | Case | Result |
@@ -51,7 +51,7 @@ The `images.blockImages` setting exists and defaults to false.
 - Local `models.json` entries need an explicit `input: ["text","image"]`. Without it Pi assumes text only.
 - `--list-models openrouter` returned nothing offline in the cloud VM. On the user's PC with the key set, the catalog `images` column matched the live probe (from the probe summary).
 - Suggested rule: before a UI review, resolve the model through `get_available_models`. If `images` is false, switch to a configured vision slug. Keep that slug in a Board setting (for example `pi_vision_model`) and never fall through to a silent text-only review. Any Gemini, Claude or GPT slug from OpenRouter qualifies once the catalog shows `images: yes`.
-- `--tools read` already fits `PI_READ_TOOLS` and keeps the critic read-only.
+- `PI_READ_TOOLS` in `board/engines/oneshot.py` is `read,grep,find,ls` (no shell, no edits), so Board's Pi runs are already read-only and include `read`. `--tools read` is the narrower set used in the tests here; either keeps the critic read-only.
 
 ## Plugin ecosystem (npm, `pi-package` keyword; metadata read, not run)
 
@@ -65,7 +65,7 @@ The `images.blockImages` setting exists and defaults to false.
 | `@artale/pi-watch` 1.0.1 (gitlab.com/artale93/pi-watch, MIT) | `/watch`: yt-dlp, `ffmpeg`, transcription | Aimed at URLs, a skill rather than a tool, last updated 2026-05. Skip |
 | `pi-agent-browser-native` 0.9.90 | Drives a browser | Not relevant: Board already produces the artifacts with Playwright |
 
-Security and maintenance: no package here was installed or run. Pi extensions run with full user privileges,
+Security and maintenance: no package here was installed or run, so the fit of `@nicknisi/pi-video`'s `contact_sheet` for WebM is untested; it is judged from package metadata only. The `ffmpeg` grid above was tested without any plugin. Pi extensions run with full user privileges,
 because Pi has no sandbox and Board's own gate is the only check (`pi_gate.ts`). A third-party extension is therefore
 arbitrary code. If one is adopted, pin the exact version, read its source first, and load it with `-e <path>`
 alongside `--no-extensions`, the same way Board loads `pi_gate.ts`. The recommended path below needs no plugin.
@@ -85,4 +85,5 @@ The cloud VM has no `OPENROUTER_API_KEY`, so the mock-server section above verif
 2. **Add a `pi_vision_model` setting and a capability check** (`get_available_models` or `--list-models`) that refuses or substitutes when the model has no image support. Surface "model cannot see images" as an error, since Pi itself stays silent.
 3. **Live smoke test: done** (see Live probe). Only Gemini and `deepseek-v4.1-flash` were probed as vision models; a Claude and a GPT slug were not (not in the probe summary).
 4. **Only if more is wanted**, pilot `@nicknisi/pi-video`'s `contact_sheet` after a source review. Skip the other plugins.
+   WebM contact-sheet run for the implementation thread, after the source review and with the version pinned: `pi -e <path-to-reviewed-pi-video> --no-extensions -p --no-session --tools read,contact_sheet --model openrouter/<vision-slug> "Use contact_sheet on clip.webm, then describe what happens across the frames"`. The tool's argument names are not confirmed (the package was not run), so check them in its source first. Compare the result with the plain `ffmpeg` grid from the Evidence section and keep the plugin only if it is clearly better.
 5. **Windows:** the grid step needs `ffmpeg` on the PC. Check availability in `Pi.missing()`-style fashion.

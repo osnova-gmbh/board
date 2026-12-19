@@ -93,7 +93,8 @@ def _decision_log() -> list[dict[str, Any]]:
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if ('"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line
-                        or '"failover"' in line or '"not-repeated"' in line):
+                        or '"failover"' in line or '"not-repeated"' in line
+                        or '"cloud-merge"' in line or '"trunk-pr-merged"' in line):
                     try:
                         d = json.loads(line)
                     except ValueError:
@@ -164,24 +165,13 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         decisions = _decision_log()
     threads = state.get("threads") or {}
 
-    # run tokens: Claude's are its conversation's running total, so a run's own share is the step from the run before
-    by_thread: dict[str, list[dict[str, Any]]] = {}
-    for r in runs.values():
-        if isinstance(r.get("at"), (int, float)):
-            by_thread.setdefault(str(r.get("thread")), []).append(r)
+    # run tokens: cumulative sessions (legacy Claude or resumed codex exec/cloud) are differenced by (engine, session or thread)
+    timed_runs = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
+    resolved = usage.resolve_own_runs(timed_runs)
     run_list = []
-    for rs in by_thread.values():
-        prev: float = 0
-        for r in sorted(rs, key=lambda x: x["at"]):
-            tok = r.get("tokens")
-            own = None
-            if isinstance(tok, (int, float)):
-                if r.get("cum") and r.get("kind") != "review":
-                    own = tok - prev if tok >= prev else tok      # smaller: a new conversation began
-                    prev = tok
-                else:
-                    own = tok
-            run_list.append(dict(r, own=own))
+    for rid, r in sorted(timed_runs.items(), key=lambda pair: float(pair[1]["at"])):
+        own, _ = resolved.get(rid, (None, None))
+        run_list.append(dict(r, own=own))
 
     # sizes: the orchestrator's, else an estimate from the thread's first message
     first: dict[str, str] = {}
@@ -197,11 +187,19 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
 
     events = []
     failovers = []
+    completions = []
+    canonical_merges: dict[str, dict[str, Any]] = {}
     restated: list[float] = []      # the orchestrator's questions its row dropped as repeats (orch.drop_restated)
     told: dict[str, tuple[str, str]] = {}     # a thread's last decision for the user: its kind and the run it was on
     for d in sorted(decisions, key=lambda x: store.ts(x.get("at")) or 0):
         k, at, tid = d.get("decision"), store.ts(d.get("at")), str(d.get("thread") or "")
         if not at or not tid:
+            continue
+        if k in ("cloud-merge", "trunk-pr-merged") and d.get("repo") and type(d.get("pr")) is int:
+            key = f"{str(d['repo']).lower()}#{d['pr']}"
+            prev_m = canonical_merges.get(key)
+            if prev_m is None or at < prev_m["merged"]:
+                canonical_merges[key] = {"pr": key, "thread": tid, "merged": at}
             continue
         if k == "failover":         # a thread moved to another engine because its account ran out (continuity.py)
             failovers.append({"at": at, "thread": tid, "move": f"{d.get('from')}>{d.get('to')}",
@@ -212,6 +210,8 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
             continue
         if k == "park" and d.get("park_on") in PARK_NOBODY:
             continue
+        if k == "complete":
+            completions.append({"at": at, "thread": tid})
         run = str((d.get("inputs") or {}).get("run") or "") if isinstance(d.get("inputs"), dict) else ""
         if run and told.get(tid) == (k, run):
             continue                # decided again on the same run with the same outcome: the user was told once
@@ -259,9 +259,10 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
                for m in msgs if m.get("via") in ("button", "typed") and store.ts(m.get("at"))]
     live = {str(m.get("id")) for m in msgs}              # what was memoised for a message that is gone is dropped
     with _memo_lock:
-        for key in [k for k in _memo if k[1] not in live]:
-            del _memo[key]
-    return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
+        for mkey in [k for k in _memo if k[1] not in live]:
+            del _memo[mkey]
+    return {"runs": run_list, "events": events, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
+            "completions": completions, "reviews": reviews, "sizes": sizes,
             "failovers": failovers, "answers": answers}
 
 
@@ -312,8 +313,18 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     keep = (lambda tid: True) if not flt else (lambda tid: tid in allowed)
     ev = [e for e in data["events"] if lo <= e["at"] < hi and keep(e["thread"])]
     why = {k: sum(1 for e in ev if e["why"] == k) for k in REASONS}
+    ev_work = [e for e in ev if e["thread"] in wt]
+    ev_orch = [e for e in ev if e["thread"] == "ORCH"]
+    ev_stale = [e for e in ev if e["thread"] not in wt and e["thread"] != "ORCH"]
     prs_o = [p for p in data["prs"] if lo <= p["opened"] < hi and keep(p["thread"])]
+    canon_m = [p for p in data.get("canonicalMerges") or [] if lo <= p["merged"] < hi and keep(p["thread"])]
     prs_m = [p for p in data["prs"] if p["merged"] and lo <= p["merged"] < hi and keep(p["thread"])]
+    swarm_prs = canon_m if canon_m else prs_m
+    pr_threads = {p["thread"] for p in swarm_prs if p.get("thread")}
+    comp_threads = {c["thread"] for c in data.get("completions") or [] if lo <= c["at"] < hi and keep(c["thread"]) and c["thread"] != "ORCH"}
+    no_pr_comp = comp_threads - pr_threads
+    weight_of = lambda tid: SIZE_SCORE.get(data["sizes"].get(tid, ("small", True))[0], 1)
+    swarm_pts = sum(weight_of(p["thread"]) for p in swarm_prs) + sum(weight_of(tid) for tid in no_pr_comp)
     rv = [x for x in data["reviews"] if lo <= x["at"] < hi and keep(x["thread"])]
     kinds: dict[str, int] = {}
     for x in rv:
@@ -332,9 +343,13 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
         "decisions": len(ev), "decisionsBy": why,
+        "decisionsScope": {"work": len(ev_work), "orch": len(ev_orch), "stale": len(ev_stale)},
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
         "decisionsPerThread": rnd(len(ev) / n) if n else None,
+        "decisionsPerActiveThread": rnd(len(ev_work) / n) if n else None,
         "decisionsPerWorkHour": rnd(len(ev) / hours) if hours > 0.01 else None,
+        "powerOfSwarm": rnd(swarm_pts / days) if (n or swarm_pts) else None,
+        "swarmPoints": swarm_pts,
         "agentHours": rnd(hours, 1), "runs": len(rs),
         "prsOpened": len(prs_o), "prsMerged": len(prs_m),
         "reviews": len(rv), "reviewsBy": kinds, "reviewsMustFix": sum(1 for x in rv if x["mustFix"]),
@@ -343,7 +358,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     }
 
 
-SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensPerThread", "complexity",
+SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "decisionsPerDay", "powerOfSwarm",
+               "turnsPerThread", "tokensPerThread", "complexity",
                "prsOpened", "prsMerged", "reviews", "decisionsPerHour", "decisionsPerWorkHour", "failovers")
 
 
