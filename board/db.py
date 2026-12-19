@@ -1332,7 +1332,7 @@ class SqliteBoardStore:
                 return "abandonment could not finish; admission remains blocked"
             if (not isinstance(guard_rec, dict) or not isinstance(audit_rec, dict)
                     or guard_rec.get("run") != expected_run or audit_rec.get("run") != expected_run
-                    or audit_rec.get("by") != "user"):
+                    or not (audit_rec.get("by") == "user" or str(audit_rec.get("by") or "").startswith("supervisor:"))):
                 return "the request changed while abandonment was saved; admission remains blocked"
             stamp = utc_stamp()
             con.execute(

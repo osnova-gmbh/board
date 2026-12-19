@@ -616,11 +616,14 @@ def apply_pr_state(pr: str, state: str, *, checks: str | None = None, now_s: flo
                 for c in box.get("conds") or []:
                     if not isinstance(c, dict) or str(c.get("pr") or "").strip().lower() != target:
                         continue
-                    chk = str(checks if checks is not None else (c.get("checks") or ("green" if st == "MERGED" else "pending")))
+                    chk = str(checks if checks is not None else (c.get("checks") or "pending"))
                     if (c.get("prState"), c.get("checks")) != (st, chk):
                         c["prState"], c["checks"] = st, chk
                         changed = True
-                    c["checked"] = ts_val
+                    if checks is not None or c.get("is") not in ("green", "failed"):
+                        c["checked"] = ts_val
+                    else:
+                        c.pop("checked", None)
                     info = {"state": st, "checks": chk}
                     if pr_holds(c, info):
                         if not c.get("met"):

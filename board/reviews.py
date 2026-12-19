@@ -232,7 +232,7 @@ def engine_fallback(
     rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
     why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
     store.preserve_finished(msg, carry_authority=True)
-    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
     rt["needs"] = ""
@@ -285,9 +285,22 @@ def spawn_review(tid, msg, kind):
     else:
         seen = reviewgate.snapshot(tid, t)
     repo = seen.get("repo") or t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
-    work = seen.get("work") or tid
+    # a recovery review's "work" is its own message id: one claim per message let a second review of the same pull
+    # request head start while the first still ran. The head is the stable identity there.
+    work = f"{repo}#{msg.get('recoveryPr')}@{msg['recoveryHead']}" if msg.get("recoveryHead") else seen.get("work") or tid
+    empty = reviewgate.empty_key(kind, seen)
+    with store.lock:
+        spent = reviewgate.empty_count(t, empty) >= reviewgate.EMPTY_MAX
+        if spent:
+            msg.update(state="answered", answeredAt=store.now(),
+                       answer=f"No {kind} review started: {reviewgate.EMPTY_MAX} reviews of this work ended without a verdict.")
+    if spent:
+        store.save_and_push()
+        return ""
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
-    level = msg.get("reviewLevel") or ""
+    # a review the board starts by itself (the PR sweep, PR recovery) is a gated one, whatever path asked: it is counted
+    # against MAX_REVIEWS and stopped by it. Only a review someone asked for on the board stays out of the count.
+    level = msg.get("reviewLevel") or ("deep" if msg.get("auto") else "")
     engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
     pick = reviewgate.tier(engine, "deep", t)
     local = local_review_folder(t, seen)
@@ -316,6 +329,10 @@ def spawn_review(tid, msg, kind):
                           if v.get("reviewOf") == tid and v.get("reviewKind") == kind
                           and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
             rt = store.state["threads"].get(child)
+        if not rt:
+            # never two reviews of one kind running for one thread: a second request joins the one that runs
+            child = running_review(tid, kind)
+            rt = store.state["threads"].get(child) if child else None
         if rt and local and (rt.get("cloud") or rt.get("cwd", local) != local):
             rt = None
         if rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
@@ -381,6 +398,13 @@ def spawn_review(tid, msg, kind):
     return rtid
 
 
+def running_review(tid: str, kind: str) -> str | None:
+    """The review thread of this kind that still runs for tid (not handed back, not closed), if any. Under the lock."""
+    return next((k for k, v in store.state["threads"].items()
+                 if v.get("kind") == "review" and v.get("reviewOf") == tid and v.get("reviewKind") == kind
+                 and not v.get("reviewDone") and not v.get("reviewReturning") and v.get("status") != "done"), None)
+
+
 def place_review(tid: str) -> None:
     """Resolve placement outside store.lock, including after an engine failover."""
     with store.lock:
@@ -429,6 +453,19 @@ def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> b
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
 
 
+VERDICTS = re.compile(r"(?i)\W*(ok|concerns|stop)\b")
+CUT_REPLY = re.compile(r"(?:…|\.\.\.)\s*\[\+(\d+) chars\]\s*$")      # how the cloud session's log ends a reply it cut short
+
+
+def no_verdict_cause(answer):
+    """Why a review that did answer has no verdict, in plain words (for the stats, the answer and the orchestrator)."""
+    text = (answer or "").strip()
+    m = CUT_REPLY.search(text)
+    if m:
+        return f"its reply was cut at {len(text) - len(m.group(0))} characters by the cloud log, so its VERDICT lines were lost"
+    return "its reply has no VERDICT line" if text else "its reply was empty"
+
+
 def deliver_review(parent, rtid, kind, s, answer, failed):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
@@ -441,6 +478,13 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
+        cause = ""
+        if not failed and rt is not None and not VERDICTS.match(verdict):
+            # an answer with no VERDICT line (a reply the cloud log cut short, or one that left the lines out) is no
+            # review: it counts as a failed attempt, and only a few are made for one commit
+            failed, verdict, must, ask = True, "", "", ""
+            cause = no_verdict_cause(answer)
+            s = {"answer_id": s.get("answer_id")}
         if rt is not None:
             rt.pop("reviewReturning", None)
             answer_id = s.get("answer_id")
@@ -470,8 +514,10 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         level = str((rt or {}).get("reviewLevel") or "")
         if rt is not None:
             rt["reviewPassed"] = ok
-        if failed and level and last.get("state") != "stopped":
+        # a review that ran and answered without a verdict did start: it stays counted (only an engine break-off is refunded)
+        if failed and level and not cause and last.get("state") != "stopped":
             reviewgate.refund(pt, MAX_BROKEN)
+        empties = reviewgate.empty_verdict(pt, reviewgate.empty_key(kind, seen)) if cause else 0
     if pm and pm.get("summarizing"):
         from . import summaries
         threading.Thread(target=summaries.summarize_then_settle, args=(pm,), daemon=True).start()
@@ -489,7 +535,11 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     store.log_decision({"thread": parent, "decision": "review-result", "from": rtid, "review": kind, "verdict": verdict,
                   "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok,
                   "must_count": 0 if failed else count_items(must), "should_count": should_count,
-                  "level": level, "failed": bool(failed)})
+                  "level": level, "failed": bool(failed), **({"no_verdict": empties, "cause": cause} if cause else {})})
+    if cause and empties == reviewgate.EMPTY_MAX:
+        # the last try: the orchestrator hears of it once, with the cause, and the board starts no more for this commit
+        events.record_event(parent, "review-no-verdict",
+                            f"{kind} reviews of this work gave no verdict {empties} times, no more start: {cause}", "soon")
     def eligible():
         return _can_return(parent, pt, pm, revision)
 
@@ -714,7 +764,10 @@ def review_prompt(tid, msg, kind):
         "Judge what is actually there (code, diffs, tests, configs, evidence), not the claims.",
         "Every finding goes into MUST FIX or SHOULD FIX: the board sends both to the reviewed thread by itself. Don't",
         "send them yourself, write no OPTION lines, and never offer a button to send the findings.",
-        "Keep the reply short and plain. End with exactly these lines:",
+        *(["The board reads a cloud session's reply only up to 2000 characters; the rest is cut off and lost, and a review",
+           "whose VERDICT line is lost counts as no review. Keep the whole reply under 1500 characters, and write the",
+           "lines below FIRST (each on its own line), then at most a short paragraph of detail."] if rt.get("cloud") else []),
+        "Keep the reply short and plain. End with exactly these lines:" if not rt.get("cloud") else "The lines:",
         "VERDICT: <ok | concerns | stop>",
         "MUST FIX: <the must-fix items in one line, or 'nothing'>",
         "SHOULD FIX: <every other finding (smaller defects, gaps, leftovers to clean up) in one line, or 'nothing'>",
