@@ -138,7 +138,9 @@ class RealBoardHTTPFixture(unittest.TestCase):
     """Real ThreadingHTTPServer + isolated BOARD_DATA + real executable stubs."""
 
     def setUp(self) -> None:
-        self.data = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="board-orch-holds-")))
+        self.data = pathlib.Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="board-orch-holds-", ignore_cleanup_errors=True))
+        )
         self.bin_dir = self.data / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         self.claude_script = self.bin_dir / "stub_claude.py"

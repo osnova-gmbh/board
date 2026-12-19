@@ -777,7 +777,7 @@ class H(BaseHTTPRequestHandler):
             # the settings menu: the commit the board runs, and what the next update of its folder waits for
             self._json(200, selfupdate.view())
         elif url.path == "/api/health":
-            self._json(200, selfupdate.health_info())
+            self._json(200, selfupdate.health_info(max_age=5.0))
         elif url.path == "/api/storage":
             from . import storage
             pq = parse_qs(url.query)
@@ -801,7 +801,7 @@ class H(BaseHTTPRequestHandler):
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
             with store.lock:
                 store.clear_expired_snoozes()
-                page = payload.page_state(store.state, lazy=lazy, use_db=lazy)
+                page = payload.page_state(store.state, lazy=lazy)
             self._json(200, page)
         elif url.path == "/api/threads":
             pq = parse_qs(url.query)
@@ -812,13 +812,13 @@ class H(BaseHTTPRequestHandler):
                     if tid not in store.state["threads"]:
                         return self._json(404, {"error": "no such thread"})
                     store.clear_expired_snoozes()
-                    out = payload.page_state(store.state, only_tid=tid, use_db=True)
+                    out = payload.page_state(store.state, only_tid=tid)
                 return self._json(200, out)
             if tab not in ("done", "all", "waiting", "paused"):
                 return self._json(400, {"error": "tab must be done, all, waiting, or paused"})
             with store.lock:
                 store.clear_expired_snoozes()
-                out = payload.page_state(store.state, tabs={tab}, use_db=True)
+                out = payload.page_state(store.state, tabs={tab})
             return self._json(200, out)
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
