@@ -8,6 +8,11 @@ import os
 import pathlib
 import tempfile
 
+# A git hook (pre-push runs the checks) exports GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE and more. Every git command a test
+# runs in its own scratch repository would then act on the pushing repository instead, so the suite passed by hand and
+# failed inside the hook. A scratch repository is found by its own folder: these variables are dropped here.
+for _var in [v for v in os.environ if v.startswith("GIT_") and v not in ("GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
+    del os.environ[_var]
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
