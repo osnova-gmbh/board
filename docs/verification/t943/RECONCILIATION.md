@@ -36,3 +36,39 @@ Each video was reviewed as a 12-frame contact sheet (`contact-sheets/<combo>-vid
 
 ## Remaining
 Nothing is outstanding for this thread. The unproven owner-instance criterion is a documented result for T896, not pending work here.
+
+---
+# Addendum: original-requirement sources and additional live checks (`acceptance_live.py`, `artifacts-live/`)
+
+## Where the T896 requirements could and could not be read
+* **Not accessible:** the original T896 task message and its retained reports live in the owner's thread/board data on the PC. They are not in the repository (`grep -r T896` finds only this directory), not on any branch, and not in PR comments (#794 and #833 carry only `/trunk merge`). No permitted read-only source for them exists in the cloud, so they could not be read and **this reconciliation is against the PR bodies, not the original text**.
+* **Read (permitted, `gh api repos/osnova-gmbh/board/pulls/{794,833,1063}`):** the bodies state the requirement as implemented/tested:
+  * #794: keep the chosen view and reload target; explicitly opened snoozed threads use the existing answer card; returning to a card resets its scroll; chat follows the bottom through first-page history, live updates and late layout changes; scrolling up pauses following and reveals older messages without losing the reading position; six thread types and a 65-message thread with reload, SSE and cursor paging; post-merge verification on the owner's Board "remains pending".
+  * #833: Screens uses the filtered and grouped table order; keeps the selected card through SSE reorders; advances by following thread IDs after successful actions; no delayed smooth-scroll; errors on the existing status line and brought into view on phones; a scoped HTTP 409 covers row and card failures.
+  * #1063: thread switches by keyboard (Enter on a focused row) and `#T###` hash links keep the chosen view, across six thread kinds.
+
+| PR-body requirement | Evidence | Status |
+|---|---|---|
+| Chosen view kept across switches/reload (6 kinds) | `artifacts-staging-f3f2814e` steps (click, hash, reload) | Pass |
+| Keyboard Enter and hash switching keep the view (#1063) | click+hash earlier; **new:** `keyboard Enter on focused row … screens/chat` steps in `artifacts-live` | Pass |
+| Snoozed thread opens the existing answer card; returning to a card resets scroll | T508 (snoozed) in Screens switching; `screens-card-scrolled` then reopen → scrollTop 0 | Pass |
+| Chat opens at bottom through history load, reload, switching | earlier run | Pass |
+| **Live updates: newly appended messages** | **new:** client B sends through the real UI; client A (open at bottom) shows B's message and the real agent reply (fake provider process) without reload and stays at bottom; with A scrolled up, a second message arrives and A's scrollTop is unchanged (2272→2272 at 1440, 2291→2291 at 390) while the message is present in its DOM | Pass |
+| Late layout changes | not separately exercised | Not tested |
+| Screens follows table order incl. pinned; active card kept through SSE reorder; deterministic advance | earlier run | Pass |
+| Table order for *grouped* (batch) mode and filtered tabs | pinned order and need/done filters exercised; batch grouping toggle not exercised | Partly tested |
+| Error shown on status line, in view on phones, row and card | injected 409 and killed server (earlier run); **new, genuine:** below | Pass |
+
+## Genuine backend-rejected row and card actions (new)
+Method (no response is faked): client A loads the Done tab in Screens mode and closes its own SSE stream (`EventSource.close()`), so its view goes stale. Client B (second real browser page) sends a message through the UI to done threads T5 and T4; the real server starts the fake provider (`KEEP_RUNNING`), giving `status=working run=running` (verified through `/api/state`). A, still showing both as done, clicks:
+* the **row** "reopen" on T5 → the real `/api/status` returns **HTTP 409 `{"error":"it's still running"}`**; status line shows `it's still running`, in viewport, button re-enabled;
+* the **card** dock "reopen" on active T4 → real **HTTP 409** `it's still running`; status line `t4: not sent: it's still running`, card stays active, button enabled.
+The server state is unchanged afterwards (both still running). All four viewport/theme combinations: 13/13 steps pass (`artifacts-live/<combo>/results.json`; the 13 include stderr-free rows). This supersedes the "genuine backend 4xx not obtained" limitation for the row/card reopen path. Still not exercised by this method: a genuine 4xx on the *accept/done* action.
+Note: the `codex` engine on odd-numbered seeded threads cannot start in the cloud (no login), so the live-message run pins the seeded threads to the `claude` engine with a fake provider; an earlier attempt without that failed at the engine, not in the page. One earlier run had the agent reply arrive after the 15 s wait; the timeout was raised to 40 s and later runs passed 5/5.
+
+## Video inspection (continuous)
+Both clients' recordings per phase and combination are retained (`video-chat-{0,1}.webm`, `video-reject-{0,1}.webm`; file index is arbitrary). They were reviewed as 1.8–2 fps frame sequences (contact sheets in `artifacts-live/contact-sheets/`), not played back at real time: sheets of 1440-light chat/reject, 390-dark reject and the other combinations show A's chat growing while B sends, A's view staying put, B's "running since" state, A's stale done view and the error line `it's still running` appearing after each click. Headless recordings show no pointer.
+
+## Runtime and what remains
+Revision of the run: `e1c07d09` (staging `f3f2814e` plus docs only), Python 3.13, Chromium 1243, Playwright 1.63.0, Linux cloud container, isolated `BOARD_DATA`, ports ≠ 7820/7821, shared Board untouched, no restricted routes called.
+Not available / not done: the original T896 task text and retained reports (inaccessible); the owner-instance visual/behavioural trial (unproven, finding for T896); late-layout-change and grouped-table-order cases; genuine 4xx on accept/done.
