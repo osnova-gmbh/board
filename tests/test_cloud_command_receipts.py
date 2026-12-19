@@ -21,7 +21,7 @@ import pytest
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
-from fixtures.continuity.stand_in import make_python_cli  # noqa: E402
+from fixtures.continuity.stand_in import make_python_cli
 
 REPO = "org/repo"
 SHA = "c" * 40
