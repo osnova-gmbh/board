@@ -16,6 +16,8 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-wave5b-"))
 os.environ["BOARD_DATA"] = str(TMP)
+for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"):
+    os.environ.pop(_var, None)       # run from the pre-push hook these point at the pushing repository: this test makes its own
 sys.path.insert(0, str(ROOT))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
