@@ -880,3 +880,25 @@ def test_hook_environment_does_not_leak_into_tests(tmp_path):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert snapshot() == before
+
+
+def test_resolve_base_without_base_picks_the_branch_it_was_cut_from(tmp_path):
+    # the pre-push hook passes no --base: a branch cut from staging must compare against origin/staging (where its
+    # pass cache was recorded), one cut from main against origin/main, a tie against origin/main
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                              check=True, capture_output=True, text=True, env=env).stdout.strip()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    git("commit", "-q", "--allow-empty", "-m", "m1")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert pre_pr_check.resolve_base(repo)[0] == "origin/main"            # staging missing: main
+    git("update-ref", "refs/remotes/origin/staging", "HEAD")
+    assert pre_pr_check.resolve_base(repo)[0] == "origin/main"            # tie: main
+    git("commit", "-q", "--allow-empty", "-m", "s1")
+    git("update-ref", "refs/remotes/origin/staging", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "feature")
+    ref, mb = pre_pr_check.resolve_base(repo)
+    assert ref == "origin/staging" and mb == git("rev-parse", "origin/staging")
+    assert pre_pr_check.resolve_base(repo, "origin/main")[0] == "origin/main"   # an explicit --base wins

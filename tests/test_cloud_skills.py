@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -225,6 +226,17 @@ TASK_LOG = """
 """
 
 
+def as_logged(body, sent):
+    """A log body with the message the runner sent shown as the real get_run_log shows a user event: the whole
+    message on one line, cut after 1,000 characters with "… [+N chars]" (these logs give only its first words)."""
+    if not sent or not isinstance(body, str):
+        return body
+    whole = " ".join(sent[-1].split())
+    shown = whole if len(whole) <= 1000 else whole[:1000] + f"… [+{len(whole) - 1000} chars]"
+    return re.sub(r"(?m)^(\[[^\]]+\] user: )(.+)$",
+                  lambda m: m.group(1) + (shown if whole.startswith(m.group(2)) else m.group(2)), body)
+
+
 class TheRunner(unittest.TestCase):
     def run_main(self, cfg, answers):
         out, sent, slept = [], [], []
@@ -234,11 +246,12 @@ class TheRunner(unittest.TestCase):
         class Done(Exception):
             pass
 
-        def fake_finish(text, error=False):
+        def fake_finish(text, error=False, incomplete=None):
             out.append({"type": "result", "result": text, "is_error": error})
             raise Done()
-        with mock.patch.object(cloud_runner, "remote", lambda claude, inp, timeout=240: answers[inp["action"]](inp)), \
-                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text))), \
+        with mock.patch.object(cloud_runner, "remote",
+                               lambda claude, inp, timeout=240: as_logged(answers[inp["action"]](inp), [t for _, t in sent])), \
+                mock.patch.object(cloud_runner, "send", lambda c, sid, text: sent.append((sid, text)) or cloud_runner.stamp()), \
                 mock.patch.object(cloud_runner, "emit", out.append), mock.patch.object(cloud_runner, "finish", fake_finish), \
                 mock.patch.object(cloud_runner.time, "sleep", slept.append), mock.patch.object(sys, "argv", ["x", str(path)]):
             with mock.patch.object(cloud_runner.datetime, "datetime", wraps=cloud_runner.datetime.datetime) as dt:
@@ -269,6 +282,52 @@ class TheRunner(unittest.TestCase):
             return 'HTTP 200\n{"trigger":{"id":"trig_9"}}\n'
         return {"create": create, "get_run_log": get_log,
                 "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}'}
+
+    def busy_run(self, refusals, nap):
+        """main() on a session the cloud refuses `refusals` times ("Too many tasks at once"): one refusal after each
+        time the task goes in, then the task's turn. Returns (out, sent, naps)."""
+        head = 'HTTP 200\n{"session_id":"cse_1","next_cursor":null}\n\n'
+        made = []                                 # one entry each time the task is put together to go in
+        real = cloud_runner.with_usage_step
+
+        def counted(text, since):
+            made.append(since)
+            return real(text, since)
+
+        def get_log(i):
+            lines = []
+            for n in range(min(len(made), refusals)):
+                lines += [f"[2026-12-11T16:25:{10 + 2 * n:02d}.000000Z] user: carry on",
+                          f"[2026-12-11T16:25:{11 + 2 * n:02d}.000000Z] env[error]: Too many tasks at once. Try again in a few minutes."]
+            body = head + "\n".join(lines) + "\n"
+            return body + TASK_LOG if len(made) > refusals else body
+        naps: list = []
+        now = [1000.0]                            # a fake clock the fake nap moves on: the waits take no real time
+
+        def fake_nap(s):
+            naps.append(s)
+            now[0] += s
+            nap(s)
+        with mock.patch.object(cloud_runner, "with_usage_step", counted), \
+                mock.patch.object(cloud_runner, "nap", fake_nap), mock.patch.object(cloud_runner, "clock", lambda: now[0]), \
+                mock.patch.object(cloud_runner.random, "uniform", lambda a, b: b):
+            out, sent, _ = self.run_main(self.cfg(session="session_1", skills_check=None), {"get_run_log": get_log})
+        return out, sent, naps
+
+    def test_a_task_the_cloud_refuses_as_too_many_goes_in_again(self):
+        out, sent, naps = self.busy_run(2, lambda s: None)
+        self.assertEqual(out[-1]["result"], "Pushed feat/x.")
+        self.assertFalse(out[-1]["is_error"])
+        self.assertEqual(len(sent), 3)                            # the task, then again after each of 2 refusals
+        held = [e for e in out if e.get("type") == "board.waiting" and e.get("why") == "too many tasks"]
+        self.assertTrue(held, "the wait was never reported, so the board would take it for silence")
+        self.assertGreaterEqual(sum(naps), 60 + 120 - 1)          # short, growing waits: 60 s, then 120 s
+
+    def test_a_task_refused_again_and_again_ends_the_run_for_the_board_to_go_on(self):
+        out, sent, _ = self.busy_run(cloud_runner.BUSY_TRIES + 5, lambda s: None)
+        self.assertTrue(out[-1]["is_error"])
+        self.assertIn("refused the task", out[-1]["result"])
+        self.assertEqual(len(sent), cloud_runner.BUSY_TRIES + 1)
 
     def test_one_skill_call_and_the_sentence_pass_and_the_task_goes_in(self):
         made: list = []
@@ -358,13 +417,13 @@ class TheLaunches(unittest.TestCase):
         with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "emit"):
             made = cloud_runner.create({"claude": "c", "launch_file": self.file}, body)
         self.assertEqual(made["trigger"]["id"], "trig_2")
+        # the named 42 s is a floor for this run (a create before it only burns a try), and only this run waits
         self.assertGreaterEqual(calls[1] - calls[0], 43)
         self.assertNotEqual(body["run_once_at"], "x")             # still ahead when the create finally goes in
-        # every other run of the board waits for it too
+        # no other run of the board waits for it
         before = self.clock[0]
-        cloud_runner.rate_limited(self.file, 100)
         cloud_runner.launch_slot(self.file)
-        self.assertGreaterEqual(self.clock[0] - before, 100)
+        self.assertLessEqual(self.clock[0] - before, cloud_runner.LAUNCH_GAP)
 
     def test_run_once_at_is_ahead_when_a_long_slot_wait_ends(self):
         wall = lambda: datetime.datetime.fromtimestamp(self.clock[0], datetime.UTC)
@@ -381,6 +440,20 @@ class TheLaunches(unittest.TestCase):
         at = datetime.datetime.strptime(sent[0][0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
         self.assertGreater(at, sent[0][1])
 
+    def test_a_named_300_s_is_waited_out_without_giving_up(self):
+        calls = []
+
+        def remote(claude, inp, timeout=240):
+            calls.append(self.clock[0])
+            if len(calls) == 1:
+                return 'HTTP 429\n{"error":"Trigger creation rate limit reached. Try again in 300s"}'
+            return 'HTTP 200\n{"trigger":{"id":"trig_3"}}'
+        with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "emit"):
+            made = cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
+        self.assertEqual(made["trigger"]["id"], "trig_3")
+        self.assertEqual(len(calls), 2)                           # one refusal, one create: no tries burnt early
+        self.assertGreaterEqual(calls[1] - calls[0], 300)
+
     def test_a_named_wait_is_capped(self):
         answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 999999s",
                         'HTTP 200\n{"trigger":{"id":"t"}}'])
@@ -391,11 +464,13 @@ class TheLaunches(unittest.TestCase):
 
     def test_a_429_without_seconds_backs_off_and_gives_up_at_last(self):
         with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 429\nToo many"), \
-                mock.patch.object(cloud_runner, "emit"):
+                mock.patch.object(cloud_runner, "emit"), \
+                mock.patch.object(cloud_runner.random, "uniform", lambda a, b: b):
             with self.assertRaises(RuntimeError) as e:
                 cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
         self.assertIn("rate limit", str(e.exception))
-        self.assertIn(30, self.slept)
+        self.assertIn(10, self.slept)                             # starts short, doubles
+        self.assertLessEqual(max(self.slept), cloud_runner.RETRY_429_MAX)
 
     def test_other_errors_are_not_retried(self):
         with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 400\nbad body"):

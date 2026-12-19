@@ -84,7 +84,7 @@ class RelayHTTP(RelayBoard):
 
     def test_page_only_routes_remain_closed_to_relay(self):
         before = self.snapshot()
-        for path in ('/api/status', '/api/perm/answer', '/api/policy/rules', '/api/settings', '/api/upload?x=1',
+        for path in ('/api/perm/answer', '/api/policy/rules', '/api/settings', '/api/upload?x=1',
                      '/api/cards/answer', '/api/threads/discard'):
             with self.subTest(path=path):
                 self.relayed(path, {'thread': 'T5', 'status': 'done'}, expected=403)

@@ -287,13 +287,13 @@ def _run_cloud_blocked_and_drafts_scenario():
         "agents": "antigravity",
         "continuity": {"enabled": True, "order": {"work": ["antigravity", "codex", "claude"]}},
     }))
-    orig_missing = agents.engine_missing
+    # the scenario's engines are installed whatever this machine has (a cloud VM has no Antigravity CLI): the stub
+    # stays for the whole scenario, so the repair thread is placed by settings, not by this PC's programs
+    from board.engines import antigravity_cloud
     agents.engine_missing = lambda e: "" if e in ("antigravity", "claude") else "missing"
-    try:
-        assert pr_sweep._repair_engine() == ("antigravity", "antigravity")
-        assert pr_sweep._repair_engine(exclude={"antigravity"})[0] == "claude"
-    finally:
-        agents.engine_missing = orig_missing
+    antigravity_cloud.missing = lambda: ""
+    assert pr_sweep._repair_engine() == ("antigravity", "antigravity")
+    assert pr_sweep._repair_engine(exclude={"antigravity"})[0] == "claude"
 
     store.state.update(
         threads={

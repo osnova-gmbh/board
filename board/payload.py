@@ -35,7 +35,7 @@ KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # t
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
 _WAITING_STUB_KEYS = frozenset({
-    "id", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
+    "id", "uuid", "displayId", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
     "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
@@ -164,7 +164,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     threads: dict[str, dict[str, Any]] = {}
     kept_msgs_by_tid: dict[str, list[dict[str, Any]]] = {}
     first: dict[str, str] = {}
-    tab_counts: dict[str, int] = {"need": 0, "working": 0, "waiting": 0, "done": 0, "all": 0}
+    tab_counts: dict[str, int] = {"need": 0, "working": 0, "paused": 0, "waiting": 0, "done": 0, "all": 0}
     target_tids = [single_target] if single_target is not None else list(raw_threads)
     runnable = {"running", "steering", "intake"}
     for tid in target_tids:
@@ -208,7 +208,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
-        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or status.cloud_blocked(t)) else (runnable | {"queued"})
+        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or t.get("slotWait") or status.cloud_blocked(t)) else (runnable | {"queued"})
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
                             queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
@@ -291,7 +291,7 @@ class Feed:
         self.porder: list[str] = []
         self.allowed = "{}"
         self.batches = "{}"
-        self.tab_counts = '{"need":0,"working":0,"waiting":0,"done":0,"all":0}'
+        self.tab_counts = '{"need":0,"working":0,"paused":0,"waiting":0,"done":0,"all":0}'
         self.stats_version = 0
         self.seq = 0
         self.ready = False

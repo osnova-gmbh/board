@@ -407,6 +407,14 @@ _TRUNK_ACK_RE = re.compile(
     r"queued for merge|testing on PR|🧪|⏳)"
 )
 _TRUNK_BOT_AUTHORS = frozenset({"trunk-io", "trunk-io[bot]", "trunk[bot]"})
+# Trunk's comment before anyone submits: an unticked box, then "After your PR is submitted to the merge queue, this
+# comment will be automatically updated". Trunk edits that same comment once the PR is in the queue.
+_TRUNK_UNSUBMITTED_RE = re.compile(r"(?i)-\s*\[\s\]\s*<!--\s*end pr submit checkbox\s*-->")
+
+
+def trunk_unsubmitted(body: str) -> bool:
+    """True when Trunk's comment still shows its unticked submit box: the PR is not in the merge queue."""
+    return bool(_TRUNK_UNSUBMITTED_RE.search(body or ""))
 
 
 def _is_trunk_bot_comment(comment: dict[str, Any]) -> bool:
@@ -427,7 +435,8 @@ def _is_trunk_ejection_comment(comment: dict[str, Any]) -> bool:
 
 def _is_trunk_ack_comment(comment: dict[str, Any]) -> bool:
     body = str(comment.get("body") or "")
-    return _is_trunk_bot_comment(comment) and bool(_TRUNK_ACK_RE.search(body)) and not bool(_TRUNK_EJECT_RE.search(body))
+    return (_is_trunk_bot_comment(comment) and bool(_TRUNK_ACK_RE.search(body)) and not bool(_TRUNK_EJECT_RE.search(body))
+            and not trunk_unsubmitted(body))
 
 
 def _receipt_stale(rec: dict[str, Any], later_comments: list[dict[str, Any]]) -> bool:

@@ -64,7 +64,7 @@ def transition(state: Row) -> None:
             _previous[tid] = key
 
 
-def close(tid: str, t: Row, route: str, human: bool) -> None:
+def close(tid: str, t: Row, route: str, human: bool, actor: str = "") -> None:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
     accepted = bool(human and t.get("complete"))
@@ -73,7 +73,7 @@ def close(tid: str, t: Row, route: str, human: bool) -> None:
         thread=tid,
         episodeId=t.get("episodeId", tid),
         route=route,
-        actor="user" if human else "other",
+        actor=actor or ("user" if human else "other"),
         version=t.get("updated"),
     )
 
