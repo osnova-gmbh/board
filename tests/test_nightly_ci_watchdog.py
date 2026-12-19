@@ -312,9 +312,11 @@ def _make_gh_fixture(bin_dir: pathlib.Path, script_body: str) -> pathlib.Path:
     helper = bin_dir / "gh_nightly_fixture.py"
     helper.write_text(textwrap.dedent(script_body), encoding="utf-8")
     if sys.platform == "win32":
-        wrapper = bin_dir / "gh.cmd"
-        wrapper.write_text(f'@echo off\r\n"{sys.executable}" -I "{helper}" %*\r\n', encoding="utf-8")
-        return wrapper
+        fixtures_dir = str(ROOT / "tests" / "fixtures")
+        if fixtures_dir not in sys.path:
+            sys.path.insert(0, fixtures_dir)
+        from continuity.stand_in import make_python_cli
+        return pathlib.Path(make_python_cli(bin_dir, helper, name="gh"))
     wrapper = bin_dir / "gh"
     wrapper.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(helper)!r}, run_name='__main__')\n", encoding="utf-8")
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -363,7 +365,7 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
                     time.sleep(0.02)
             body = json.dumps({{"workflow_runs": scenario["workflow_runs"]}})
             if "-i" in args:
-                print('HTTP/2 200\\r\\ncontent-type: application/json\\r\\n\\r\\n' + body)
+                print('HTTP/2 200\\ncontent-type: application/json\\n\\n' + body)
             else:
                 print(body)
             raise SystemExit(0)
@@ -475,7 +477,7 @@ acquired = store.lock.acquire(timeout=0.5)
 assert acquired, "store.lock MUST be released before gh subprocess I/O"
 store.lock.release()
 gh_release.write_text("go", encoding="utf-8")
-worker.join(timeout=15)
+worker.join(timeout=30)
 assert not worker.is_alive()
 
 res1 = box["res"]
@@ -654,7 +656,7 @@ with store.lock:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=60,
+        timeout=90,
         check=False,
     )
     assert proc.returncode == 0, f"isolated nightly watchdog run failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"

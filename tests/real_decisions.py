@@ -34,7 +34,10 @@ provider.main()
         self.enterContext(patch.dict(os.environ, BOARD_CLAUDE=executable, FAKE_CLAUDE_CTL=str(control)))
         # External executable selection is configuration, never a replaced launch function.
         self.config.CLAUDE = executable
-        self.config.SETTINGS_FILE.write_text(json.dumps({'agents': 'claude', 'continuity': {}}), encoding='utf-8')
+        self.config.SETTINGS_FILE.write_text(
+            json.dumps({'agents': 'claude', 'review_where': 'local', 'continuity': {'enabled': True, 'order': {'review': ['claude']}}}),
+            encoding='utf-8',
+        )
         self.reply = ''
         self.engine_calls = []
         self.reports = set()

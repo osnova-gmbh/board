@@ -576,6 +576,44 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
         self.assertIn("authentication required", answers[0])
 
 
+class Ask(unittest.TestCase):
+    """antigravity.ENGINE.ask isolates decider (read-only allowlist) vs summary (deny-all), and surfaces denied/empty replies."""
+
+    def test_decider_allows_readonly_and_summary_denies_tools_without_mode_plan(self):
+        seen = []
+
+        def fake_run(cmd, cwd=None, input=None, **_kw):
+            seen.append((cmd, input))
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "DECISION: park"}}) + "\n")
+
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch("subprocess.run", side_effect=fake_run):
+            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+            self.assertEqual((reply, info), ("DECISION: park", {}))
+            sreply, sinfo = antigravity.ENGINE.ask("Summarize", str(TMP), summary_thread="T9")
+            self.assertEqual((sreply, sinfo), ("DECISION: park", {}))
+
+        dec_cmd, dec_in = seen[0]
+        sum_cmd, sum_in = seen[1]
+        self.assertNotIn("--mode", dec_cmd)
+        self.assertNotIn("--mode", sum_cmd)
+        dec_settings = json.loads(dec_cmd[dec_cmd.index("--settings") + 1])
+        sum_settings = json.loads(sum_cmd[sum_cmd.index("--settings") + 1])
+        self.assertIn("read_file", dec_settings["permissions"]["allow"])
+        self.assertIn("command(*)", dec_settings["permissions"]["deny"])
+        self.assertEqual(sum_settings["permissions"], {"deny": ["*"]})
+        self.assertIn("Do not run shell commands or modify files", json.loads(dec_in)["message"]["content"])
+        self.assertIn("without calling any tools", json.loads(sum_in)["message"]["content"])
+
+    def test_empty_success_with_denied_actions_returns_error_not_silent_empty(self):
+        payload = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "", "denied_actions": ["command"]}}) + "\n"
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout=payload, stderr="")):
+            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+        self.assertEqual(reply, "")
+        self.assertIn("denied actions", info.get("error", ""))
+
+
 class Notices(unittest.TestCase):
     """agy's usage-limit messages (from the agy 1.5.27 binary) are the account's limit: the thread waits for the reset."""
 

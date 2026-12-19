@@ -4,12 +4,19 @@ Run a stable daily **Main** Board alongside an isolated **Staging** Board for re
 
 ## Layout
 
-| Environment | Directory | Port | `BOARD_DATA` | `self_update` | Browser |
-|---|---|---|---|---|---|
-| **Main** | `C:\ai\_experiments\board` | `7820` | `C:\ai\_experiments\board\data` | `manual` | Opens on start |
-| **Staging** | `C:\ai\_experiments\board-staging` | `7821` | `C:\ai\_experiments\board-staging\data` | `auto` | `BOARD_NO_BROWSER=1` |
+| Environment | Directory | Branch | Port | `BOARD_DATA` | `self_update` | Browser |
+|---|---|---|---|---|---|---|
+| **Main** | `C:\ai\_experiments\board` | `main` (`origin/main`) | `7820` | `C:\ai\_experiments\board\data` | `manual` (`branch: "main"`) | Opens on start |
+| **Staging** | `C:\ai\_experiments\board-staging` | `staging` (`origin/staging`) | `7821` | `C:\ai\_experiments\board-staging\data` | `auto` (`branch: "staging"`) | `BOARD_NO_BROWSER=1` |
 
 Each environment keeps its own `.env`, `data/` (`board.db`, `logs/`, `pending/`, `decisions/`), `board-settings.json`, `authority.md`, and `policy.json`. Because session cookies are scoped by port (`board_session_7820` vs `board_session_7821`), both pages can stay open in the same browser without signing each other out.
+
+## Branch Flow (`staging` -> `main`)
+
+1. Feature and fix PRs open against `staging` (`gh pr create --base staging`) by default when `origin/staging` exists on `osnova-gmbh/board` (or when configured via `merge_queue.target_branches` in `board-settings.json`).
+2. Green PRs into unprotected `staging` merge directly without hitting `main`'s Trunk/admin bottlenecks. `.github/workflows/checks.yml` runs required checks on `pull_request` and `push` for both `staging` and `main`.
+3. `board-staging` (checked out on `staging`, `self_update.mode="auto"`, `self_update.branch="staging"`) automatically pulls green commits from `origin/staging`.
+4. `main` stays gated for explicit `staging` -> `main` promotion PRs through Trunk. Once promoted to `origin/main`, Main pulls that verified commit via `promote`.
 
 ## Setup Staging
 
@@ -25,7 +32,7 @@ On Windows with explicit paths:
 python -I scripts\board_env.py init-staging C:\ai\_experiments\board-staging --source-dir C:\ai\_experiments\board --port 7821
 ```
 
-Staging `.env` sets:
+`init-staging` clones `--branch staging` by default (pass `--branch <name>` to override) and writes staging `.env` + `board-settings.json`:
 - `BOARD_PORT=7821`
 - `BOARD_DATA=<staging>/data`
 - `BOARD_SETTINGS=<staging>/board-settings.json`
@@ -33,20 +40,20 @@ Staging `.env` sets:
 - `BOARD_POLICY=<staging>/policy.json`
 - `BOARD_NO_BROWSER=1`
 - `BOARD_PAGE_FROM_DISK=1` (uncommitted `static/*` edits reload directly from disk)
-- `BOARD_SELF_UPDATE=1` (with `self_update.mode="auto"` in staging `board-settings.json`)
+- `BOARD_SELF_UPDATE=1` (with `self_update: {"mode": "auto", "branch": "staging"}` in staging `board-settings.json`)
 
 ## Health Endpoint (`GET /api/health`)
 
-Both Main and Staging expose `GET /api/health` on loopback without a session cookie (and in canary mode) while still enforcing `Host` checks and remote mobile authentication. It returns non-sensitive runtime and checkout metadata (`ok`, `port`, `dataDir`, `running`, `folder`, `branch`, `dirty`, `selfUpdateMode`, `selfUpdateState`, `saveProblem`, `pageFromDisk`, `canary`).
+Both Main and Staging expose `GET /api/health` on loopback without a session cookie (and in canary mode) while still enforcing `Host` checks and remote mobile authentication. It returns non-sensitive runtime and checkout metadata (`ok`, `port`, `dataDir`, `running`, `folder`, `branch`, `dirty`, `selfUpdateMode`, `selfUpdateBranch`, `selfUpdateState`, `saveProblem`, `pageFromDisk`, `canary`).
 
 ## Daily Commands
 
 - **Start staging:** `scripts\start-staging.cmd` (or `python -I scripts/board_env.py start --dir ../board-staging`)
 - **Check health:** `curl -s http://127.0.0.1:7821/api/health` (or `python -I scripts/board_env.py status --dir ../board-staging`)
-- **Pull latest `origin/main` into staging:** `scripts\update-staging.cmd`
+- **Pull latest `origin/staging` into staging:** `scripts\update-staging.cmd`
 - **Test a local/PR branch in staging:** `python -I scripts/board_env.py update-staging --dir ../board-staging --ref <branch> --restart`
 - **Stop staging:** `python -I scripts/board_env.py stop --dir ../board-staging`
-- **Promote verified commit to Main:** `scripts\promote-to-main.cmd` (fast-forwards `main` only when clean and on `origin/main`, then schedules an idle-aware restart via `scripts/restart-when-idle.ps1` on Windows).
+- **Promote verified commit to Main:** `scripts\promote-to-main.cmd` (verifies the staging commit is already merged onto `origin/main` via a `staging -> main` promotion PR through Trunk, fast-forwards clean `main`, and schedules an idle-aware restart via `scripts/restart-when-idle.ps1` on Windows).
 
 ## Cloud-to-Staging Windows Verification Helper
 

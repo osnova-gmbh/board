@@ -200,6 +200,7 @@ def discover():
     from .cloudmerge import PROTECTED
     while True:
         origins: dict[str, str] = {}
+        repo_cwds: dict[str, str] = {}
         claims: dict[str, dict[str, str]] = {}
         for i, path in enumerate((config.DATA / "own-branches").glob("*.json")):
             if i and i % 256 == 0:
@@ -216,11 +217,12 @@ def discover():
                 origins[cwd] = policy.repo_identity(cwd)
             repo = origins[cwd]
             if repo:
+                repo_cwds.setdefault(repo, cwd)
                 owners = claims.setdefault(repo, {})
                 for branch in ownbranches.of(tid):
                     if branch and not PROTECTED.match(branch):
                         owners[branch] = "" if branch in owners else tid
-        from . import pr_sweep
+        from . import mergequeue, pr_sweep
         for repo, owners in claims.items():
             if pr_sweep.excluded(repo):
                 continue
@@ -233,8 +235,10 @@ def discover():
                     head, base = item.get("head") or {}, item.get("base") or {}
                     branch = str(head.get("ref") or "")
                     owner = owners.get(branch)
+                    default_branch = str((base.get("repo") or {}).get("default_branch") or "")
+                    target_branch = mergequeue.target_branch_for(repo, default_branch=default_branch, cwd=repo_cwds.get(repo, ""))
                     if (owner and str((head.get("repo") or {}).get("full_name")).lower() == repo and
-                            base.get("ref") == (base.get("repo") or {}).get("default_branch") and type(item.get("number")) is int):
+                            target_branch and base.get("ref") == target_branch and type(item.get("number")) is int):
                         track(repo, item["number"], owner, branch, base.get("ref"))
                 if len(items) < 100:
                     break

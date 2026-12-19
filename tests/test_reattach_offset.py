@@ -65,7 +65,7 @@ class Reattach(unittest.TestCase):
             self.saves += 1
             self.disk = json.dumps(store.state)
 
-        def soon():
+        def soon(*_args):
             self.soon += 1
             self.disk = json.dumps(store.state)
 

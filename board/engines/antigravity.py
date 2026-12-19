@@ -136,21 +136,30 @@ class Antigravity:
         return config.refused_exe(agy)
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "", summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
-        """One print-mode turn without tool permissions."""
+        """One print-mode turn without tool permissions (or read-only file inspection for decider)."""
         from .. import continuity, usage
         agy = config.agy_command()
         if not agy:
             return "", {"error": "agy not found"}
         if why := config.refused_exe(agy):
             return "", {"error": why}
-        settings: dict[str, Any] = {"permissions": {"deny": ["*"]}}
+        kind = "decider" if summary_thread in (None, "decider") else "summary"
+        if kind == "decider":
+            perms = {
+                "allow": ["read(*)", "view_file", "read_file", "list_dir", "grep_search", "find_by_name"],
+                "deny": ["command(*)", "write(*)", "edit(*)"],
+            }
+            prefix = "Do not run shell commands or modify files; reply directly from the prompt (or read-only file inspection if needed).\n\n"
+        else:
+            perms = {"deny": ["*"]}
+            prefix = "Reply directly from the prompt text without calling any tools.\n\n"
+        settings: dict[str, Any] = {"permissions": perms}
         if cwd:
             settings["trustedWorkspaces"] = [cwd]
         cmd = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
-               "--disable-slash-commands", "--mode", "plan", "--settings", json.dumps(settings), "-p="]
-        kind = "decider" if summary_thread in (None, "decider") else "summary"
+               "--disable-slash-commands", "--settings", json.dumps(settings), "-p="]
         usage.record_call(kind, usage.facts_of(cmd), cwd, summary_thread or "")
-        line = json.dumps({"event": "user", "message": {"content": prompt}})
+        line = json.dumps({"event": "user", "message": {"content": prefix + prompt}})
         try:
             result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
                                     text=True, encoding="utf-8", errors="replace",
@@ -170,8 +179,13 @@ class Antigravity:
             if ev.get("event") == "result":
                 body = ev.get("result") or {}
                 if body.get("status", "SUCCESS") == "SUCCESS":
-                    return str(body.get("response") or ""), {}
-                err_text = str(body.get("error") or body.get("response") or "")
+                    resp = str(body.get("response") or "")
+                    if resp.strip():
+                        return resp, {}
+                    denied = body.get("denied_actions") or []
+                    err_text = str(body.get("error") or (f"denied actions: {denied}" if denied else ""))
+                else:
+                    err_text = str(body.get("error") or body.get("response") or "")
         err_text = (err_text or (result.stderr or "")).strip()
         sig = continuity.classify("antigravity", err_text) if err_text else {}
         if sig.get("kind") in ("limit", "quota"):
