@@ -256,6 +256,52 @@ def capacity(tid, t) -> tuple[str, int, int]:
     return provider, cap if type(cap) is int else 0, sum(1 for other in active if other.get("cloud") and cloud.provider(other) == provider)
 
 
+def engine_known_out(tid, msg) -> tuple[bool, Any]:
+    """The pre-start guard: a run on an engine the board already knows is out would only fail (18 Dec: three threads
+    switched to Claude at 12:48 started Claude cloud runs at once and failed on 'weekly limit · resets 11am'). The
+    thread moves to an engine that is in (continuity.rehome_one), or its message waits, queued, for the engine's
+    reset plus a margin (a usage-limit wait, limits.resume_due starts it then). (True, None) when nothing may start
+    now; (False, the message to start) after a move to an engine that is in; else (False, None).
+    ORCH, reviews and probes are left out: their own fallbacks run on the failed run."""
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if not t or tid == "ORCH" or msg.get("review") or t.get("kind") in ("probe", "review"):
+            return False, None
+        if not continuity.is_out(continuity.engine_of(t)):
+            return False, None
+        is_cloud = bool(t.get("cloud"))
+    ready = cloud.available_providers() if is_cloud and continuity.enabled() else None    # (outside the lock)
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if not t:
+            return True, None
+        eng = continuity.engine_of(t)
+        if not continuity.is_out(eng):
+            return False, None
+        if msg.get("state") in (None, "failed", "pending"):
+            msg["state"] = "queued"
+        r = continuity.rehome_one(tid, t, available_cloud=ready)
+        if not r and not isinstance(t.get("limit"), dict):
+            back = continuity.back_at(eng)
+            acc = (store.state.get("accounts") or {}).get(continuity.account(eng)) or {}
+            t["limit"] = {"until": limits._stamp(continuity._secs(back) + limits.MARGIN_SECS), "when": str(acc.get("when") or ""),
+                          "msg": msg.get("id"), "what": "run", "at": store.now(), "engine": continuity.account(eng),
+                          "prestart": True}
+            t["run"], t["needs"] = "idle", ""
+            t["now"] = (f"waits for {eng}: out until {continuity._when_text(back, store.now())}; the board starts this "
+                        "message then")
+    if r and r["start"]:
+        store.save_and_push()
+        return False, r["msg"]
+    store.log_decision({"thread": tid, "decision": "start-held", "engine": eng, "source": "rule",
+                        "message": textrules.short(msg.get("text"), 200), **({"movedTo": r["engine"]} if r else {}),
+                        "reason": f"{eng} is known out: no run starts on it; the message waits for "
+                                  + (f"{r['engine']} (back at {r['back']})" if r else "its reset")})
+    store.save_and_push()
+    limits.flush_rest_events()
+    return True, None
+
+
 def waits_for_slot(tid, msg) -> bool:
     """True when this run must wait for a free local slot: the message stays queued, the thread's row says so, and
     free_slots starts it when a local run ends. Otherwise the thread's wait (if any) ends and the run may start."""
@@ -407,6 +453,11 @@ def _start_run(tid, msg):
                 t.pop("limit", None)
         store.save_and_push()
         return
+    held, first = engine_known_out(tid, msg)
+    if held:
+        return
+    if first is not None and first is not msg:
+        return start_run(tid, first)             # the re-home picked the thread's waiting message: that one goes first
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
     # which waits there)
     reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
@@ -1666,13 +1717,13 @@ def _read_run(
             status.show_need(tid, t, msg, check_latest=False)
         moved = bool(not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
-            "until": limits.until(msg.get("limit"))}, available_cloud=cloud_ready))
+            "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
         if not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
             moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
                     "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
-                    "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng,
+                    "until": limits.until(msg.get("limit"), engine=eng)} if msg.get("limit") else {}), eng,
                     available_cloud=cloud_ready)
         if unresolved and not closed:
             if not delivery.wait(tid, t, msg, record=rejected_record):
