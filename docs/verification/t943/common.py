@@ -1,3 +1,4 @@
+# ruff: noqa
 """Shared helpers: real isolated Board server + Playwright with video. No mocks, no product edits."""
 import json, os, socket, subprocess, sys, time
 from contextlib import contextmanager

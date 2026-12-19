@@ -1,3 +1,4 @@
+# ruff: noqa
 """T943 local Screens/chat acceptance. Real server (isolated BOARD_DATA, free port), real HTTP/SSE/disk, Chromium via Playwright.
 Usage: python acceptance.py <width> <theme>   -> artifacts/<w>-<theme>/{*.png,video.webm,results.json}"""
 import json, re, subprocess, sys, tempfile, time, traceback
