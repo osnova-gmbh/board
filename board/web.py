@@ -240,8 +240,13 @@ def _orch_fast_route(tid: str, msg: dict[str, Any] | None) -> dict[str, Any] | N
             return None
         if use_intake:
             msg.pop("notifyOrch", None)
-            intake.offer()
-            return {"intake": True, "settle_s": intake.SETTLE}
+            immediate = steer.is_user_message(msg) and intake.USER_SETTLE <= 0
+            if immediate:
+                # Intake-only flag: skip the settle window without jumping the main lane's queue order (a queued
+                # /compact or an earlier message must still go first if intake cannot take this one).
+                msg["intakeNow"] = True
+            intake.offer(immediate=immediate)
+            return {"intake": True, "settle_s": 0 if immediate else intake.SETTLE}
         if steer.auto_steer_orch(t, msg):
             msg.pop("notifyOrch", None)
             steered = True
