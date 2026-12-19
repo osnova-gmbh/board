@@ -1,16 +1,32 @@
 # T626: Can Pi act as a Vision Critic for Playwright PNG and WebM artifacts?
 
 Research only. Pi `1.6.1` (`@earendil-works/pi-coding-agent`, the user's version) was installed in `/tmp`, outside the repo.
-No `OPENROUTER_API_KEY` exists in the cloud VM, so no real OpenRouter model was called. The wire behavior was instead
-captured against a local OpenAI-compatible mock server, registered through `models.json` with one model declaring
+No `OPENROUTER_API_KEY` exists in the cloud VM, so the cloud runs called no real OpenRouter model. The wire behavior was
+captured there against a local OpenAI-compatible mock server, registered through `models.json` with one model declaring
 `input: ["text","image"]` and one declaring `input: ["text"]`. What Pi sends is decided before the provider is reached,
-so the findings carry over. What the mock cannot show is how well a real model reads the image.
+so the findings carry over. What the mock cannot show is how well a real model reads the image; a later live probe on the user's PC covers that (see Live probe).
 
 ## Verdict
 
 - **PNG: yes.** Pi's built-in `read` tool and `@file.png` send PNG as a real image block when the model's `input` includes `image`. No plugin is needed.
 - **WebM: no, not natively.** `read t.webm` returned 28 KB of raw binary decoded as text, so the model never sees frames. Board must extract frames with `ffmpeg` into PNGs, which Pi then reads.
-- **Text-only model (`deepseek/deepseek-v4.1-flash`): the image is silently dropped.** Pi substitutes a text note and the run still succeeds, so a text-only model would review a screenshot it never saw. Board must check the model's image capability itself and pick a vision model.
+- **Text-only model (for example `deepseek-v4-flash`): the image is silently dropped.** Pi substitutes a text note and the run still succeeds, so a text-only model would review a screenshot it never saw. Board must check the model's image capability itself and pick a vision model.
+- **Correction:** `deepseek/deepseek-v4.1-flash` reads images. The earlier claim that it is text-only came from the task's premise and was wrong (see Live probe).
+
+## Live probe (real OpenRouter models, from the probe summary)
+
+Run on the user's PC (thread T1317) with Pi 1.6.1 and the OpenRouter key. The cloud VM had no key and cannot reach `openrouter.ai`.
+These values are from the probe summary; the probe folder files (r1–r5, a1–a4, c1) were not reachable from the cloud VM.
+Commands: `pi -p --no-session --no-extensions --no-context-files --no-skills --tools read --model openrouter/<slug> "Read shot.png …"`, and the `@shot.png` / `@clip.webm --no-tools` variants.
+
+| Case | Result |
+|---|---|
+| PNG (red, text "ZEBRA-913"), `gemini-3-flash-preview` | read correctly |
+| PNG, `deepseek-v4.1-flash` | read correctly: it is not text-only |
+| WebM | never seen by any model |
+| PNG, `deepseek-v4-flash` (text-only) | the model says it cannot see the image; Pi gives no warning |
+
+The `images` column of `pi --list-models openrouter` matched these results.
 
 ## Evidence (mock server, request bodies captured)
 
@@ -33,7 +49,7 @@ The `images.blockImages` setting exists and defaults to false.
 
 - The model catalog has an `images` column: `pi --list-models <search>` prints it. The RPC command `get_available_models` exposes the same data, and `get_state` shows the current model. Board already drives Pi over `--mode rpc` (`board/engines/pi.py`).
 - Local `models.json` entries need an explicit `input: ["text","image"]`. Without it Pi assumes text only.
-- `--list-models openrouter` returned nothing offline, so the OpenRouter catalog's `images` flags are unverified here. Run it on the user's PC with the key set.
+- `--list-models openrouter` returned nothing offline in the cloud VM. On the user's PC with the key set, the catalog `images` column matched the live probe (from the probe summary).
 - Suggested rule: before a UI review, resolve the model through `get_available_models`. If `images` is false, switch to a configured vision slug. Keep that slug in a Board setting (for example `pi_vision_model`) and never fall through to a silent text-only review. Any Gemini, Claude or GPT slug from OpenRouter qualifies once the catalog shows `images: yes`.
 - `--tools read` already fits `PI_READ_TOOLS` and keeps the critic read-only.
 
@@ -54,23 +70,19 @@ because Pi has no sandbox and Board's own gate is the only check (`pi_gate.ts`).
 arbitrary code. If one is adopted, pin the exact version, read its source first, and load it with `-e <path>`
 alongside `--no-extensions`, the same way Board loads `pi_gate.ts`. The recommended path below needs no plugin.
 
-## Out of scope for this research
+## Verified by the live probe
 
-This thread is research plus a recommendation. The cloud VM has no `OPENROUTER_API_KEY`, so a live test is not part of this goal. It is the recommended first step of the implementation thread (follow-up 0 below). Not tested live:
+The cloud VM has no `OPENROUTER_API_KEY`, so the mock-server section above verifies only Pi's request construction. The live probe above closes the two gaps that remained:
 
-- The `images` flags of the OpenRouter catalog (`--list-models openrouter` returned nothing offline).
-- That a real vision model actually reads the pixels of a PNG Pi sends.
-
-Only Pi's request construction was verified, against a local mock server.
+- The `images` flags of the OpenRouter catalog: verified, they matched the observed behavior.
+- That a real vision model reads the pixels of a PNG Pi sends: verified on `gemini-3-flash-preview` and `deepseek-v4.1-flash`.
 
 ## Recommended follow-ups
 
-0. **First step of the implementation thread** (not this one; needs an OpenRouter key): run a live smoke test.
-   `OPENROUTER_API_KEY=... pi --list-models openrouter | grep -iE "gemini|claude|gpt"` to read the `images` column, then
-   `pi -p --no-session --no-extensions --tools read --model openrouter/<vision-slug> "Read shot.png and name the dominant color and any text in it"`
-   on a screenshot of known content (for example solid red with a printed word). Repeat with `openrouter/deepseek/deepseek-v4.1-flash` to confirm the text-only case drops the image.
+0. **Live smoke test: done** (see Live probe). Re-run it only when the model set changes.
+   Command used: `pi -p --no-session --no-extensions --no-context-files --no-skills --tools read --model openrouter/<slug> "Read shot.png …"`.
 1. **Implement without plugins (smallest, safest).** Board extracts frames from each `.webm` with `ffmpeg`, using a fixed fps cap and a tile grid. It then runs `pi -p --no-session --no-extensions --tools read --model <vision-slug>` with the PNGs and grids passed as `@file` or `read` targets. `ffmpeg` must be on PATH. Cap the frame count so the grid stays legible.
 2. **Add a `pi_vision_model` setting and a capability check** (`get_available_models` or `--list-models`) that refuses or substitutes when the model has no image support. Surface "model cannot see images" as an error, since Pi itself stays silent.
-3. **Run a live smoke test with the OpenRouter key**, using one Gemini, one Claude and one GPT slug. Confirm the catalog `images` flags and have the model read a known screenshot (for example colored text) to confirm it actually sees the pixels.
+3. **Live smoke test: done** (see Live probe). Only Gemini and `deepseek-v4.1-flash` were probed as vision models; a Claude and a GPT slug were not (not in the probe summary).
 4. **Only if more is wanted**, pilot `@nicknisi/pi-video`'s `contact_sheet` after a source review. Skip the other plugins.
 5. **Windows:** the grid step needs `ffmpeg` on the PC. Check availability in `Pi.missing()`-style fashion.
