@@ -1024,12 +1024,19 @@ MOCK_ONLY = re.compile(
     r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
 
 
+# A sentence that states the gate itself ("the decider refuses to mark a thread complete if it skipped a live trial")
+# describes a condition; it admits nothing. Only a refusal verb followed by an if/when clause counts as one.
+RULE_STATEMENT = re.compile(r"(?i)\b(?:refuses?|rejects?|blocks?|denies|withholds?)\b[^.!?\n]{0,80}\b(?:if|when|whenever)\b")
+
+
 def verification_gap(answer: str, summary: str = "") -> str:
     """An explicit admission of missing operational proof cannot be scoped away."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n", answer + "\n" + summary):
         if re.search(r"(?i)\b(?:no|neither) (?:live |real )?(?:verification|tests?|checks?|trials?) (?:was |were )?(?:skipped|deferred)\b", sentence):
             continue
         if re.search(r"(?i)\bnot (?:skipped|deferred)\b", sentence):
+            continue
+        if RULE_STATEMENT.search(sentence):
             continue
         if (LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence)) or MOCK_ONLY.search(sentence):
             return short(sentence, 300)

@@ -95,7 +95,13 @@ IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 BUSY = re.compile(r"too many tasks", re.I)
 BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
 BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
-LAUNCH_GAP = 0.25                         # seconds between two session creations: burst smoothing only, never a queue
+BUSY_FIRST = float(os.environ.get("BOARD_CLOUD_BUSY_WAIT_S") or 60)   # the first such wait (it doubles, jittered)
+# seconds between two session creations across the whole board. A lone dispatch still starts at once; a burst (a
+# restart relaunches every cloud thread) goes out one by one. 19 Dec: ~40 runs created sessions within seconds of
+# Main's restart, the cloud refused the sandboxes ("Too many tasks at once"), and the runs sent into dead sessions
+LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 15)
+START_POLL = float(os.environ.get("BOARD_CLOUD_START_POLL_S") or 20)   # how often a new session is looked for
+READY_POLL = float(os.environ.get("BOARD_CLOUD_READY_POLL_S") or 10)   # how often its "ready" is looked for
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
 RETRY_429_MAX = 120                       # one run's longest back-off after a 429 naming no wait (jittered, its own)
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
@@ -302,14 +308,17 @@ class NotMade(RuntimeError):
 def remote(claude, inp, timeout=240):
     """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
     global spent
+    # Claude Code may defer RemoteTrigger (no schema until ToolSearch loads it): the helper may load it, never anything
+    # else. 19 Dec: after a restart, helpers that looked it up first ended with "done" and no call (ToolSearch denied)
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
-           "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
+           "field):\n" + json.dumps(inp) + "\nIf RemoteTrigger is not loaded yet, first load it with ToolSearch "
+           "(query \"select:RemoteTrigger\"). Then reply with the single word done. Do nothing else.")
     call_id = uuid.uuid4().hex
     helper_facts = {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}
     emit({"type": "board.call", "kind": "cloud-helper", "callId": call_id,  # the board's run ledger records this call too
           "facts": helper_facts})
     try:
-        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
+        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger,ToolSearch", "--permission-mode", "auto",
                             "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except Exception as exc:
@@ -560,22 +569,33 @@ def start(cfg):
                                                         "uuid": str(uuid.uuid4())}}],
                                    "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
-    made = create(cfg, body)
-    trig = (made.get("trigger") or {}).get("id")
-    if not trig:
-        raise RuntimeError("the cloud task was not created: " + json.dumps(made)[:300])
-    for _ in range(40):                                   # it fires about 90 s from now
-        time.sleep(20)
-        runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
-        if runs:
-            sid = "session_" + runs[0]["id"].split("_", 1)[1]
-            url = runs[0].get("url") or f"https://claude.ai/code/{sid}"
-            lines: list[tuple[str, str, str]] = []
-            for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
-                lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
-                if any(k == "result" for _, k, _ in lines):
-                    break
-                time.sleep(10)
+    for busy in range(1, BUSY_TRIES + 1):
+        body["job_config"]["ccr"]["events"][0]["data"]["uuid"] = str(uuid.uuid4())
+        made = create(cfg, body)
+        trig = (made.get("trigger") or {}).get("id")
+        if not trig:
+            raise RuntimeError("the cloud task was not created: " + json.dumps(made)[:300])
+        refused, found = "", None
+        for _ in range(40):                                   # it fires about 90 s from now
+            time.sleep(START_POLL)
+            runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
+            if runs:
+                found = runs[0]
+                break
+        if found is None:
+            raise RuntimeError(f"the cloud task {trig} never started a session")
+        sid = "session_" + found["id"].split("_", 1)[1]
+        url = found.get("url") or f"https://claude.ai/code/{sid}"
+        lines: list[tuple[str, str, str]] = []
+        for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
+            lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+            # a sandbox the cloud refused ("env[error] Too many tasks at once"): the session never runs and is
+            # archived, so nothing may go into it
+            refused = next((t for _, k, t in lines if k.startswith("env[error]") and BUSY.search(t)), "")
+            if refused or any(k == "result" for _, k, _ in lines):
+                break
+            time.sleep(READY_POLL)
+        if not refused:
             if check:
                 why = skills_loaded(check, lines)
                 if why:                               # the task never goes into a session without its skills
@@ -583,7 +603,15 @@ def start(cfg):
                     finish("core skills did not load", error=True)
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
-    raise RuntimeError(f"the cloud task {trig} never started a session")
+        wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+        rate_limited(cfg.get("launch_file"), wait)     # the board's other runs hold their new sessions back as well
+        say(f"· the cloud refused the new session ({refused[:120]}); a new one is made in {round(wait)} s")
+        until = clock() + wait
+        while (left := until - clock()) > 0:         # reported, so the board never takes this wait for silence
+            emit({"type": "board.waiting", "for": "launch", "until": round(until, 3), "why": "too many tasks"})
+            nap(min(left, WAIT_REPORT))
+    finish(f"the cloud refused a new session {BUSY_TRIES} times: too many tasks at once", error=True)
+    raise AssertionError("unreachable")              # finish() ends the run
 
 
 class SessionArchived(RuntimeError):
@@ -928,7 +956,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 busy += 1
                 if busy > BUSY_TRIES:
                     finish(f"the cloud refused the task {BUSY_TRIES} times: " + text[:200], error=True)
-                wait = min(60 * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+                wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
                 say(f"· the cloud runs too many tasks at once; the task goes in again in {round(wait)} s")
                 until = clock() + wait
                 while (left := until - clock()) > 0:     # reported, so the board never takes this wait for silence

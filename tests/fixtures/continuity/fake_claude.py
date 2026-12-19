@@ -331,18 +331,39 @@ def condensed(text, kind="assistant"):
 
 def helper_call(c):
     ask = arg("-p") or ""
-    m = re.search(r"field\):\n(.*)\nThen reply", ask, re.S)
+    m = re.search(r"field\):\n(.*?)\n(?:If RemoteTrigger|Then reply)", ask, re.S)
     inp = json.loads(m.group(1)) if m else {}
     record(c, "cloud-helper", json.dumps(inp)[:2000], action=inp.get("action"))
     out({"type": "system", "subtype": "init", "session_id": "fake-helper"})
     if limited(c):
         limit_lines(c, "fake-helper")
         return
+    if c.get("deferred"):
+        # Claude Code with deferred tools: RemoteTrigger has no schema until ToolSearch loads it. Without ToolSearch
+        # allowed the helper only looks it up and ends with "done", no call made (the live failure, 19 Dec 21:0x)
+        out({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_search", "name": "ToolSearch", "input": {"query": "select:RemoteTrigger"}}]}})
+        if "ToolSearch" not in (arg("--allowedTools") or "").replace(",", " ").split():
+            out({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_search", "is_error": True,
+                 "content": [{"type": "text", "text": "Permission to use ToolSearch has been denied."}]}]}})
+            out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.0})
+            return
+        out({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_search", "content": [{"type": "text", "text": "RemoteTrigger loaded"}]}]}})
     action, now = inp.get("action"), time.time()
     if action == "create":
         trig = "trig_" + uuid.uuid4().hex[:10]
         sid = "session_" + trig.split("_", 1)[1]
-        save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
+        made = pathlib.Path(c["dir"]) / "creates.txt"       # how many sessions were made so far
+        made.parent.mkdir(parents=True, exist_ok=True)
+        n = int(made.read_text() or 0) + 1 if made.exists() else 1
+        made.write_text(str(n))
+        if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
+            save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
+                                                               [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
+        else:
+            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
         body = "HTTP 200\n" + json.dumps({"trigger": {"id": trig}})
     elif action == "list_runs":
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
@@ -366,6 +387,12 @@ def cloud_send(c):
     if limited(c):
         print(json.dumps({"ok": False, "error": c.get("notice") or "limit"}))
         return
+    if load_session(c, sid).get("archived"):              # as `claude --cloud` answers for an archived session
+        print(json.dumps({"ok": False, "session": sid,
+                          "error": f"cloud session {sid} is archived and cannot accept new messages"}))
+        print(f"Error: failed to send message to cloud session {sid}: cloud session {sid} is archived and cannot "
+              "accept new messages", file=sys.stderr)
+        sys.exit(1)
     d = pathlib.Path(c.get("dir") or ".")
     fails = d / "send-fails.txt"
     failed = int(fails.read_text() or 0) if fails.is_file() else 0
@@ -394,7 +421,7 @@ def main():
     a = sys.argv[1:]
     if "--cloud" in a:
         cloud_send(c)
-    elif "RemoteTrigger" in a:
+    elif any("RemoteTrigger" in x for x in a):
         helper_call(c)
     elif "stream-json" in a:
         stream_run(c)

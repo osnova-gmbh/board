@@ -1383,14 +1383,14 @@ class Screens(unittest.TestCase):
                         f"console.log(JSON.stringify({self.feed()}.map(s=>s.tid)));")
         self.assertEqual(deck, [])
 
-    def test_resume_held_targets_user_holds_only(self):
+    def test_resume_held_targets_user_and_system_holds(self):
         th = {"user": {"hold": {"by": "user"}}, "cloud": {"cloud": True, "hold": {"by": "orchestrator"}},
               "board": {"hold": {"by": "board"}}, "proposal": {"held": True},
               "done": {"status": "done", "hold": {"by": "user"}}, "ORCH": {"hold": {"by": "user"}}}
         th = {tid: {"id": tid, "status": "need", "driver": "board", **fields} for tid, fields in th.items()}
         got = page_run(f"S.threads={json.dumps(th)}; threads=Object.values(S.threads);"
                        "console.log(JSON.stringify(resumableHeld().map(t=>t.id)));")
-        self.assertEqual(got, ["user"])
+        self.assertEqual(got, ["user", "cloud", "board", "proposal"])
 
     def test_snoozed_questions_and_permissions_stay_out_of_screens(self):
         got = self.ask(self.state() +

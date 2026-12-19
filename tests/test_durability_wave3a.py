@@ -132,7 +132,7 @@ def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
                 finished.set()
 
     srv = app.Server(("127.0.0.1", 0), FailingStream)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
     thread.start()
     try:
