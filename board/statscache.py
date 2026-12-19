@@ -28,7 +28,7 @@ from . import cleanup, config, periods, stats, store, usage, measurements, gener
 
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
-                  '"cost_usd"')
+                  '"cost_usd"', '"cloud-merge"', '"trunk-pr-merged"')
 WATCH_S = 4.0                # how often the background thread looks for a change
 VIEWED_S = 600.0             # it rebuilds only while the stats were looked at within this time
 PHASES = ("the run ledger", "the decision log", "threads and messages", "the metrics")
@@ -130,7 +130,7 @@ class Inputs:
                 r = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(r, dict) and r.get("ev") in ("call", "call-use"):
+            if isinstance(r, dict) and r.get("ev") in ("call", "call-use", "call-end"):
                 self.calls.append(r)
             rid = usage.merge_row(self.runs, r)
             if rid and rid != "backfill":
@@ -249,7 +249,7 @@ def build(force: bool = False) -> dict[str, Any]:
         facts["usage"] = usage.summary(runs)
         facts["cleanup"] = cleanup.totals()
         facts["archive"] = stats.archived_messages()
-        scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] == "call"],
+        scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] in ("call", "call-end")],
                           [r for r in _inputs.calls if r["ev"] == "call-use"])
         facts["tookMs"] = int((time.time() - t0) * 1000)
         with _lock:

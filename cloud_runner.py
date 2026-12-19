@@ -304,21 +304,35 @@ def remote(claude, inp, timeout=240):
     global spent
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
            "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
-    emit({"type": "board.call", "kind": "cloud-helper",          # the board's run ledger records this call too
-          "facts": {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}})
-    p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
-                        "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    calls, body, said = set(), None, ""
+    call_id = uuid.uuid4().hex
+    helper_facts = {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}
+    emit({"type": "board.call", "kind": "cloud-helper", "callId": call_id,  # the board's run ledger records this call too
+          "facts": helper_facts})
+    try:
+        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
+                            "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except Exception as exc:
+        emit({"type": "board.call_end", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
+              "outcome": "error", "reason": type(exc).__name__})
+        raise
+    calls, body, said, emitted_usage = set(), None, "", False
     for line in p.stdout.splitlines():
         try:
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
-            spent += ev["total_cost_usd"]
-            if isinstance(ev.get("modelUsage"), dict):       # the helper's own tokens, for the board's run ledger
-                emit({"type": "board.usage", "kind": "cloud-helper", "modelUsage": ev["modelUsage"]})
+        if ev.get("type") == "result":
+            if isinstance(ev.get("total_cost_usd"), (int, float)):
+                spent += ev["total_cost_usd"]
+            if isinstance(ev.get("modelUsage"), dict) and ev["modelUsage"]:  # the helper's own tokens, for the run ledger
+                emit({"type": "board.usage", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
+                      "modelUsage": ev["modelUsage"]})
+                emitted_usage = True
+            elif isinstance(ev.get("usage"), dict) and ev["usage"]:
+                emit({"type": "board.usage", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
+                      "model": HELPER_MODEL, "usage": ev["usage"]})
+                emitted_usage = True
         if ev.get("type") == "result" and isinstance(ev.get("result"), str):
             said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -330,6 +344,9 @@ def remote(claude, inp, timeout=240):
             elif c.get("type") == "tool_result" and c.get("tool_use_id") in calls:
                 b = c.get("content")
                 body = "".join(x.get("text", "") for x in b if isinstance(x, dict)) if isinstance(b, list) else str(b)
+    if not emitted_usage:
+        outcome = "limit" if ACCOUNT_OUT.search(said or p.stdout[-500:] or p.stderr[-500:]) else ("error" if body is None else "empty")
+        emit({"type": "board.call_end", "kind": "cloud-helper", "callId": call_id, "engine": "claude", "outcome": outcome})
     if body is None:
         raise NotMade("the RemoteTrigger call was not made: " + (said[:300] or p.stdout[-300:] or p.stderr[-300:]).strip(),
                       said)

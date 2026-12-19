@@ -1186,6 +1186,12 @@ def process_event(
                 "head": head_sha,
                 "merge_commit": merge_commit,
             })
+            from . import measurements
+            with store.lock:
+                ep = str((store.state["threads"].get(owner) or {}).get("episodeId") or owner or "") if owner else ""
+            measurements.emit_merge_and_allocations(
+                repo, int(pr), thread=str(owner or ""), episode_id=ep, commit=str(merge_commit or ""),
+                merged_at=now_val, source="GitHub")
             store.save_and_push()
             # Event-driven fast path: mark matching PR conditions merged without fabricating check status.
             startwhen.apply_pr_state(f"{repo}#{pr}", "MERGED", checks=authoritative_checks, now_s=now_val)
