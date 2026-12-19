@@ -177,7 +177,13 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
 
         st, res = self.req("POST", "/api/resume-held", {})
         self.assertEqual(st, 200)
-        self.assertEqual(set(res["resumed"]), {"T_U", "T_O", "T_P"})
+        self.assertEqual(res["resumed"], ["T_U"])      # no list (Settings): only the user's own holds
+        with store.lock:
+            self.assertEqual(holds.hold_of(store.state["threads"]["T_O"])["by"], "orchestrator")
+            self.assertTrue(store.state["threads"]["T_P"].get("held"))
+        st, res = self.req("POST", "/api/resume-held", {"threads": ["T_O", "T_P", "T_Z"]})
+        self.assertEqual(st, 200)
+        self.assertEqual(set(res["resumed"]), {"T_O", "T_P"})
         with store.lock:
             self.assertIsNone(holds.hold_of(store.state["threads"]["T_U"]))
             self.assertIsNone(holds.hold_of(store.state["threads"]["T_O"]))
