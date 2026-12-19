@@ -1446,7 +1446,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             # The note shows the short summary; the file link sits in the full answer, which a reader opens first.
             # A table refresh can swap the note while the open state is being recorded, so retry until the link shows.
             flink = page.locator('#conv .flink[data-fpath="theme-notes.md"]')
-            for attempt in range(10):
+            for _attempt in range(10):
                 if flink.is_visible():
                     break
                 closed = page.locator('#conv details.full[data-full="theme-code"]:not([open]) > summary')
