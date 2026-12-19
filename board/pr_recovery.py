@@ -159,7 +159,7 @@ def reconcile(row, now):
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:
-        if not review_required(repo, pr, tid, head):
+        if not review_required(repo, pr, tid, head) or reviewgate.empty_exhausted(t, "quality", head):
             return
         msg = threads.enqueue(tid, f"Independently review repaired PR {ref}.", auto=True, review="quality",
                               recoveryHead=head, recoveryPr=pr, recoveryRepo=repo, eligible=eligible)

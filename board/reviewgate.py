@@ -917,6 +917,32 @@ def refund(t: dict[str, Any], most: int = 5) -> None:
     t["gateStarts"] = starts(t) - 1
 
 
+EMPTY_MAX = 3               # reviews of one kind for one head that may end without a verdict: the first and two retries
+
+
+def empty_key(kind: str, seen: dict[str, Any] | None) -> str:
+    """What the reviews of one thread are counted under when they end without a verdict: the kind and the commit (or
+    snapshot) they looked at, so new work gets a fresh count."""
+    seen = seen or {}
+    return f"{kind}:{seen.get('recoveryHead') or seen.get('head') or seen.get('snapshot_digest') or seen.get('sig') or ''}"
+
+
+def empty_count(t: dict[str, Any], key: str) -> int:
+    return int((t.get("reviewEmpty") or {}).get(key) or 0)
+
+
+def empty_exhausted(t: dict[str, Any], kind: str, head: str) -> bool:
+    """The reviews of this kind for this commit already ended EMPTY_MAX times without a verdict: no more are started."""
+    return empty_count(t, f"{kind}:{head}") >= EMPTY_MAX
+
+
+def empty_verdict(t: dict[str, Any], key: str) -> int:
+    """A review ended without a verdict: counted for its kind and commit. Returns the count. Under the lock."""
+    box = t.setdefault("reviewEmpty", {})
+    box[key] = int(box.get(key) or 0) + 1
+    return box[key]
+
+
 def passed(t: dict[str, Any], kind: str, work: str, sig: str = "") -> bool:
     """A review of this kind came back ok for this work or these changes."""
     ok = (t.get("reviewOk") or {}).get(kind)
