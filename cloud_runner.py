@@ -142,7 +142,7 @@ ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # 
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 helper_file = ""                          # run.json's helper_file: the board's shared helper; '' = every call the old way
-HELPER_WAIT = float(os.environ.get("BOARD_CLOUD_HELPER_WAIT_S") or 10)   # a run started just before its board's helper
+HELPER_WAIT = float(os.environ.get("BOARD_CLOUD_HELPER_WAIT_S") or 5)    # a run started just before its board's helper
 # a session with nothing new for this long has the helper ask whether the account can still make a model call
 PROBE_QUIET = float(os.environ.get("BOARD_CLOUD_PROBE_QUIET_S") or 300)
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run

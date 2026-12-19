@@ -24,6 +24,7 @@ _lock = threading.Lock()
 _stop = threading.Event()
 _keeper: threading.Thread | None = None
 _proc: "subprocess.Popen[bytes] | None" = None
+_path = ""                       # the file the helper is kept for: the board's data folder (a test's changes with its board)
 
 
 def file() -> pathlib.Path:
@@ -37,15 +38,23 @@ def on() -> bool:
 def ensure() -> str:
     """The file a cloud run finds the helper by, '' when the setting turns it off. The helper's keeper is started on
     first use and the call returns at once: no process is started on the caller's thread, so it may hold store.lock."""
-    global _keeper
+    global _keeper, _path
     if not on():
         return ""
+    path = str(file())
     with _lock:
+        moved, _path = bool(_path) and _path != path, path
+        old = _proc if moved else None
         if _keeper is None or not _keeper.is_alive():
             _stop.clear()
             _keeper = threading.Thread(target=_keep, name="cloud-helper", daemon=True)
             _keeper.start()
-    return str(file())
+    if old is not None and old.stdin:
+        try:
+            old.stdin.close()            # the one for the other folder ends; the keeper starts one for this folder
+        except OSError:
+            pass
+    return path
 
 
 def _keep() -> None:
@@ -54,8 +63,10 @@ def _keep() -> None:
     wait = 1.0
     while not _stop.is_set():
         began = time.monotonic()
+        with _lock:
+            path = _path
         try:
-            p = subprocess.Popen([sys.executable, "-I", str(config.HERE / SCRIPT), str(file()), config.CLAUDE],
+            p = subprocess.Popen([sys.executable, "-I", str(config.HERE / SCRIPT), path, config.CLAUDE],
                                  cwd=str(config.HERE), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, creationflags=config.NO_WINDOW if os.name == "nt" else 0,
                                  env=config.clean_env(strip_session=True))
@@ -67,6 +78,10 @@ def _keep() -> None:
             p.wait()
             with _lock:
                 _proc = None
+                moved = _path != path
+            if moved:                    # ended for another folder's sake: that one starts at once
+                wait = 1.0
+                continue
         wait = 1.0 if time.monotonic() - began > 60 else min(wait * 2, 60.0)
         _stop.wait(wait)
 

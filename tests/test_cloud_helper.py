@@ -285,10 +285,12 @@ def test_a_session_gone_quiet_at_the_usage_limit_ends_its_run_with_the_notice(st
 
 
 BOARD = """
-import json, sys
-from board import cloudhelper
+import json, pathlib, sys
+from board import cloudhelper, config
 print(json.dumps({"file": cloudhelper.ensure()}), flush=True)
 for line in sys.stdin:
+    if line.strip() != "again":
+        config.DATA = pathlib.Path(line.strip())       # as a check does that gives each of its boards its own folder
     print(json.dumps({"file": cloudhelper.ensure(), "pid": cloudhelper.pid()}), flush=True)
 """
 
@@ -362,6 +364,19 @@ def test_a_restarted_board_starts_no_helper_when_no_claude_cloud_run_is_going(st
     assert restarted(stage, others) is False
     time.sleep(1.5)
     assert not os.path.exists(stage.file)
+
+
+def test_the_helper_follows_the_boards_data_folder(stage):
+    p, first = board(stage)
+    wait_for(lambda: cloud_helper.ping(first), 30, "the helper listens")
+    other = stage.dir / "data2"
+    other.mkdir()
+    p.stdin.write(str(other) + "\n")
+    p.stdin.flush()
+    second = json.loads(p.stdout.readline())["file"]
+    assert second == str(other / "cloud-helper.json")
+    wait_for(lambda: cloud_helper.ping(second), 30, "a helper answers at the new folder's file")
+    wait_for(lambda: cloud_helper.ping(first) is None and not os.path.exists(first), 30, "the first one is gone")
 
 
 def test_the_setting_turns_the_helper_off(stage):
