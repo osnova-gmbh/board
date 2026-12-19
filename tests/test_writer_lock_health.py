@@ -353,7 +353,14 @@ def test_owner_access_uses_native_acl_and_resolved_folder_cache(tmp_path):
     folder_a.mkdir()
     folder_b.mkdir()
     link_a = tmp_path / "link-to-a"
-    link_a.symlink_to(folder_a, target_is_directory=True)
+    try:
+        link_a.symlink_to(folder_a, target_is_directory=True)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            import _winapi
+            _winapi.CreateJunction(str(folder_a), str(link_a))
+        else:
+            raise
     _run_isolated(tmp_path / "data", f"""
         import os
         import pathlib

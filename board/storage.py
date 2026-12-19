@@ -1579,7 +1579,7 @@ def pressure_watch_tick(
                 _watch_state["lastCleanup"] = ts
                 should_clean = True
         if should_clean:
-            cleanup_entry = cleanup.run_once(now=ts, include_storage=True, pressure=level)
+            cleanup_entry = cleanup.run_once(now=ts, include_storage=True, pressure=level, policy_override=pol)
             cleaned = cleanup_entry is not None
 
     after = disk_pressure(paths, policy=pol, now=ts) if cleaned else before

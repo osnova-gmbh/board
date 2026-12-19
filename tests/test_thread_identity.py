@@ -27,7 +27,10 @@ def legacy(path):
             INSERT INTO messages VALUES('m','T999',0,'{"thread":"T999","text":"T999","answer":"history"}');
             INSERT INTO permissions VALUES('p','T999',0,'{"thread":"T999"}');
             INSERT INTO inbox VALUES(1,'T999','settled','{"thread":"T999"}');
-            INSERT INTO outbox VALUES('d','T999');
+            INSERT INTO outbox VALUES('native:d','T999');
+            INSERT INTO outbox VALUES('obx-1','T999');
+            CREATE TABLE changes(seq INTEGER PRIMARY KEY, thread_id TEXT);
+            INSERT INTO changes VALUES(1,'T999');
             INSERT INTO runs VALUES('r','T999',0);
         """)
         body = {"id": "T999", "branch": "feat/T999", "reviewOf": "ORCH", "probeOf": "ORCH",
@@ -47,8 +50,11 @@ def test_upgrade_backup_reopen_and_immutable_identity(tmp_path):
     assert repo.get_thread(uid) == repo.get_thread("T999") == (body, 7)
     assert repo.read_state()["messages"][0]["answer"] == "history"
     with sqlite3.connect(path) as con:
-        for table in ("messages", "permissions", "runs", "inbox", "outbox"):
+        for table in ("messages", "permissions", "runs", "inbox"):
             assert con.execute(f"SELECT thread_id FROM {table}").fetchone() == (uid,)  # noqa: S608
+        # Native deliveries bind to the local UUID; federation rows keep the peer-visible code.
+        assert dict(con.execute("SELECT delivery_id, thread_id FROM outbox")) == {"native:d": uid, "obx-1": "T999"}
+        assert con.execute("SELECT thread_id FROM changes").fetchone() == ("T999",)
         persisted = json.loads(con.execute("SELECT body_json FROM threads WHERE id=?", (uid,)).fetchone()[0])
         assert persisted["waitFor"]["conds"][0]["thread"] == ids["ORCH"]
         assert persisted["startWhen"]["conds"][0]["user_message"] == ids["ORCH"]

@@ -31,8 +31,8 @@ def engine_of(t) -> str:
 
 
 def can_steer(tid, t, m=None) -> bool:
-    """A run is going, it was started by a runner for this thread's engine, and the message is not a review."""
-    return (tid in store.procs and bool(t.get("runner")) and bool(t.get("steerDir"))
+    """A run is going, not already stopping, started by a runner for this thread's engine, and the message is not a review."""
+    return (tid in store.procs and not t.get("stopping") and bool(t.get("runner")) and bool(t.get("steerDir"))
             and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review")
             and not (m or {}).get("compact"))          # a "/compact" item is never text for the agent
 
@@ -134,6 +134,14 @@ class ReplyWatch:
         for mid, p in self.pending.items():
             if not p["delivered"] and (f"[{mid}]" in (line_text or "") or (p.get("ref") and f"[{p['ref']}]" in (line_text or ""))):
                 p["delivered"] = True
+
+    def deliver_next(self) -> bool:
+        """Antigravity finished a turn: its next queued stream-json user message is now entering the model."""
+        for p in self.pending.values():
+            if not p["delivered"]:
+                p["delivered"] = True
+                return True
+        return False
 
     def spoke(self):
         """The model wrote after the message was handed over: it has read it, every tool call from here counts."""

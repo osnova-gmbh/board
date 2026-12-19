@@ -512,6 +512,7 @@
     const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
+    syncWaitingBar();
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
     if(!threads.length) return;
@@ -620,7 +621,8 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held?["queued"]:[])].includes(m.state)));
+  const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -637,7 +639,8 @@
   const optMark=(tid,text,msgs)=>optOnWay.has(optKey(tid,text)) ? "sending…" : optSent(tid,text,msgs);
   // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
   const stopAsked=new Map();
-  const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
+  const markStopping=tid=>{ const t=S.threads[tid]||{}; stopAsked.set(tid,{at:Date.now(),runId:String(t.runId||"")}); };
+  const stopping=tid=>{ const t=S.threads[tid]; if(t&&t.stopping) return true; const s=stopAsked.get(tid); if(!s) return false; if(!t||t.run!=="running"||Date.now()-s.at>=30000||(s.runId&&t.runId&&String(t.runId)!==s.runId)){ stopAsked.delete(tid); return false; } return true; };
   // Every thread belongs to one of needs you, working, waiting or done.
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
@@ -666,6 +669,29 @@
     return "need";
   };
   const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting";
+  const isWaitingDep=t=>waitingEligible(t)&&!!(t.startWhen||t.waitFor);
+  const isWaitingHeld=t=>waitingEligible(t)&&!t.startWhen&&!t.waitFor&&!!(t.held||onHold(t));
+  const isWaitingRunnable=t=>{
+    if(!waitingEligible(t)) return false;
+    if(t.held||onHold(t)||t.startWhen||t.waitFor) return true;
+    if(t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return false;
+    return true;
+  };
+  const waitingHeldThreads=()=>threads.filter(isWaitingHeld);
+  const waitingDepThreads=()=>threads.filter(isWaitingDep);
+  const waitingRunnableThreads=()=>threads.filter(isWaitingRunnable);
+  let waitingBusy=false;
+  function syncWaitingBar(){
+    const bar=$("waiting-bar"), rel=$("waiting-release-hold"), run=$("waiting-run-all");
+    if(!bar||!rel||!run) return;
+    bar.hidden=filter!=="waiting";
+    const heldN=waitingHeldThreads().length, runN=waitingRunnableThreads().length;
+    rel.textContent=heldN?`Release Hold (${heldN})`:"Release Hold";
+    rel.disabled=waitingBusy||!heldN;
+    run.textContent=runN?`Run All (${runN})`:"Run All";
+    run.disabled=waitingBusy||!runN;
+  }
   async function ensureTabLoaded(tab){
     if(tab!=="done"&&tab!=="all") return;
     if(loadedTabs.has("all")||loadedTabs.has(tab)) return;
@@ -1164,6 +1190,58 @@
     finally{ renderTable(); }
   });
 
+  { const relBtn=$("waiting-release-hold"), runBtn=$("waiting-run-all"), dlg=$("run-all-confirm"),
+          desc=$("run-all-desc"), detail=$("run-all-detail"), cancelBtn=$("run-all-cancel"),
+          closeBtn=$("run-all-x"), goBtn=$("run-all-go");
+    const fmtIds=list=>{ const ids=list.map(t=>t.id); return ids.length>8?ids.slice(0,8).join(", ")+` (+${ids.length-8} more)`:ids.join(", "); };
+    if(relBtn) relBtn.addEventListener("click",async()=>{
+      if(waitingBusy) return;
+      if(!waitingHeldThreads().length) return status("No held threads on the Waiting tab.");
+      waitingBusy=true; syncWaitingBar();
+      try{
+        const res=await post("/api/waiting/release-hold",{},SLOW_WAIT);
+        const r=res.released||[];
+        status(r.length?`Released hold on ${r.length} thread(s): ${r.join(", ")}.`:"No held threads on the Waiting tab.");
+        render();
+      }catch(err){ status(err.message,true); }
+      finally{ waitingBusy=false; renderTable(); }
+    });
+    const shutConfirm=()=>{ if(dlg&&dlg.open) dlg.close(); };
+    if(runBtn&&dlg) runBtn.addEventListener("click",()=>{
+      if(waitingBusy) return;
+      const runnable=waitingRunnableThreads(), deps=waitingDepThreads(), held=waitingHeldThreads();
+      if(!runnable.length) return status("No waiting threads to run.");
+      desc.textContent=deps.length
+        ? `Warning: continuing will also force-start ${deps.length} thread${deps.length===1?"":"s"} waiting on startWhen or upstream dependencies before their conditions are met.`
+        : "Warning: Run All force-starts every runnable thread on the Waiting tab, including any threads waiting on startWhen or upstream dependencies.";
+      const parts=[];
+      if(deps.length) parts.push(`startWhen / dependency (${deps.length}): ${fmtIds(deps)}`);
+      if(held.length) parts.push(`held (${held.length}): ${fmtIds(held)}`);
+      const other=runnable.filter(t=>!isWaitingDep(t)&&!isWaitingHeld(t));
+      if(other.length) parts.push(`other waiting (${other.length}): ${fmtIds(other)}`);
+      detail.textContent=parts.join(" · ");
+      detail.hidden=!parts.length;
+      if(goBtn) goBtn.disabled=false;
+      if(!dlg.open) dlg.showModal();
+      if(cancelBtn) cancelBtn.focus();
+    });
+    if(cancelBtn) cancelBtn.addEventListener("click",shutConfirm);
+    if(closeBtn) closeBtn.addEventListener("click",shutConfirm);
+    if(dlg) dlg.addEventListener("click",e=>{ if(e.target===dlg) shutConfirm(); });
+    if(goBtn) goBtn.addEventListener("click",async()=>{
+      if(waitingBusy) return;
+      waitingBusy=true; goBtn.disabled=true; syncWaitingBar();
+      try{
+        const res=await post("/api/waiting/run-all",{confirm:true},SLOW_WAIT);
+        shutConfirm();
+        const s=res.started||[];
+        status(s.length?`Started ${s.length} waiting thread(s): ${s.join(", ")}.`:"No waiting threads to run.");
+        render();
+      }catch(err){ status(err.message,true); }
+      finally{ waitingBusy=false; if(goBtn) goBtn.disabled=false; renderTable(); }
+    });
+  }
+
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
   const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
   const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
@@ -1187,7 +1265,7 @@
         const n=Object.values(S.threads).filter(t=>t.run==="running").length;
         if(!n){ say("no agent is running."); return; }
         if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); say(`stopping: ${(j.stopped||[]).join(", ")||"none"}. they stay on hold: what waits in their queues starts when you write to them.`); }catch(err){ say(err.message); }
+        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); const stopped=j.stopped||[], held=stopped.filter(id=>id!=="ORCH"); stopped.forEach(id=>markStopping(id)); render(); say(`stopping: ${stopped.join(", ")||"none"}.${held.length?" work threads stay on hold until you write to them.":""}${stopped.includes("ORCH")?" ORCH stays ready for your next message.":""}`); }catch(err){ say(err.message); }
         return; }
       if(it.dataset.menu==="update"){
         // the board's folder takes main now (a fast-forward) and restarts when Python code changed
@@ -1317,7 +1395,7 @@
     $("settings-stop-all").onclick=async()=>{
       const n=Object.values(S.threads).filter(t=>t.run==="running").length;
       if(!n){ $("settings-status").textContent="No agent is running right now."; return; }
-      try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>stopAsked.set(id,Date.now())); render(); $("settings-status").textContent=`Stopped ${(j.stopped||[]).length} agent(s): ${(j.stopped||[]).join(", ")||"none"}.`; }
+      try{ const j=await post("/api/stop-all",{},SLOW_WAIT); (j.stopped||[]).forEach(id=>markStopping(id)); render(); $("settings-status").textContent=`Stopped ${(j.stopped||[]).length} agent(s): ${(j.stopped||[]).join(", ")||"none"}.`; }
       catch(e){ $("settings-status").textContent=e.message; }
     };
     $("settings-resume-held").onclick=async()=>{
@@ -1659,7 +1737,10 @@
       if(Array.isArray(cached?.messages)) cached.messages.push(j.message);
     }
     // A probe can return the new work thread's ID instead of a snapshot.
-    if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+    if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]){
+      Object.assign(S.threads[tid],j.thread);
+      if("hold" in j.thread && !j.thread.hold) delete S.threads[tid].hold;
+    }
   }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
@@ -1883,7 +1964,7 @@
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await scrPost(as.dataset.thread,"/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
-    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
+    const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; markStopping(tid); renderTable();
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;

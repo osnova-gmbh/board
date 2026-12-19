@@ -288,7 +288,13 @@ def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_close
     outside = tmp_path / "outside-archive"
     outside.mkdir()
     ab_link = cr / "abandoned" / f"{_h('T_F')}-{_h('r_f')}"
-    ab_link.symlink_to(outside, target_is_directory=True)
+    try:
+        ab_link.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(ab_link))
 
     # Also seed a native launch receipt for T_B / r_b so we verify legacy_receipt stays blocked when released.json is torn.
     run_dir = src_data / "runs" / "T_B-r_b"
@@ -345,7 +351,7 @@ def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_close
     assert (ab_torn_only / "request.json").exists()
     assert ab_empty.exists()
     assert (col_dir / f"{_h('T_E')}-{_h('m_e')}.json").exists()
-    assert ab_link.is_symlink()
+    assert ab_link.is_symlink() or (hasattr(ab_link, "is_junction") and ab_link.is_junction())
 
     # Copy ONLY board.db to a clean machine (no cloud-requests/ directory) and verify replay blocks survive inside board.db.
     src_con = sqlite3.connect(src_data / "board.db")

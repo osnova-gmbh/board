@@ -39,16 +39,20 @@ child = subprocess.Popen(
 try:
     peers.contain(child, "T-restart")
     deadline = time.monotonic() + 15
-    while not pathlib.Path(marker).exists():
-        assert child.poll() is None, "child died before readiness"
-        assert time.monotonic() < deadline, "child never resumed"
-        time.sleep(.02)
+    leaf_pid = 0
+    while not leaf_pid:
+        try:
+            leaf_pid = int(pathlib.Path(marker).read_text().strip())
+        except (FileNotFoundError, PermissionError, ValueError):
+            assert child.poll() is None, "child died before readiness"
+            assert time.monotonic() < deadline, "child never resumed"
+            time.sleep(.02)
     if windows:
         assert child.pid in peers._job_roots.values(), "real job assignment failed"
         from ctypes import wintypes
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.OpenProcess.restype = wintypes.HANDLE
-        leaf_handle = kernel.OpenProcess(0x100000, False, int(pathlib.Path(marker).read_text()))
+        leaf_handle = kernel.OpenProcess(0x100000, False, leaf_pid)
         assert leaf_handle, "could not observe real descendant"
         leaf_handle = wintypes.HANDLE(leaf_handle)
     if mode in ("restart", "detached-stop"):

@@ -314,6 +314,113 @@ def additional_read(policy: ModuleType, command: str) -> bool:
     return False
 
 
+ORCH_CURL_FLAGS = frozenset({
+    "--silent", "--show-error", "--fail", "--location", "--include", "--head",
+})
+_ORCH_CURL_SHORT_FLAG_RE = re.compile(r"-[sSiILf]+")
+ORCH_CURL_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
+ORCH_CURL_DATA_OPTS = ("-d", "--data", "--data-raw", "--data-binary", "--json")
+ORCH_CURL_TIME_OPTS = ("-m", "--max-time", "--connect-timeout")
+_AGY_SCRATCH_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+
+def _strip_matching_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def _orch_data_file_ok(raw_path: str, cwd: str) -> bool:
+    if raw_path == "-":
+        return True
+    p = pathlib.Path(raw_path)
+    if ".." in p.parts:
+        return False
+    try:
+        resolved = (p if p.is_absolute() else pathlib.Path(cwd or ".") / p).resolve()
+    except OSError:
+        return False
+    if cwd:
+        try:
+            cwd_res = pathlib.Path(cwd).resolve()
+            if resolved == cwd_res or cwd_res in resolved.parents:
+                return True
+        except OSError:
+            pass
+    if resolved.suffix.lower() != ".json":
+        return False
+    brain_dir = (pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain").resolve()
+    try:
+        rel = resolved.relative_to(brain_dir)
+    except ValueError:
+        return False
+    return len(rel.parts) >= 3 and bool(_AGY_SCRATCH_RE.fullmatch(rel.parts[0])) and rel.parts[1] == "scratch"
+
+
+def orch_board_api_curl(policy: ModuleType, command: str, cwd: str) -> bool:
+    """Allow ORCH's single-command curl/curl.exe calls strictly targeting this Board's localhost API endpoints."""
+    port = os.environ.get("BOARD_PORT", "")
+    if os.environ.get("BOARD_THREAD") != "ORCH" or not port.isdigit():
+        return False
+    if re.search(r"[\n\r`|;]|&&|\|\||[<>]\(|\$\(", command) or policy.names_keys(command):
+        return False
+    if len(policy.segments(command)) != 1:
+        return False
+    try:
+        words = shlex.split(command)
+        raw_words = shlex.split(command, posix=False)
+    except ValueError:
+        return False
+    if not words or policy._prog(words) != "curl":
+        return False
+    for rw in raw_words:
+        if not (len(rw) >= 2 and rw[0] == rw[-1] and rw[0] in ("'", '"')) and any(ch in rw for ch in "<>&"):
+            return False
+    prefix = f"http://127.0.0.1:{port}/api/"
+    url_re = re.compile(re.escape(prefix) + r"[A-Za-z0-9_./?=%+-]+")
+    urls, i = 0, 1
+    while i < len(words):
+        w = words[i]
+        if w in ORCH_CURL_FLAGS or _ORCH_CURL_SHORT_FLAG_RE.fullmatch(w):
+            i += 1
+            continue
+        opt, has_eq, eq_val = w.partition("=")
+        if opt in ("-X", "--request") or opt in ("-H", "--header") or opt in ORCH_CURL_DATA_OPTS or opt in ORCH_CURL_TIME_OPTS:
+            if has_eq:
+                val = eq_val
+                raw_val = raw_words[i].partition("=")[2] if len(raw_words) == len(words) else ""
+                i += 1
+            else:
+                if i + 1 >= len(words):
+                    return False
+                val = words[i + 1]
+                raw_val = raw_words[i + 1] if len(raw_words) == len(words) else ""
+                i += 2
+            if opt in ("-X", "--request"):
+                if val.upper() not in ORCH_CURL_METHODS:
+                    return False
+            elif opt in ("-H", "--header"):
+                if policy.names_keys(val):
+                    return False
+            elif opt in ORCH_CURL_DATA_OPTS:
+                if policy.names_keys(val):
+                    return False
+                if val.startswith("@") and not _orch_data_file_ok(val[1:], cwd):
+                    raw_unquoted = _strip_matching_quotes(raw_val)
+                    if not (os.name == "nt" and raw_unquoted.startswith("@") and _orch_data_file_ok(raw_unquoted[1:], cwd)):
+                        return False
+            elif not re.fullmatch(r"\d+(?:\.\d+)?", val):
+                return False
+            continue
+        if w.startswith("-"):
+            return False
+        if not url_re.fullmatch(w):
+            return False
+        urls += 1
+        i += 1
+    return urls >= 1
+
+
 def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
     """Existing clean local work and plain Docker reads need no fallback question."""
     try:
@@ -321,6 +428,8 @@ def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
         shlex.split(command, posix=False)
     except ValueError:
         return False
+    if orch_board_api_curl(policy, command, cwd):
+        return True
     words = policy._words(command)
     program = policy._prog(words)
     if program in CLI_PROGRAMS and (words[1:] == ["--version"] or (program, tuple(words[1:])) in {
