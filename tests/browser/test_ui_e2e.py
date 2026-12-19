@@ -99,7 +99,8 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
-            deadline = time.monotonic() + 15
+            # Starting a process can take seconds on a busy or scanned machine; stop early only if the board dies.
+            deadline = time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
