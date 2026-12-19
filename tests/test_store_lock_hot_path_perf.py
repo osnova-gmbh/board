@@ -305,8 +305,22 @@ class HotPathCorrectnessTests(unittest.TestCase):
             config.STATE_FILE = old_sf
 
 
+def _cpu_slowdown() -> float:
+    """How much slower than an unloaded dev machine this one is right now (never below 1x), from a fixed pure-Python
+    workload. The in-process microbenchmark bounds below scale with it, so a shared or busy runner does not fail a
+    check whose job is to catch work that grows with threads x messages."""
+    best = float("inf")
+    for _ in range(9):
+        t0 = time.perf_counter()
+        sum(i * i for i in range(300_000))
+        best = min(best, (time.perf_counter() - t0) * 1000)
+    return max(1.0, best / CPU_IDLE_WORKLOAD_MS)
+
+
 # Typical /api/health latency on an idle machine with the 15 streaming threads running (measured ~100 ms).
 HEALTH_IDLE_MEDIAN_MS = 100.0
+# Best-of-9 time of the _cpu_slowdown workload on an unloaded developer machine.
+CPU_IDLE_WORKLOAD_MS = 15.0
 
 
 class HotPathScaleLatencyTests(unittest.TestCase):
@@ -355,6 +369,8 @@ class HotPathScaleLatencyTests(unittest.TestCase):
                 sub_q = new_feed.subscribe(store.state)
                 _ = sub_q.get_nowait()
 
+            slow = _cpu_slowdown()
+
             # 1. Measure live-only save_and_push latency (simulating save_soon(tid) ticks)
             store.background = True
             live_times_ms: list[float] = []
@@ -375,7 +391,8 @@ class HotPathScaleLatencyTests(unittest.TestCase):
                     sub_q.get_nowait()
             live_times_ms.sort()
             p95_live = live_times_ms[int(len(live_times_ms) * 0.95)]
-            self.assertLess(p95_live, 20.0, f"live save_and_push p95 too slow: {p95_live:.2f}ms (all={live_times_ms})")
+            slow = max(slow, _cpu_slowdown())
+            self.assertLess(p95_live, 20.0 * slow, f"live save_and_push p95 too slow: {p95_live:.2f}ms (x{slow:.1f} slowdown, all={live_times_ms})")
 
             # 2. Measure watcher/helper functions on 1,050 threads / 8,000 messages / 5,200 perms
             with store.lock:
@@ -407,13 +424,14 @@ class HotPathScaleLatencyTests(unittest.TestCase):
             orch.orch_recheck()
             recheck_ms = (time.perf_counter() - t0) * 1000
 
-            self.assertLess(page_ms, 100.0, f"page_state(lazy=True) too slow: {page_ms:.1f}ms")
-            self.assertLess(cycle_ms, 50.0, f"cycle.transition() too slow: {cycle_ms:.1f}ms")
-            self.assertLess(stranded_ms, 50.0, f"runs.stranded() too slow: {stranded_ms:.1f}ms")
-            self.assertLess(waiting_ms, 50.0, f"decisions.waiting_threads() too slow: {waiting_ms:.1f}ms")
-            self.assertLess(followups_ms, 80.0, f"followups.watch() too slow: {followups_ms:.1f}ms")
-            self.assertLess(board_view_ms, 80.0, f"orch.board_view() too slow: {board_view_ms:.1f}ms")
-            self.assertLess(recheck_ms, 20.0, f"orch.orch_recheck() too slow: {recheck_ms:.1f}ms")
+            slow = max(slow, _cpu_slowdown())
+            self.assertLess(page_ms, 100.0 * slow, f"page_state(lazy=True) too slow: {page_ms:.1f}ms")
+            self.assertLess(cycle_ms, 50.0 * slow, f"cycle.transition() too slow: {cycle_ms:.1f}ms")
+            self.assertLess(stranded_ms, 50.0 * slow, f"runs.stranded() too slow: {stranded_ms:.1f}ms")
+            self.assertLess(waiting_ms, 50.0 * slow, f"decisions.waiting_threads() too slow: {waiting_ms:.1f}ms")
+            self.assertLess(followups_ms, 80.0 * slow, f"followups.watch() too slow: {followups_ms:.1f}ms")
+            self.assertLess(board_view_ms, 80.0 * slow, f"orch.board_view() too slow: {board_view_ms:.1f}ms")
+            self.assertLess(recheck_ms, 20.0 * slow, f"orch.orch_recheck() too slow: {recheck_ms:.1f}ms")
 
             # 3. Concurrent HTTP latency under 15 active streaming threads + background writer
             store.start_writer()
@@ -510,7 +528,7 @@ class HotPathScaleLatencyTests(unittest.TestCase):
                 # /api/health never takes store.lock, so its median measured at the same moment is the machine's
                 # current slowness. A shared runner that is 2x busier makes both endpoints 2x slower; a store.lock
                 # stall slows only the POST. Budgets therefore scale with that slowdown (never below 1x).
-                slowdown = max(1.0, statistics.median(health_ms) / HEALTH_IDLE_MEDIAN_MS)
+                slowdown = max(slow, statistics.median(health_ms) / HEALTH_IDLE_MEDIAN_MS)
                 self.assertLess(statistics.median(new_thread_ms), 500.0 * slowdown,
                                 f"POST /api/threads/new stalled under load (x{slowdown:.1f} slowdown): {new_thread_ms}")
                 self.assertLess(max(new_thread_ms), 2000.0 * slowdown,
