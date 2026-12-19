@@ -90,6 +90,11 @@ Board supports a hybrid event-driven + reconciler loop (`board/trunk_webhooks.py
   - `pull_request.removed` / `pull_request.failed`: Extracts failure details and any temporary testing PR link/number, fences untrusted text with `board/fence.py`, and wakes the owning thread automatically (or escalates to `ORCH` if the thread is already done or over `trunk_max_thread_turns`).
   - `pull_request.merged`: Marks the PR merged on the owning thread and immediately triggers `startwhen` / `waits` checks so dependent deferred threads unlock without waiting for a poll cycle.
 - **Offline safety net**: On Board startup and every `trunk_reconcile_minutes` (default `15`, configurable via `board-settings.json` or `BOARD_TRUNK_RECONCILE_MINUTES`, `0` to disable), Board queries canonical PR/check/comment status via `gh pr view` ONLY when tracked open queued PRs exist, self-healing any webhooks missed while offline.
+- **An unticked box is not a queue**: Trunk's first comment on every pull request reads "After your PR is submitted
+  to the merge queue, this comment will be automatically updated". While its submit box is unticked the pull request
+  is not queued, whatever the text says. The sweep then submits it (`/trunk merge`) like any green, unqueued pull
+  request. A pull request already recorded as queued leaves the tracked list: a cloud thread's goes through the
+  board's own landing gate, and otherwise, or when the gate refuses, the thread asks the user once, with the reason.
 
 
 
