@@ -204,8 +204,8 @@ import os, sys
 from pathlib import Path
 from board.db import SqliteBoardStore
 class Interrupted(SqliteBoardStore):
-    def _put_thread(self, con, tid, body):
-        super()._put_thread(con, tid, body)
+    def _put_thread(self, con, tid, body, ids):
+        super()._put_thread(con, tid, body, ids)
         os._exit(73)
 Interrupted(Path(sys.argv[1])).write_state({"threads": {"T": {"title": "after"}}, "messages": []})
 '''
@@ -306,11 +306,11 @@ def test_newer_schema_is_rejected_without_changing_records(tmp_path):
     store = SqliteBoardStore(path)
     store.write_state({"threads": {}, "messages": []})
     with sqlite3.connect(path) as con:
-        con.execute("PRAGMA user_version=3")
-    with pytest.raises(ValueError, match="Unsupported Board database schema 3"):
+        con.execute("PRAGMA user_version=4")
+    with pytest.raises(ValueError, match="Unsupported Board database schema 4"):
         SqliteBoardStore(path)
     with sqlite3.connect(path) as con:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 4
         assert con.execute("SELECT COUNT(*) FROM kv").fetchone()[0] > 0
 
 
@@ -335,7 +335,7 @@ def test_core_schema_and_connection_configuration(tmp_path):
         assert con.execute("PRAGMA synchronous").fetchone()[0] == 1
         assert con.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
         assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 3
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert tables == {"threads", "messages", "permissions", "kv", "principals", "capability_grants",
                           "inbox", "outbox", "changes", "remote_threads", "audit_events", "runs"}
@@ -346,7 +346,7 @@ def test_core_schema_and_connection_configuration(tmp_path):
         indexes = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs'")}
         assert {"runs_active_thread", "runs_thread_kind_state", "runs_thread_hash_kind",
                 "runs_thread_run", "runs_thread_message", "runs_compact_due"} <= indexes
-        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 4
+        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 9
         for table in ("threads", "messages", "permissions"):
             columns = {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}
             assert columns["id"] == "TEXT" and columns["body_json"] == "TEXT"

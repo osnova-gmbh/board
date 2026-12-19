@@ -18,7 +18,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import actor, db, filelinks
+from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
@@ -185,6 +185,15 @@ STATIC = {**{f"/static/fonts/{name}.ttf": (f"fonts/{name}.ttf", "font/ttf")
           "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
 
 UPLOAD_MAX = 25 * 1024 * 1024
+
+
+def _aliases() -> dict[str, str]:
+    with store.lock:
+        return {t["uuid"]: code for code, t in store.state["threads"].items() if t.get("uuid")}
+
+
+def _code(value: str) -> str:
+    return _aliases().get(value.lower(), value) if len(value) == 36 else value
 
 
 def _str_field(body: dict[str, Any], key: str) -> str:
@@ -667,7 +676,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/history?"):
             from urllib.parse import urlparse, parse_qs
             query = parse_qs(urlparse(self.path).query)
-            tid = (query.get("thread") or [""])[0]
+            tid = _code((query.get("thread") or [""])[0])
             with store.lock:
                 t = store.state["threads"].get(tid)
             if not t:
@@ -687,7 +696,7 @@ class H(BaseHTTPRequestHandler):
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)
             fq = parse_qs(url.query)
-            code, ans = filelinks.read((fq.get("thread") or [""])[0], (fq.get("path") or [""])[0])
+            code, ans = filelinks.read(_code((fq.get("thread") or [""])[0]), (fq.get("path") or [""])[0])
             return self._json(code, ans)
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
@@ -698,7 +707,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/skills"):
             # the skills a thread's agent can use, for the "/" picker in the text box
             from urllib.parse import urlparse, parse_qs
-            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            tid = _code((parse_qs(urlparse(self.path).query).get("thread") or [""])[0])
             with store.lock:
                 t = dict(store.state["threads"].get(tid) or {})
             try:
@@ -805,7 +814,7 @@ class H(BaseHTTPRequestHandler):
             self._json(200, page)
         elif url.path == "/api/threads":
             pq = parse_qs(url.query)
-            tid = (pq.get("thread") or [""])[0]
+            tid = _code((pq.get("thread") or [""])[0])
             tab = (pq.get("tab") or [""])[0]
             if tid:
                 with store.lock:
@@ -822,19 +831,19 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, out)
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
-            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            tid = _code((parse_qs(url.query).get("thread") or [""])[0])
             with store.lock:
                 result = cloudturns.request_info(tid)
             self._json(200, result)
         elif url.path == "/api/threads/win-verify":
             from . import winverify
-            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            tid = _code((parse_qs(url.query).get("thread") or [""])[0])
             with store.lock:
                 result = winverify.status_view(tid)
             self._json(404 if result.get("error") else 200, result)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
-            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            tid = _code((parse_qs(url.query).get("thread") or [""])[0])
             with store.lock:
                 if tid not in store.state["threads"]:
                     return self._json(404, {"error": "no such thread"})
@@ -878,7 +887,7 @@ class H(BaseHTTPRequestHandler):
         # raw file body; ?thread=<id>&name=<file name>. Max 25 MB. Saved under data/uploads/<thread>/.
         from urllib.parse import urlparse, parse_qs
         q = parse_qs(urlparse(self.path).query)
-        tid, name = (q.get("thread") or [""])[0], (q.get("name") or ["file"])[0]
+        tid, name = _code((q.get("thread") or [""])[0]), (q.get("name") or ["file"])[0]
         with store.lock:
             ok_thread = tid in store.state["threads"]
         if not ok_thread:
@@ -1442,6 +1451,7 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
         try:
+            body = thread_ids.links(body, _aliases())
             thread_id = _str_field(body, "thread")
             message_text = _str_field(body, "text")
         except ValueError as exc:
@@ -2297,6 +2307,8 @@ class H(BaseHTTPRequestHandler):
                                      on_created=made, admission=(repository, seq), eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
+            with store.lock:
+                placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
