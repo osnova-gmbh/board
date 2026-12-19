@@ -141,6 +141,9 @@ def test_codex_cumulative_session_differencing_prevents_quadratic_blowup():
     assert row["cacheRead"] == 100_000_000
     summary_rows = {r["engine"]: r for r in usage._build_summary(runs, [])["engines"]}
     assert summary_rows["codex"]["tokens"] == 10_000_000
+    # the per-kind token parts are the runs' own shares too, not the sum of 40 running session totals
+    assert summary_rows["codex"]["cached_input_tokens"] == 100_000_000
+    assert summary_rows["codex"]["output_tokens"] == 2_000_000
 
 
 def test_antigravity_cloud_and_claude_result_usage_and_reconcile_v2(tmp_path):
@@ -196,8 +199,9 @@ def test_antigravity_cloud_and_claude_result_usage_and_reconcile_v2(tmp_path):
             usage.ensure_backfill()
             usage.ensure_backfill()  # idempotent
         runs_loaded, _ = usage.load(ledger)
-        assert runs_loaded["agold"]["use"]["gemini-3-pro"] == {"in": 3000, "cw": 0, "out": 800, "cr": 7000,
-                                                               "usd": pricing.estimate("gemini-3-pro", 3000, 0, 800, 7000)}
+        # Antigravity's input_tokens already leave out the cache reads: nothing is subtracted
+        assert runs_loaded["agold"]["use"]["gemini-3-pro"] == {"in": 10_000, "cw": 0, "out": 800, "cr": 7000,
+                                                               "usd": pricing.estimate("gemini-3-pro", 10_000, 0, 800, 7000)}
         assert runs_loaded["clold"]["use"]["claude-haiku-5-5"]["in"] == 1_000_000
         assert runs_loaded["clold"]["use"]["claude-haiku-5-5"]["usd"] == 0.6  # haiku: $0.10 in + $0.50 out
         assert ledger.read_text(encoding="utf-8").count('"usage-reconcile-v2"') == 1

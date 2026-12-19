@@ -661,6 +661,7 @@ class TokenCount:
         self.codex_cum = False
         self.session_id = str(session_id or "")
         self.model_hint = ""
+        self.provider = ""
         self.seen_board_usage = False
         self.use_source = ""
         self.claude: int | None = None
@@ -714,6 +715,8 @@ class TokenCount:
             self.model_hint = str(ev["model"])
         elif t == "system" and ev.get("subtype") == "init" and ev.get("model"):
             self.model_hint = str(ev["model"])
+        if t == "board.cloud" and ev.get("provider"):
+            self.provider = str(ev["provider"])
         if t == "board.cloud" and ev.get("session") and not self.session_id:
             self.session_id = str(ev["session"])
         elif t == "thread.started" and ev.get("thread_id") and not self.session_id:
@@ -756,7 +759,10 @@ class TokenCount:
                     self.add(str(m), a[0], a[2], a[1], a[3], float(usd) if isinstance(usd, (int, float)) else None)
         elif t == "result" and isinstance(ev.get("usage"), dict) and not self.seen_board_usage:
             model = str(ev.get("model") or self.model_hint or "")
-            self._add_result_usage(ev["usage"], model, claude_semantics="claude" in model.lower())
+            # Claude and Antigravity report input without the cache reads (Antigravity: inputTokens + outputTokens +
+            # cachedReadTokens == totalTokens, tests/fixtures/usage_streams/agy_acp_cache_read.jsonl); Codex includes them
+            self._add_result_usage(ev["usage"], model,
+                                   claude_semantics="claude" in model.lower() or self.provider == "antigravity")
         elif t == "turn.completed" and isinstance(ev.get("usage"), dict):
             u = ev["usage"]
             cached = int(u.get("cached_input_tokens") or 0)
@@ -1296,6 +1302,8 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
                             "cr": max(0, int(u.get("cr") or 0) - int(pu.get("cr") or 0)),
                             "usd": None,
                         }
+                        if u.get("re") or pu.get("re"):
+                            row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
                         if isinstance(u.get("usd"), (int, float)):
                             p_usd = float(pu["usd"]) if isinstance(pu.get("usd"), (int, float)) else 0.0
                             row["usd"] = round(max(0.0, float(u["usd"]) - p_usd), 6)
@@ -1402,8 +1410,8 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
     measured: list[dict[str, Any]] = []
     for rid, r in ledger.items():
         if isinstance(r.get("at"), (int, float)):
-            own, _ = resolved.get(rid, (None, None))
-            measured.append(dict(r, own=own))
+            own, own_use = resolved.get(rid, (None, None))
+            measured.append(dict(r, own=own, own_use=own_use))
     rows = []
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
@@ -1411,7 +1419,7 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
         paid = engines.caps(engine).paid
         parts = {"in": 0, "cr": 0, "cw": 0, "out": 0, "re": 0}
         for r in mine:
-            for u in (r.get("use") or {}).values() if isinstance(r.get("use"), dict) else ():
+            for u in (r.get("own_use") or {}).values() if isinstance(r.get("own_use"), dict) else ():  # not session totals
                 for k in parts:
                     parts[k] += int(u.get(k) or 0) if isinstance(u, dict) else 0
         rows.append({"engine": engine, "runs": len(mine),
