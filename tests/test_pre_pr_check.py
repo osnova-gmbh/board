@@ -826,3 +826,80 @@ def test_check_test_quality_working_tree_catches_uncommitted_source_grep_test(tm
     assert ok_proc.returncode == 0, ok_proc.stdout + ok_proc.stderr
 
 
+
+
+def _clean_git(cwd, *args, env=None):
+    base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *args],
+        cwd=cwd, env=env or base, check=True, capture_output=True, text=True,
+    ).stdout
+
+
+def test_hook_environment_does_not_leak_into_tests(tmp_path):
+    """A test run under the pre-push hook environment must not touch the pushing repository."""
+    main = tmp_path / "pushing"
+    main.mkdir()
+    _clean_git(main, "init", "-b", "main")
+    _clean_git(main, "commit", "--allow-empty", "-m", "seed")
+    wt = tmp_path / "wt"
+    _clean_git(main, "worktree", "add", "-b", "feature", str(wt))
+
+    def snapshot():
+        return (
+            _clean_git(main, "rev-list", "--all", "--count"),
+            _clean_git(main, "branch", "--list", "--format=%(refname)"),
+            _clean_git(main, "worktree", "list", "--porcelain"),
+        )
+
+    before = snapshot()
+    gitdir = _clean_git(wt, "rev-parse", "--absolute-git-dir").strip()
+    common = _clean_git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    hook_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    hook_env.update(
+        GIT_DIR=gitdir, GIT_COMMON_DIR=common, GIT_WORK_TREE=str(wt), GIT_INDEX_FILE=gitdir + "/index",
+        GIT_OBJECT_DIRECTORY=common + "/objects", GIT_PREFIX="",
+    )
+    old = {k: os.environ.get(k) for k in hook_env if k.startswith("GIT_")}
+    os.environ.update({k: v for k, v in hook_env.items() if k.startswith("GIT_")})
+    try:
+        child = pre_pr_check._child_env(wt)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    assert not {"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"} & set(child)
+
+    # Run the real wave5b test (which makes commits and worktrees) from the worktree with the hook's env.
+    test_file = ROOT / "tests" / "test_signals_telemetry_review_wave5b.py"
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", str(test_file), "-q", "-k", "provenance_and_content", "-p", "no:cacheprovider"],
+        cwd=wt, env=child,
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert snapshot() == before
+
+
+def test_resolve_base_without_base_picks_the_branch_it_was_cut_from(tmp_path):
+    # the pre-push hook passes no --base: a branch cut from staging must compare against origin/staging (where its
+    # pass cache was recorded), one cut from main against origin/main, a tie against origin/main
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                              check=True, capture_output=True, text=True, env=env).stdout.strip()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    git("commit", "-q", "--allow-empty", "-m", "m1")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert pre_pr_check.resolve_base(repo)[0] == "origin/main"            # staging missing: main
+    git("update-ref", "refs/remotes/origin/staging", "HEAD")
+    assert pre_pr_check.resolve_base(repo)[0] == "origin/main"            # tie: main
+    git("commit", "-q", "--allow-empty", "-m", "s1")
+    git("update-ref", "refs/remotes/origin/staging", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "feature")
+    ref, mb = pre_pr_check.resolve_base(repo)
+    assert ref == "origin/staging" and mb == git("rev-parse", "origin/staging")
+    assert pre_pr_check.resolve_base(repo, "origin/main")[0] == "origin/main"   # an explicit --base wins

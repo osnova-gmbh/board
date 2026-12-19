@@ -1,8 +1,13 @@
 """HTTP admission at actual SQLite inbox capacity, without substituted limits."""
 import json
 import socket
+import subprocess
 
 from test_relay_live import RelayBoard
+
+# Filling or releasing the real 512-slot inbox is one fsynced SQLite commit per slot: ~15 s on an idle
+# machine, so a loaded CI runner needs a budget well above the helper's 30 s default.
+FILL_TIMEOUT_S = 240
 
 
 class SendCapacity(RelayBoard):
@@ -26,7 +31,7 @@ for i in range(count):
                                    web.SENDER_LIMIT, web.GLOBAL_LIMIT))
 assert all(isinstance(seq, int) for seq in seqs)
 print(json.dumps(seqs))
-''', 'global' if global_capacity else 'sender', timeout=120)
+''', 'global' if global_capacity else 'sender', timeout=FILL_TIMEOUT_S)
 
     def release(self, seqs):
         self.assertEqual(self.evaluate('''
@@ -35,7 +40,7 @@ repository = store.board_store()
 for seq in json.loads(sys.argv[2]):
     repository.finish(seq, None)
 print(json.dumps(True))
-''', json.dumps(seqs), timeout=120), True)
+''', json.dumps(seqs), timeout=FILL_TIMEOUT_S), True)
 
     def send(self, text, key, *, expected=200):
         headers, raw = self.request('/api/send', {'thread': 'T5', 'text': text, 'by': 'you',
@@ -129,3 +134,10 @@ finally:
                 connection.shutdown(socket.SHUT_RDWR)
         self.assertEqual(self.send(text, 'slow-reader')[1]['id'], first['id'])
         self.assertEqual([m['id'] for m in self.snapshot()['messages']], [first['id']])
+
+    def test_offline_helper_budget_is_per_call_so_slow_inbox_fills_finish_but_hangs_still_fail(self):
+        slow = 'import time; time.sleep(2); print(json.dumps("done"))'
+        self.assertEqual(self.evaluate(slow, timeout=60), 'done')
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.evaluate(slow, timeout=0.5)
+

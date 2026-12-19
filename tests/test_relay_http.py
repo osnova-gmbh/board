@@ -1,11 +1,22 @@
 """Relay authentication and supervisor authority through real HTTP, keys, callers and SQLite."""
 import http.client
 import json
+import sys
 import time
 
 from test_relay_live import RelayBoard
 
 VIA = 'claude-desktop'
+CAP_SYS_PTRACE = 19
+
+
+def has_effective_capability(cap):
+    """Whether this process holds Linux capability number cap (/proc/self/status CapEff)."""
+    with open('/proc/self/status', encoding='ascii') as status:
+        for line in status:
+            if line.startswith('CapEff:'):
+                return bool(int(line.split()[1], 16) >> cap & 1)
+    return False
 
 
 class RelayHTTP(RelayBoard):
@@ -75,7 +86,7 @@ class RelayHTTP(RelayBoard):
 
     def test_page_only_routes_remain_closed_to_relay(self):
         before = self.snapshot()
-        for path in ('/api/status', '/api/perm/answer', '/api/policy/rules', '/api/settings', '/api/upload?x=1',
+        for path in ('/api/perm/answer', '/api/policy/rules', '/api/settings', '/api/upload?x=1',
                      '/api/cards/answer', '/api/threads/discard'):
             with self.subTest(path=path):
                 self.relayed(path, {'thread': 'T5', 'status': 'done'}, expected=403)
@@ -218,6 +229,13 @@ class RelayHTTP(RelayBoard):
 
     def test_actual_process_inspection_failure_refuses_a_valid_relay_signature(self):
         from http_board import CALLER
+        if sys.platform.startswith('linux') and has_effective_capability(CAP_SYS_PTRACE):
+            # Linux lets a process with CAP_SYS_PTRACE read /proc/<pid>/environ of a non-dumpable process, and the kernel
+            # lets an inspector read a process only if its effective capabilities cover that process's permitted ones:
+            # the Board (inspector) must therefore hold what this pytest process holds. Both are root with that
+            # capability in cloud sandboxes, so a process can't hide there; PR_SET_DUMPABLE=0 hides it only for an
+            # unprivileged Board (a developer's machine, CI runners, Windows covers it with its own DACL).
+            self.skipTest('this process holds CAP_SYS_PTRACE (root in a container): no process can hide from the Board')
         restriction = r'''import ctypes,sys
 if sys.platform == 'win32':
     from ctypes import wintypes

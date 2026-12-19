@@ -271,7 +271,6 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
         BOARD_CLEANUP="0",
         BOARD_NO_BROWSER="1",
         BOARD_PAGE_FROM_DISK="1",
-        BOARD_INTAKE_SETTLE="0.5",
         BOARD_AUTO_PROVISION_CODEX_CLOUD="0",
         BOARD_CLAUDE=claude_exe,
         BOARD_AGY=agy_exe,

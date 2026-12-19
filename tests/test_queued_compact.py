@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import agents, config, peers, runs, steer, store, web
+from board import agents, config, intake, peers, runs, steer, store, web
 from board.engines import pi as pi_engine
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -136,6 +136,11 @@ class Base(unittest.TestCase):
 
 class QueueOrder(Base):
     def run_order(self, tid):
+        if tid == "ORCH":
+            # This pins the main lane's queue order (message, /compact, message). A busy ORCH otherwise hands typed
+            # messages to its parallel intake lane at once; that path is covered in test_orch_intake.py.
+            self.addCleanup(setattr, intake, "enabled", intake.enabled)
+            intake.enabled = lambda: False
         self.thread(tid)
         self.busy(tid)
         for text in ("first", "/compact keep the parser decisions", "second"):

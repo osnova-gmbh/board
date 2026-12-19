@@ -44,7 +44,7 @@ def test_file_reader(tmp_path, monkeypatch):
         url = "http://" + host
         monkeypatch.setattr(web, "HOSTS", {host})
         monkeypatch.setattr(web, "ORIGINS", {url})
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         try:
             for width in (1280, 390):
@@ -149,7 +149,7 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
         url = "http://" + host
         monkeypatch.setattr(web, "HOSTS", {host})
         monkeypatch.setattr(web, "ORIGINS", {url})
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         try:
             for width in (1280, 390):

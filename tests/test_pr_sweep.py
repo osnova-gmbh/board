@@ -82,7 +82,7 @@ def test_standing_sweep(tmp_path):
             self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode())
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
         _install_fake_gh(tmp_path)
@@ -174,7 +174,7 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
         _install_fake_gh(tmp_path)
@@ -249,7 +249,7 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
             pass
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
         _install_fake_gh(tmp_path)
@@ -263,6 +263,9 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
             FIXTURES=f"http://127.0.0.1:{server.server_port}",
             PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
             SWEEP_SCENARIO="cloud_blocked_and_drafts",
+            # The repair thread is a cloud thread that never starts agy, but its engine is chosen only if agy is on the PC
+            # (a developer PC has it, a cloud sandbox doesn't): point the board at an existing program so both agree.
+            BOARD_AGY=sys.executable,
         )
         subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
     finally:

@@ -1,9 +1,10 @@
 # Restarts the board server once no thread has a run going. Gives up after 3 hours.
 # Order matters: compile and test FIRST (that takes ~30 s), THEN check that nothing runs, and stop the server right after
 # that last check, so a run that starts while the tests run is never cut off. (Agents re-attach after a restart anyway.)
-# Idle is read from data\state.json, not from /api/state: the API wants the page's cookie since the board has no sign-in,
-# and without it every check failed, so the script never saw the board idle. A thread counts as running while its state
-# says so and its agent process is still alive (a dead pid left behind by a crash doesn't block the restart forever).
+# Idle is read from data\board.db (SQLite, via scripts\running_threads.py), not from /api/state: the API wants the page's
+# cookie since the board has no sign-in. data\state.json is no longer written. A thread counts as running while its run says
+# so and its agent process is still alive (a dead pid left behind by a crash doesn't block the restart forever); a run on a
+# waiting permission card doesn't count.
 # Data folder and port follow the board's own settings: BOARD_DATA (default: data\ next to server.py) and BOARD_PORT (7820).
 param([int]$OldPid)
 $dir  = Split-Path -Parent $PSScriptRoot          # the board's folder
@@ -17,21 +18,15 @@ if (-not $py) { $py = "python" }
 $logs = Join-Path $data "logs"
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 $log  = Join-Path $data "restart-when-idle.log"
-$state = Join-Path $data "state.json"
 # the suites that guard what a restart loads; test_decision_engine.py is left out while it fails on its own
 $suites = "test_policy_words.py", "test_policy_flow.py", "test_security.py", "test_policy.py", "test_board_menu.py", "test_index_ui.py"
 
 function Test-Idle {
   # idle = the board answers on its port, and no thread has a live run going (unreadable state counts as busy)
   if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { return $false }
-  try { $s = Get-Content -Raw -Encoding UTF8 $state | ConvertFrom-Json } catch { return $false }
-  if ($null -eq $s.threads) { return $false }
-  # a run that waits on a permission card stands still until the user answers: it doesn't hold the restart up
-  # (after the restart its card is still there and the agent gets its answer as before)
-  $onCard = @($s.permissions | Where-Object { $_.state -eq "waiting" } | ForEach-Object { $_.thread })
-  $busy = @($s.threads.PSObject.Properties.Value | Where-Object {
-    $_.run -eq "running" -and $onCard -notcontains $_.id -and (-not $_.pid -or (Get-Process -Id $_.pid -ErrorAction SilentlyContinue)) })
-  return $busy.Count -eq 0
+  $busy = & $py -I (Join-Path $PSScriptRoot "running_threads.py") --data $data
+  if ($LASTEXITCODE -ne 0) { return $false }
+  return @($busy | Where-Object { $_ }).Count -eq 0
 }
 
 "$(Get-Date -Format s) waiting for all runs to finish (server pid $OldPid)" | Add-Content $log

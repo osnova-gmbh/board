@@ -101,8 +101,8 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             "T_OUTSIDE": "need",
             "T_QUOTA": "need",
             "T_BRAKE10": "need",
-            "T_HOLD_U": "need",
-            "T_HOLD_O": "need",
+            "T_HOLD_U": "paused",
+            "T_HOLD_O": "paused",
             "T_HOLD_DONE": "done",
             "T_RATE": "waiting",
             "T_WAITFOR": "waiting",
@@ -154,7 +154,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
                       "options": status.recovery_options("missing proof", rec=True)},
         })
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web.H)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         old_port, old_hosts, old_origins = config.PORT, web.HOSTS, web.ORIGINS
         config.PORT = server.server_port
         web.HOSTS = {f"127.0.0.1:{server.server_port}"}
@@ -181,8 +181,9 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             with opener.open(url + "/login", timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
             tids = ("T_OUT", "T_BRK", "T_HLD", "T_PRK")
+            expected_tabs = {"T_OUT": "need", "T_BRK": "need", "T_HLD": "paused", "T_PRK": "need"}
             initial = get_state()["threads"]
-            self.assertEqual({tid: initial[tid]["tab"] for tid in tids}, dict.fromkeys(tids, "need"))
+            self.assertEqual({tid: initial[tid]["tab"] for tid in tids}, expected_tabs)
 
             # Snooze all four via HTTP -> move to waiting.
             for tid in tids:
@@ -191,7 +192,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             snoozed = get_state()["threads"]
             self.assertEqual({tid: snoozed[tid]["tab"] for tid in tids}, dict.fromkeys(tids, "waiting"))
 
-            # Expire snoozes in the future -> watcher clears snoozeUntil, persists, and returns all four to Needs You.
+            # Expire snoozes in the future -> watcher clears snoozeUntil, persists, and returns threads to need/paused.
             future_now = time.time() + 7200
             resurfaced = status.resurface_expired_snoozes(now_s=future_now)
             self.assertEqual(set(resurfaced), set(tids))
@@ -201,7 +202,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             for tid in tids:
                 self.assertNotIn("snoozeUntil", saved[tid])
                 self.assertNotIn("snoozeUntil", after[tid])
-                self.assertEqual(after[tid]["tab"], "need")
+                self.assertEqual(after[tid]["tab"], expected_tabs[tid])
         finally:
             server.shutdown()
             worker.join(timeout=5)
@@ -307,7 +308,7 @@ class StartupClassificationRealServer(unittest.TestCase):
                 self.assertIn("continue", [o["label"] for o in threads["T_BRAKE10"]["options"]])
                 self.assertIn("retry", [o["label"] for o in threads["T_BRAKE10"]["options"]])
 
-                self.assertEqual(threads["T_HOLD"]["tab"], "need")
+                self.assertEqual(threads["T_HOLD"]["tab"], "paused")
                 self.assertEqual(threads["T_HOLD"]["status"], "need")
                 self.assertEqual([o["label"] for o in threads["T_HOLD"]["options"]], [holds.RELEASE_LABEL])
 
@@ -318,7 +319,7 @@ class StartupClassificationRealServer(unittest.TestCase):
                 self.assertIn("incomplete report: missing live proof", threads["T_EXHAUSTED"]["needs"])
                 self.assertEqual([o["label"] for o in threads["T_EXHAUSTED"]["options"][:2]], ["continue", "retry"])
 
-                self.assertEqual(threads["T_EXPIRED_SNOOZE"]["tab"], "need")
+                self.assertEqual(threads["T_EXPIRED_SNOOZE"]["tab"], "paused")
                 self.assertNotIn("snoozeUntil", threads["T_EXPIRED_SNOOZE"])
 
                 self.assertEqual(threads["T_WAITFOR"]["tab"], "waiting")

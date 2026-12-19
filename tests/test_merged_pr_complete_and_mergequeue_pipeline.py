@@ -167,7 +167,7 @@ def test_merged_pr_binds_pr_sets_complete_clears_stale_continue_and_enables_acce
             pass
 
     gh_server = HTTPServer(("127.0.0.1", 0), FixtureGitHub)
-    gh_thread = threading.Thread(target=gh_server.serve_forever, daemon=True)
+    gh_thread = threading.Thread(target=gh_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     gh_thread.start()
     try:
         _run_isolated(
@@ -263,7 +263,7 @@ def test_merged_pr_binds_pr_sets_complete_clears_stale_continue_and_enables_acce
             config.PORT = port
             srv.RequestHandlerClass = importlib.reload(web).H
             origin = f"http://127.0.0.1:{port}"
-            t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+            t_srv = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             t_srv.start()
 
             from http.client import HTTPConnection
@@ -427,7 +427,7 @@ def test_auto_accept_complete_closes_merged_verified_pr_and_never_bounces_unveri
             pass
 
     gh_server = HTTPServer(("127.0.0.1", 0), FixtureGitHub)
-    gh_thread = threading.Thread(target=gh_server.serve_forever, daemon=True)
+    gh_thread = threading.Thread(target=gh_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     gh_thread.start()
     try:
         _run_isolated(
@@ -626,7 +626,7 @@ def test_watchdog_and_sweep_enqueue_green_pr_requeue_stale_receipt_and_wake_conf
             pass
 
     gh_server = HTTPServer(("127.0.0.1", 0), FixtureGitHub)
-    gh_thread = threading.Thread(target=gh_server.serve_forever, daemon=True)
+    gh_thread = threading.Thread(target=gh_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     gh_thread.start()
     try:
         _run_isolated(

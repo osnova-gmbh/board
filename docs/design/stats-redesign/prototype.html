@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board Stats Redesign — Options A / B / C Interactive Prototype</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px 20px 28px;background:#e8e5dc;color:#292d27;font:14px/1.45 system-ui,-apple-system,sans-serif}
+  h1{margin:0 0 6px;font-size:19px;font-weight:600}
+  p.lead{margin:0 0 12px;max-width:980px;color:#4a4e46;font-size:13px}
+  .bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px}
+  .bar button,.bar select{padding:7px 11px;border:1px solid #939d84;border-radius:6px;background:#fbfaf5;color:#292d27;font:13px system-ui,sans-serif;cursor:pointer}
+  .bar button[aria-pressed="true"]{background:#3b5948;border-color:#2f493a;color:#fbfaf5;font-weight:600}
+  .bar button:focus-visible,.bar select:focus-visible{outline:3px solid #3b5948;outline-offset:2px}
+  .sep{width:1px;height:24px;background:#b9beae;margin:0 2px}
+  #status{margin:0 0 10px;font:12px ui-monospace,Consolas,monospace;color:#4a4e46}
+  .stage{overflow-x:auto;padding-bottom:6px}
+  iframe{display:block;border:1px solid #8c9580;border-radius:8px;background:#f4f2eb;height:980px;transition:width .16s ease}
+</style>
+</head>
+<body>
+  <h1>Board Stats Redesign · Options A / B / C (Simulated Prototype)</h1>
+  <p class="lead">
+    Three structurally distinct Stats layouts sharing verified 4-engine token accounting (<code>Claude</code>, <code>Codex</code>, <code>Antigravity</code>, <code>Pi</code>), <strong>Power of the Swarm</strong>, <strong>Decisions per thread &amp; per day</strong>, <strong>Cost per clean merged PR</strong>, and <strong>First-pass green rate</strong>. Presentation controls stay outside the Board UI; zero network or production API calls.
+  </p>
+  <nav class="bar" aria-label="Prototype presentation controls">
+    <button type="button" data-opt="A" aria-pressed="true">Option A · Editorial Two-Tier (Recommended)</button>
+    <button type="button" data-opt="B" aria-pressed="false">Option B · Sticky KPI Rail + Tabs</button>
+    <button type="button" data-opt="C" aria-pressed="false">Option C · Compact Executive Ledger</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-width="1440" aria-pressed="true">Desktop (1440px)</button>
+    <button type="button" data-width="390" aria-pressed="false">Phone (390px)</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-theme="light" aria-pressed="true">Light</button>
+    <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
+    <span class="sep" aria-hidden="true"></span>
+    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#4a4e46">Fixture
+      <select id="fixture">
+        <option value="normal">Verified 4-engine board</option>
+        <option value="hybrid">Hybrid (Codex + Antigravity heavy)</option>
+        <option value="sparse">Sparse / pending data</option>
+      </select>
+    </label>
+  </nav>
+  <p id="status">Option A · 1440px desktop · light · Verified 4-engine board (simulated)</p>
+  <div class="stage">
+    <iframe id="frame" title="Board Stats UI prototype viewport" width="1440"></iframe>
+  </div>
+
+<script>
+const INNER = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board · Stats</title>
+<style>
+  @font-face{font-family:"DM Sans";src:url("../../../static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000;font-display:swap}
+  @font-face{font-family:"JetBrains Mono";src:url("../../../static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800;font-display:swap}
+  @font-face{font-family:Newsreader;src:url("../../../static/fonts/newsreader.ttf") format("truetype");font-weight:200 800;font-display:swap}
+  :root{
+    --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
+    --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
+    --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --field:#f4f3ed;
+    --sans:"DM Sans",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace; --serif:Newsreader,Georgia,serif;
+    color-scheme:light;
+  }
+  html.dark{
+    --table:#090b09; --paper:#0d0f0d; --ink:#f3f2ec; --muted:#b5bbaf; --line:#363e34; --row:#2c342a; --head:#bdc9b2; --rule:#65735b;
+    --green:#9bc9ac; --green-dark:#b5dfc2; --wash:#1d2b22; --btn:#222c24; --btn-hover:#304234; --btn-line:#718268;
+    --orange:#e0855f; --orange-dark:#ec9d7c; --warn-bg:#291e17; --warn-line:#92634d; --warn-ink:#f0b395; --field:#171d18;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--table);color:var(--ink);font:14px/1.5 var(--sans);overflow-x:hidden}
+  button,select{font:inherit;color:inherit}
+  button{cursor:pointer;border:0;background:none}
+  :focus-visible{outline:2px solid var(--green);outline-offset:2px}
+  .wrap{margin:0 auto;padding:20px 24px 36px;max-width:1020px}
+  .wrap.wide{max-width:1220px}
+  .head{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:6px}
+  .title{font:400 34px/1.1 var(--serif);margin:0 auto 0 0;letter-spacing:-.4px}
+  .chips{display:flex;gap:6px}
+  .chip{min-height:34px;padding:0 12px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);font-size:13px}
+  .chip:hover{background:var(--btn-hover)}
+  .chip[aria-pressed="true"]{background:var(--green);border-color:var(--green-dark);color:var(--paper);font-weight:600}
+  .cmp-lbl{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+  select{min-height:34px;padding:4px 8px;border:1px solid var(--rule);border-radius:6px;background:var(--paper);color:var(--ink);font-size:13px;max-width:210px}
+  .range{margin:0 0 18px;font:12px/1.4 var(--mono);color:var(--muted)}
+  .eyebrow{font:500 10px/1.2 var(--mono);letter-spacing:.7px;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+  .card{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:16px 18px;min-width:0}
+  .card.hero{border-color:var(--rule);border-top:3px solid var(--green)}
+  .card.hero.autonomy{border-top-color:var(--orange)}
+  .card h2{margin:0 0 6px;font:600 15px/1.3 var(--sans);color:var(--ink)}
+  .card.sub h2{font-size:14px;font-weight:500;color:var(--muted)}
+  .num-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .kpi-num{font:400 40px/1.1 var(--serif);color:var(--green);font-variant-numeric:tabular-nums;letter-spacing:-.8px}
+  .card.sub .kpi-num{font-size:34px}
+  .unit{font-size:14px;color:var(--muted)}
+  .dual{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:end;margin:4px 0}
+  .dual>div+div{border-left:1px solid var(--line);padding-left:14px}
+  .delta{font-size:12.5px;margin:6px 0 8px;color:var(--muted)}
+  .delta.good{color:var(--green);font-weight:500}
+  .delta.warn{color:var(--orange);font-weight:500}
+  .meta{font:11.5px/1.5 var(--mono);color:var(--muted);margin:0}
+  .spark{display:block;width:120px;height:28px;margin-left:auto}
+  .spark polyline{fill:none;stroke:var(--green);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .spark circle{fill:var(--green)}
+  .bars{display:flex;height:8px;border-radius:3px;overflow:hidden;gap:2px;margin:8px 0 6px;background:var(--row)}
+  .bars span{display:block;height:100%}
+  .b-g{background:var(--green)} .b-s{background:#7e9872} .b-o{background:var(--orange)} .b-m{background:var(--rule)}
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+  details.ev{border-top:1px solid var(--row);margin-top:10px;padding-top:6px}
+  details.ev>summary{cursor:pointer;font:12px var(--mono);color:var(--green);padding:4px 0;list-style-position:inside}
+  details.ev p{margin:6px 0 2px;font-size:12.5px;color:var(--muted);line-height:1.5}
+  .sec-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+  .sec-head h3{margin:0;font:600 15px/1.3 var(--sans)}
+  .sec-head small{font:11.5px var(--mono);color:var(--muted)}
+  .scroll{overflow-x:auto;max-width:100%}
+  table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--row);text-align:right;white-space:nowrap}
+  th:first-child,td:first-child{text-align:left;white-space:normal;min-width:170px}
+  th{font-size:12px;font-weight:500;color:var(--muted);border-bottom:1px solid var(--rule)}
+  tr.tot td{background:var(--wash);font-weight:600;border-top:1px solid var(--rule)}
+  .badge{display:inline-block;padding:1px 6px;border-radius:4px;font:11px var(--mono);background:var(--btn);color:var(--muted)}
+  .badge.api{background:var(--wash);color:var(--green)}
+  .badge.warn{background:var(--warn-bg);color:var(--warn-ink)}
+  .sub-links{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;padding-top:8px;border-top:1px solid var(--row)}
+  details.inline-d{flex:1 1 240px}
+  details.inline-d>summary{cursor:pointer;font:12px var(--mono);color:var(--muted);padding:4px 0}
+  details.acc{border-top:1px solid var(--rule)}
+  details.acc>summary{cursor:pointer;padding:13px 2px;font-weight:500;font-size:14px}
+  details.acc>summary small{font:12px var(--mono);color:var(--muted);font-weight:400;margin-left:8px}
+  .acc-body{padding:0 0 14px}
+  /* Option B: Sticky KPI Rail + Board .tabs workspace */
+  .b-layout{display:grid;grid-template-columns:336px minmax(0,1fr);gap:18px;align-items:start}
+  .b-rail{position:sticky;top:16px;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:16px}
+  .b-rail-item{border-left:3px solid var(--green);padding:2px 0 12px 12px;margin-bottom:12px;border-bottom:1px solid var(--row)}
+  .b-rail-item.autonomy{border-left-color:var(--orange)}
+  .b-rail-item:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+  .b-rail-item .kpi-num{font-size:28px}
+  .b-main{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:16px 20px 22px;min-width:0}
+  .tabs{display:flex;align-items:end;gap:10px;overflow-x:auto;padding-bottom:3px;border-bottom:1px solid var(--rule);margin:0 0 16px}
+  .tab{flex:none;min-height:40px;padding:9px 10px 11px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
+  .tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:15px;padding:9px 18px 11px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
+  .tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
+  .eng-chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0 14px}
+  .eng-chip{background:var(--wash);border:1px solid var(--row);border-radius:8px;padding:10px 12px;min-width:0}
+  .eng-chip strong{display:block;font-size:13px}
+  .eng-chip span{font:12px var(--mono);color:var(--green)}
+  .eng-chip small{display:block;font:11px var(--mono);color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+  .nowrap{white-space:nowrap}
+  .kind-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+  .kind-card{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--field)}
+  /* Option C: Compact Executive Ledger */
+  .c-slab{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--paper);border:1px solid var(--rule);border-radius:10px;margin-bottom:14px;overflow:hidden}
+  .c-cell{padding:14px 16px;border-right:1px solid var(--line);min-width:0}
+  .c-cell:last-child{border-right:0}
+  .c-cell.star-g{border-top:3px solid var(--green)}
+  .c-cell.star-o{border-top:3px solid var(--orange)}
+  .c-cell .kpi-num{font-size:30px}
+  .c-mid{display:grid;grid-template-columns:1.35fr 0.85fr;gap:14px;margin-bottom:14px;align-items:start}
+  .mix-row{display:grid;grid-template-columns:116px 1fr 78px;gap:8px;align-items:center;margin:7px 0;font-size:12px}
+  .mix-track{height:9px;background:var(--row);border-radius:3px;overflow:hidden}
+  .mix-track i{display:block;height:100%;border-radius:3px}
+  .mix-val{font:11px var(--mono);color:var(--muted);text-align:right}
+  .sim-foot{margin-top:18px;font:11px var(--mono);color:var(--muted)}
+  @media(max-width:760px){
+    .wrap,.wrap.wide{padding:14px 12px 28px}
+    .title{font-size:28px}
+    .grid-2,.b-layout,.c-mid{grid-template-columns:1fr}
+    .b-rail{position:static;padding:12px}
+    .b-rail-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .b-rail-item{border-bottom:0;margin:0;padding:8px 8px 8px 10px;background:var(--field);border-radius:8px}
+    .b-rail-item .kpi-num{font-size:22px}
+    .eng-chips{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .kind-grid{grid-template-columns:1fr}
+    .c-slab{grid-template-columns:1fr 1fr}
+    .c-cell{border-bottom:1px solid var(--line)}
+    .c-cell:nth-child(2n){border-right:0}
+    .c-cell:nth-last-child(-n+2){border-bottom:0}
+    .kpi-num{font-size:32px}
+    .card.sub .kpi-num{font-size:26px}
+    .dual{gap:10px}
+    .dual>div+div{padding-left:10px}
+    .spark{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const FIXTURES = {
+  normal: {
+    7: {
+      range: "10 Dec 2026 17:00 – 17 Dec 2026 17:00 UTC · 7 days",
+      swarm: { val: "6.43", delta: "+1.29 pts/day vs previous", baseDelta: "+0.86 pts/day vs baseline", good: true,
+        pts: 45, prs: 12, prPts: 28, noPr: 7, noPrPts: 17, avgC: "2.37", triaged: "74% triaged", src: "canonical merges",
+        spark: [3.8, 4.4, 4.9, 5.2, 5.8, 6.1, 6.43],
+        tiers: [["hierarchical (×4)", 1, 4, 18], ["large (×3)", 6, 18, 82], ["medium (×2)", 8, 16, 73], ["small (×1)", 7, 7, 32]] },
+      dec: { perThread: "0.64", perDay: "3.14", delta: "−0.18 /thread · −0.72 /day vs previous",
+        baseDelta: "−0.11 /thread · −0.40 /day vs baseline", good: true,
+        work: 18, threads: 28, orch: 3, stale: 1, total: 22, perHr: "0.41",
+        reasons: [["decision engine", 9, "b-g"], ["accept as done", 6, "b-s"], ["permission card", 4, "b-o"], ["orch / failed", 3, "b-m"]] },
+      cost: { val: "$8.40", delta: "−$1.70 vs previous", baseDelta: "−$0.80 vs baseline", good: true,
+        sub: "$84.00 known API USD / 10 clean mature PRs · 2 sub-only runs",
+        ev: "Mature 24h cohort: 12 mature merges, 10 clean, 2 hotfixed; 3 pending <24h excluded. All Claude/Pi runs priced at API list; 2 Codex/Antigravity runs flagged subscription_unpriced." },
+      green: { val: "86%", delta: "+8 pp vs previous", baseDelta: "+4 pp vs baseline", good: true,
+        sub: "12 / 14 first required-check attempts green · 2 pending",
+        ev: "Measured live from GitHub statusCheckRollup on each PR's first reviewable head. Reruns never overwrite a failed first attempt." },
+      engines: [
+        { name: "Claude", model: "claude-opus-5-5", runs: 64, prim: "2.48M", newCw: "2.10M", out: "380K", cr: "18.4M", usd: "$34.80", basis: "API list", cls: "api" },
+        { name: "Codex cloud", model: "gpt-6.1-sol", runs: 52, prim: "4.12M", newCw: "3.42M", out: "700K", cr: "39.6M", usd: "—", basis: "subscription", cls: "" },
+        { name: "Antigravity cloud", model: "gemini-3-pro", runs: 48, prim: "3.26M", newCw: "2.71M", out: "550K", cr: "24.1M", usd: "—", basis: "subscription", cls: "" },
+        { name: "Pi", model: "openrouter/deepseek/r1", runs: 19, prim: "620K", newCw: "490K", out: "130K", cr: "1.9M", usd: "$1.84", basis: "paid API", cls: "api" },
+        { name: "Core helpers", model: "decider · summary (all 4)", runs: 184, prim: "340K", newCw: "260K", out: "80K", cr: "2.8M", usd: "$1.42", basis: "API + sub", cls: "api" }
+      ],
+      tot: { runs: 183, prim: "10.82M", newCw: "8.98M", out: "1.84M", cr: "86.8M", usd: "$38.06 known", note: "0 missing runs · 100 subscription runs · 4 failed helpers" },
+      polls: { calls: "3,120", tok: "410K", cr: "1.2M", usd: "$0.94", unmatched: 0, failed: 4 },
+      kinds: [["Work runs", 142, "8.90M", "$29.40"], ["Reviews", 29, "1.24M", "$6.10"], ["Orchestrator", 12, "340K", "$1.14"]],
+    },
+    1: {
+      range: "16 Dec 2026 17:00 – 17 Dec 2026 17:00 UTC · 24 hours",
+      swarm: { val: "7.00", delta: "+1.00 pts/day vs previous", baseDelta: "+0.57 pts/day vs baseline", good: true,
+        pts: 7, prs: 2, prPts: 5, noPr: 1, noPrPts: 2, avgC: "2.33", triaged: "100% triaged", src: "canonical merges",
+        spark: [5.0, 5.5, 6.0, 6.2, 6.6, 6.8, 7.0],
+        tiers: [["hierarchical (×4)", 0, 0, 0], ["large (×3)", 1, 3, 75], ["medium (×2)", 2, 4, 100], ["small (×1)", 0, 0, 0]] },
+      dec: { perThread: "0.50", perDay: "3.00", delta: "−0.17 /thread · −1.00 /day vs previous",
+        baseDelta: "−0.14 /thread · −0.14 /day vs baseline", good: true,
+        work: 2, threads: 4, orch: 1, stale: 0, total: 3, perHr: "0.34",
+        reasons: [["decision engine", 1, "b-g"], ["accept as done", 1, "b-s"], ["permission card", 0, "b-o"], ["orch / failed", 1, "b-m"]] },
+      cost: { val: "$7.90", delta: "−$0.90 vs previous (mature 24h cohort)", baseDelta: "−$0.50 vs baseline", good: true,
+        sub: "Shifted mature cohort (15–16 Dec): $15.80 / 2 clean PRs · 2 today pending",
+        ev: "Merges in the last 24h are pending maturation; card displays the shifted mature 24h cohort [15 Dec – 16 Dec UTC] plus $14.20 known API USD across today's 2 pending merges." },
+      green: { val: "100%", delta: "+20 pp vs previous", baseDelta: "+14 pp vs baseline", good: true,
+        sub: "3 / 3 first required-check attempts green · 1 pending",
+        ev: "All 3 completed first-head check suites passed on the first attempt." },
+      engines: [
+        { name: "Claude", model: "claude-opus-5-5", runs: 11, prim: "410K", newCw: "345K", out: "65K", cr: "3.1M", usd: "$5.80", basis: "API list", cls: "api" },
+        { name: "Codex cloud", model: "gpt-6.1-sol", runs: 9, prim: "680K", newCw: "560K", out: "120K", cr: "6.4M", usd: "—", basis: "subscription", cls: "" },
+        { name: "Antigravity cloud", model: "gemini-3-pro", runs: 8, prim: "540K", newCw: "445K", out: "95K", cr: "4.0M", usd: "—", basis: "subscription", cls: "" },
+        { name: "Pi", model: "openrouter/deepseek/r1", runs: 3, prim: "95K", newCw: "75K", out: "20K", cr: "310K", usd: "$0.29", basis: "paid API", cls: "api" },
+        { name: "Core helpers", model: "decider · summary (all 4)", runs: 28, prim: "52K", newCw: "40K", out: "12K", cr: "420K", usd: "$0.21", basis: "API + sub", cls: "api" }
+      ],
+      tot: { runs: 31, prim: "1.78M", newCw: "1.47M", out: "312K", cr: "14.2M", usd: "$6.30 known", note: "0 missing runs · 17 subscription runs · 1 failed helper" },
+      polls: { calls: "468", tok: "62K", cr: "180K", usd: "$0.14", unmatched: 0, failed: 1 },
+      kinds: [["Work runs", 24, "1.46M", "$4.90"], ["Reviews", 5, "210K", "$1.02"], ["Orchestrator", 2, "55K", "$0.17"]],
+    }
+  },
+  hybrid: {
+    7: null, 1: null
+  },
+  sparse: {
+    7: null, 1: null
+  }
+};
+FIXTURES.hybrid[7] = JSON.parse(JSON.stringify(FIXTURES.normal[7]));
+FIXTURES.hybrid[7].cost = { val: "$4.10*", delta: "lower bound · 6/10 PRs subscription-only", baseDelta: "lower bound · hybrid board", good: false,
+  sub: "$41.00 known API USD / 10 clean PRs · 64% Codex & Antigravity subscription",
+  ev: "Strict API-only headline is unavailable because 6 of 10 clean PRs included Codex or Antigravity subscription runs. Known API USD ($41.00) is preserved as a lower bound instead of wiping to —." };
+FIXTURES.hybrid[1] = JSON.parse(JSON.stringify(FIXTURES.normal[1]));
+FIXTURES.hybrid[1].cost = FIXTURES.hybrid[7].cost;
+
+FIXTURES.sparse[7] = {
+  range: "10 Dec 2026 17:00 – 17 Dec 2026 17:00 UTC · 7 days",
+  swarm: { val: "—", delta: "No completed threads or merges yet", baseDelta: "No baseline observation", good: false,
+    pts: 0, prs: 0, prPts: 0, noPr: 0, noPrPts: 0, avgC: "—", triaged: "0% triaged", src: "canonical",
+    spark: [0,0], tiers: [["hierarchical (×4)",0,0,0],["large (×3)",0,0,0],["medium (×2)",0,0,0],["small (×1)",0,0,0]] },
+  dec: { perThread: "—", perDay: "0.00", delta: "No active work threads in window", baseDelta: "No comparable observation", good: false,
+    work: 0, threads: 0, orch: 0, stale: 0, total: 0, perHr: "—",
+    reasons: [["decision engine",0,"b-g"],["accept as done",0,"b-s"],["permission card",0,"b-o"],["orch / failed",0,"b-m"]] },
+  cost: { val: "—", delta: "No mature clean merges yet", baseDelta: "Not measured", good: false, sub: "0 mature merges · 1 pending <24h", ev: "Waiting for 24h maturation horizon." },
+  green: { val: "—", delta: "Not measured", baseDelta: "Not measured", good: false, sub: "0 completed first-head check attempts", ev: "Emitted automatically once a tracked PR finishes its first CI check suite." },
+  engines: [
+    { name: "Claude", model: "claude-opus-5-5", runs: 2, prim: "48K", newCw: "40K", out: "8K", cr: "210K", usd: "$0.62", basis: "API list", cls: "api" },
+    { name: "Antigravity cloud", model: "gemini-3-pro", runs: 1, prim: "24K", newCw: "20K", out: "4K", cr: "110K", usd: "—", basis: "subscription", cls: "" }
+  ],
+  tot: { runs: 3, prim: "72K", newCw: "60K", out: "12K", cr: "320K", usd: "$0.62 known", note: "0 missing runs · 1 subscription run" },
+  polls: { calls: "0", tok: "0", cr: "0", usd: "$0.00", unmatched: 0, failed: 0 },
+  kinds: [["Work runs", 3, "72K", "$0.62"]],
+};
+FIXTURES.sparse[1] = FIXTURES.sparse[7];
+
+const QUALITY_ROWS = [
+  ["First-pass green rate", "86%", "78%", "+8 pp"],
+  ["Review must-fix catch rate", "29% (14/48)", "24% (10/42)", "+5 pp"],
+  ["Rework share", "18% (5/28)", "25% (7/28)", "−7 pp"],
+  ["Mutation kill rate", "74%", "70%", "+4 pp"],
+  ["Real-boundary tests", "82%", "80%", "+2 pp"],
+  ["Warm Stats latency · p50 / p95", "18 / 31 ms", "22 / 40 ms", "−4 ms"],
+  ["SSE payload · mean / p95", "11.8 / 22 kB", "14.1 / 28 kB", "−2.3 kB"],
+];
+const DELIVERY_ROWS = [
+  ["Cost per clean merged PR", "$8.40", "$10.10", "−$1.70"],
+  ["Revert or hotfix · 24h", "16.7% (2/12)", "20.0% (2/10)", "−3.3 pp"],
+  ["Escaped defects · mature 7d", "5.0% (1/20)", "8.0% (2/25)", "−3.0 pp"],
+  ["CI red time", "34 min", "51 min", "−17 min"],
+  ["Creation → first PR · p50 / p90", "20 / 40 min", "25 / 50 min", "−5 min"],
+  ["First PR → merge · p50 / p90", "30 / 75 min", "40 / 90 min", "−10 min"],
+];
+
+const S = { opt: "A", days: 7, cmp: "previous", fixture: "normal", tab: "engines", open: {} };
+
+function sparkSvg(vals) {
+  if (!vals || vals.length < 2) return "";
+  const W = 120, H = 28, mx = Math.max(...vals, 1), mn = Math.min(...vals, 0);
+  const pts = vals.map((v, i) => (4 + i * (W - 8) / (vals.length - 1)).toFixed(1) + "," + (H - 4 - (H - 8) * (mx === mn ? 0.5 : (v - mn) / (mx - mn))).toFixed(1));
+  const last = pts[pts.length - 1].split(",");
+  return '<svg class="spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points="' + pts.join(" ") + '"/><circle cx="' + last[0] + '" cy="' + last[1] + '" r="3"/></svg>';
+}
+
+function headerHtml(d) {
+  return '<div class="head"><h1 class="title">stats</h1>'
+    + '<div class="chips" role="group" aria-label="Period">'
+    + '<button type="button" class="chip" data-days="1" aria-pressed="' + (S.days === 1) + '">24 hours</button>'
+    + '<button type="button" class="chip" data-days="7" aria-pressed="' + (S.days === 7) + '">7 days</button></div>'
+    + '<label class="cmp-lbl">Compare with <select data-cmp><option value="previous"' + (S.cmp === "previous" ? " selected" : "") + '>Previous period</option>'
+    + '<option value="baseline"' + (S.cmp === "baseline" ? " selected" : "") + '>Saved baseline · linen</option></select></label></div>'
+    + '<p class="range">' + d.range + ' · verified 4-engine ledger · simulated fixture</p>';
+}
+
+function engineTableHtml(d, mode) {
+  const full = mode === "full";
+  const narrow = mode === "narrow";
+  const rows = d.engines.map(e => '<tr><td><strong>' + e.name + '</strong> · <span style="color:var(--muted)">' + e.model + '</span></td>'
+    + '<td>' + e.runs + '</td><td>' + e.prim + '</td>'
+    + (full ? '<td>' + e.newCw + '</td><td>' + e.out + '</td>' : '')
+    + '<td>' + e.cr + '</td><td>' + (narrow && e.usd === "—" ? '<span class="badge">sub</span>' : e.usd) + '</td>'
+    + (narrow ? '' : '<td><span class="badge ' + e.cls + '">' + e.basis + '</span></td>') + '</tr>').join("");
+  const tot = '<tr class="tot"><td>Total (verified)</td><td>' + d.tot.runs + '</td><td>' + d.tot.prim + '</td>'
+    + (full ? '<td>' + d.tot.newCw + '</td><td>' + d.tot.out + '</td>' : '')
+    + '<td>' + d.tot.cr + '</td><td style="color:var(--green)">' + d.tot.usd + '</td>'
+    + (narrow ? '' : '<td><span class="badge">' + d.tot.note.split("·")[0].trim() + '</span></td>') + '</tr>';
+  return '<div class="scroll"><table><thead><tr><th>Engine / model</th><th>Runs</th><th>Primary</th>'
+    + (full ? '<th>New + CW</th><th>Output</th>' : '')
+    + '<th>Cache reads</th><th>API USD</th>' + (narrow ? '' : '<th>Basis</th>') + '</tr></thead><tbody>' + rows + tot + '</tbody></table></div>'
+    + '<div class="sub-links">'
+    + '<details class="inline-d" data-acc="polls"' + (S.open.polls ? ' open' : '') + '><summary>Cloud relay poll helpers · ' + d.polls.calls + ' calls · ' + d.polls.usd + '</summary>'
+    + '<p class="meta" style="margin-top:6px">Isolated from core decider/summary helpers. ' + d.polls.tok + ' primary · ' + d.polls.cr + ' cache reads · ' + d.polls.unmatched + ' unmatched · ' + d.polls.failed + ' failed/rate-limited (logged via call-end).</p></details>'
+    + '<details class="inline-d" data-acc="kinds"' + (S.open.kinds ? ' open' : '') + '><summary>By run kind · work / review / orch</summary>'
+    + '<p class="meta" style="margin-top:6px">' + d.kinds.map(k => k[0] + ': ' + k[1] + ' runs · ' + k[2] + ' · ' + k[3]).join(' &nbsp;|&nbsp; ') + '</p></details>'
+    + '<details class="inline-d" data-acc="gens"' + (S.open.gens ? ' open' : '') + '><summary>Runtime generations · 2 matched</summary>'
+    + '<p class="meta" style="margin-top:6px">6c432289 (140 runs, clean) · 2b34674a (43 runs, clean) · 0 unknown joins.</p></details></div>';
+}
+
+function disclosuresHtml(d) {
+  const mkTable = rows => '<div class="scroll"><table><thead><tr><th>Measure</th><th>Current</th><th>Reference</th><th>Change</th></tr></thead><tbody>'
+    + rows.map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td></tr>').join("") + '</tbody></table></div>';
+  return '<details class="acc" data-acc="quality"' + (S.open.quality ? ' open' : '') + '><summary>Leading quality · 9 measures <small>review catch 29% · rework 18% · warm stats 18 ms</small></summary><div class="acc-body">' + mkTable(QUALITY_ROWS) + '</div></details>'
+    + '<details class="acc" data-acc="delivery"' + (S.open.delivery ? ' open' : '') + '><summary>Delivery &amp; cycle clocks · 6 measures + WIP/ETA <small>to PR 20m · PR→merge 30m</small></summary><div class="acc-body">' + mkTable(DELIVERY_ROWS) + '</div></details>'
+    + '<details class="acc" data-acc="runs"' + (S.open.runs ? ' open' : '') + '><summary>Run breakdown, filters &amp; period comparison <small>' + d.tot.runs + ' runs · 4 engines</small></summary><div class="acc-body"><p class="meta">Simulated filter &amp; custom date comparison disclosure (engine, model, effort, repo, local/cloud, kind).</p></div></details>'
+    + '<details class="acc" data-acc="method"' + (S.open.method ? ' open' : '') + '><summary>How the numbers are counted</summary><div class="acc-body"><p class="meta">UTC half-open [lo, hi) windows. Cumulative Codex sessions are differenced by (engine, session or thread). Power of the Swarm = (weighted merged PRs + weighted non-PR completed threads) / days. Decisions/thread counts active work threads only; Decisions/day counts all user-reaching decisions (work + ORCH + stale).</p></div></details>';
+}
+
+function renderA(d) {
+  const sw = d.swarm, dc = d.dec, co = d.cost, gr = d.green;
+  const swD = S.cmp === "baseline" ? sw.baseDelta : sw.delta;
+  const dcD = S.cmp === "baseline" ? dc.baseDelta : dc.delta;
+  const coD = S.cmp === "baseline" ? co.baseDelta : co.delta;
+  const grD = S.cmp === "baseline" ? gr.baseDelta : gr.delta;
+  const totR = Math.max(1, dc.total);
+  return '<main class="wrap">' + headerHtml(d)
+    + '<section class="grid-2" aria-label="North Star KPIs">'
+    + '<article class="card hero"><div class="eyebrow">North Star · Output</div><h2>Power of the Swarm</h2>'
+    + '<div class="num-row"><span class="kpi-num">' + sw.val + '</span><span class="unit">pts/day</span>' + sparkSvg(sw.spark) + '</div>'
+    + '<div class="delta ' + (sw.good ? 'good' : '') + '">' + swD + '</div>'
+    + '<p class="meta">' + sw.pts + ' pts · ' + sw.prs + ' merged PRs (' + sw.prPts + 'p) + ' + sw.noPr + ' non-PR done (' + sw.noPrPts + 'p) · avg ' + sw.avgC + ' · <span class="nowrap">' + sw.triaged + '</span></p>'
+    + '<details class="ev" data-acc="evSwarm"' + (S.open.evSwarm ? ' open' : '') + '><summary>formula &amp; complexity breakdown</summary>'
+    + '<p>Weights: small 1, medium 2, large 3, hierarchical 4. Non-overlapping sum prevents double-counting a thread and its PR. Source: ' + sw.src + '.</p></details></article>'
+    + '<article class="card hero autonomy"><div class="eyebrow">North Star · Autonomy</div><h2>Decisions reaching you</h2>'
+    + '<div class="dual"><div><span class="kpi-num">' + dc.perThread + '</span> <span class="unit">/thread</span></div>'
+    + '<div><span class="kpi-num">' + dc.perDay + '</span> <span class="unit">/day</span></div></div>'
+    + '<div class="delta ' + (dc.good ? 'good' : '') + '">' + dcD + '</div>'
+    + '<div class="bars" aria-label="Decision reasons">' + dc.reasons.map(r => '<span class="' + r[2] + '" style="width:' + (100 * r[1] / totR).toFixed(1) + '%" title="' + r[0] + ': ' + r[1] + '"></span>').join("") + '</div>'
+    + '<p class="meta">' + dc.work + ' work (' + dc.threads + ' threads) · ' + dc.orch + ' ORCH · ' + dc.stale + ' stale · ' + dc.total + ' total (<span class="nowrap">' + dc.perHr + '/agent-hr</span>)</p>'
+    + '<details class="ev" data-acc="evDec"' + (S.open.evDec ? ' open' : '') + '><summary>scope &amp; reason evidence</summary>'
+    + '<p>' + dc.reasons.map(r => r[0] + ': ' + r[1]).join(' · ') + '. Decisions/thread uses active work threads only; Decisions/day measures total owner attention load.</p></details></article></section>'
+    + '<section class="grid-2" aria-label="Delivery and quality KPIs">'
+    + '<article class="card sub"><h2>Cost per clean merged PR</h2><div class="num-row"><span class="kpi-num">' + co.val + '</span><span class="delta ' + (co.good ? 'good' : 'warn') + '">' + coD + '</span></div>'
+    + '<p class="meta">' + co.sub + '</p><details class="ev" data-acc="evCost"' + (S.open.evCost ? ' open' : '') + '><summary>cohort &amp; coverage</summary><p>' + co.ev + '</p></details></article>'
+    + '<article class="card sub"><h2>First-pass green rate</h2><div class="num-row"><span class="kpi-num">' + gr.val + '</span><span class="delta ' + (gr.good ? 'good' : '') + '">' + grD + '</span></div>'
+    + '<p class="meta">' + gr.sub + '</p><details class="ev" data-acc="evGreen"' + (S.open.evGreen ? ' open' : '') + '><summary>check evidence</summary><p>' + gr.ev + '</p></details></article></section>'
+    + '<section class="card" style="margin-bottom:16px" aria-label="Verified engines and tokens"><div class="sec-head"><h3>Engines &amp; tokens · ' + (S.days === 7 ? '7 days' : '24 hours') + ' (all 4 engines)</h3><small>' + d.tot.note + '</small></div>'
+    + engineTableHtml(d, "compact") + '</section>'
+    + disclosuresHtml(d)
+    + '<p class="sim-foot">Option A · Editorial Two-Tier Hierarchy · simulated fixture data</p></main>';
+}
+
+function renderB(d) {
+  const sw = d.swarm, dc = d.dec, co = d.cost, gr = d.green;
+  const tabBtns = [["engines", "engines & tokens"], ["quality", "quality & delivery"], ["cycle", "cycle & velocity"], ["compare", "compare & runs"]]
+    .map(([k, l]) => '<button type="button" class="tab" role="tab" data-tab="' + k + '" aria-selected="' + (S.tab === k) + '">' + l + '</button>').join("");
+  let panel = "";
+  if (S.tab === "engines") {
+    panel = '<div class="sec-head"><h3>Verified 4-engine token &amp; spend ledger</h3><small>' + d.tot.note + '</small></div>'
+      + '<div class="eng-chips">' + d.engines.slice(0, 4).map(e => '<div class="eng-chip"><strong>' + e.name + '</strong><span>' + e.prim + ' · ' + (e.usd === "—" ? "sub" : e.usd) + '</span><small>' + e.runs + ' runs · ' + e.model + '</small></div>').join("") + '</div>'
+      + engineTableHtml(d, "full")
+      + '<div class="kind-grid">' + d.kinds.map(k => '<div class="kind-card"><div class="eyebrow">' + k[0] + '</div><strong>' + k[2] + '</strong><div class="meta">' + k[1] + ' runs · ' + k[3] + ' known</div></div>').join("") + '</div>';
+  } else if (S.tab === "quality") {
+    panel = '<div class="sec-head"><h3>Leading quality &amp; delivery · 15 measures</h3><small>Counts pooled in UTC window</small></div>'
+      + '<div class="scroll"><table><thead><tr><th>Measure</th><th>Current</th><th>Reference</th><th>Change</th></tr></thead><tbody>'
+      + [...QUALITY_ROWS, ...DELIVERY_ROWS].map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td></tr>').join("") + '</tbody></table></div>';
+  } else if (S.tab === "cycle") {
+    panel = '<div class="sec-head"><h3>Time-based cycle, WIP ETA &amp; quota</h3><small>p50 / p90 wall durations</small></div>'
+      + '<div class="scroll"><table><thead><tr><th>Clock</th><th>Current</th><th>Reference</th><th>Change</th></tr></thead><tbody>'
+      + DELIVERY_ROWS.slice(4).map(r => '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td></tr>').join("") + '</tbody></table></div>'
+      + '<p class="meta" style="margin-top:12px">Active WIP ETA and subscription quota pacing tables live here without expanding overall page height.</p>';
+  } else {
+    panel = '<div class="sec-head"><h3>Run breakdown, filters &amp; period comparison</h3><small>Simulated interactive panel</small></div>'
+      + '<p class="meta">Filter by engine, model, effort, repository, local/cloud, or kind; compare any date span against a recorded baseline.</p>';
+  }
+  return '<main class="wrap wide"><div class="b-layout">'
+    + '<aside class="b-rail" aria-label="Core KPI summary">'
+    + '<div class="head" style="margin-bottom:8px"><h1 class="title" style="font-size:30px">stats</h1><div class="chips">'
+    + '<button type="button" class="chip" data-days="1" aria-pressed="' + (S.days === 1) + '">24h</button>'
+    + '<button type="button" class="chip" data-days="7" aria-pressed="' + (S.days === 7) + '">7d</button></div></div>'
+    + '<p class="range" style="margin-bottom:10px">' + d.range + '</p>'
+    + '<div style="margin-bottom:14px"><select data-cmp style="width:100%;max-width:none"><option value="previous"' + (S.cmp === "previous" ? " selected" : "") + '>Compare: Previous period</option><option value="baseline"' + (S.cmp === "baseline" ? " selected" : "") + '>Compare: Saved baseline · linen</option></select></div>'
+    + '<div class="b-rail-grid">'
+    + '<div class="b-rail-item"><div class="eyebrow">Power of the Swarm</div><div class="kpi-num">' + sw.val + ' <span class="unit">pts/d</span></div><div class="delta ' + (sw.good ? 'good' : '') + '">' + (S.cmp === "baseline" ? sw.baseDelta : sw.delta) + '</div><p class="meta">' + sw.prs + ' PRs + ' + sw.noPr + ' done · avg ' + sw.avgC + '</p></div>'
+    + '<div class="b-rail-item autonomy"><div class="eyebrow">Decisions</div><div class="kpi-num">' + dc.perThread + '<span class="unit">/t</span> · ' + dc.perDay + '<span class="unit">/d</span></div><div class="delta ' + (dc.good ? 'good' : '') + '">' + (S.cmp === "baseline" ? dc.baseDelta : dc.delta) + '</div><p class="meta">' + dc.work + ' work · ' + dc.orch + ' ORCH · ' + dc.stale + ' stale</p></div>'
+    + '<div class="b-rail-item"><div class="eyebrow">Cost / clean PR</div><div class="kpi-num">' + co.val + '</div><div class="delta ' + (co.good ? 'good' : 'warn') + '">' + (S.cmp === "baseline" ? co.baseDelta : co.delta) + '</div><p class="meta">' + co.sub + '</p></div>'
+    + '<div class="b-rail-item"><div class="eyebrow">First-pass green</div><div class="kpi-num">' + gr.val + '</div><div class="delta ' + (gr.good ? 'good' : '') + '">' + (S.cmp === "baseline" ? gr.baseDelta : gr.delta) + '</div><p class="meta">' + gr.sub + '</p></div>'
+    + '</div></aside>'
+    + '<section class="b-main"><div class="tabs" role="tablist">' + tabBtns + '</div>' + panel + '</section>'
+    + '</div><p class="sim-foot">Option B · Sticky KPI Rail + Board .tabs Workspace · simulated fixture data</p></main>';
+}
+
+function renderC(d) {
+  const sw = d.swarm, dc = d.dec, co = d.cost, gr = d.green;
+  const maxR = Math.max(1, ...dc.reasons.map(r => r[1]));
+  return '<main class="wrap">' + headerHtml(d)
+    + '<section class="c-slab" aria-label="Executive KPI band">'
+    + '<div class="c-cell star-g"><div class="eyebrow">Power of the Swarm</div><div class="kpi-num">' + sw.val + ' <span class="unit">pts/d</span></div><div class="delta ' + (sw.good ? 'good' : '') + '">' + (S.cmp === "baseline" ? sw.baseDelta : sw.delta) + '</div><p class="meta">' + sw.prs + ' PRs + ' + sw.noPr + ' done · ' + sw.triaged + '</p></div>'
+    + '<div class="c-cell star-o"><div class="eyebrow">Decisions / th &amp; day</div><div class="kpi-num">' + dc.perThread + ' · ' + dc.perDay + '</div><div class="delta ' + (dc.good ? 'good' : '') + '">' + (S.cmp === "baseline" ? dc.baseDelta : dc.delta) + '</div><p class="meta">' + dc.work + ' work · ' + dc.orch + ' ORCH · ' + dc.stale + ' stale</p></div>'
+    + '<div class="c-cell"><div class="eyebrow">Cost / clean PR</div><div class="kpi-num">' + co.val + '</div><div class="delta ' + (co.good ? 'good' : 'warn') + '">' + (S.cmp === "baseline" ? co.baseDelta : co.delta) + '</div><p class="meta">' + co.sub + '</p></div>'
+    + '<div class="c-cell"><div class="eyebrow">First-pass green</div><div class="kpi-num">' + gr.val + '</div><div class="delta ' + (gr.good ? 'good' : '') + '">' + (S.cmp === "baseline" ? gr.baseDelta : gr.delta) + '</div><p class="meta">' + gr.sub + '</p></div>'
+    + '</section>'
+    + '<section class="c-mid">'
+    + '<article class="card"><div class="sec-head"><h3>4-engine token &amp; cost ledger</h3><small>' + d.tot.usd + '</small></div>' + engineTableHtml(d, "narrow") + '</article>'
+    + '<article class="card"><div class="sec-head"><h3>Swarm &amp; decision mix</h3><small>' + sw.pts + ' pts · ' + dc.total + ' decisions</small></div>'
+    + '<div class="eyebrow" style="margin-top:6px">Swarm points by complexity</div>'
+    + sw.tiers.map(t => '<div class="mix-row"><span>' + t[0] + '</span><div class="mix-track"><i class="b-g" style="width:' + t[3] + '%"></i></div><span class="mix-val">' + t[1] + ' · ' + t[2] + 'p</span></div>').join("")
+    + '<div class="eyebrow" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--row)">Why decisions reached you</div>'
+    + dc.reasons.map(r => '<div class="mix-row"><span>' + r[0] + '</span><div class="mix-track"><i class="' + r[2] + '" style="width:' + Math.round(100 * r[1] / maxR) + '%"></i></div><span class="mix-val">' + r[1] + '</span></div>').join("")
+    + '</article></section>'
+    + disclosuresHtml(d)
+    + '<p class="sim-foot">Option C · Compact Executive Ledger · simulated fixture data</p></main>';
+}
+
+function render() {
+  const d = FIXTURES[S.fixture][S.days];
+  document.getElementById("app").innerHTML = S.opt === "A" ? renderA(d) : S.opt === "B" ? renderB(d) : renderC(d);
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-days]");
+  if (b) { S.days = Number(b.dataset.days); render(); return; }
+  const t = e.target.closest("[data-tab]");
+  if (t) { S.tab = t.dataset.tab; render(); return; }
+});
+document.addEventListener("change", e => {
+  if (e.target.matches("[data-cmp]")) { S.cmp = e.target.value; render(); }
+});
+document.addEventListener("toggle", e => {
+  const k = e.target.dataset && e.target.dataset.acc;
+  if (k) S.open[k] = e.target.open;
+}, true);
+
+window.addEventListener("message", ev => {
+  const m = ev.data || {};
+  if (m.opt) S.opt = m.opt;
+  if (m.fixture) S.fixture = m.fixture;
+  if (m.theme) document.documentElement.classList.toggle("dark", m.theme === "dark");
+  render();
+});
+render();
+<\/script>
+</body>
+</html>`;
+
+const state = { opt: "A", width: 1440, theme: "light", fixture: "normal" };
+const frame = document.getElementById("frame");
+const statusEl = document.getElementById("status");
+frame.srcdoc = INNER;
+
+function sync() {
+  document.querySelectorAll("[data-opt]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.opt === state.opt)));
+  document.querySelectorAll("[data-width]").forEach(b => b.setAttribute("aria-pressed", String(Number(b.dataset.width) === state.width)));
+  document.querySelectorAll("[data-theme]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.theme === state.theme)));
+  frame.width = String(state.width);
+  frame.style.width = state.width + "px";
+  statusEl.textContent = `Option ${state.opt} · ${state.width}px ${state.width === 1440 ? "desktop" : "phone"} · ${state.theme} · ${document.getElementById("fixture").selectedOptions[0].text} (simulated)`;
+  if (frame.contentWindow) frame.contentWindow.postMessage({ opt: state.opt, theme: state.theme, fixture: state.fixture }, "*");
+}
+
+frame.addEventListener("load", sync);
+document.addEventListener("click", e => {
+  const o = e.target.closest("[data-opt]"); if (o) { state.opt = o.dataset.opt; sync(); return; }
+  const w = e.target.closest("[data-width]"); if (w) { state.width = Number(w.dataset.width); sync(); return; }
+  const th = e.target.closest("[data-theme]"); if (th) { state.theme = th.dataset.theme; sync(); return; }
+});
+document.getElementById("fixture").addEventListener("change", e => { state.fixture = e.target.value; sync(); });
+</script>
+</body>
+</html>

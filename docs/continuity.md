@@ -107,6 +107,42 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
 - **Auth and model** failures move the thread too. They also send one event to ORCH (`notify_on`), because only the
   user can sign in again or change the model setting.
 
+### Lost sessions and the one-pass budget
+
+- A run that ends with its conversation or remote session gone ("Session not found", Claude's "No conversation found
+  with session ID", an Antigravity cloud startup without a verified remote session) is kind `session`. The thread moves
+  to the next engine of its order with a hand-over, as for a limit, but the account is **not** marked out: other
+  threads on it are fine. Resting and resuming the same session would fail the same way.
+- Each thread gets one pass along its order: `len(order) - 1` failovers within `CHAIN_HOURS` (6 h).
+- When that pass (or a lost session with no engine left) ends on an **outage** (`OUTAGES`: `limit`, `quota`, `auth`,
+  `capacity`, `session`), nobody is asked: the thread waits like a usage-limit wait (`t["limit"]` with `"outage"`, its
+  order's `"engines"` and a `"notBefore"` floor of `RESUME_FLOOR_SECS`, 5 min). `limits.due` ends the wait at the
+  earliest of its recorded reset or the moment any engine of the order is no longer `is_out` (its reset passed, or a run
+  marked it in); the check reads state only, under the lock, with no probe. `limits.resume_due` (every round, and after a
+  restart, since the wait is in the state) then starts the same message once; the pre-start guard moves it to an engine
+  that is in when its own is still out. A lost session starts fresh: the dead conversation id is dropped and the run
+  gets a hand-over. Each restart is counted on the thread (`outageResumes`); after `RESUMES_MAX` (3) within
+  `CHAIN_HOURS`, the next exhaustion asks as below. A run that answers clears the count.
+- Any other exhaustion (a refused model, a given-up handoff), or an outage past that count, goes to needs-you with one
+  question ("Retry it, or move it to done?") and `chainExhausted` is set. Then nothing continues it by itself: no retry
+  rest and no wait for a reset. It survives a restart. A run that answers clears it.
+- Threads an older board left in needs-you on those endings are looked at once more on start (`board/parked.py`,
+  before the board's watches; cloud threads after their probe, in the background): a given-up handoff ("The
+  orchestrator left this handoff unresolved…") and Antigravity's environment cap move to the next engine of the order;
+  a Codex "Cloud request unresolved" thread does too, only when its request guard is no longer active (a guard is never
+  retired here); "Blocked on external outage/limit", a limit, quota, sign-in or lost-session ending, or the old
+  one-pass question on one of them gets the outage wait. Held, snoozed or otherwise waiting threads are left alone; the
+  caps stay. Each handled thread is marked `parkedRecovered` and logged `parked-recovered` (source `rule`), so a
+  second start changes nothing.
+- Antigravity's cap on cloud environments running at once ("reached its running-environment limit") is kind
+  `capacity`: an account notice like a limit, out for 15 minutes (environments free up as runs end), and the thread
+  moves to the next engine.
+- A handoff the orchestrator leaves unresolved for three rounds is kind `handoff` (the thread's, not the account's):
+  the next engine takes it over with a hand-over and the handoff's message, within the same one-pass budget. Only
+  when continuity is off or no engine is left does it go to needs-you as before.
+- The decision engine doesn't log a retry for an engine already known to be out: it goes straight to the next one in
+  the decider order. A limit that names no reset puts the engine out for `wait_minutes`.
+
 ## 3. Handover
 
 ### What the next engine gets
@@ -156,6 +192,8 @@ sandbox keeps `.git` read-only, as the spike showed.
   same folder, so the files are still there, and the hand-over lists them (`git status --short`).
 
 ## 4. Cloud threads
+
+**Order.** A cloud thread fails over only between subscription clouds (Claude, Codex, Antigravity) that its kind's `order` lists, never onto Pi or this PC. When the provider the thread runs on is not in that `order`, it does not move: the board waits for the reset, the same as for any engine the user left out of the order.
 
 A cloud session's history lives on claude.ai. The board can't give it to another engine. What it can do:
 

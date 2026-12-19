@@ -435,6 +435,8 @@ All external sources retrieved / verified on **16 Dec 2026**:
 
 **Cloud environment status (`2026-12-16`):** Re-verified in `/home/antigravity/osnova-gmbh/board` (`data/logs` absent, `agy`/`codex`/`claude`/`pi` absent, `~/.{codex,claude,pi}` absent, `OPENROUTER_API_KEY` unset, `C:\ai\_experiments\board` and Board's PC HTTP server `127.0.0.1` unreachable -> `[Blocked on PC access]`). No live PC telemetry was fabricated or simulated.
 
+**Scope:** This research is complete without live PC captures; the commands below are an optional follow-up that verifies field layouts marked "pending PC capture" before Phase 1 implementation.
+
 **Credential-safety, non-blocking & cleanup audit of capture commands (hardened 16 Dec 2026 after T972 review):**
 - Uses PowerShell verbatim here-strings (`@' ... '@ | python -I -`) so no variable expansion, quote escaping, or secret token ever appears on `argv` or in process listings.
 - **Antigravity (#1):** Allocates `--log-file` inside `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)` so temporary logs are always deleted on exit; scrubs **both** sensitive keys and string values (emails, URLs, Bearer/API/JWT/hex tokens, local home paths); never prints raw unredacted stderr/stdout on non-JSON output.

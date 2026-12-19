@@ -258,7 +258,7 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
             conn.close()
 
     def test_live_http_multi_turn_decision_queue_chaos_and_sqlite_wal(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fixture-live-e2e-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="fixture-live-e2e-", ignore_cleanup_errors=True) as tmp:   # Windows keeps a runner's files a moment after the server ends
             root = Path(tmp)
             data_dir = root / "data"
             work_dir = root / "work"

@@ -742,7 +742,7 @@ def takeover(tid, t, engine):
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
     parts = [f"You are taking over board thread {tid}: {t.get('title', '')}. Another agent worked on it until now;",
              "you continue the same work. Don't redo or undo what it did: check the files first.",
-             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
+             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid, whole=True) or "(none recorded)"),
              f"Where: {t.get('where') or t.get('cwd', '')}",
              f"Done so far: {t.get('done') or ''}", f"Left: {t.get('left') or ''}",
              f"Open question for the user: {t.get('needs') or 'none'}"]

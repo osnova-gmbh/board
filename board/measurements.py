@@ -88,9 +88,12 @@ def _write() -> None:
             _pending.task_done()
 
 
-def emit(metric: str, **fields: Any) -> None:
+_first_pass_seen: set[str] = set()
+_first_pass_ledger = ""
+
+
+def _enqueue(row: Row) -> None:
     global _worker, lost
-    row = event(metric, uuid.uuid4().hex, time.time(), "board", **fields)
     with _lock:
         if _worker is None:
             _worker = threading.Thread(target=_write, daemon=True, name="quality-writer")
@@ -98,6 +101,170 @@ def emit(metric: str, **fields: Any) -> None:
     try:
         _pending.put_nowait((quality.LEDGER, row))
     except queue.Full:
+        lost += 1
+
+
+def emit(metric: str, **fields: Any) -> None:
+    row = event(metric, uuid.uuid4().hex, time.time(), "board", **fields)
+    _enqueue(row)
+
+
+def emit_idempotent(metric: str, event_id: str, at: float, source: str, **fields: Any) -> None:
+    """Emit a schema-2 measurement with a deterministic eventId outside store.lock."""
+    try:
+        row = event(metric, event_id, at, source, **fields)
+    except ValueError:
+        return
+    _enqueue(row)
+
+
+def _first_pass_recorded(eid: str) -> bool:
+    """Return True if firstPassGreenRate for eventId was already emitted (process cache + ledger check)."""
+    global _first_pass_ledger
+    cur = str(quality.LEDGER)
+    if _first_pass_ledger != cur:
+        _first_pass_seen.clear()
+        if quality.LEDGER.exists():
+            try:
+                for line in quality.LEDGER.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if '"firstPassGreenRate"' not in line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and r.get("metric") == "firstPassGreenRate" and r.get("eventId"):
+                        _first_pass_seen.add(str(r["eventId"]))
+            except OSError:
+                pass
+        _first_pass_ledger = cur
+    return eid in _first_pass_seen
+
+
+def _rollup_checks(rollup: Any) -> dict[str, str]:
+    """Latest normalized state per check name from GitHub statusCheckRollup."""
+    out: dict[str, str] = {}
+    if not isinstance(rollup, list):
+        return out
+    for item in rollup:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("context") or "").strip()
+        if not name:
+            continue
+        status = str(item.get("status") or "").upper()
+        conclusion = str(item.get("conclusion") or item.get("state") or "").upper()
+        if status and status != "COMPLETED":
+            out[name] = "PENDING"
+        elif conclusion in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            out[name] = "SUCCESS"
+        elif conclusion in ("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR", "STALE"):
+            out[name] = "FAILURE"
+        elif conclusion == "CANCELLED":
+            out[name] = "CANCELLED"
+        else:
+            out[name] = "PENDING"
+    return out
+
+
+def emit_pr_observation(repo: str, pr: int, *, thread: str = "", episode_id: str = "", info: dict[str, Any] | None = None,
+                        source: str = "GitHub") -> None:
+    """Emit canonical PR link, first-pass green verdict (once per PR on first complete rollup), and green milestone."""
+    if not repo or type(pr) is not int or pr <= 0:
+        return
+    repo_l = repo.lower()
+    eid = f"{repo_l}#{pr}"
+    info = info if isinstance(info, dict) else {}
+    now = time.time()
+    from . import store
+    created_at = store.ts(info.get("createdAt")) or now
+    head = str(info.get("headRefOid") or "")
+    ep = episode_id or thread or eid
+    emit_idempotent("pr", eid, created_at, source, repo=repo_l, pr=pr, thread=thread or None,
+                    episodeId=ep, firstHead=head or None)
+    checks = _rollup_checks(info.get("statusCheckRollup"))
+    if not checks or not head:
+        return
+    states = set(checks.values())
+    if "PENDING" in states or "CANCELLED" in states:
+        return
+    all_green = all(v == "SUCCESS" for v in checks.values())
+    if all_green:
+        emit_idempotent("green", f"{eid}:{head}", now, source, repo=repo_l, pr=pr, headSha=head,
+                        thread=thread or None, episodeId=ep)
+    if not _first_pass_recorded(eid):
+        _first_pass_seen.add(eid)
+        emit_idempotent("firstPassGreenRate", eid, now, source, repo=repo_l, pr=pr, headSha=head,
+                        thread=thread or None, episodeId=ep, numerator=1 if all_green else 0, denominator=1,
+                        required=sorted(checks), status="complete")
+
+
+def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_id: str = "", commit: str = "",
+                               merged_at: float | None = None, source: str = "GitHub") -> None:
+    """Emit canonical merge event plus run and helper cost allocation rows (outside store.lock)."""
+    if not repo or type(pr) is not int or pr <= 0:
+        return
+    repo_l = repo.lower()
+    eid = f"{repo_l}#{pr}"
+    at = float(merged_at) if isinstance(merged_at, (int, float)) and number(merged_at) else time.time()
+    ep = episode_id or thread or eid
+    emit_idempotent("merge", eid, at, source, repo=repo_l, pr=pr, commit=commit or None,
+                    thread=thread or None, episodeId=ep, allocationComplete=bool(thread))
+    if not thread:
+        return
+    try:
+        from . import tokenstats, usage
+        runs, _ = usage.load()
+        resolved = usage.resolve_own_runs(runs)
+        for rid, r in runs.items():
+            if r.get("thread") != thread and r.get("budget_thread") != thread:
+                continue
+            r_end, r_start = r.get("end"), r.get("at")
+            r_at = float(r_end) if isinstance(r_end, (int, float)) and number(r_end) else (
+                float(r_start) if isinstance(r_start, (int, float)) and number(r_start) else None)
+            if r_at is None or r_at > at + 60:
+                continue
+            _, use = resolved.get(rid, (None, None))
+            usd: float | None = None
+            if use:
+                priced_vals = [float(u["usd"]) for u in use.values() if isinstance(u.get("usd"), (int, float))]
+                has_unpriced = any(u.get("usd") is None and any(u.get(k) for k in ("in", "cw", "out", "cr")) for u in use.values())
+                if priced_vals and not has_unpriced:
+                    usd = round(sum(priced_vals), 6)
+            elif isinstance(r.get("spend"), (int, float)):
+                usd = round(float(r["spend"]), 6)
+            elif r.get("engine") == "pi" and isinstance(r.get("cost"), (int, float)):
+                usd = round(float(r["cost"]), 6)
+            priced = usd is not None
+            emit_idempotent(
+                "allocation", f"{eid}:run:{rid}", min(r_at, at), "usage-ledger",
+                repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"run:{rid}", weight=1.0,
+                usd=usd, basis="api" if priced else "subscription_unpriced",
+                priceSource="usage-ledger" if priced else "", engine=str(r.get("engine") or ""),
+            )
+        _, _, uses = tokenstats._ledger()
+        for idx, c in enumerate(uses):
+            if c.get("thread") != thread:
+                continue
+            c_raw = c.get("at")
+            if not isinstance(c_raw, (int, float)) or not number(c_raw):
+                continue
+            c_at = float(c_raw)
+            if c_at > at + 60:
+                continue
+            cid = str(c.get("callId") or f"helper-{idx}")
+            c_spend = c.get("spend")
+            c_usd = round(float(c_spend), 6) if isinstance(c_spend, (int, float)) else None
+            priced = c_usd is not None
+            emit_idempotent(
+                "allocation", f"{eid}:call:{cid}", min(c_at, at), "usage-ledger",
+                repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"call:{cid}", weight=1.0,
+                usd=c_usd,
+                basis="api" if priced else "subscription_unpriced",
+                priceSource="usage-ledger" if priced else "", engine=str(c.get("engine") or ""),
+            )
+    except Exception:
+        global lost
         lost += 1
 
 
@@ -210,6 +377,78 @@ def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
     return result
 
 
+def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merges: dict[tuple[str, int], Row],
+                 now: float) -> dict[str, Any]:
+    mature = {k: r for k, r in merges.items() if r["at"] + DAY <= now}
+    covered = {k: r for k, r in mature.items() if number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY}
+    hit = {
+        (r["repo"], r["pr"])
+        for r in rows
+        if r["metric"] == "hotfix"
+        and r.get("confirmed") is True
+        and isinstance(r.get("repo"), str)
+        and type(r.get("pr")) is int
+        and (m := covered.get((r["repo"], r["pr"])))
+        and m["at"] <= r["at"] < m["at"] + DAY
+    }
+    clean = len(covered) - len(hit)
+    known = 0.0
+    missing = len(mature) - len(covered)
+    priced_allocs = 0
+    unpriced_allocs = 0
+    subscription_runs = 0
+    for k, m in mature.items():
+        lines = [r for r in costs if (r.get("repo"), r.get("pr")) == k and r["at"] <= m["at"]]
+        if not lines or not m.get("allocationComplete"):
+            missing += 1
+        seen = set()
+        for r in lines:
+            call = r.get("callId")
+            if r.get("basis") == "subscription_unpriced":
+                subscription_runs += 1
+                unpriced_allocs += 1
+                missing += 1
+                continue
+            if (
+                not call
+                or call in seen
+                or not number(r.get("usd"))
+                or not number(r.get("weight"))
+                or weights[call] > 1
+                or r.get("basis") != "api"
+                or not r.get("priceSource")
+            ):
+                unpriced_allocs += 1
+                missing += 1
+                continue
+            seen.add(call)
+            priced_allocs += 1
+            known += r["usd"] * r["weight"]
+    # Also compute known USD across ALL merges in window (including <24h pending merges) so live 24h merges stay visible.
+    known_all = 0.0
+    for k, m in merges.items():
+        seen_all = set()
+        for r in costs:
+            if (r.get("repo"), r.get("pr")) != k or r["at"] > m["at"]:
+                continue
+            call = r.get("callId")
+            if call and call not in seen_all and number(r.get("usd")) and number(r.get("weight")) and weights[call] <= 1 and r.get("basis") == "api" and r.get("priceSource"):
+                seen_all.add(call)
+                known_all += r["usd"] * r["weight"]
+    return {
+        "mature": mature,
+        "covered": covered,
+        "hit": hit,
+        "clean": clean,
+        "known": round(known, 6),
+        "knownAll": round(known_all, 6),
+        "missing": missing,
+        "pricedAllocations": priced_allocs,
+        "unpricedAllocations": unpriced_allocs,
+        "subscriptionRuns": subscription_runs,
+    }
+
+
 def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row]:
     """Impact is attributed to the original merge. A complete observation horizon is explicit."""
     result = {}
@@ -232,34 +471,48 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row
         result[key] = rate(
             lo, hi, "linked PRs", len(hit), len(covered), len(merges) - len(covered), pending=len(merges) - len(mature), horizonDays=days
         )
-    clean = len(covered) - len(hit)
     costs = [r for r in rows if r["metric"] == "allocation"]
     weights: Counter[str] = Counter()
     for r in costs:
         if r.get("callId") and number(r.get("weight")):
             weights[r["callId"]] += r["weight"]
-    known = 0.0
-    missing = len(mature) - len(covered)
-    for k, m in mature.items():
-        lines = [r for r in costs if (r.get("repo"), r.get("pr")) == k and r["at"] <= m["at"]]
-        if not lines or not m.get("allocationComplete"):
-            missing += 1
-        seen = set()
-        for r in lines:
-            call = r.get("callId")
-            if (
-                not call
-                or call in seen
-                or not number(r.get("usd"))
-                or not number(r.get("weight"))
-                or weights[call] > 1
-                or r.get("basis") != "api"
-                or not r.get("priceSource")
-            ):
-                missing += 1
-                continue
-            seen.add(call)
-            known += r["usd"] * r["weight"]
+    cohort = _cost_cohort(rows, costs, weights, merges, now)
+    clean = cohort["clean"]
+    known = cohort["known"]
+    missing = cohort["missing"]
+    mature = cohort["mature"]
+    extra: dict[str, Any] = {
+        "knownUSD": known,
+        "knownUSDAllMerges": cohort["knownAll"],
+        "knownCostPerCleanMergedPR": round(known / clean, 4) if clean and known > 0 else None,
+        "knownCostPerMergedPR": round(cohort["knownAll"] / len(merges), 4) if merges and cohort["knownAll"] > 0 else None,
+        "cleanMerges": clean,
+        "matureMerges": len(mature),
+        "totalMerges": len(merges),
+        "pricedAllocations": cohort["pricedAllocations"],
+        "unpricedAllocations": cohort["unpricedAllocations"],
+        "subscriptionRuns": cohort["subscriptionRuns"],
+        "pending": len(merges) - len(mature),
+        "unassignedWeight": sum(max(0, 1 - v) for v in weights.values()),
+    }
+    # For 24h views where all in-window merges are <24h old (mathematically immature), also compute the shifted
+    # mature cohort [lo - 24h, hi - 24h) so the UI can display a real mature figure instead of blank.
+    if (hi - lo) <= DAY + 60 and not mature:
+        shift_lo, shift_hi = lo - DAY, hi - DAY
+        shifted_merges = {
+            (r["repo"], r["pr"]): r
+            for r in rows
+            if r["metric"] == "merge" and r.get("repo") and type(r.get("pr")) is int and shift_lo <= r["at"] < shift_hi
+        }
+        if shifted_merges:
+            sc = _cost_cohort(rows, costs, weights, shifted_merges, now)
+            extra.update(
+                matureCohortFrom=shift_lo,
+                matureCohortTo=shift_hi,
+                matureCohortCleanMerges=sc["clean"],
+                matureCohortKnownUSD=sc["known"],
+                matureCohortCostPerCleanMergedPR=round(sc["known"] / sc["clean"], 4) if sc["clean"] and sc["known"] > 0 else None,
+            )
     result["costPerCleanMergedPR"] = metric(
         lo,
         hi,
@@ -270,8 +523,6 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row
         known,
         clean,
         missing,
-        knownUSD=known,
-        pending=len(merges) - len(mature),
-        unassignedWeight=sum(max(0, 1 - v) for v in weights.values()),
+        **extra,
     )
     return result
