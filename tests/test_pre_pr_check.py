@@ -179,6 +179,38 @@ def test_discovery_in_temp_git_repo_matches_module_route_and_skips_unrelated(tmp
     assert "tests/test_unrelated.py" not in res.test_files
 
 
+def test_base_is_the_closer_of_staging_and_main_in_a_real_repo(tmp_path: pathlib.Path) -> None:
+    """The pre-push hook passes no --base: a branch built on staging compares against staging, one built on main
+    against main, so neither sees the other branch's commits as its own change."""
+    _origin, local = _setup_mini_repo(tmp_path)
+    _git(local, "checkout", "-b", "staging")
+    for n in range(3):                                  # staging is ahead of main
+        (local / f"staging_{n}.py").write_text(f"VALUE = {n}\n", encoding="utf-8")
+        _git(local, "add", ".")
+        _git(local, "commit", "-m", f"staging work {n}")
+    _git(local, "push", "-u", "origin", "staging")
+    _git(local, "checkout", "-b", "feat/on-staging")
+    (local / "app.py").write_text("def compute_total(value: int) -> int:\n    return value + 2\n", encoding="utf-8")
+    _git(local, "commit", "-am", "work on staging")
+    staging_tip = _git(local, "rev-parse", "origin/staging").stdout.strip()
+    assert pre_pr_check.resolve_base(local) == ("origin/staging", staging_tip)
+    assert pre_pr_check.resolve_base(local, "origin/main")[0] == "origin/main"     # an explicit base still wins
+
+    _git(local, "checkout", "-b", "feat/on-main", "origin/main")
+    (local / "app.py").write_text("def compute_total(value: int) -> int:\n    return value + 3\n", encoding="utf-8")
+    _git(local, "commit", "-am", "work on main")
+    main_tip = _git(local, "rev-parse", "origin/main").stdout.strip()
+    assert pre_pr_check.resolve_base(local) == ("origin/main", main_tip)
+
+    _git(local, "checkout", "-b", "feat/at-both", "origin/main")    # equally close to both: main is preferred
+    _git(local, "push", "origin", "origin/main:refs/heads/staging", "--force")
+    _git(local, "fetch", "origin")
+    (local / "other.py").write_text("X = 1\n", encoding="utf-8")
+    _git(local, "add", ".")
+    _git(local, "commit", "-m", "work at both")
+    assert pre_pr_check.resolve_base(local) == ("origin/main", main_tip)
+
+
 def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: pathlib.Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()

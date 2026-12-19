@@ -1,9 +1,10 @@
 """Pre-PR verification gate: static checks, AST/module-graph test discovery, and tree-SHA pass cache.
 
-Compares HEAD (and any dirty working-tree edits) against origin/main (via git merge-base),
-runs independent static gates concurrently (ruff, pinned native + win32 mypy with separate
-cache dirs, JS syntax + ESLint when installed, encoding, working-tree test quality, strict
-telemetry), discovers affected tests using Python AST enclosing-context and reverse
+Compares HEAD (and any dirty working-tree edits) against its base, the closer of
+origin/main and origin/staging (via git merge-base), runs independent static gates
+concurrently (ruff, pinned native + win32 mypy with separate cache dirs, JS syntax +
+ESLint when installed, encoding, working-tree test quality, strict telemetry),
+discovers affected tests using Python AST enclosing-context and reverse
 import/call-site propagation, runs them with pytest, and records `.git/pre-pr-pass.json`
 keyed by HEAD tree SHA on an untruncated clean pass.
 """
@@ -171,9 +172,40 @@ def pinned_mypy_version(root: Path = ROOT) -> str:
     return PINNED_MYPY
 
 
+# The branches work is based on, in order of preference when two fit equally well.
+DEFAULT_BASES = ("origin/main", "origin/staging")
+
+
+def _closest_default_base(root: Path) -> tuple[str, str] | None:
+    """(ref, merge_base_sha) of the default base HEAD branched from: the one with the fewest commits of HEAD's own
+    since their merge base. A branch built on origin/staging then compares against staging, not against everything
+    staging holds that main does not (the pre-push hook passes no --base)."""
+    best: tuple[int, str, str] | None = None
+    for ref in DEFAULT_BASES:
+        if _run_git(root, "rev-parse", "--verify", f"{ref}^{{commit}}", check=False).returncode != 0:
+            continue
+        mb = _run_git(root, "merge-base", ref, "HEAD", check=False)
+        merge_base = mb.stdout.strip()
+        if mb.returncode != 0 or not merge_base:
+            continue
+        count = _run_git(root, "rev-list", "--count", f"{merge_base}..HEAD", check=False)
+        try:
+            own = int(count.stdout.strip())
+        except ValueError:
+            continue
+        if best is None or own < best[0]:
+            best = (own, ref, merge_base)
+    return (best[1], best[2]) if best else None
+
+
 def resolve_base(root: Path, base: str | None = None) -> tuple[str, str]:
-    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against origin/main (or fallback)."""
-    candidates = [base] if base else ["origin/main", "main", "HEAD~1"]
+    """Return (base_ref_for_tools, merge_base_sha): the given base, else the closest of origin/main and
+    origin/staging (see _closest_default_base), else main or HEAD~1."""
+    if not base:
+        closest = _closest_default_base(root)
+        if closest:
+            return closest
+    candidates = [base] if base else ["main", "HEAD~1"]
     for ref in candidates:
         if not ref:
             continue
@@ -2234,7 +2266,7 @@ def _apply_max_tests_cap(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory.")
-    parser.add_argument("--base", default=None, help="Base git ref (defaults to origin/main).")
+    parser.add_argument("--base", default=None, help="Base git ref (defaults to the closer of origin/main and origin/staging).")
     parser.add_argument("--browser", action="store_true", help="Include tests/browser/ checks.")
     parser.add_argument("--full", action="store_true", help="Run all non-browser tests instead of only affected ones.")
     parser.add_argument(
