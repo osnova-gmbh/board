@@ -127,6 +127,9 @@ class ARun(unittest.TestCase):
         cfg = json.loads(pathlib.Path(seen["args"][-1]).read_text(encoding="utf-8"))
         self.assertEqual(cfg["session"], "session_abc")
         self.assertNotIn("You continue board thread", cfg["text"])
+        # the runner holds the handover apart: it opens a new session with it when the saved one is archived
+        self.assertIn("You continue board thread T5", cfg["handover"])
+        self.assertTrue(cfg["handover"].endswith("The user's message:\n"))
 
     def test_another_model_gets_a_new_session_told_where_it_stands(self):
         seen, _ = self.start(thread(cloud=True, cloudSid="session_abc", cloudModel="claude-sonnet-5-5",

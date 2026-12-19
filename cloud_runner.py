@@ -2,7 +2,7 @@
 
 Started detached by the board:  python -I cloud_runner.py <run.json>
 run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
-           skills_check: null | {skill, expect}, launch_file, end_on_limit}
+           skills_check: null | {skill, expect}, launch_file, end_on_limit, handover}
 
 How (the route a board thread proved on 11 Dec 2026):
   start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
@@ -12,6 +12,9 @@ How (the route a board thread proved on 11 Dec 2026):
           The task's own first message only says the task comes next; the board's message then goes in as below,
           unchanged (a model never copies it).
   message `claude -p <text> --cloud <session>` puts a message into the session (it answers on its own).
+          A session the cloud says is archived takes no message again: with `handover` (the thread's goal and last
+          report) a new session is started, told the handover first, and announced as {"type": "board.cloud"} so
+          the board saves it for the thread's next runs; without `handover` the run ends with the cloud's words.
   watch   RemoteTrigger get_run_log every `poll` seconds: the session's replies after the message are written out
           as Claude's own stream-json lines (assistant text, then one "result"), which the board already reads.
           Each read goes back page by page to the last line already seen (a PC that slept missed many), and a
@@ -87,6 +90,9 @@ ACCOUNT_OUT = re.compile(r"(?i)(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,
                          r"(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)|"
                          r"out of usage credits|credit balance is too low|"
                          r"(?:invalid api key|please run /login|oauth token (?:has )?expired|not logged in)")
+# what `claude --cloud <session>` answers for a session that was archived: {"ok":false,...,"error":"cloud session
+# session_... is archived and cannot accept new messages"} and "Error: failed to send message to cloud session ..."
+ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept new messages", re.I)
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
@@ -509,6 +515,10 @@ def start(cfg):
     raise RuntimeError(f"the cloud task {trig} never started a session")
 
 
+class SessionArchived(RuntimeError):
+    """The cloud refused a message because the thread's saved session is archived: it never takes a message again."""
+
+
 def send(cfg, sid, text):
     if len(text) > ARG_LIMIT:
         text = text[:ARG_LIMIT] + "\n\n(the message was cut here: it was longer than a command line holds)"
@@ -519,7 +529,32 @@ def send(cfg, sid, text):
     except (ValueError, IndexError, AttributeError):
         ok = False
     if not ok:
-        raise RuntimeError("the message did not reach the cloud session: " + (p.stdout + p.stderr)[-300:].strip())
+        said = (p.stdout + p.stderr).strip()
+        why = "the message did not reach the cloud session: " + said[-300:]
+        if ARCHIVED.search(said):
+            raise SessionArchived(why)
+        raise RuntimeError(why)
+
+
+def deliver(cfg, sid, text, since):
+    """Put `text` into the thread's session `sid`. When the cloud says that session is archived (it never takes a
+    message again, and every later run sent to the same saved id failed the same way), a fresh session is started
+    instead and gets the thread's handover (its goal, its last report: cfg["handover"]) in front of the message; the
+    board learns the new session from "board.cloud". Returns (session id, since, whether the session is a new one)."""
+    try:
+        send(cfg, sid, with_usage_step(text, since))
+        return sid, since, False
+    except SessionArchived as e:
+        if not cfg.get("handover"):
+            raise
+        say(f"Â· the thread's cloud session {sid} is archived and takes no more messages; starting a new session ({str(e)[-120:]})")
+    new_sid, url, trig = start(cfg)
+    emit({"type": "board.cloud", "session": new_sid, "url": url, "trigger": trig, "model": cfg["model"],
+          "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
+    say(f"Â· the cloud session started: {url}")
+    since = stamp()
+    send(cfg, new_sid, with_usage_step(cfg["handover"] + text, since))
+    return new_sid, since, True
 
 
 def read_since(cfg, sid, since):
@@ -728,7 +763,7 @@ def main():
                   "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
-        send(cfg, sid, with_usage_step(cfg["text"], since))
+        sid, since, _ = deliver(cfg, sid, cfg["text"], since)
         say("· the message went to the cloud session; its replies show here as they come")
         watch(cfg, sid, since)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
