@@ -23,6 +23,7 @@ class RelayProvenance(RelayBoard):
                 message = conv.locator('.message.user').filter(has_text=text)
                 expect(message).to_have_count(1)
                 expect(message.locator('.who')).to_contain_text(expected)
+                expect(message.locator('.who')).not_to_have_text('you')
                 if expected == 'T6 (note)':
                     expect(message.locator('.who')).not_to_contain_text('Supervisor')
                 else:
@@ -35,8 +36,8 @@ class RelayProvenance(RelayBoard):
                 page.reload()
                 expect(conv.locator('.message.user').filter(has_text=text).locator('.who')).to_contain_text(expected)
                 [saved] = [m for m in self.snapshot()['messages'] if m['thread'] == 'T5']
-                self.assertEqual(saved.get('relay'), 'claude-desktop' if 'Supervisor' in expected else None)
-                self.assertEqual(saved.get('principal'), 'supervisor:claude-desktop' if 'Supervisor' in expected else 'thread:T6')
+                self.assertEqual(saved.get('relay'), 'claude-desktop' if expected.startswith('Supervisor') else None)
+                self.assertEqual(saved.get('principal'), 'supervisor:claude-desktop' if expected.startswith('Supervisor') else 'thread:T6')
                 self.assertEqual(bool(saved.get('from_agent')), expected == 'T6 (note)')
             finally:
                 browser.close()

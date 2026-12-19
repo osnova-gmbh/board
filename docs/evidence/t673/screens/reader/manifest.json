@@ -1,0 +1,8 @@
+{
+  "test_commit": "423c2998c1ee62b4ac86f0722bdf978df66be946",
+  "production_base": "2adb1d8fc32bab7318099976c22dfc43a6fe16cd",
+  "files": {
+    "reader-real-transport-1280.png": "1ee3488d9e19ecea78606b67dfab5565fa764691f595ec3d3cdc4a8c5a7c26c8",
+    "reader-real-transport-390.png": "0a9f36ff2d63a9e4113c86f211343fa10da6afc8d4b2d2b5a74cdf5b9419a001"
+  }
+}

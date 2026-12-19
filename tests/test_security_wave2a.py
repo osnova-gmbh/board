@@ -199,7 +199,7 @@ class Wave2A(BoardCase):
             for rt, parent in [({"mode": "plan"}, {}), ({}, {"kind": "probe"})]:
                 args = engines.get("codex").review_args(rt, dict(parent, cwd=str(self.data)), "", "high", "-")
                 self.assertEqual(args[args.index("-s") + 1], "read-only")
-        args = engines.get("claude").review_args("opus", "high")
+        args = engines.get("claude").review_args("opus", "high", "review-rules.md")
         denied = args[args.index("--disallowedTools") + 1].split(",")
         self.assertTrue({"Edit", "MultiEdit", "Write", "NotebookEdit", "SendMessage", "ListAgents"} <= set(denied))
 

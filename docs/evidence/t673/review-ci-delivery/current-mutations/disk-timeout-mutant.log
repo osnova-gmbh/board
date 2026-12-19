@@ -1,0 +1,100 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ RestartMenu.test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft _
+
+self = <test_ui_e2e.RestartMenu testMethod=test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft>
+
+    def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
+        previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        draft = 'Keep this unsent draft through the actual menu restart'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('#msg').fill(draft)
+                page.locator('#menu-btn').click()
+                # Hold recovery traffic at the browser network boundary while the
+                # real replacement PID is located. Otherwise a fast recovery can
+                # reload before the test has suspended the replacement server.
+                cdp = page.context.new_cdp_session(page)
+                cdp.send('Fetch.enable', {'patterns': [{'urlPattern': '*/api/state', 'requestStage': 'Request'}]})
+                with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
+                    page.locator('[data-menu="restart"]').click()
+                    replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
+                    self.assertTrue(self.evaluate('from board import peers; '
+                                                 'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                                 self.proc.pid, replacement))
+                    with suspended_process(replacement):
+                        cdp.send('Fetch.disable')
+                        # Observe a fresh, unintercepted request reaching the real
+                        # suspended server, then its own shipped timeout/abort.
+>                       request = page.wait_for_event('request',
+                                                      predicate=lambda request: request.url.endswith('/api/state'),
+                                                      timeout=8000)
+
+tests/browser/test_ui_e2e.py:2400: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:21433: in wait_for_event
+    self._sync(
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: in run_async
+    return await func()
+           ^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/page.py:818: in result
+    result = await wait
+             ^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/waiter.py:201: in wait_for_promise
+    raise rewrite_error_message(
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/waiter.py:184: in wait_for_promise
+    result = await race([promise, *self._failures])
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+awaitables = [<Future pending cb=[_handled() at /workspace/osnova-gmbh/board/.venv/lib/python3.12/site-packages/playwright/_impl/ut...18, _handled() at /workspace/osnova-gmbh/board/.venv/lib/python3.12/site-packages/playwright/_impl/utils/tasks.py:33]>]
+
+    async def race(awaitables: Sequence[Awaitable[Any]]) -> Any:
+        """`Promise.race(awaitables)`: the result, or the error, of the first awaitable
+        that settles. When several have settled, the first in the list wins.
+    
+        The coroutines in the list run as tasks, which are cancelled when the race ends.
+        A future or a task in the list runs on, as in JS. The errors of the losers are
+        marked as handled, as Promise.race() handles them.
+        """
+        futures: List["asyncio.Future[Any]"] = []
+        owned: List["asyncio.Future[Any]"] = []
+        for awaitable in awaitables:
+            if asyncio.isfuture(awaitable):
+                futures.append(awaitable)
+            else:
+                task: "asyncio.Future[Any]" = asyncio.ensure_future(awaitable)
+                futures.append(task)
+                owned.append(task)
+        for future in futures:
+            future.add_done_callback(_handled)
+        try:
+            await asyncio.wait(futures, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            winner = next((f for f in futures if f.done()), None)
+            for task in owned:
+                if task is not winner:
+                    task.cancel()
+        assert winner is not None
+>       return winner.result()
+               ^^^^^^^^^^^^^^^
+E       playwright._impl._errors.TimeoutError: Page.wait_for_event: Timeout 8000ms exceeded while waiting for event "request"
+E       =========================== logs ===========================
+E       waiting for event "request"
+E       ============================================================
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/tasks.py:131: TimeoutError
+=========================== short test summary info ============================
+FAILED tests/browser/test_ui_e2e.py::RestartMenu::test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft
+1 failed in 22.16s

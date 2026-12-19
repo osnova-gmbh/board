@@ -1,0 +1,10 @@
+[
+  {
+    "mode": "disk-baseline",
+    "exit": 0
+  },
+  {
+    "mode": "disk-timeout-mutant",
+    "exit": 1
+  }
+]

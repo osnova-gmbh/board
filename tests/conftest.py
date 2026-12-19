@@ -9,7 +9,8 @@ import pathlib
 import tempfile
 
 os.environ.setdefault("BOARD_POLICY", "strict")
-_NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
+_SETTINGS_TEMP = tempfile.TemporaryDirectory(prefix="board-test-settings-")
+_NONE = pathlib.Path(_SETTINGS_TEMP.name)   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
@@ -177,6 +178,7 @@ def _never_ends_the_run():
 
 
 def pytest_sessionfinish(session, exitstatus):
+    _SETTINGS_TEMP.cleanup()
     os._exit, os.kill, os.abort, signal.raise_signal = (_REAL[k] for k in ("os._exit", "os.kill", "os.abort",
                                                                            "signal.raise_signal"))
     subprocess.Popen.__init__ = _REAL["Popen.__init__"]

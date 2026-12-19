@@ -1,0 +1,22 @@
+[
+  {
+    "mode": "baseline",
+    "exit": 0
+  },
+  {
+    "mode": "ownership",
+    "exit": 1
+  },
+  {
+    "mode": "findings",
+    "exit": 1
+  },
+  {
+    "mode": "fixture-reaping",
+    "exit": 1
+  },
+  {
+    "mode": "restart-timeout",
+    "exit": 0
+  }
+]

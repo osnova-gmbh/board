@@ -1,0 +1,16 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ ReviewRounds.test_pass_covers_small_real_commits_but_not_substantial_new_code _
+
+self = <test_review_rounds_real.ReviewRounds testMethod=test_pass_covers_small_real_commits_but_not_substantial_new_code>
+
+    def test_pass_covers_small_real_commits_but_not_substantial_new_code(self):
+        self.commit_work()
+>       self.assertEqual(self.reviewgate.gate('T1', self.t)['review'], 'quality')
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'review'
+
+tests/test_review_rounds_real.py:27: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_review_rounds_real.py::ReviewRounds::test_pass_covers_small_real_commits_but_not_substantial_new_code
+1 failed in 1.80s

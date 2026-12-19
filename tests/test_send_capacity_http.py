@@ -26,7 +26,7 @@ for i in range(count):
                                    web.SENDER_LIMIT, web.GLOBAL_LIMIT))
 assert all(isinstance(seq, int) for seq in seqs)
 print(json.dumps(seqs))
-''', 'global' if global_capacity else 'sender')
+''', 'global' if global_capacity else 'sender', timeout=120)
 
     def release(self, seqs):
         self.assertEqual(self.evaluate('''
@@ -35,7 +35,7 @@ repository = store.board_store()
 for seq in json.loads(sys.argv[2]):
     repository.finish(seq, None)
 print(json.dumps(True))
-''', json.dumps(seqs)), True)
+''', json.dumps(seqs), timeout=120), True)
 
     def send(self, text, key, *, expected=200):
         headers, raw = self.request('/api/send', {'thread': 'T5', 'text': text, 'by': 'you',

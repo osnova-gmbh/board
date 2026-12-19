@@ -1,0 +1,18 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ ReviewDelivery.test_actual_concerns_start_one_fixing_child_with_the_review_identity _
+
+self = <test_review_delivery_http.ReviewDelivery testMethod=test_actual_concerns_start_one_fixing_child_with_the_review_identity>
+
+    def test_actual_concerns_start_one_fixing_child_with_the_review_identity(self):
+        tid, _ = self.finish_review("VERDICT: concerns\nMUST FIX: the date parser drops the time zone\nSHOULD FIX: nothing")
+        state = self.until(self.snapshot, lambda s: any(m.get("reviewFix") == tid and m.get("state") == "running" for m in s["messages"]))
+        [fix] = [m for m in state["messages"] if m.get("reviewFix") == tid]
+        self.assertEqual(fix["thread"], "T5")
+>       self.assertIn("> the date parser drops the time zone", fix["text"])
+E       AssertionError: '> the date parser drops the time zone' not found in 'Fix the parser and run the CLI checks.'
+
+tests/test_review_delivery_http.py:98: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_review_delivery_http.py::ReviewDelivery::test_actual_concerns_start_one_fixing_child_with_the_review_identity
+1 failed in 11.78s
