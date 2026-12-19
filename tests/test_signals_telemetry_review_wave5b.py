@@ -16,6 +16,8 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-wave5b-"))
 os.environ["BOARD_DATA"] = str(TMP)
+for _var in [v for v in os.environ if v.startswith("GIT_") and v not in ("GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
+    del os.environ[_var]   # a git hook exports GIT_DIR, GIT_INDEX_FILE and more: the scratch repositories here must be found by their own folder
 sys.path.insert(0, str(ROOT))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):

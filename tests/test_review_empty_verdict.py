@@ -13,6 +13,8 @@ from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-review-empty-"))
 os.environ["BOARD_DATA"] = str(TMP)
+for _var in [v for v in os.environ if v.startswith("GIT_") and v not in ("GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
+    del os.environ[_var]   # a git hook exports GIT_DIR, GIT_INDEX_FILE and more: the scratch repository is found by its own folder
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
