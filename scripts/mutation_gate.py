@@ -8,9 +8,10 @@ import sys
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = "static/board.js"
@@ -32,14 +33,16 @@ MUTATIONS = [
     Mutation("M02 stale complete", JS, 't.status!=="done"&&t.complete?', 't.complete?', ROW),
     Mutation("M03 rising cost", JS, '"tokens per thread",false', '"tokens per thread",true',
              "index_ui.py::Dashboard::test_rising_turns_and_tokens_are_bad"),
-    Mutation("M04 review title", JS, 'if(p&&p.title)', 'if(false)', "index_ui.py::WorkingTab::test_review_title_includes_parent"),
+    Mutation("M04 review title", JS, 'if(pt) return `${raw} — ${pt}`;', 'if(false) return `${raw} — ${pt}`;',
+             "index_ui.py::WorkingTab::test_review_title_includes_parent"),
     Mutation("M05 closed panel", JS, 't.complete && !isOrch(t) && t.status!=="done"', 't.complete && !isOrch(t)',
              "board_menu.py::NotDoneYet::test_page_offers_no_accept_on_a_closed_thread"),
     Mutation("M06 stuck send", JS, 'finally{ sending=false;', 'finally{ sending=true;',
-             "send_never_hangs.py::PageNeverStuck::test_send_button_and_box_never_depend_on_a_running_thread"),
+             "send_never_hangs.py::PageNeverStuck::test_send_clears_sending_after_error_so_next_send_works"),
     Mutation("M09 leaked fields", "board/payload.py", " if k not in THREAD_INTERNAL", "", PAGE),
-    Mutation("M10 stale timestamp", "board/payload.py", 'nt["updated"] = done_last[tid]', 'pass', PAGE),
-    Mutation("M11 eager history", "board/payload.py", 'if t.get("status") == "done" and tid != "ORCH":', "if False:", PAGE),
+    Mutation("M10 stale timestamp", "board/payload.py", 'nt["updated"] = done_last', 'pass', PAGE),
+    Mutation("M11 eager history", "board/payload.py", 'is_done = t.get("status") == "done" and tid != "ORCH"',
+             'is_done = False', PAGE),
     Mutation("M12 unknown event", "board/orch.py", "events.EVENT_WORDS.get(str(e.get('decision', '')), str(e.get('decision') or 'event'))",
              "events.EVENT_WORDS[e['decision']]", "fuzz_invariants.py::test_flush_unknown_events"),
     Mutation("M13 ignore origin", "board/web.py", 'if self.headers.get("Origin") not in ORIGINS:', 'if False:', "fuzz_invariants.py::test_http"),
@@ -60,13 +63,51 @@ MUTATIONS = [
 ]
 
 
+def _pytest_env(data: str) -> dict[str, str]:
+    return dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1",
+                PYTHONIOENCODING="utf-8")
+
+
+def validate_mutations(
+    root: Path,
+    mutations: Sequence[Mutation] = MUTATIONS,
+    *,
+    check_selectors: bool = False,
+) -> list[str]:
+    """Check every sentinel's target file, unique mutation site, and optional pytest selector."""
+    problems: list[str] = []
+    for m in mutations:
+        if m.old == m.new:
+            problems.append(f"{m.name}: mutation old and new are identical")
+        target = root / m.file
+        if not target.is_file():
+            problems.append(f"{m.name}: target file missing: {m.file}")
+            continue
+        count = target.read_text(encoding="utf-8").count(m.old)
+        if count != 1:
+            problems.append(f"{m.name}: expected 1 site in {m.file}, found {count}")
+    if check_selectors and mutations:
+        selectors = sorted({"tests/test_" + m.test for m in mutations})
+        with tempfile.TemporaryDirectory() as data:
+            run = subprocess.run(
+                [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *selectors],
+                cwd=root,
+                env=_pytest_env(data),
+                encoding="utf-8",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+            )
+        if run.returncode != 0:
+            problems.append("selector collection failed:\n" + run.stdout.strip()[-1200:])
+    return problems
+
+
 def check(root: Path, tests: list[str]) -> tuple[str, str]:
     with tempfile.TemporaryDirectory() as data:
-        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1",
-                   PYTHONIOENCODING="utf-8")
         report = Path(data) / "pytest.xml"
         run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
-                              f"--junitxml={report}", *["tests/test_" + t for t in tests]], cwd=root, env=env,
+                              f"--junitxml={report}", *["tests/test_" + t for t in tests]], cwd=root, env=_pytest_env(data),
                              encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
         # A collection or fixture error must never earn a kill. Pytest also
         # records unittest subtest failures here, independent of console format.
@@ -80,11 +121,13 @@ def check(root: Path, tests: list[str]) -> tuple[str, str]:
         return "ERROR", run.stdout
 
 
-def evaluate(source, mutation):
-    row = dict(name=mutation.name, file=mutation.file, test=mutation.test)
+def evaluate(source: Path, mutation: Mutation) -> dict[str, Any]:
+    row: dict[str, Any] = dict(name=mutation.name, file=mutation.file, test=mutation.test)
     with tempfile.TemporaryDirectory() as tmp:
         root = shutil.copytree(source, Path(tmp) / "board")
         path = root / mutation.file
+        if not path.is_file():
+            return dict(row, status="ERROR", detail=f"target file missing: {mutation.file}")
         original = path.read_text(encoding="utf-8")
         if original.count(mutation.old) != 1:
             return dict(row, status="ERROR", detail="expected exactly one mutation site")
@@ -100,35 +143,65 @@ def evaluate(source, mutation):
         return dict(row, status="ERROR", detail=output[-1200:])
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path)
-    parser.add_argument("--min-kill", type=float, default=85)
-    args = parser.parse_args()
-    if not shutil.which("node"):
-        parser.error("node is required for JavaScript sentinels")
+def _write_report(out: Path | None, payload: dict[str, Any]) -> None:
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def run_gate(
+    repo_root: Path = ROOT,
+    mutations: Sequence[Mutation] = MUTATIONS,
+    *,
+    min_kill: float = 85,
+    out: Path | None = None,
+    max_workers: int = 4,
+) -> tuple[int, dict[str, Any]]:
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / "head.tar"
         source = Path(tmp) / "source"
-        subprocess.run(["git", "archive", "-o", str(archive), "HEAD"], cwd=ROOT, check=True)
+        subprocess.run(["git", "archive", "-o", str(archive), "HEAD"], cwd=repo_root, check=True)
         with tarfile.open(archive) as tar:
             tar.extractall(source, filter="data")
-        baseline, output = check(source, sorted({m.test for m in MUTATIONS}))
+        problems = validate_mutations(source, mutations)
+        if problems:
+            detail = "\n".join(problems)
+            payload: dict[str, Any] = dict(killed=0, total=len(mutations), kill_rate=0.0, error=detail, results=[])
+            _write_report(out, payload)
+            print("Mutation inventory invalid:\n" + detail, file=sys.stderr)
+            return 1, payload
+        baseline, output = check(source, sorted({m.test for m in mutations}))
         if baseline != "PASSED":
-            sys.exit("Unmodified HEAD failed:\n" + output)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            rows = list(pool.map(lambda m: evaluate(source, m), MUTATIONS))
+            detail = "Unmodified HEAD failed:\n" + output
+            payload = dict(killed=0, total=len(mutations), kill_rate=0.0, error=detail[-2000:], results=[])
+            _write_report(out, payload)
+            print(detail, file=sys.stderr)
+            return 1, payload
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            rows = list(pool.map(lambda m: evaluate(source, m), mutations))
     killed = sum(r["status"] == "KILLED" for r in rows)
-    rate = 100 * killed / len(rows)
+    rate = (100 * killed / len(rows)) if rows else 0.0
     print("| Sentinel | Target | Result |\n|---|---|---|")
     for row in rows:
         print(f"| {row['name']} | {row['file']} | {row['status']} |")
         if "detail" in row:
             print(row["name"], row["detail"], file=sys.stderr)
     print(f"\n**{killed}/{len(rows)} killed ({rate:.2f}%)**")
-    if args.out:
-        args.out.write_text(json.dumps(dict(killed=killed, total=len(rows), kill_rate=rate, results=rows), indent=2) + "\n")
-    return int(rate < args.min_kill or any(r["status"] == "ERROR" for r in rows))
+    payload = dict(killed=killed, total=len(rows), kill_rate=rate, results=rows)
+    _write_report(out, payload)
+    code = int(not rows or rate < min_kill or any(r["status"] == "ERROR" for r in rows))
+    return code, payload
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--min-kill", type=float, default=85)
+    args = parser.parse_args()
+    if not shutil.which("node"):
+        parser.error("node is required for JavaScript sentinels")
+    code, _ = run_gate(ROOT, MUTATIONS, min_kill=args.min_kill, out=args.out)
+    return code
 
 
 if __name__ == "__main__":

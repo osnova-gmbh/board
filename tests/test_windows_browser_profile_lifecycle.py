@@ -233,7 +233,7 @@ def unavailable_measurement(page, *, report):
             yield url, result
 
 def timed_render(page, args):
-    return real_render(page, args, timeout=10)
+    return real_render(page, args, timeout=30)   # also the profile-release deadline: Windows can take over 10 s to let go under load
 
 with observed_cleanup(profiles=profiles) as counts:
     if mode == "repeat":
