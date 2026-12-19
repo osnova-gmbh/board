@@ -807,7 +807,7 @@ def fetch_full(cfg, sid, shown):
     digest, why = "", "the session printed no part of it"
     poll = cfg.get("poll", 45)
     for round_ in range(FETCH_ROUNDS + 1):
-        if round_:
+        if round_ and total:                      # no part yet (the first ask never reached the session): ask as at first
             missing = [k for k in range(total) if k not in parts]
             ask = FETCH_MORE.format(ks=", ".join(map(str, missing)), script=script)
         else:
@@ -816,7 +816,7 @@ def fetch_full(cfg, sid, shown):
             since = send(cfg, sid, ask)
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
             return None, "the request for the rest did not reach the session (" + str(e)[:200] + ")"
-        end, ended = time.time() + FETCH_WAIT, False
+        end, ended, refused = time.time() + FETCH_WAIT, False, ""
         while time.time() < end and not ended:
             time.sleep(poll)
             try:
@@ -830,6 +830,8 @@ def fetch_full(cfg, sid, shown):
                     continue
                 if kind == "result":
                     ended = True
+                elif kind.startswith("env[error]"):       # the cloud refused the ask (sandbox): the session never ran it
+                    refused = text[:120]
                 elif kind.startswith("tool_result"):
                     if nonce in text and text.count("BOARD_PART") > 1 and CUT.search(text):
                         crowded = True
@@ -856,12 +858,22 @@ def fetch_full(cfg, sid, shown):
                             trouble[k] = f"part {k + 1} came back unreadable"
             if total and len(parts) == total:
                 break
+            if refused:
+                break
             if not ended:
                 emit({"type": "board.alive", "session": sid})
         if total and len(parts) == total:
             break
         if not total:
-            return None, (why if not ended else "the session ended its turn without printing the parts")
+            if ended:
+                return None, "the session ended its turn without printing the parts"
+            # the turn did not end and no part came (the ask was lost, or the cloud refused it): ask again
+            why = ("the cloud refused the request for the rest (" + refused + ")" if refused else
+                   f"the session printed no part of it within {int(FETCH_WAIT)} s")
+            if round_ < FETCH_ROUNDS:
+                say("· no part of the answer came through (" + why + "); asking the session again")
+                continue
+            return None, "the session printed no part of it" + (" (" + why + ")" if refused else "")
         missing = [k for k in range(total) if k not in parts]
         why = (f"the session printed {len(parts)} of its {total} parts" if ended else
                f"only {len(parts)} of {total} parts came within {int(FETCH_WAIT)} s")
