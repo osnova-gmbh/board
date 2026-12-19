@@ -715,7 +715,7 @@ def _restart(new: str, restart: Any) -> None:
     """runs.restart_board, and what it raised in the log: a restart that fails leaves this process running."""
     try:
         restart()
-    except Exception as exc:                          # noqa: BLE001 - any failure leaves the old code running
+    except Exception as exc:                          # any failure leaves the old code running
         _s["restartError"] = f"{type(exc).__name__}: {exc}"[:240]
         log({"event": "restart-failed", "old": START, "new": new, "error": _s["restartError"]})
         _set("ready", "the restart failed: " + _s["restartError"])
