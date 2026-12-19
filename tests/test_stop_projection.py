@@ -136,7 +136,7 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
     ({"needAfterSummary": "m1"}, [], [], "activity", "need"),
     ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity", "working"),
     ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity", "working"),
-    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "waiting"),
+    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "paused"),
     ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission", "need"),
     ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle", "need"),
     ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle", "need"),

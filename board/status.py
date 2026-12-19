@@ -390,12 +390,16 @@ def resurface_expired_snoozes(now_s: float | None = None) -> list[str]:
     return resurfaced
 
 
-def first_task(tid: str) -> str:
-    """The thread's original task: its first message (what it was started to do), cut to a readable size."""
+def first_task(tid: str, whole: bool = False) -> str:
+    """The thread's original task: its first message (what it was started to do), cut to a readable size; `whole`
+    gives it unchanged, as an agent that takes the work over needs it (19 Dec: cloud sessions handed a thread got
+    its first 3,000 characters on one line, and the evidence branch named at character 7,232 never reached them)."""
     # in a review thread the review request itself is the task; elsewhere a review run is never the task
     rv = (store.state["threads"].get(tid) or {}).get("kind") == "review"
     m = next((m for m in store.state["messages"] if isinstance(m, dict) and m.get("thread") == tid and (rv or not m.get("review"))), None)
-    return textrules.short(str(m.get("text") or ""), 3000) if m else ""
+    if not m:
+        return ""
+    return str(m.get("text") or "") if whole else textrules.short(str(m.get("text") or ""), 3000)
 
 
 def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
@@ -428,12 +432,14 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
               now_s: float | None = None, *, waiting_cards: set[str] | frozenset[str] | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
 
-    Genuinely running or runnable work stays in working. Legitimate active waits
-    (active snooze, unblocked startWhen, waitFor, active Trunk merge queue wait,
-    active handoff within ORCH retry budget, waitingReview, waitingProbe, legacy
-    held proposals, and non-continue / non-outage board rests) stay in waiting.
-    Stagnant/blocked limbo threads (non-done hold, outside outages/quota limits,
-    continue-streak brakes, and unwaited parked threads) surface in need unless
+    Genuinely running or runnable work stays in working. Held or stopped non-done
+    threads (hold or legacy held) live in the dedicated paused tab unless actively
+    snoozed. Legitimate automatic/deferred waits (active snooze, unblocked
+    startWhen, waitFor, cloud/local slotWait, active Trunk merge queue wait,
+    active handoff within ORCH retry budget, waitingReview, waitingProbe,
+    waitingWinVerify, and non-continue / non-outage board rests) stay in waiting.
+    Stagnant/blocked limbo threads (outside outages/quota limits, continue-streak
+    brakes, blocked startWhen, and unwaited parked threads) surface in need unless
     actively snoozed.
     Stored status=working alone is not evidence that any work is running.
     """
@@ -454,7 +460,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
                        and (not m.get("answeredAt") or now_s - store.ts(m.get("answeredAt")) <= 240))
             break
     runnable = {"running", "steering", "intake"}
-    if not t.get("startWhen") and not hold and not t.get("held") and not cloud_blocked(t):
+    if not t.get("startWhen") and not hold and not t.get("held") and not t.get("slotWait") and not cloud_blocked(t):
         runnable.add("queued")
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
             or any(m.get("thread") == tid and m.get("state") in runnable for m in messages)):
@@ -463,11 +469,11 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "done"
     if snoozed:
         return "waiting"
-    if hold:
-        return "need"
+    if hold or t.get("held"):
+        return "paused"
     if (t.get("startWhen") or {}).get("blocked"):
         return "need"
-    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify"))
+    if (any(t.get(k) for k in ("startWhen", "waitFor", "slotWait", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify"))
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return "waiting"
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
