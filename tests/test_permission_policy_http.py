@@ -114,6 +114,30 @@ else:
 
 
 class HandsOff(PermissionBoard):
+    def test_bridge_submits_and_returns_guarded_git_reads(self):
+        bridge = self.process("""
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+from board import agents
+os.environ.update(json.loads(agents.mcp_config("T5", "r1"))["mcpServers"]["board"]["env"])
+import perm_mcp
+print("ready")
+for line in sys.stdin:
+    print(json.dumps(perm_mcp.ask({"tool_name":"Bash","input":{"command":line.strip()}}, wait=.05, limit=10)))
+""")
+        self.assertEqual(self.line(bridge).strip(), 'ready')
+        self.command(op='register', thread='T5', pid=bridge.pid, run='r1')
+        for command in ('git status -sb', 'git log --oneline -5'):
+            bridge.stdin.write(command + '\n')
+            bridge.stdin.flush()
+            answer = json.loads(self.line(bridge))
+            self.assertEqual(answer['behavior'], 'allow')
+            updated = answer['updatedInput']['command']
+            self.assertIn('core.fsmonitor=false', updated)
+            self.assertTrue(any(c['input']['command'] == updated and c['by'] == 'rule'
+                                for c in self.snapshot()['permissions']))
+        self.assertFalse(self.model_calls())
+
     def test_unclassified_steps_use_rules_only_for_complete_safe_commands(self):
         for command in ('cat README.md && gh pr view 12 --json title | head -5', 'mkdir -p tmp/checks',
                         'sqlite3 -readonly state.db "SELECT count(*) FROM tasks;"', 'cat README.md'):
@@ -135,12 +159,17 @@ class HandsOff(PermissionBoard):
         self.assertEqual(len(self.model_calls()), 1)
         self.agent = self.caller('ORCH', run='r1')
         self.tid = 'ORCH'
-        for command in (send, f'curl -s {self.origin}/api/send --data-binary @order.json'):
+        for command in (send, f'curl -s {self.origin}/api/send --data-binary @order.json',
+                        f'curl -s {self.origin}/api/health'):
             self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'rule')
         self.assertEqual(len(self.model_calls()), 1)
-        for command in (send + ' https://example.org', send + ' -o out', send.replace(self.origin, self.origin + '.evil')):
+        for command in (send + ' https://example.org', send + ' -o out', send.replace(self.origin, 'http://127.0.0.1:1234')):
             self.settled(self.ask(command), 'allowed')
             self.assertIn(command, self.model_calls()[-1]['text'])
+
+        for command in (send.replace(self.origin, self.origin + '.evil'), send.replace('/api/send', '/api/unknown')):
+            card = self.settled(self.ask(command), 'waiting')
+            self.assertIn('change-credentials', card['policy']['classes'])
 
     def test_exact_test_invocation_is_remembered_only_in_its_run(self):
         for command, by in [('npm test', 'orchestrator'), ('npm test', 'rule'), ('npm run build', 'orchestrator')]:

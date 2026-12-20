@@ -187,7 +187,9 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     guard = os.environ.get("BOARD_GIT_SAFE")
     if guard and args.get("tool_name") == "Bash" and isinstance(inp, dict):
         command = inp.get("command")
-        if isinstance(command, str) and re.fullmatch(r"git (status|log)(?: [a-zA-Z0-9= -]+)?", command):
+        status = r"git status(?: (?:-s|-b|-sb|-uno|--short|--branch|--porcelain(?:=v1)?))*"
+        log = r"git log(?: (?:--oneline|--decorate|--all|--graph|-n?[0-9]+|-n [0-9]+|HEAD))*"
+        if isinstance(command, str) and (re.fullmatch(status, command) or re.fullmatch(log, command)):
             sub = command.split()[1]
             flags = "--ignore-submodules=all" if sub == "status" else "--no-ext-diff --no-textconv --no-show-signature"
             guarded = f"git {guard} {sub} {flags}" + command[len(sub) + 4:]

@@ -144,7 +144,7 @@ FORBIDDEN_CHARS = set("()[]{}$@`;&|<>\n\r")
 # git runs programs named in a repository's config even for reads: core.fsmonitor (status, diff, ls-files), an external
 # diff or textconv (diff, log, show), gpg (signatures), aliases, submodules' own configs. The thread's agent can write
 # that config, and Claude's Bash tool keeps its working folder between calls, so the board can't know which repository a
-# `git status` runs in. So git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
+# `git status` runs in. So bare git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
 # The decision engine gets its git facts from git_facts() instead, which switches all of that off.
 NEVER_AUTO = {"git"}
 
@@ -299,7 +299,7 @@ def _local_name(folder: str, word: str) -> bool:
 def _simple_read(part: str, folder: str) -> bool:
     # Split only a deliberately small Bash grammar. Quoting is supported solely for
     # a single SELECT, with no functions except count(*), extensions or dot commands.
-    sql = re.fullmatch(r"""sqlite3 -readonly ([\w./-]+) (['"])(select +(?:\*|count\(\*\)|[\w, ]+) +from +\w+"""
+    sql = re.fullmatch(r"""sqlite3 -readonly ([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
                        r"""(?: +limit +[0-9]+)?;?)\2""", part, re.I | re.ASCII)
     if sql:
         return _local_name(folder, sql[1])
@@ -323,24 +323,28 @@ def _simple_read(part: str, folder: str) -> bool:
     return words[0] in {"cat", "head", "tail", "wc", "pwd", "ls", "grep", "rg", "gh"} and safe_command(part, folder)
 
 
-def _board_send(command: str, folder: str) -> bool:
+def _board_call(command: str, folder: str) -> bool:
     # One literal URL, no second transfer, config, proxy, redirect or output options.
-    if not command.startswith("curl ") or re.search(r"[\x00-\x1f$\x60;&|<>*?~!#]", command):
+    # shlex alone would erase the distinction between quoted JSON and Bash
+    # brace expansion. Accept only complete literal tokens, never interpolation.
+    token = r"""(?:[a-zA-Z0-9_@./:-]+|'[^']*'|"(?:[^"\\]|\\["\\])*")"""
+    if (re.search(r"[\x00-\x1f$`]", command)
+            or not re.fullmatch(rf"curl(?: +{token})+", command)):
         return False
-    try:
-        args = shlex.split(command)[1:]
-    except ValueError:
-        return False
+    args = shlex.split(command)[1:]
     origin = f"http://127.0.0.1:{config.PORT}"
-    url = data = False
+    route = ""
+    data = post = False
     it = iter(args)
     for arg in it:
-        if arg == origin + "/api/send" and not url:
-            url = True
+        if not route and arg.startswith(origin + "/api/"):
+            route = arg.removeprefix(origin + "/api/")
+            if not re.fullmatch(policy.OPEN_ROUTES, route):
+                return False
         elif arg in ("-s", "-sS", "-fsS", "--silent", "--show-error", "--fail"):
             continue
         elif arg in ("-X", "--request") and next(it, "") == "POST":
-            continue
+            post = True
         elif arg in ("-H", "--header") and next(it, "") in ("Origin: " + origin, "Content-Type: application/json"):
             continue
         elif arg in ("-d", "--data", "--data-binary", "--data-raw") and not data:
@@ -354,7 +358,9 @@ def _board_send(command: str, folder: str) -> bool:
                     return False
         else:
             return False
-    return url and data
+    if route == "health":
+        return not post and not data
+    return data and (route == "send" or route.startswith("threads/"))
 
 
 # Under store.lock. Only the latest run per thread, bounded by the step decision cap.
@@ -379,11 +385,11 @@ def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -
     memo = _run_steps.get(str(req.get("thread")))
     if memo and memo[0] == req.get("run") == t.get("runId") and (cwd, command) in memo[1]:
         return "the orchestrator already allowed this command in this run"
-    if req.get("thread") == t.get("id") == "ORCH" and _board_send(command, cwd):
-        return "ORCH sending a message to this Board"
+    if req.get("thread") == t.get("id") == "ORCH" and _board_call(command, cwd):
+        return "ORCH calling this Board’s local API"
     parts = re.split(r"&&|\||;(?=\s|$)", command)
     if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
-        return "only local reads or directory creation with mkdir -p"
+        return "read-only commands or directory creation with mkdir -p"
     return ""
 
 
