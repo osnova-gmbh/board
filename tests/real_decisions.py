@@ -2,8 +2,10 @@
 import importlib
 import json
 import os
+import sys
 import threading
 import time
+import traceback
 from unittest.mock import patch
 
 from fixtures.continuity.stand_in import FAKE, make_python_cli
@@ -62,7 +64,10 @@ provider.main()
                  and getattr(getattr(thread, '_target', None), '__module__', '').startswith('board.')]
         for thread in owned:
             thread.join(timeout=max(10, self.runs.WATCH_EVERY + 5))
-            self.assertFalse(thread.is_alive(), f'Board thread leaked: {thread.name}')
+            if thread.is_alive():
+                frame = sys._current_frames().get(thread.ident)
+                stack = ''.join(traceback.format_stack(frame)) if frame is not None else 'stack unavailable'
+                self.fail(f'Board thread leaked: {thread.name}\n{stack}')
         self.store.flush()
 
     def answered(self, *args, **kw):
