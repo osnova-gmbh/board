@@ -1935,3 +1935,44 @@ class OrchestratorOnAnEngineKnownOut(Base):
         msg = self.message("ORCH", "What is open?", state="queued")
         self.assertEqual(runs.engine_known_out("ORCH", msg), (False, None))
         self.assertEqual(orch["engine"], "claude")
+
+
+class PiIsAlwaysLast(Base):
+    """The user pays extra for Pi: no chain ever picks it while another engine of the order is in (20 Dec: with the
+    order antigravity, codex, claude, pi a failed Claude went round to Pi before antigravity and codex)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["order"] = {k: ["antigravity", "codex", "claude", "pi"] for k in ("work", "decider", "review", "probe")}
+        self.cfg["order"]["orch"] = ["antigravity", "codex", "claude"]
+
+    def out(self, engine):
+        with store.lock:
+            continuity.mark_out({"engine": engine, "kind": "limit", "when": "resets in 3h",
+                                 "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 3600))})
+
+    def test_no_chain_picks_pi_while_another_engine_is_in(self):
+        engines_ = ["antigravity", "codex", "claude"]
+        for failed in engines_:
+            for others_out in ([], *[[e] for e in engines_ if e != failed]):
+                store.state["accounts"] = {}
+                for e in others_out:
+                    self.out(e)
+                t = self.thread("T1", engine=failed)
+                ins = [e for e in engines_ if e != failed and e not in others_out]
+                picked = continuity.next_engine(t, failed, "work", "T1")
+                self.assertNotEqual(picked, "pi", (failed, others_out))
+                self.assertIn(picked, ins, (failed, others_out))
+                chain = continuity.decider_chain(failed)
+                self.assertEqual(chain[-1], "pi", chain)
+                self.assertEqual(continuity.order("work")[-1], "pi")
+
+    def test_pi_is_used_only_when_every_other_engine_is_out(self):
+        for e in ("antigravity", "codex"):
+            self.out(e)
+        t = self.thread("T1", engine="claude")
+        self.assertEqual(continuity.next_engine(t, "claude", "work", "T1"), "pi")
+
+    def test_an_order_that_names_pi_first_still_asks_it_last(self):
+        self.cfg["order"]["work"] = ["pi", "claude", "codex"]
+        self.assertEqual(continuity.order("work"), ["claude", "codex", "pi"])
