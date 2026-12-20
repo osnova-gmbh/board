@@ -316,6 +316,9 @@ def plan_turn(c, sid, text, start):
     ev.append([start + 1.1, "tool_result", "Switched to a new branch"])
     ev.append([t, "tool_use Bash", json.dumps({"command": "echo working"})])
     ev.append([t + 1, "tool_result", "working"])
+    if "commit all work in progress" in text:     # the board's Red hand-over turn: the work is committed before the push
+        ev.append([t + 1.2, "tool_use Bash", json.dumps({"command": 'git add -A && git commit -m "wip: hand-over"'})])
+        ev.append([t + 1.3, "tool_result", "[" + (c.get("branch") or "e2e/cloud-work") + " 1a2b3c4] wip: hand-over"])
     ev.append([t + 1.5, "tool_use Bash", json.dumps({"command": f"git push origin {c.get('branch') or 'e2e/cloud-work'}"})])
     ev.append([t + 1.6, "tool_result", "pushed"])
     done = "Done in the cloud session." + (f" Ticked for {slow.group(1)} s." if slow else "")
