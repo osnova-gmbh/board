@@ -17,6 +17,13 @@ A class the policy gives to the orchestrator or to the user needs a go-ahead bef
   by the orchestrator  the instruction that started the thread's current run names the step, or the orchestrator
                        allowed the step while the run was going. It holds for that run and the runs after it, for
                        the kinds of step it gave (never one the user keeps), until the user writes to the thread.
+  by an approver       the orchestrator (ORCH) or a named supervisor (a sender that signs with the board's relay
+                       credential: "supervisor:<via>") answers yes to a step the board held back and asked about
+                       (askedClasses), in its own name: approve_held. It counts like the user's yes for that step's
+                       kinds, and is recorded as the approver's, never as the user's (goAheads["approved"], the
+                       decision log's "held-approved"). Never for a kind that stays the user's alone (USER_ALONE:
+                       production, merging or pushing to the main branch, rewriting shared history or skipping its
+                       checks, credentials, money, deleting data, this PC's setup, and what only the user has or decides).
 Runs are told apart by the run id the board gives each one (thread["runId"], the same id the permission bridge sends).
 The board checks every shell command of an agent against these (permissions.py, through the command hook), and every
 instruction the board itself writes before it is sent (decisions.py, threads.py).
@@ -41,6 +48,12 @@ FIRM_YES = re.compile(r"(?i)^\W*(yes|yep|yeah|approved?|agreed|confirmed?|go\s+a
 # other kind of the user's, once said yes to, stands for the thread's whole goal
 PER_STEP = ("production", "rewrite-history", "spend-small", "spend-big", "real-people",
             "create-credentials", "change-credentials", "use-credentials")
+# kinds of step only the user may ever approve: an approver's yes (approve_held) never covers them. Production deploys,
+# merges and pushes to the main branch (and what reaches it another way: rewriting shared history, skipping its checks),
+# credentials and secrets, money; this PC's own setup and security settings, and what only the user has or decides
+USER_ALONE = ("production", "push-default", "merge-pr", "rewrite-history", "skip-checks",
+              "use-credentials", "create-credentials", "change-credentials", "spend-small", "spend-big", "delete-data",
+              "machine-setup", "only-you", "thread-settings", "goal-change", "close-thread")
 # classes that are about the board or the thread's direction, not about a step an agent takes
 NOT_STEPS = ("only-you", "close-thread", "thread-settings", "goal-change", "start-thread")
 
@@ -109,8 +122,10 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
     (t.get("goAheads") or {}).pop("orch", None)      # the user took over: the orchestrator's go-ahead ended with its run
     if useronly.REFUSAL.match(text.replace("’", "'")):
         u = _user(t)
+        ap = (t.get("goAheads") or {}).get("approved") or {}
         for c in {*asked, *useronly.named_classes(text)}:
             u.pop(c, None)
+            ap.pop(c, None)                          # the user's no also takes back an approver's yes
         _tidy(t)
         return []
     t.pop("refused", None)                           # they wrote again: their message decides now, not an earlier no on a card
@@ -126,6 +141,58 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
     _mark(t, _key(msg_id, text), classes)
     _tidy(t)
     return classes
+
+
+APPROVER = re.compile(r"^(ORCH|supervisor:[a-z0-9][a-z0-9-]{0,31})$")
+
+
+def _yes_to_asked(t: Thread, text: str, asked: list[str]) -> bool:
+    """The message is a yes to what the board asked about: a firm or plain yes, one of the question's own buttons, or
+    words that name an asked kind as a go-ahead; never a no or a yes that puts the step off."""
+    if useronly.REFUSAL.match(text.replace("’", "'")) or _puts_off(text):
+        return False
+    plain_yes = FIRM_YES.match(text) or (YES.match(text) and "?" not in text) or _their_button(t, text)
+    return bool(plain_yes or set(useronly.go_ahead_classes(text)) & set(asked))
+
+
+def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[list[str], list[str]]:
+    """The orchestrator ("ORCH") or a named supervisor ("supervisor:<via>") answers the step the board held back and
+    asked about (askedClasses). A yes covers the asked kinds in the approver's own name, as long as none of them stays
+    the user's alone: returns (the kinds it approved, []). When one does, nothing is approved and the question stays
+    the user's: ([], the kinds only the user may approve). Anything that is no yes to a held step: ([], []). Under the
+    lock."""
+    asked = [c for c in t.get("askedClasses") or [] if c in policy.BY_ID]
+    if not APPROVER.match(by or "") or not asked or not _yes_to_asked(t, text or "", asked):
+        return [], []
+    alone = [c for c in asked if c in USER_ALONE]
+    if alone:
+        return [], alone
+    held = _held_back(text or "")
+    if set(asked) & held:
+        return [], []
+    step = " ".join(str(t.get("needs") or "").split())[:300]
+    ap = t.setdefault("goAheads", {}).setdefault("approved", {})
+    for c in asked:
+        ap[c] = {"at": at or store.now(), "by": by, "step": step, "why": f"{by}: " + textrules.short(text, 120)}
+    t.pop("askedClasses", None)
+    return asked, []
+
+
+def by_words(by: str) -> str:
+    """Who gave a go-ahead (describe()'s "by"), in words: an approver's yes is said as theirs, never as the user's."""
+    if by == "user":
+        return "the user"
+    if by == "ORCH":
+        return "the orchestrator, approving a held step in its own name"
+    if by.startswith("supervisor:"):
+        return f"supervisor {by.removeprefix('supervisor:')}, approving a held step in its own name"
+    return "the orchestrator"
+
+
+def approved_by(t: Thread | None, c: str) -> str:
+    """Who approved a held step of this kind in their own name ("ORCH", "supervisor:<via>"), or ''. Under the lock."""
+    g = (((t or {}).get("goAheads") or {}).get("approved") or {}).get(c)
+    return str(g.get("by") or "") if isinstance(g, dict) else ""
 
 
 def _their_button(t: Thread, text: str) -> bool:
@@ -511,6 +578,11 @@ def current(t: Thread | None, run: str | None = None, onward: bool = False) -> d
     for c, g in u.items():
         if c in policy.BY_ID and not _spent(c, g, run, onward):
             out[c] = "user"
+    # a held step an approver said yes to in its own name stands like the user's yes for its kinds ("user" here is the
+    # level of the go-ahead; who gave it is approved_by), never for a kind that stays the user's alone
+    for c, g in (ga.get("approved") or {}).items():
+        if c in policy.BY_ID and c not in USER_ALONE and c not in out and not _spent(c, g, run, onward):
+            out[c] = "user"
     said_no = {c for r in refused(t) for c in r.get("classes") or []}
     for c in everywhere()["classes"]:                # "always, in every thread" on a card; a no here still stands
         if c not in said_no:
@@ -556,6 +628,8 @@ def used(t: Thread | None, classes: list[str], run: str) -> None:
         g = u.get(c)
         if g is None and c in ("deploy-test", "production-read"):
             g = u.get("production")
+        if g is None:
+            g = (((t or {}).get("goAheads") or {}).get("approved") or {}).get(c)
         if isinstance(g, dict) and not g.get("used") and run:
             g["used"] = run
 
@@ -586,9 +660,16 @@ def describe(t: Thread | None, onward: bool = False) -> list[dict[str, Any]]:
     """The go-aheads in force, for the page and the engine's prompt. onward: the ones that hold for the thread's
     next run (for the decision engine, which writes the instruction that starts it). Under the lock."""
     u = ((t or {}).get("goAheads") or {}).get("user") or {}
-    return [{"class": c, "title": policy.BY_ID[c].title, "by": by,
-             "why": (u.get(c) or {}).get("why", "") if by == "user" and isinstance(u.get(c), dict) else ""}
-            for c, by in current(t, onward=onward).items() if c in policy.BY_ID]
+    ap = ((t or {}).get("goAheads") or {}).get("approved") or {}
+    out = []
+    for c, by in current(t, onward=onward).items():
+        if c not in policy.BY_ID:
+            continue
+        g = u.get(c) if by == "user" and isinstance(u.get(c), dict) else None
+        if by == "user" and g is None and isinstance(ap.get(c), dict):
+            g, by = ap[c], str(ap[c].get("by") or "user")     # an approver's yes: shown as theirs, never the user's
+        out.append({"class": c, "title": policy.BY_ID[c].title, "by": by, "why": (g or {}).get("why", "") if g else ""})
+    return out
 
 
 def repo_rule_words(body: dict[str, Any], msgs: list[Message], pol: dict[str, Any] | None = None) -> tuple[str, str]:

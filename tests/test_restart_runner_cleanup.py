@@ -66,13 +66,13 @@ def start_runner(case):
 
     def running():
         t = case.state()["threads"]["C1"]
-        if t.get("pid") and list((case.data / "logs").glob("C1-*.jsonl")):
-            log = next((case.data / "logs").glob("C1-*.jsonl"))
-            if "tick 1" in log.read_text(encoding="utf-8"):
+        if t.get("pid") and t.get("runId"):
+            log = case.data / "logs" / f"C1-{t['runId']}.jsonl"
+            if log.is_file() and "tick 1" in log.read_text(encoding="utf-8"):
                 return t
         return None
 
-    thread = case.wait_for(running, 30, "the real test runner's first output")
+    thread = case.wait_for(running, SEND_TIMEOUT_S, "the real test runner's first output")
     cfg = pathlib.Path(thread["steerDir"]).parent / "run.json"
     assert cfg.resolve().is_relative_to(case.data_root)
     assert json.loads(cfg.read_text(encoding="utf-8"))["argv"][0] == env["BOARD_CLAUDE"]
@@ -98,7 +98,7 @@ def test_real_runner_and_locked_log_are_drained_on_every_exit(ending):
     try:
         with contextlib.ExitStack() as stack:
             if ending is not None:
-                stack.enter_context(pytest.raises(ending))
+                stack.enter_context(pytest.raises(ending, match="scenario"))
             case = stack.enter_context(second_board())
             handle, cfg = start_runner(case)
             job = case.job
