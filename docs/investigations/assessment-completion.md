@@ -91,11 +91,13 @@ findings visible, and receive the full assessment assignment/report in data fenc
 
 ## Validation and boundaries
 
-- Final assessment regressions: **13 passed, 23 subtests passed**, plus five architecture
+- Final assessment regressions: **14 passed, 23 subtests passed**, plus five architecture
   tests. These include
   real HTTP/SQLite, real Git runtime/settings mutations, the actual acceptance
   timer, stale notes, unlabelled prose, unsupported/hypothetical evidence, quoted
   trial requirements and a requirement beyond the old 3,000-character task limit.
+  Incomplete closing fields still block completion; their repair does not invent an
+  operational trial absent from the original assessment contract.
 - The complete local Python gate on application head `3343f9b5` passed **3,645
   tests, 1,203 subtests**, with five existing skips, plus all six static gates.
   The first full browser phase passed 84 cases and hit two navigation/screenshot

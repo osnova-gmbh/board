@@ -123,6 +123,19 @@ class AssessmentCompletion(StateCase):
         self.summaries.uncomplete_if_open(msg, at_start=True)
         self.assertFalse(t['complete'])
 
+    def test_incomplete_assessment_closing_stays_blocked_without_inventing_an_operational_trial(self):
+        answer = OFFLINE.replace('GOAL REACHED: yes', 'GOAL REACHED: no')
+        t, msg = self.report(answer)
+        self.assertTrue(self.assessments.not_finished('T1', answer))
+        self.assertEqual(self.assessments.verification_gap('T1', answer), '')
+        self.assertTrue(self.engine_decisions.auto_accept_guard_violation('T1', t, answer)[0])
+        result = self.engine_decisions.apply_decision('T1', t, msg, self.textrules.parse_summary(answer),
+            self.textrules.parse_decision('DECISION: complete\nREASON: assessment delivered'), self.store.now())
+        self.assertEqual(result, 'park')
+        live, saved = self.readback()
+        self.assertFalse(live.get('complete'))
+        self.assertEqual(len(saved['messages']), 1)
+
     def test_operational_scopes_and_agent_claims_never_waive_trials(self):
         tasks = [
             'Implement the skill installer and run live verification.',

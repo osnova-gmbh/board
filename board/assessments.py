@@ -120,11 +120,14 @@ def delivered(tid: str, answer: str, note: str = "") -> bool:
 
 
 def verification_gap(tid: str, answer: str, note: str = "") -> str:
-    return "" if delivered(tid, answer, note) else textrules.verification_gap(answer, note)
+    # Scope decides whether an operational trial is due. Delivery/closing fields
+    # independently decide completion; an unfinished report still owes a report,
+    # not an operational change the original assignment did not request.
+    return "" if permitted(tid, answer, note) and evidence(answer) else textrules.verification_gap(answer, note)
 
 
 def unrun_check(tid: str, answer: str, note: str = "") -> str:
-    return "" if delivered(tid, answer, note) else textrules.unrun_check(answer, note)
+    return "" if permitted(tid, answer, note) and evidence(answer) else textrules.unrun_check(answer, note)
 
 
 def not_finished(tid: str, answer: str, note: str = "") -> str:
