@@ -23,9 +23,9 @@ for _name in list(sys.modules):
     if _name == "board" or _name.startswith("board."):
         del sys.modules[_name]
 
-from board import config, ghcalls, hotfixsweep, measurements as m, pricing, quality, usage  # noqa: E402
-import steer_runner  # noqa: E402
-from test_structural_watchdog import _init_git_repo, _make_gh_fixture, _run_isolated  # noqa: E402
+from board import config, ghcalls, hotfixsweep, measurements as m, pricing, quality, usage
+import steer_runner
+from test_structural_watchdog import _init_git_repo, _make_gh_fixture, _run_isolated
 
 assert config.DATA == DATA, "tests must isolate BOARD_DATA"
 DAY = 86400.0
