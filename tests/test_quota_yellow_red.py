@@ -2,7 +2,7 @@
 rate_limit_event, Codex's token_count and app-server rateLimits), decides where new threads and reviews go (Yellow:
 the next engine of the owner's order) and whether a thread on an engine moves at its turn boundary (Red: WIP commit
 and a hand-over note) before the account hits the wall. Work only ever moves; with every engine Yellow it still starts.
-The engines' programs are real files on PATH here (nothing runs them); the thread's folder is a real git repository.
+The engines' programs are real files here (nothing runs them); the thread's folder is a real git repository.
 Run:  python -I tests/test_quota_yellow_red.py
 """
 import json
@@ -21,8 +21,6 @@ BIN.mkdir()
 for _exe in ("claude", "codex"):
     (BIN / _exe).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (BIN / _exe).chmod(0o755)
-os.environ["BOARD_CLAUDE"] = str(BIN / "claude")
-os.environ["PATH"] = str(BIN) + os.pathsep + os.environ.get("PATH", "")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
@@ -30,7 +28,6 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import agents, config, ownbranches, quota, reviews, runs, store, threads
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-agents.find_codex = lambda: str(BIN / "codex")     # (the PC's newest codex lookup: the program put on PATH above)
 SETTINGS = {"enabled": True, "order": {"work": ["claude", "codex"], "review": ["claude", "codex"]}}
 
 
@@ -53,6 +50,11 @@ def codex_line(primary: float, secondary: float = 10.0) -> dict:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # Keep the stand-ins local to each test, including during pytest collection.
+        self.addCleanup(setattr, config, "CLAUDE", config.CLAUDE)
+        self.addCleanup(setattr, agents, "find_codex", agents.find_codex)
+        config.CLAUDE = str(BIN / "claude")
+        agents.find_codex = lambda: str(BIN / "codex")
         self._setting = config.setting
         self._start = runs.start_run
         self.started: list[str] = []
@@ -116,6 +118,19 @@ class Reading(Base):
         self.assertEqual(quota.level("codex"), "green")
         config.setting = lambda k, d=None: {**SETTINGS, "yellow": 60, "red": 75} if k == "continuity" else self._setting(k, d)
         self.assertEqual(quota.level("codex"), "yellow")
+
+
+class OrchNote(Base):
+    def test_orch_hears_which_engines_are_yellow_or_red(self):
+        self.assertEqual(quota.note(), "")
+        quota.see("codex", codex_line(86.0))
+        quota.see("claude", claude_line(0.97))
+        line = quota.note()
+        self.assertIn("claude red (97% of five_hour", line)
+        self.assertIn("codex yellow (86% of 300m", line)
+        self.assertIn("threads on a Red engine move at their next turn boundary", line)
+        from board import orch
+        self.assertIn("subscription usage", orch.notes())
 
 
 class Yellow(Base):

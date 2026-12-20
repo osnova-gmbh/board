@@ -276,7 +276,7 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             return why
     if on and not t.get("cloud"):
         from . import grants          # (grants imports modules that import this one)
-        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        yes = [g["title"] for g in grants.describe(t) if g["by"] != "orchestrator"]   # also an approver's yes
         if yes:
             # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
             # with nothing between it and the step

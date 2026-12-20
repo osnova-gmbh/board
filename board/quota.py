@@ -20,9 +20,10 @@ Settings (board-settings.json "continuity"): "yellow": 80, "red": 95 (percent of
 this off. Only with continuity enabled does anything move; the readings are kept either way (GET /api/quota)."""
 import json
 import time
+import uuid
 from typing import Any
 
-from . import agents, continuity, store
+from . import agents, cloud, continuity, ownbranches, store
 from .shapes import Thread
 
 YELLOW, RED = 80.0, 95.0
@@ -242,42 +243,102 @@ def prefer(candidates: list[str]) -> list[str]:
     return [e for e in candidates if ranks[e] == least]
 
 
-def red_handover(tid: str, t: Thread, msg_id: str = "") -> str:
-    """The run just answered and the thread's engine is Red: before the account hits the wall, the thread moves to
-    the next engine of the owner's order that is not Red (work in progress committed, a hand-over note for its next
-    message). The new engine, or '' when it stays. Under the lock."""
-    if not on() or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
-        return ""
-    if t.get("cloud"):
-        return ""                                  # a cloud session's provider is switched by its own failover path
-    old = str(t.get("engine") or "claude")
-    if level(old) != "red":
-        return ""
-    kind = continuity.kind_of(tid, t)
-    o = continuity.order(kind)
+WIP_PUSH = ("(board: this subscription is close to its usage limit, so the thread moves to {new} after this turn. "
+            "Before anything else: commit all work in progress now (git add -A; git commit -m \"wip: hand-over to {new}\"; "
+            "skip the commit when nothing changed) and push it to {branch}. Do no other work in this turn. Reply with "
+            "the branch name and the commit sha you pushed.)")
+
+
+def _successor(tid: str, t: Thread, old: str, *, cloud_only: bool,
+               available_cloud: frozenset[str] | set[str] | None) -> str:
+    """The next engine of the owner's order after `old` that is not Red, not out, within its cost cap and able to run
+    the thread here (a cloud thread: a subscription cloud provider that is available). '' when none is."""
+    o = continuity.order(continuity.kind_of(tid, t))
     if old not in o:
         return ""
     at = o.index(old)
     ro = agents.read_only(t)
-    new = ""
     for e in o[at + 1:] + o[:at]:
         if continuity.account(e) == continuity.account(old) or continuity.is_out(e) or level(e) == "red":
             continue
         if ro and e not in continuity.READ_ONLY_ENGINES:
             continue
-        if agents.engine_missing(e) or continuity.over_cap(e, tid) or continuity.model_unavailable(e, continuity.model_for(e, t)):
+        if continuity.over_cap(e, tid):
             continue
-        new = e
-        break
+        if cloud_only:
+            if e not in cloud.PROVIDERS:
+                continue                           # a cloud thread never moves onto paid/metered pi or the PC
+            if not ((e in available_cloud) if available_cloud is not None else cloud.available(e)):
+                continue
+        elif agents.engine_missing(e) or continuity.model_unavailable(e, continuity.model_for(e, t)):
+            continue
+        return e
+    return ""
+
+
+def _session_branch(tid: str, t: Thread) -> str:
+    """The branch a cloud session's work is on: a confirmed push or PR head (continuity._cloud_branch), else the newest
+    branch the thread's own commands made (a cloud runner reports no exit status, so its pushes are never confirmed)."""
+    return continuity._cloud_branch(tid, t) or next(
+        (b for b in ownbranches.newest(tid) if not continuity.PROTECTED.match(b)), "")
+
+
+def _window_facts(old: str) -> tuple[float, str]:
+    live = windows(old).values()
+    used = max((_num(w.get("used")) or 0.0 for w in live), default=0.0)
+    resets = min((str(w.get("resets") or "") for w in live if w.get("resets")), default="")
+    return used, resets
+
+
+def red_handover(tid: str, t: Thread, msg_id: str = "", *,
+                 available_cloud: frozenset[str] | set[str] | None = None) -> str:
+    """The run just answered and the thread's engine is Red: before the account hits the wall, the thread moves to
+    the next engine of the owner's order that is not Red, with its work in progress kept and a hand-over note for its
+    next message. Returns the new engine ('' when it stays). Under the lock; callers pass pre-probed
+    `available_cloud` for cloud threads.
+
+    Local thread: the work in progress is committed on its own branch (continuity.wip_commit) and the thread moves now.
+    Cloud thread (section 7, phase 4: one guarded hand-over push turn): its work lives in the remote session, so the
+    board first asks that same session, in one turn, to commit and push it (WIP_PUSH, first in line); when that turn
+    ends the session is left and the next message starts a fresh session on the successor provider, on the pushed
+    branch. The thread keeps its one slot all along: nothing waits and no run is added."""
+    pending = t.get("redHandover")
+    if isinstance(pending, dict) and t.get("cloud"):
+        if pending.get("msg") == msg_id or not any(
+                m.get("id") == pending.get("msg") and m.get("state") in ("queued", "running", "steering")
+                for m in store.state["messages"]):
+            return _cloud_switch(tid, t, pending, msg_id)
+        return ""
+    if not on() or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
+        return ""
+    from_cloud = bool(t.get("cloud"))
+    old = cloud.provider(t) if from_cloud else str(t.get("engine") or "claude")
+    if level(old) != "red":
+        return ""
+    new = _successor(tid, t, old, cloud_only=from_cloud, available_cloud=available_cloud)
     if not new:
+        return ""
+    used, resets = _window_facts(old)
+    if from_cloud:
+        branch = _session_branch(tid, t)
+        push = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "queued", "now": True,
+                "principal": "board", "redHandover": True,
+                "text": WIP_PUSH.format(new=new, branch=branch or "the branch you work on (make one if you have none)")}
+        store.state["messages"].append(push)
+        t["redHandover"] = {"from": old, "to": new, "msg": push["id"], "at": store.now(), "after": msg_id,
+                            "used": round(used, 1), "resets": resets, **({"branch": branch} if branch else {})}
+        t["now"] = f"{old} near its limit: its session pushes its work, then {new} takes over"
+        store.log_decision({"thread": tid, "decision": "red-handover-push", "from": old, "to": new, "source": "rule",
+                            "used": round(used, 1), "resets": resets, "cloud": True, "msg": push["id"],
+                            **({"branch": branch} if branch else {}),
+                            "reason": f"{old} is at {used:.0f}% of a usage window: its cloud session commits and pushes "
+                                      f"its work in one turn, then {new} takes the thread"})
         return ""
     why = "usage near its limit (Red)"
     wip = continuity.wip_commit(tid, t, why)
     t.pop(continuity.SIDS.get(new, ""), None)
     t["engine"], t["model"] = new, ("" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
     t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, wip)
-    used = max((_num(w.get("used")) or 0.0 for w in windows(old).values()), default=0.0)
-    resets = min((str(w.get("resets") or "") for w in windows(old).values() if w.get("resets")), default="")
     moved = {"from": old, "to": new, "why": why, "kind": "red", "until": resets, "at": store.now(),
              "msg": msg_id, **({"wip": wip} if wip else {})}
     t.setdefault("failovers", []).append(moved)
@@ -290,6 +351,38 @@ def red_handover(tid: str, t: Thread, msg_id: str = "") -> str:
     return new
 
 
+def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str) -> str:
+    """The hand-over push turn ended: the thread leaves its cloud session for the successor provider, on the branch
+    the session pushed. Under the lock."""
+    t.pop("redHandover", None)
+    old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
+    if not new or new == old or new not in cloud.PROVIDERS:
+        return ""
+    why = "usage near its limit (Red)"
+    branch = _session_branch(tid, t) or str(pending.get("branch") or "")
+    for k in cloud.KEYS:
+        t.pop(k, None)
+    t.update(cloud=True, cloudProvider=new)
+    t.pop(continuity.SIDS.get(new, ""), None)
+    t["model"] = continuity._cloud_default_model(tid, t, new)
+    t["run"] = "idle"
+    t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, "", branch, from_cloud=True, to_cloud=True)
+    pushed = next((m for m in store.state["messages"] if m.get("id") == pending.get("msg")), None)
+    wip = "push-turn" if pushed and pushed.get("state") == "answered" else ""   # the session's own commit and push turn
+    moved = {"from": old, "to": new, "why": why, "kind": "red", "until": str(pending.get("resets") or ""),
+             "at": store.now(), "msg": msg_id, "cloud": True, **({"branch": branch} if branch else {}),
+             **({"wip": wip} if wip else {})}
+    t.setdefault("failovers", []).append(moved)
+    t["movedFrom"] = moved
+    t["now"] = continuity.row_note(t)
+    store.log_decision({"thread": tid, "decision": "red-handover", "from": old, "to": new, "source": "rule",
+                        "cloud": True, "used": pending.get("used"), "resets": pending.get("resets"),
+                        **({"branch": branch} if branch else {}), **({"wip": wip} if wip else {}),
+                        "reason": f"{old}'s session had its turn to commit and push its work" + (f" to {branch}" if branch else "")
+                                  + f"; {new} takes the thread in a fresh session at this turn boundary"})
+    return new
+
+
 def view() -> dict[str, Any]:
     """GET /api/quota: per account, its level and the windows that still count."""
     y, r = thresholds()
@@ -297,3 +390,28 @@ def view() -> dict[str, Any]:
         accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
         out = {a: {"level": "out" if continuity.is_out(a) else level(a), "windows": windows(a)} for a in accs}
     return {"yellow": y, "red": r, "enforce": on(), "accounts": out}
+
+
+def note() -> str:
+    """For ORCH's notes: one line naming each engine that is Yellow, Red or out, with its most used window and reset;
+    '' when every engine with a reading is green."""
+    parts: list[str] = []
+    with store.lock:
+        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
+        for a in accs:
+            if continuity.is_out(a):
+                parts.append(f"{a} out until {continuity.back_at(a)}")
+                continue
+            lv = level(a)
+            if lv == "green":
+                continue
+            live = windows(a)
+            name, w = max(live.items(), key=lambda kv: _num(kv[1].get("used")) or 0.0, default=("", {}))
+            used = _num(w.get("used"))
+            parts.append(f"{a} {lv}" + (f" ({used:.0f}% of {name}" if used is not None else f" ({name}")
+                         + (f", resets {w['resets']})" if w.get("resets") else ")"))
+    if not parts:
+        return ""
+    how = ("new threads and reviews go to the next engine of the order; threads on a Red engine move at their next turn "
+           "boundary" if on() else "readings only: continuity is off, nothing moves")
+    return "\n(board: subscription usage: " + "; ".join(parts) + f". {how}.)"
