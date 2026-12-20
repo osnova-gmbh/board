@@ -118,7 +118,14 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
     """The user's own message to a thread. The steps it names are their go-ahead; a plain yes covers what the board
     last asked them about; a no takes back what was asked and what it names. Anything else leaves earlier go-aheads
     as they are. Returns the classes this message gave. Under the lock."""
+    # Any owner reply ends automatic retry, including a quoted step that grants nothing.
     t.pop("retry", None)
+    if (t.get("askedStep") or {}).get("cards") and not _answers_step(text or "", _asked_text(t)):
+        from . import permissions
+        if not useronly.REFUSAL.match((text or "").replace("’", "'")):
+            permissions.restore_cards(t)
+            if QUOTED_STEP.search(text or ""):
+                return []
     asked = [c for c in (t.pop("askedClasses", None) or []) if c in policy.BY_ID]
     t.pop("askedStep", None)
     text = text or ""
@@ -151,8 +158,23 @@ APPROVER = re.compile(r"^(ORCH|supervisor:[a-z0-9][a-z0-9-]{0,31})$")
 QUOTED_STEP = re.compile(r"\(\d{1,2}:\d{2}\):\s*(.+)$", re.S)
 
 
-def _norm(text: str) -> str:
-    return " ".join((text or "").split())
+def _asked_text(t: Thread) -> str:
+    target = t.get("askedStep") or {}
+    step = str(target.get("step") or t.get("needs") or "")
+    if not target:
+        step = step.removeprefix("The orchestrator's next step needs your yes: ").removesuffix(" Go ahead?")
+    return step
+
+
+def _answers_step(text: str, step: str) -> bool:
+    """Accept an unqualified yes or the entire step, never a class match or a partial quotation."""
+    quoted = QUOTED_STEP.search(text)
+    if quoted:
+        if quoted.group(1) != step:
+            return False
+        text = text[:quoted.start()]
+    return bool(re.fullmatch(r"(?i)\s*(?:yes|yep|yeah|ok(?:ay)?|approved?|agreed|confirmed?|sure|fine|"
+                             r"go\s+ahead|do\s+(?:it|that|so|both|all)|proceed)(?:,?\s+go\s+ahead)?[.!\s]*", text))
 
 
 def _approval_spent(g: object, run: str, onward: bool) -> bool:
@@ -171,11 +193,7 @@ def _yes_to_asked(text: str, asked: list[str]) -> bool:
     words that name an asked kind as a go-ahead; never a no or a yes that puts the step off."""
     if useronly.REFUSAL.match(text.replace("’", "'")) or _puts_off(text):
         return False
-    # YES also accepts standalone commands such as "push". An instruction must cover
-    # every held class before it can answer the question on the approver's behalf.
-    plain_yes = re.fullmatch(r"(?i)\s*(?:yes|yep|yeah|ok(?:ay)?|approved?|agreed|confirmed?|sure|fine|"
-                             r"go\s+ahead|do\s+(?:it|that|so|both|all)|proceed)(?:,?\s+go\s+ahead)?[.!\s]*", text)
-    return bool(plain_yes or set(asked).issubset(useronly.go_ahead_classes(text)))
+    return _answers_step(text, "") or set(asked).issubset(useronly.go_ahead_classes(text))
 
 
 def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[list[str], list[str]]:
@@ -185,27 +203,21 @@ def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[
     the user's: ([], the kinds only the user may approve). Anything that is no yes to a held step: ([], []). Under the
     lock."""
     asked = [c for c in t.get("askedClasses") or [] if c in policy.BY_ID]
-    if not APPROVER.match(by or "") or not asked or not _yes_to_asked(text or "", asked):
+    if not APPROVER.fullmatch(by or "") or not asked or not text:
         return [], []
+    step = _asked_text(t)
+    exact = _answers_step(text, step)
     alone = [c for c in asked if c in USER_ALONE]
+    if not exact and not (alone and _yes_to_asked(text, asked)):
+        return [], []
     if alone:
         return [], alone
     if refusal_of(t, classes=asked):
         return [], asked
-    held = _held_back(text or "")
-    if set(asked) & held:
+    target = t.get("askedStep") or {}
+    cards = target.get("cards") or []
+    if cards and any(not card.get("classes") or not set(card["classes"]).issubset(asked) for card in cards):
         return [], []
-    # the yes is bound to the step the board actually asked about: a button that quotes another step (a stale card,
-    # a step asked earlier) approves nothing, and the question stays asked
-    asked_step = t.get("askedStep")
-    target: dict[str, Any] = asked_step if isinstance(asked_step, dict) else {}
-    bound = _norm(str(target.get("step") or t.get("needs") or ""))
-    quoted = QUOTED_STEP.search(text or "")
-    if quoted and _norm(quoted.group(1)) not in bound:
-        return [], []
-    step = _norm(str(target.get("step") or t.get("needs") or ""))[:300]
-    cards = [c for c in target.get("cards") or [] if isinstance(c, dict) and c.get("command")]
-    prose = set(target.get("classes") or []) if target.get("prose") else set()
     ap = t.setdefault("goAheads", {}).setdefault("approved", {})
     for c in asked:
         # A spent per-step grant must not mask the fresh approval in describe() or used().
@@ -213,9 +225,11 @@ def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[
         if _spent(c, user.get(c), run_now(t), True):
             user.pop(c, None)
         # a held command (an unanswered card) is approved as that command, never as every step of its kind
-        commands = [] if c in prose else [str(k["command"]) for k in cards if c in (k.get("classes") or [])]
+        commands = [str(k["command"]) for k in cards if c in (k.get("classes") or [])]
+        if not cards and step:
+            commands = [step[5:-1] if step.startswith("run `") and step.endswith("`") else step]
         ap[c] = {"at": at or store.now(), "by": by, "step": step, "why": f"{by}: " + textrules.short(text, 120),
-                 **({"commands": commands} if commands else {})}
+                 "commands": commands}
     t.pop("askedClasses", None)
     t.pop("askedStep", None)
     return asked, []
@@ -629,7 +643,7 @@ def current(t: Thread | None, run: str | None = None, onward: bool = False,
     for c, g in (ga.get("approved") or {}).items():
         if c in policy.BY_ID and c not in USER_ALONE and out.get(c) != "user" and not _approval_spent(g, run, onward):
             cmds = g.get("commands") if isinstance(g, dict) else None
-            if command is not None and cmds and _norm(command) not in {_norm(str(x)) for x in cmds}:
+            if command is not None and (not cmds or command not in cmds):
                 continue                             # approved as another command: not this one
             out[c] = "user"
     said_no = {c for r in refused(t) for c in r.get("classes") or []}

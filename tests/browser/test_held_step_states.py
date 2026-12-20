@@ -54,13 +54,18 @@ def test_held_card_fallback_and_approval_attribution(tmp_path: Path, width: int)
         row = page.locator('[data-t="T5"]').first
         expect(row).to_be_visible()
         open_chat(page, "T5")
-        body = page.locator("body")
+        # On phones the table is hidden behind the selected thread. Check the visible card itself.
+        page.locator("#panel-view").click()
+        body = page.locator("#scr-feed .scr").filter(has_text="got no answer on their cards").first
+        expect(body).to_be_in_viewport()
+        expect(body).to_be_visible()
         expect(body).to_contain_text("got no answer on their cards")
         expect(body).to_contain_text(KEY)
         expect(body).to_contain_text("rule: reading out credentials")
         expect(body).to_contain_text(RELEASE)
         expect(body).to_contain_text("rule: publishing a release")
-        expect(page.get_by_text("yes, go ahead", exact=True).first).to_be_visible()
+        expect(page.locator("#scr-actions").get_by_role("button", name="yes, go ahead", exact=True)).to_be_visible()
+        assert body.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
         page.screenshot(path=OUT / f"held-steps-{width}-fallback.png")
         # the approval: who approved the held step, in their own name
         open_chat(page, "T6")

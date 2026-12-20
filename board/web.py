@@ -2185,7 +2185,7 @@ class H(BaseHTTPRequestHandler):
                     approver = ("supervisor:" + self._relayed) if self._relayed else "ORCH" if who_sent == "ORCH" else ""
                     approved: list[str] = []
                     if approver and tid != "ORCH" and not compact and not ordered:
-                        step = " ".join(str(t.get("needs") or "").split())
+                        step = str(t.get("needs") or "")
                         approved, alone = grants.approve_held(t, text, approver)
                         if alone:
                             store.log_decision({"thread": tid, "decision": "held-approval-refused", "by": approver,
@@ -2201,7 +2201,7 @@ class H(BaseHTTPRequestHandler):
                         msg["heldApproved"] = {"by": approver, "classes": approved}
                         store.log_decision({"thread": tid, "decision": "held-approved", "by": approver,
                                             "class": approved[0], "classes": approved,
-                                            "step": textrules.short(step, 300), "message": msg["id"]})
+                                            "step": step, "message": msg["id"]})
                         # its answer takes the question off the row, as the user's own words would
                         t["options"], t["needs"], t["status"] = [], "", "working"
                         t.pop("escalated", None)
