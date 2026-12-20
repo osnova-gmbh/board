@@ -634,3 +634,82 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
             proc.wait(timeout=5)
         if proc.stdout:
             proc.stdout.close()
+
+
+def test_interrupted_cloud_launch_releases_only_its_message_after_restart(tmp_path: Path) -> None:
+    # First Board process exits after claiming the request, before recording a session.
+    _run_board(tmp_path, """
+        tid = "T1403"
+        t = dict(id=tid, title="work", cloud=True, cloudProvider="codex", engine="codex",
+                 cwd=str(config.DATA), status="working", driver="board", run="running",
+                 pid=os.getpid(), runId="cut", log=str(config.LOGS / "T1403-cut.jsonl"),
+                 updated="2020-01-01T00:00:00Z", options=[])
+        store.state["threads"][tid] = t
+        for mid, state in [("first", "running"), ("next", "queued")]:
+            store.state["messages"].append(dict(id=mid, thread=tid, state=state, text=mid, principal="user", at=t["updated"]))
+        cloudturns.claim(dict(thread=tid, message="first", run="cut", session="", request_guard=str(cloudturns.guard(tid))))
+        store.save_and_push()
+        store.flush()
+    """)
+    client = tmp_path / "codex-exec"
+    client.write_text("""#!/bin/sh
+if [ "$1" = "--help" ]; then echo '--cloud --json'; exit 0; fi
+for arg in "$@"; do if [ "$arg" = resume ]; then exit 1; fi; done
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"fresh"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+echo '{"type":"turn.completed","usage":{}}'
+""", encoding="utf-8")
+    client.chmod(0o755)
+    _run_board(tmp_path, """
+        import json, sqlite3, time
+        from board import status
+        tid = "T1403"
+        t = store.state["threads"][tid]
+        app.reconcile_startup_state(store.state, set())
+        assert t["needs"] == cloudturns.NO_SESSION and status.cloud_blocked(t), t
+        cloudobserve.observe(tid, "")
+        assert cloudturns.has_guard(tid) and not runs.stranded()
+        with sqlite3.connect(config.DATA / "board.db") as db:
+            db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
+        cloudobserve.observe(tid, "")
+        cloudobserve.observe(tid, "")
+        assert not cloudturns.has_guard(tid) and not t.get("hold"), t
+        assert cloudturns.seen(cloudturns.guard(tid), "first") and cloudturns.retired(cloudturns.guard(tid), "cut")
+        assert not cloudturns.reason(tid, t, "next")
+        assert [m["id"] for _, m in runs.stranded()] == ["next"]
+        assert t["engine"] == t["cloudProvider"] == "codex" and not t.get("cloudSid")
+        decisions = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
+        assert len([d for d in decisions if d["decision"] == "cloud-request-abandoned"]) == 1
+        if os.name == "posix":
+            assert tid in runs.sweep_queue(), (t, store.state["messages"])
+            deadline = time.monotonic() + 15
+            while tid in store.procs and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert t.get("cloudSid") == "fresh" and t["cloudProvider"] == "codex", (t, store.state["messages"])
+            assert cloudturns.collected_receipt(tid, "next")["session"] == "fresh"
+    """, extra_env={"BOARD_CODEX_CLOUD": str(client)})
+
+
+def test_old_cloud_guard_keeps_session_or_live_watcher(tmp_path: Path) -> None:
+    _run_board(tmp_path, """
+        import sqlite3, subprocess, time
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        dead_pid = child.pid
+        from board import settle
+        for tid, session, sid, pid in [("T1", "remote", "", dead_pid), ("T2", "", "remote", dead_pid),
+                                       ("T3", "", "", os.getpid())]:
+            t = dict(id=tid, cloud=True, cloudProvider="codex", cloudSid=sid, cwd=str(config.DATA),
+                     status="need", run="idle", runId="r", updated="2020-01-01T00:00:00Z", needs=cloudturns.WAIT)
+            store.state["threads"][tid] = t
+            path = cloudturns.guard(tid)
+            cloudturns.claim(dict(thread=tid, message="first", run="r", session=session, request_guard=str(path)))
+            cloudturns.receipt(path, watcher_pid=pid)
+            with sqlite3.connect(config.DATA / "board.db") as db:
+                db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
+            cloudobserve.observe(tid, "")
+            assert not settle.due(t, "cloud-request", time.time())
+            assert cloudturns.has_guard(tid) and not t.get("hold")
+    """)

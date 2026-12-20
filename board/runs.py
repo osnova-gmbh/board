@@ -1673,8 +1673,8 @@ def _read_run(
     from . import cloudturns, delivery
     if errored and cloud_run:
         cloudoverflow.retire_failed_launch(tid, t_snap, final)     # an overflowed Codex launch that never reached Codex
-    unresolved_codex = bool(cloud_run and cloud.provider(t_snap) == engines.CODEX
-                            and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t_snap)))
+    cloud_wait = cloudturns.reason(tid, t_snap) if cloud_run else ""
+    unresolved_codex = bool(cloud_wait)
     rejected_record = delivery.rejected(tid, t_snap, msg_snap) if unresolved_codex else None
     with store.lock:
         t = store.state["threads"][tid]
@@ -1687,7 +1687,7 @@ def _read_run(
         if unresolved:
             # A dead watcher can leave a plausible partial answer. It is not a terminal remote result.
             errored = True
-            final = "the run ended with an error: " + cloudturns.WAIT + ("\n\nPartial output:\n" + final if final else "")
+            final = "the run ended with an error: " + cloud_wait + ("\n\nPartial output:\n" + final if final else "")
 
         # A stopped/failed snapshot may already be saving before its committed-ID
         # index is published. Preserve its identity before changing completion fields.
@@ -1923,7 +1923,7 @@ def _read_run(
                     available_cloud=cloud_ready)
         if unresolved and not closed:
             if not delivery.wait(tid, t, msg, record=rejected_record):
-                t["needs"] = cloudturns.WAIT
+                t["needs"] = cloud_wait
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":

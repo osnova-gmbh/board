@@ -148,6 +148,22 @@ def observe(tid, exe):
             return
         session = record.get("session") or t.get("cloudSid") or ""
         if not session:
+            created = store.ts(info.get("created_at"))
+            if not has_guard or not created or time.time() - created < delivery.OBSERVE_SECONDS:
+                return
+            why = "launch process gone and no session ID after the observation window"
+            if not cloudturns.release_guard(
+                    tid, info["run"], state="abandoned", reason=why, expected_run=info["run"],
+                    expected_version=info["version"], audit_extra={"by": "observer", "remote_status": "unknown"}):
+                return
+            if str(t.get("needs") or "").startswith((cloudturns.NO_SESSION, cloudturns.WAIT, "Observing active Codex Cloud turn")):
+                t["needs"] = ""
+            t.pop("observingCloud", None)
+            store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": "observer",
+                                "run": info["run"], "message": record["message"], "remote_status": "unknown", "reason": why})
+            store.save_and_push()
+            return
+        if not exe and record.get("status") != "refused-active":
             return
         if not record.get("session"):
             record = {**record, "session": session}
@@ -313,7 +329,7 @@ def _apply_history(tid, info, record, data, ready=None):
 def _reconcile_collected(tid: str, exe: str) -> bool:
     """Recover or retire queued cloud messages that already have a completed/abandoned tombstone on disk."""
     path = cloudturns.guard(tid)
-    blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT)
+    blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION)
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
@@ -434,7 +450,7 @@ def worker():
                 m["thread"] for m in store.state["messages"]
                 if m.get("state") == "queued" and not m.get("review")
                 and str((store.state["threads"].get(m["thread"]) or {}).get("needs") or "").startswith(
-                    ("Cloud request already collected/retired", cloudturns.WAIT))
+                    ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION))
             }
             ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == "codex"
                    and t.get("run") != "running" and t.get("status") != "done" and not t.get("hold") and t.get("runId")]
@@ -451,7 +467,7 @@ def worker():
         for _ in range(min(256, len(ids))):
             tid = ids[_cursor % len(ids)]
             _cursor += 1
-            if not exe and tid not in waiting and tid not in blocked_queued:
+            if not exe and tid not in waiting and tid not in blocked_queued and not cloudturns.has_guard(tid):
                 continue
             if not cloudturns.has_guard(tid):
                 if _reconcile_collected(tid, exe):

@@ -208,6 +208,10 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                         and thread.get("driver") in ("board", None)):
                     thread["cutOff"] = msg["id"]
     for tid, thread in threads_map.items():
+        if (isinstance(thread, dict) and tid not in reattached and thread.get("run") != "running"
+                and thread.get("cloud") and thread.get("cutOff") and not thread.get("hold")
+                and thread.get("status") != "done" and cloudturns.reason(tid, thread) == cloudturns.NO_SESSION):
+            thread["needs"] = cloudturns.NO_SESSION
         if isinstance(thread, dict) and thread.pop("waitingWinVerify", None):
             if thread.get("status") == "working" and tid not in reattached and thread.get("run") != "running":
                 thread["status"] = "need"
