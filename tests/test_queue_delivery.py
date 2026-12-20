@@ -188,6 +188,11 @@ class Watchdog(Base):
                 act.done = True
         return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep)
 
+    def test_a_review_can_read_for_twice_the_quiet_window(self):
+        self.msg["review"] = "quality"
+        self.assertEqual(self.watch(runs.RunActivity(), 25), "stalled")
+        self.assertEqual(self.msg["stalled"], 20)
+
     def test_a_silent_run_is_closed_with_a_visible_note(self):
         act = runs.RunActivity()
         self.assertEqual(self.watch(act, 20), "stalled")

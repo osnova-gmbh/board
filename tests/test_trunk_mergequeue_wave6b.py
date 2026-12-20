@@ -695,6 +695,8 @@ class Queue(unittest.TestCase):
         ):
             self.info["comments"].clear()
             os.environ["BOARD_MERGE_QUEUE"] = mode
+            store.state["threads"]["T1"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": HEAD}]}}
             res = cloudmerge.request("T1", REPO, 12, HEAD)
             reply = cloudmerge.reply_text(REPO, 12, HEAD, res)
             self.assertIn(label, reply)
@@ -799,6 +801,8 @@ class Queue(unittest.TestCase):
         self.enterContext(patch.object(policy, "_gh_json", transport))
         self.enterContext(patch.object(cloudmerge, "RUN", run_transport))
         try:
+            store.state["threads"]["T680"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": HEAD}]}}
             first = cloudmerge.request("T680", REPO, 12, HEAD)
             self.assertTrue(first["ok"] and first["queued"], first)
             self.assertEqual(first["queue"], "trunk-direct")
@@ -811,6 +815,8 @@ class Queue(unittest.TestCase):
             # Force-push to a new head queues again even while the earlier comment remains on GitHub.
             new_head = "f" * 40
             pr_state["headRefOid"] = new_head
+            store.state["threads"]["T680"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": new_head}]}}
             third = cloudmerge.request("T680", REPO, 12, new_head)
             self.assertTrue(third["ok"] and third["queued"] and not third.get("already"), third)
             self.assertEqual(len([a for a in received if a[:2] == ["pr", "comment"]]), 2)
@@ -985,6 +991,8 @@ class Queue(unittest.TestCase):
             patch.object(policy, "_gh_json", fake_view),
             patch.object(cloudmerge, "RUN", fake_run),
         ):
+            store.state["threads"]["T680"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": HEAD}]}}
             res = cloudmerge.request("T680", REPO, 12, HEAD)
             self.assertTrue(res["ok"] and res["queued"], res)
             # refusal() fetches pr view once (with mergeable,mergeStateStatus) and passes pr_data to policy.pr_check(),
