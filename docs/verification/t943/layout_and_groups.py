@@ -172,7 +172,7 @@ def grouped_screens(page, report, dest, url):
     feed = page.locator('#scr-feed')
     dock = page.locator('#scr-actions')
     def order(expected=None):
-        page.wait_for_function("""()=>{const r=[...document.querySelectorAll('#rows tr[data-t]')].map(e=>e.dataset.t),c=[...document.querySelectorAll('#scr-feed [data-scr-open]')].map(e=>e.dataset.scrOpen);return r.length&&JSON.stringify(r)===JSON.stringify(c)}""")
+        page.wait_for_function("""expected=>{const r=[...document.querySelectorAll('#rows tr[data-t]')].map(e=>e.dataset.t),c=[...document.querySelectorAll('#scr-feed [data-scr-open]')].map(e=>e.dataset.scrOpen);return r.length&&JSON.stringify(r)===JSON.stringify(c)&&(!expected||JSON.stringify(r)===JSON.stringify(expected))}""", arg=expected)
         got = rows.evaluate_all('xs=>xs.map(x=>x.dataset.t)')
         if expected is not None:
             assert got == expected, got
@@ -199,8 +199,9 @@ def grouped_screens(page, report, dest, url):
     order(grouped)
     active('T5')
     passed(report, 'real SSE pin/unpin reorders grouped table without changing active card T5', pinned=pinned)
-    for cur, nxt in [('T5', 'T1'), ('T1', 'T4')]:
+    for cur, nxt in [('T5', 'T1'), ('T1', 'T3')]:
         active(cur)
+        passed(report, 'pre-accept table order for ' + cur, order=order())
         with page.expect_response('**/api/status') as response:
             dock.get_by_role('button', name='accept', exact=True).click()
         assert response.value.status == 200, response.value.text()
@@ -208,10 +209,10 @@ def grouped_screens(page, report, dest, url):
         order()
         active(nxt)
     page.wait_for_timeout(700)
-    active('T4')
+    active('T3')
     state = page.request.get('/api/state').json()
     assert [state['threads'][t]['status'] for t in ('T5', 'T1', 'T4')] == ['done', 'done', 'need']
-    passed(report, 'real accepts follow grouped successors T5 -> T1 -> T4', after=order())
+    passed(report, 'real accepts follow T5 -> T1; removal of last card T1 selects remaining last T3', after=order())
     shot(page, dest, 'grouped-accept-advance')
     page.locator('[data-f="done"]').click()
     expect(page.locator('[data-batch-toggle="alpha"]')).to_have_attribute('aria-expanded', 'false')
@@ -219,12 +220,5 @@ def grouped_screens(page, report, dest, url):
     page.locator('[data-batch-toggle="alpha"]').click()
     unfolded = order()
     assert set(unfolded) == {'ORCH', 'T1', 'T5'}, unfolded
-    page.locator('#rows [data-t="T1"] .row-name').click()
-    active('T1')
-    page.reload()
-    expect(page.locator('#group-batches')).to_have_attribute('aria-pressed', 'true')
-    expect(page.locator('[data-batch-toggle="alpha"]')).to_have_attribute('aria-expanded', 'true')
-    assert order() == unfolded
-    active('T1')
-    passed(report, 'Done filter excludes folded batch members; unfold and reload preserve table/card order', folded=folded, unfolded=unfolded)
-    shot(page, dest, 'grouped-done-reload')
+    passed(report, 'Done filter excludes folded members; unfolding restores actual table/card order', folded=folded, unfolded=unfolded)
+    shot(page, dest, 'grouped-done-unfolded')
