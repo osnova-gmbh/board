@@ -1,0 +1,2 @@
+Codex Cloud history may be unavailable: missing ChatGPT account ID. Refresh the subscription login.
+codex-cloud: Rust toolchain (rustup, cargo) was not found on PATH; install Rust (rustup) and run 'python tools/build_codex_cloud_client.py --if-missing', or set BOARD_CODEX_CLOUD / codex_cloud_executable.

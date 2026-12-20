@@ -636,13 +636,13 @@ class TokenCount:
 
     "use": the run's own share by model: new input ("in"), cache writes ("cw"), output ("out"), cache reads ("cr") and
     the dollars at API list prices ("usd", None where nothing prices the model). It is never a running total unless
-    cum=True is explicitly set (resumed codex exec / codex cloud sessions whose turn.completed carries session totals,
+    cum=True is explicitly set (local Antigravity and Codex session totals,
     which downstream aggregators difference by (engine, session or thread)):
     - Claude: the sum of every result line's model_usage_since_last_result, else modelUsage when fresh=True, else
       per-run result.usage attributed to the run's model. A log with none of those keeps the running total (cum=True);
     - Codex, Antigravity and Pi: the runners write a "board.usage" line for every model call (codex_runner.py: the
       app-server's thread/tokenUsage/updated; antigravity_cloud_runner.py: ACP prompt usage; steer_runner.py: Pi/agy),
-      a "codex exec" turn.completed carries its usage (marked cum=True when resuming a session);
+      local agy and codex exec report session snapshots via turn.completed;
     - cloud: the result's board_usage (the turn's tokens by model, cloud_runner.py) or Antigravity Cloud result.usage.
     fresh: a single call that starts its own session (the decider, a summary, an unresumed run or review): its
     modelUsage is its own share.
@@ -711,10 +711,16 @@ class TokenCount:
 
     def see(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
+        if t == "event_msg" and isinstance(ev.get("payload"), dict) and ev["payload"].get("type") == "token_count":
+            ev = ev["payload"]
+            t = "token_count"
         if t in ("board.run", "board.cloud", "board.engine") and ev.get("model"):
             self.model_hint = str(ev["model"])
         elif t == "system" and ev.get("subtype") == "init" and ev.get("model"):
             self.model_hint = str(ev["model"])
+        if t == "board.session" and ev.get("engine") == engines.ANTIGRAVITY:
+            self.provider = engines.ANTIGRAVITY
+            self.session_id = str(ev.get("id") or self.session_id)
         if t == "board.cloud" and ev.get("provider"):
             self.provider = str(ev["provider"])
         if t == "board.cloud" and ev.get("session") and not self.session_id:
@@ -763,28 +769,39 @@ class TokenCount:
             # cachedReadTokens == totalTokens, tests/fixtures/usage_streams/agy_acp_cache_read.jsonl); Codex includes them
             self._add_result_usage(ev["usage"], model,
                                    claude_semantics="claude" in model.lower() or self.provider == "antigravity")
-        elif t == "turn.completed" and isinstance(ev.get("usage"), dict):
-            u = ev["usage"]
-            cached = int(u.get("cached_input_tokens") or 0)
-            new_in = max(0, int(u.get("input_tokens") or 0) - cached)
-            out_tok = int(u.get("output_tokens") or 0)
-            if ev.get("source") != "board-usage":                              # (a cloud run's own turn line: its result says it)
-                if self.resumed_codex or ev.get("cumulative"):
-                    self.codex_cum = True
-                    if ev.get("session"):
-                        self.session_id = str(ev["session"])
-                    self.turns = new_in + out_tok
-                    self.use[""] = _use_row("", new_in, 0, out_tok, cached, None)
-                    if _reasoning(u):
-                        self.use[""]["re"] = _reasoning(u)
-                else:
-                    self.turns += new_in + out_tok
-                    self.add(str(ev.get("model") or u.get("model") or ""), new_in, int(u.get("cache_write_input_tokens") or 0),
-                             out_tok, cached, None, _reasoning(u))
-            else:
-                self.turns += new_in + out_tok
+        elif t in ("turn.completed", "token_count") and not self.seen_board_usage:
+            if ev.get("source") == "board-usage":
+                return  # Claude cloud's result carries this turn, broken down by model
+            turn = ev["turn"] if isinstance(ev.get("turn"), dict) else {}
+            info = ev["info"] if isinstance(ev.get("info"), dict) else {}
+            u = ev.get("usage") or turn.get("usage") or info.get("total_token_usage")
+            if not isinstance(u, dict):
+                return
+            cached = int(u.get("cached_input_tokens") or u.get("cachedInputTokens") or 0)
+            new_in = max(0, int(u.get("input_tokens") or u.get("inputTokens") or 0) - cached)
+            out_tok = int(u.get("output_tokens") or u.get("outputTokens") or 0)
+            cw = int(u.get("cache_write_input_tokens") or u.get("cacheWriteInputTokens") or 0)
+            if not any((new_in, cached, out_tok, cw)):
+                return  # an empty completion must not erase a preceding token_count
+            self.session_id = str(ev.get("session") or self.session_id)
+            if (self.resumed_codex or self.provider in (engines.CODEX, engines.ANTIGRAVITY)
+                    or ev.get("session") or ev.get("cumulative") or t == "token_count") and ev.get("cumulative") is not False:
+                self.codex_cum = True
+                self.use.clear()
+            elif ev.get("cumulative") is not False and self.session_id:
+                # A fresh exec can become the first baseline when this session resumes.
+                self.use_source = "turn.completed"
+            self.add(str(ev.get("model") or u.get("model") or self.model_hint), new_in, cw,
+                     out_tok, cached, None, _reasoning(u))
         elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi, Antigravity)
+            if self.codex_cum and not self.seen_board_usage:
+                self.use.clear()  # prefer runner deltas over a redundant stream snapshot
+                self.codex_cum = False
             self.seen_board_usage = True
+            if ev.get("scope") in ("session", "cumulative") or ev.get("cumulative"):
+                self.codex_cum = True
+                self.session_id = str(ev.get("session") or ev.get("thread_id") or self.session_id)
+                self.use.clear()
             self.add(str(ev.get("model") or self.model_hint or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
                      ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0)
         elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
@@ -851,10 +868,69 @@ def _wake_stats() -> None:
     statscache._wake.set()
 
 
+def _primary(use: dict[str, Any]) -> int:
+    return sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
+               for u in use.values() if isinstance(u, dict))
+
+
+def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Subtract counters by model, including snapshots whose model was previously unnamed."""
+    own_use: dict[str, dict[str, Any]] = {}
+    for m, u in raw_use.items():
+        if not isinstance(u, dict):
+            continue
+        pu = prev_use.get(m, {})
+        if not pu and len(raw_use) == len(prev_use) == 1:
+            pu = next(iter(prev_use.values()))
+        row: dict[str, Any] = {
+            "in": max(0, int(u.get("in") or 0) - int(pu.get("in") or 0)),
+            "cw": max(0, int(u.get("cw") or 0) - int(pu.get("cw") or 0)),
+            "out": max(0, int(u.get("out") or 0) - int(pu.get("out") or 0)),
+            "cr": max(0, int(u.get("cr") or 0) - int(pu.get("cr") or 0)),
+            "usd": None,
+        }
+        if u.get("re") or pu.get("re"):
+            row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
+        if pu and isinstance(u.get("usd"), (int, float)) and (not isinstance(pu.get("usd"), (int, float)) or m not in prev_use):
+            row["usd"] = pricing.estimate(m, row["in"], row["cw"], row["out"], row["cr"])
+        elif isinstance(u.get("usd"), (int, float)):
+            p_usd = float(pu["usd"]) if isinstance(pu.get("usd"), (int, float)) else 0.0
+            row["usd"] = round(max(0.0, float(u["usd"]) - p_usd), 6)
+        own_use[m] = row
+    return own_use
+
+
+def _session_delta(raw: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep the original counters for the next run, but book only this run's share."""
+    baseline = (previous.get("sessionUse") or previous["use"]) if previous else {}
+    prior = _primary(baseline)
+    use = _difference(raw["use"], {} if _primary(raw["use"]) < prior * 0.95 else baseline)
+    tokens = sum(u["in"] + u["cw"] + u["out"] for u in use.values())
+    by = {m: u["usd"] for m, u in use.items() if u.get("usd") is not None}
+    delta = dict(sessionUse=raw["use"], use=use, tokens=tokens, cum=False)
+    if by:
+        delta.update(spend=round(sum(by.values()), 6), spendBy=by)
+    return delta
+
+
+def _settle_session(rid: str, row: dict[str, Any]) -> None:
+    runs, _ = load()
+    current = {**runs.get(rid, {}), **row}
+    if current.get("engine") not in (engines.ANTIGRAVITY, engines.CODEX) or current.get("kind") == "review":
+        return
+    previous = max((r for key, r in runs.items() if key != rid and r.get("engine") == current["engine"]
+                    and (r.get("session") or r.get("thread")) == (current.get("session") or current.get("thread"))
+                    and r.get("kind") != "review" and r.get("use") and not r.get("suspect")
+                    and r.get("at", 0) <= current.get("at", 0)), key=lambda r: r.get("at", 0), default=None)
+    row.update(_session_delta(current, previous))
+
+
 def record_end(run_id: str, msg: dict[str, Any], tokens: TokenCount | None = None) -> None:
     cost = msg.get("cost")
     row = {"ev": "end", "run": run_id, "end": now_s(), "outcome": str(msg.get("state") or ""),
            "cost": cost if isinstance(cost, (int, float)) else None, **(tokens.fields() if tokens else {})}
+    if row.get("use") and (row.get("cum") or row.get("useSource") == "turn.completed"):
+        _safe(lambda: _settle_session(run_id, row))
     _safe(lambda: _append([row]))
     _safe(_wake_stats)
     _safe(lambda: _audit_end(run_id, msg, row))
@@ -866,7 +942,7 @@ def log_tokens(path: pathlib.Path, *, fresh: bool = False, resumed_codex: bool =
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if ('"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line
+                if ('"board.session"' in line or '"token_count"' in line or '"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line
                         or "board_usage" in line or '"usage"' in line or '"board.run"' in line
                         or '"board.cloud"' in line or '"board.engine"' in line or '"init"' in line
                         or '"thread.started"' in line):
@@ -955,6 +1031,9 @@ def _head_facts(path: pathlib.Path) -> dict[str, Any]:
                 t = ev.get("type")
                 if t == "board.cloud":
                     out["cloud"] = True
+                    out["provider"] = ev.get("provider")
+                elif t == "board.session" and ev.get("engine") == engines.ANTIGRAVITY:
+                    out["engine"] = engines.ANTIGRAVITY
                 elif any(e.kind == "init" for e in events.read(ev)):
                     e = events.read(ev)[0]
                     out.setdefault("engine", events.CLAUDE)
@@ -1025,7 +1104,7 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
                                "backfilled": True}
         cloud = bool(facts.get("cloud"))
         row["where"] = "cloud" if cloud else "local"
-        eng = engines.CLAUDE if cloud else facts.get("engine")
+        eng = (facts.get("provider") or engines.CLAUDE) if cloud else facts.get("engine")
         if not eng:
             eng = engine_of(t) if t else engines.CLAUDE
             guessed.append("engine")
@@ -1086,6 +1165,7 @@ def ensure_backfill() -> None:
             _fill_spend(runs)
             _fill_use(runs)
             _reconcile_v2(runs)
+            _repair_sessions()
             return
         with store.lock:
             snap = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
@@ -1100,6 +1180,7 @@ def ensure_backfill() -> None:
         _mark_spend()
         _mark_use()
         _mark_reconcile_v2()
+        _repair_sessions()
 
 
 _fill_lock = threading.Lock()
@@ -1112,6 +1193,40 @@ _reconcile_v2_ledger = ""
 def _mark_reconcile_v2() -> None:
     global _reconcile_v2_ledger
     _reconcile_v2_ledger = str(LEDGER)
+
+
+def _repair_sessions() -> None:
+    """Replay old exec/agy reports once, including ledgers already reconciled by v2."""
+    if LEDGER.exists() and '"session-deltas"' in LEDGER.read_text(encoding="utf-8", errors="replace"):
+        return
+    runs, _ = load()
+    previous: dict[tuple[str, str], dict[str, Any]] = {}
+    updates = []
+    for rid, r in sorted(runs.items(), key=lambda item: item[1].get("at") or 0):
+        engine = r.get("engine")
+        if (engine not in (engines.CODEX, engines.ANTIGRAVITY) or r.get("kind") == "review"
+                or not r.get("end") or not r.get("thread") or r.get("suspect")):
+            continue
+        if not r.get("sessionUse"):
+            path = config.LOGS / f"{r['thread']}-{rid}.jsonl"
+            got = log_tokens(path, resumed_codex=engine == engines.CODEX)
+            if got.get("use"):
+                if not got.get("cum"):
+                    continue  # app-server and ACP already report deltas
+                r.update(got)
+            elif not (r.get("cum") or (engine == engines.ANTIGRAVITY and r.get("where") == "local")
+                      or (engine == engines.CODEX and r.get("where") == "cloud")):
+                continue
+        if not r.get("use"):
+            continue
+        key = (str(engine), str(r.get("session") or r["thread"]))
+        if not r.get("sessionUse"):
+            update = {"ev": "update", "run": rid, **_session_delta(r, previous.get(key))}
+            if r.get("session"):
+                update["session"] = r["session"]
+            updates.append(update)
+        previous[key] = r
+    _append([*updates, {"ev": "session-deltas", "at": now_s(), "repaired": len(updates)}])
 
 
 def _inspect_codex_log(path: pathlib.Path) -> tuple[bool, bool, bool, str]:
@@ -1287,27 +1402,9 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
             tok = r.get("tokens")
             if r.get("cum") and r.get("kind") != "review":
                 if raw_use is not None:
-                    cur_primary = sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
-                                      for u in raw_use.values() if isinstance(u, dict))
+                    cur_primary = _primary(raw_use)
                     reset = prev_use is None or (prev_primary > 0 and cur_primary < prev_primary * 0.95)
-                    own_use: dict[str, dict[str, Any]] = {}
-                    for m, u in raw_use.items():
-                        if not isinstance(u, dict):
-                            continue
-                        pu = {} if reset else (prev_use or {}).get(m, {})
-                        row: dict[str, Any] = {
-                            "in": max(0, int(u.get("in") or 0) - int(pu.get("in") or 0)),
-                            "cw": max(0, int(u.get("cw") or 0) - int(pu.get("cw") or 0)),
-                            "out": max(0, int(u.get("out") or 0) - int(pu.get("out") or 0)),
-                            "cr": max(0, int(u.get("cr") or 0) - int(pu.get("cr") or 0)),
-                            "usd": None,
-                        }
-                        if u.get("re") or pu.get("re"):
-                            row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
-                        if isinstance(u.get("usd"), (int, float)):
-                            p_usd = float(pu["usd"]) if isinstance(pu.get("usd"), (int, float)) else 0.0
-                            row["usd"] = round(max(0.0, float(u["usd"]) - p_usd), 6)
-                        own_use[m] = row
+                    own_use = _difference(raw_use, {} if reset else prev_use or {})
                     prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
                     prev_primary = cur_primary
                     own_tok = float(sum(u["in"] + u["cw"] + u["out"] for u in own_use.values()))
@@ -1323,8 +1420,7 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
                 # A non-cumulative first turn on a session (e.g. initial codex exec --cloud before resume) seeds the
                 # baseline so a subsequent cum=True resumed turn subtracts turn 1 instead of counting turn 1 twice.
                 if raw_use is not None and r.get("kind") != "review":
-                    cur_primary = sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
-                                      for u in raw_use.values() if isinstance(u, dict))
+                    cur_primary = _primary(raw_use)
                     if prev_use is None:
                         prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
                         prev_primary = cur_primary
