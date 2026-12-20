@@ -2,7 +2,11 @@
 
 This supplements [the T683 evidence ledger](../t683-orch-chat-queue-intake-steer-audit.md#remaining-obligations-and-orch-integration-receipt). The staging replay uses f3f70490a4335d47385ec34c9ead94aab49c1a3c. Historical reproduction targets f03cdc91b7a7c945fd46f671cb0e6c1b32733977. These are new captures.
 
-## Evidence boundaries
+## Authenticated Windows follow-up
+
+See [section 7](../t683-orch-chat-queue-intake-steer-audit.md#windows-host-supplement-2026-12-20) and the [host manifest](host/manifest.json). The historical S5B video below stops at preflight. Use [the authenticated Cloud trial](host/cloud1/1440.webm) and [the occupied intake trial](host/occupied2/1440.webm) for actual provider behavior. The [local Claude recording](host/claude/1440.webm) shows the quota error on the signed-in client. No successful Claude response is claimed.
+
+## Evidence boundaries of the earlier Linux replay
 
 The private protocol repository at 987794031915eb227b376b4c4132ee951cd55acc contains no tracked match for 22eb78c5d1. Its historical-closure assessment addresses protocol trials. It cannot establish the Python command's effects. Board's tracked matches for the run ID are report references. The Windows host's sanitized full command, affected paths and result or the equivalent prior session transcript are still needed.
 
@@ -24,7 +28,7 @@ Board's cloud.available returned false for Claude, Codex and Antigravity with cl
 | Case and video | Observed behavior |
 |---|---|
 | S1–2 [queue](queue/desktop.webm) | At about 3 s the sole idle send waits, then runs. At 4.5 s Chat still says busy before M2 is sent. At 6.5 s two waiting rows have controls. At 9.34 s Screen shows three messages, at about 10 s just M2. Compare screen.png, merged.png and back.png. Chat retains the M3 merge explanation. The untouched M2 answered and M3 points to it on disk. |
-| S3A [edit](edit/desktop.webm) | editing.png shows the draft. By 10.43 s removal is acknowledged. At 23.48 s the edited TAG2 has answered. TAG3 is absent on disk. |
+| S3A [edit](edit/desktop.webm) | editing.png shows the draft. By 10.43 s removal is acknowledged. At 23.48 s the edited TAG2 has answered. TAG3 disappears from the waiting list. Its record persists as `state: deleted` in [the disk sample](edit/observations.json). |
 | S3B [steer](steer/desktop.webm) | Send Now returned steered=true. At 8.18 s the follow-up awaits a reply. At 10.55 s Confirmed blue appears both in the live text and under the message. At 19.55 s the main task has answered. See progress.png and end.png. |
 | S3C [interrupt](interrupt/desktop.webm) | Codex exec returned stopped=true. At 10.57 s TAG1 is stopped and TAG2 runs. By 17.88 s TAG2 has answered. See waiting.png and finished.png. |
 | S3D [app](app/desktop.webm) | Normal send to Codex app-server auto-steered. At 6.89 s a busy banner coexists with the live reply and its duplicate. At 22.72 s the host has answered. See busy.png and end.png. |
@@ -47,3 +51,21 @@ Python 3.11.18, Playwright 1.66.1, Chromium 156.0.8078.79, Linux, system FFmpeg.
 For historical cases the fixture launched server.py in a git archive of f03cdc91. Controlled CLI processes supplied Claude stream events, Codex app-server steering and slow exec output. The fork used a synthetic saved Claude transcript, 1.2 s intake settle, 5.5 s main and 7 s intake. The cloud case seeded cloud=true in disposable ORCH state. No provider session started. For staging use the [probe](../t683-artifacts/staging-2026-12-19/probe_staging_recheck.py.txt) with local import and Chromium paths, exec sleep 8 s for SLOW and 5 s for intake, steering off, orch_intake false then true. For true send TAG4b before TAG5. The probe's intake boolean looks for a lane-level run field. Use the message states, decisions and viaFork to determine actual intake activity.
 
 The independent staging regression command with BOARD_CHROMIUM=/usr/bin/chromium and temporary BOARD_DATA and BOARD_UAT_OUT was `uv run pytest tests/test_steering.py tests/browser/test_concurrency_steering_ui.py -q`. Result was 37 passed and 7 subtests passed in 70.79 s. These tests use controlled engines. The original files, command audit and signed-in routing remain distinct from this replacement evidence.
+
+## Host evidence index
+
+The [historical and staging manifest](manifest.json) covers 108 entries.
+The [host manifest](host/manifest.json) adds 40. Compare SHA-256 against
+Git blob bytes because Windows can convert line endings in text files.
+All 148 matched before submission and all 25 WebMs decoded. The original
+four missing WebMs are outside both counts.
+
+| Trial | Chat | Screen | What the recording establishes |
+|---|---|---|---|
+| Local Codex | [desktop](host/codex/1440.webm) | [phone](host/codex/390.webm) | MAPLE43 completes with separate BIRCH44 and CEDAR45 replies. |
+| Local Claude | [desktop](host/claude/1440.webm) | [phone](host/claude/390.webm) | Weekly limit. Fork and retry failed. |
+| Cloud with ordinary follow-up | [desktop](host/cloud1/1440.webm) | [phone](host/cloud1/390.webm) | MAPLE43 then BIRCH44 through fresh intake. Screen still says working during summarization. |
+| Cloud with Send now | [desktop](host/occupied2/1440.webm) | [phone](host/occupied2/390.webm) | Monitoring stopped, BIRCH92 answered, CEDAR93 remained queued. |
+
+Use the [ordinary Cloud harness](host/host683.py.txt), [interruption harness](host/interrupt.py.txt)
+and [reconstructed local harness](host/local_trial.py.txt) as described in section 7.
