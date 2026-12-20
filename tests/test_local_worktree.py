@@ -1,4 +1,5 @@
-"""Real Git preflight: stale clones, dirty files, offline choices and conservative cleanup."""
+"""Real Git preflight: stale clones, dirty files, offline choices and conservative cleanup, and the checkout a board
+runs from, which no thread works in."""
 import os
 import pathlib
 import subprocess
@@ -259,3 +260,133 @@ def test_removed_worktree_state_survives_reload(repo, tmp_path, monkeypatch, cal
     restored = store.load()["threads"]["T648"]
     assert restored["cwd"] == str(local)
     assert "localWorktree" not in restored
+
+
+@pytest.fixture
+def boards(tmp_path, monkeypatch):
+    """A board's own checkout (config.HERE) on main, its Staging checkout next to it on staging, and their origin.
+    The setting local_worktree is off: what happens here happens because of the folder."""
+    origin, source = tmp_path / "origin.git", tmp_path / "source"
+    main_dir, staging_dir = tmp_path / "board", tmp_path / "board-staging"
+    git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", str(origin), str(source))
+    (source / "file").write_text("released")
+    (source / ".gitignore").write_text(".worktrees/\n")
+    git(source, "add", ".")
+    git(source, "commit", "-m", "released")
+    git(source, "push", "origin", "main")
+    git(source, "checkout", "-b", "staging")
+    (source / "file").write_text("unreleased")
+    git(source, "commit", "-am", "unreleased")
+    git(source, "push", "origin", "staging")
+    git(tmp_path, "clone", "-b", "main", str(origin), str(main_dir))
+    git(tmp_path, "clone", "-b", "staging", str(origin), str(staging_dir))
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"target_branch": "staging"}')
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(config, "HERE", main_dir)
+    for name in ("BOARD_STAGING_DIR", "BOARD_TARGET_BRANCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(wt, "_staging", (0.0, "", ""))
+    t = {"cwd": str(main_dir), "run": "idle", "status": "working"}
+    msg = {"id": "m1", "thread": "T648", "text": "Fix the board", "state": "pending", "principal": "board"}
+    monkeypatch.setattr(store, "state", {"threads": {"T648": t}, "messages": [msg]})
+    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    return t, msg, main_dir, staging_dir, source
+
+
+def untouched(folder, branch):
+    """A checkout a board runs from, after a thread was sent to it: still on its branch, at origin's commit, no changed file."""
+    return (git(folder, "branch", "--show-current") == branch
+            and git(folder, "status", "--porcelain", "--untracked-files=all") == ""
+            and git(folder, "rev-parse", "HEAD") == git(folder, "rev-parse", "origin/" + branch))
+
+
+@pytest.mark.parametrize("sent_to", ["main", "staging"])
+def test_thread_sent_to_a_checkout_a_board_runs_from_works_under_staging(boards, sent_to):
+    t, msg, main_dir, staging_dir, source = boards
+    t["cwd"] = str(main_dir if sent_to == "main" else staging_dir)
+    assert wt.prepare("T648", t, msg)
+    path = pathlib.Path(t["cwd"])
+    assert path == staging_dir / ".worktrees" / "T648"
+    assert git(path, "branch", "--show-current") == "board/T648"
+    assert git(path, "rev-parse", "HEAD") == git(source, "rev-parse", "staging")    # where its pull request goes
+    assert (path / "file").read_text() == "unreleased"
+    assert untouched(main_dir, "main") and untouched(staging_dir, "staging")
+    assert not (main_dir / ".worktrees").exists()
+    assert len(git(main_dir, "worktree", "list").splitlines()) == 1                 # nothing registered in Main's git
+    told = wt.prompt_rule(t)
+    assert str(path) in told and "board/T648" in told and "origin/staging" in told
+    assert t["localWorktree"]["cwd"] in told and "a folder a board runs from" in told
+    # the agent's next turns stay in that checkout, and a finished thread gives the folder back
+    assert wt.prepare("T648", t, msg) and pathlib.Path(t["cwd"]) == path
+    git(path, "push", "origin", "board/T648")
+    t["status"] = "done"
+    wt.cleanup("T648")
+    assert not path.exists() and untouched(main_dir, "main") and untouched(staging_dir, "staging")
+
+
+def test_board_with_no_staging_checkout_still_keeps_its_folder(boards, tmp_path):
+    t, msg, main_dir, staging_dir, source = boards
+    staging_dir.rename(tmp_path / "moved-away")
+    assert wt.staging_folder() == ""
+    assert wt.prepare("T648", t, msg)
+    path = pathlib.Path(t["cwd"])
+    assert path == main_dir / ".worktrees" / "T648"
+    assert git(path, "rev-parse", "HEAD") == git(source, "rev-parse", "staging")
+    assert untouched(main_dir, "main")
+
+
+def test_staging_is_only_a_separate_checkout_of_the_same_repository(boards, tmp_path, monkeypatch):
+    _, _, main_dir, staging_dir, _ = boards
+    assert wt.staging_folder() == str(staging_dir)
+    staging_dir.rename(tmp_path / "moved-away")
+    # a worktree of Main under that name shares Main's git storage: work there would land in Main's git
+    git(main_dir, "worktree", "add", "-b", "side", str(staging_dir))
+    monkeypatch.setattr(wt, "_staging", (0.0, "", ""))      # the answer is remembered for a minute: look again
+    assert wt.staging_folder() == ""
+    git(main_dir, "worktree", "remove", str(staging_dir))
+    # a clone of another repository under that name is somebody else's folder
+    other = tmp_path / "other.git"
+    git(tmp_path, "init", "--bare", "-b", "main", str(other))
+    git(tmp_path, "clone", str(other), str(staging_dir))
+    monkeypatch.setattr(wt, "_staging", (0.0, "", ""))
+    assert wt.staging_folder() == ""
+
+
+def test_thread_that_has_worked_keeps_the_folder_of_its_conversation(boards):
+    t, msg, main_dir, _, _ = boards
+    t["ccid"] = "a-conversation-kept-under-this-folder"
+    assert wt.prepare("T648", t, msg)
+    assert t["cwd"] == str(main_dir) and not t.get("localWorktree")
+    t.pop("ccid")
+    store.state["messages"].insert(0, {"id": "m0", "thread": "T648", "text": "earlier", "state": "answered"})
+    assert wt.prepare("T648", t, msg)
+    assert t["cwd"] == str(main_dir) and not t.get("localWorktree")
+
+
+def test_folders_that_are_not_a_boards_checkout_are_left_alone(boards, tmp_path):
+    t, msg, main_dir, _, source = boards
+    side = main_dir / ".worktrees" / "side"
+    git(main_dir, "worktree", "add", "-b", "side", str(side))
+    for folder in (source, side, config.DATA):
+        t["cwd"] = str(folder)
+        assert wt.board_checkout(str(folder)) == ""
+        assert wt.prepare("T648", t, msg)
+        assert t["cwd"] == str(folder) and not t.get("localWorktree")
+
+
+def test_offline_board_thread_starts_from_the_last_known_target(boards, monkeypatch):
+    t, msg, main_dir, staging_dir, _ = boards
+    known = git(staging_dir, "rev-parse", "origin/staging")
+    for folder in (main_dir, staging_dir):               # both checkouts lose their origin, as with no network
+        git(folder, "remote", "set-url", "origin", str(staging_dir / "missing-origin.git"))
+    monkeypatch.setattr(wt, "_staging", (0.0, "", ""))
+    assert not wt.prepare("T648", t, msg)
+    assert t["status"] == "need" and msg["state"] == "held" and t["cwd"] == str(main_dir)
+    with mock.patch.object(runs, "start_run", side_effect=lambda tid, m: wt.prepare(tid, t, m)) as launch:
+        assert wt.answer("T648", wt.USE)
+    launch.assert_called_once_with("T648", msg)
+    assert pathlib.Path(t["cwd"]) == staging_dir / ".worktrees" / "T648"
+    assert git(t["cwd"], "rev-parse", "HEAD") == known
+    assert git(main_dir, "branch", "--show-current") == "main"
