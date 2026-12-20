@@ -466,6 +466,27 @@ FINDING = re.compile(r"(\d+)\. \[(critical|high|medium|low)\] [^\s:]+:[1-9]\d* F
 CLOSING_TAIL = re.compile(r"(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):(\s.*)?", re.I)
 
 
+CLOUD_ROW = re.compile(r" +(?=\d+\. \[|(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):(?: |$))")
+
+
+def restore_cloud_review(answer: str) -> str:
+    """Recover a final block from the single-line session log before validating it normally."""
+    if len(answer.splitlines()) != 1 or answer.count("VERDICT:") != 1:
+        return answer
+    prefix, _, body = answer.partition("VERDICT:")
+    if prefix:
+        # A flattened example or instruction must never become an approval. Require a
+        # sentence boundary or the session log's own message label before the block.
+        if not (prefix.endswith(" ") and prefix.rstrip().endswith((".", "!", "?")) or re.fullmatch(r"Message [a-zA-Z0-9_-]+: ", prefix)):
+            return answer
+        if not textrules._strip_quoted_blocks(prefix).strip() or any(
+            marker in prefix for marker in ("```", "~~~", "<<UNTRUSTED", "> ")
+        ):
+            return answer
+        prefix = prefix.rstrip() + "\n"
+    return prefix + "VERDICT:" + textrules._sub_outside_quotes(CLOUD_ROW, "\n", body)
+
+
 def verdict_block(answer: str) -> dict[str, str]:
     """Only the final unquoted block can authorize a pass. Every change is mandatory. The board's closing lines after
     it and blank lines inside it are left out; any other text after it voids it."""
