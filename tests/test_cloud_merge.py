@@ -191,7 +191,7 @@ class CloudMerge(BoardCase):
         self.addCleanup(quiet.RESTARTING.clear)
         repo = "osnova-gmbh/board"
         t = self.store.state["threads"]["T9"]
-        t.update(cwd="", size="large")
+        t.update(cwd="", size="large", reviewOk={})
         messages = self.store.state["messages"]
         messages.append(dict(id="work", thread="T9", state="answered", text="work",
                              answer="Changed board/policy.py", at=self.store.now()))
@@ -204,10 +204,26 @@ class CloudMerge(BoardCase):
         seen = reviewgate.seen_of("work", dict(repo=repo, pr="12", head=self.sha))
         reviewgate.record("T9", t, "quality", "stop", "fix it", seen)
         pr_sweep._queue_review("T9", repo, 12, self.sha, "quality")
+        # A newer verdict can replace the parent's snapshot. The child retains the old one.
+        self.store.state["threads"]["R"] = dict(reviewSeen=seen, reviewKind="quality", reviewVerdict="stop", reviewDone=True)
+        reviewgate.record("T9", t, "quality", "ok", "", dict(seen, head=self.base))
+        pr_sweep._queue_review("T9", repo, 12, self.sha, "quality")
         pr_sweep._queue_review("T9", repo, 13, self.sha, "quality")
         pr_sweep._queue_review("T9", repo, 12, self.sha, "security")
         self.assertEqual([(m["recoveryPr"], m["review"]) for m in messages[3:]],
                          [(13, "quality"), (12, "security")])
+
+    def test_merge_and_sweep_share_the_same_review_request(self):
+        from board import pr_sweep, quiet
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
+        self.store.state["threads"]["T9"].pop("reviewOk")
+        repo = "osnova-gmbh/board"
+        for _ in range(2):
+            self.cm._work("T9", [(repo, 12, self.sha)])
+            pr_sweep._queue_review("T9", repo, 12, self.sha, "quality")
+        self.assertEqual([m.get("review") for m in self.store.state["messages"]], ["quality"])
+        self.assertFalse(self.mutations)
 
     def test_merge_handoffs_survive_consumption_and_allow_changed_head_or_reason(self):
         from board import events
