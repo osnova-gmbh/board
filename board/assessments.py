@@ -24,11 +24,15 @@ CHANGED = re.compile(r"(?i)\b(?:implemented|patched|modified|changed|updated|dep
                      r"|\b(?:added|wrote|created)\b[^.!?\n]{0,30}\b(?:code|config|handler|server|script|tests?)\b")
 READY = re.compile(r"(?i)\b(?:release|deployment|production|system)\s*(?::|is)?\s*(?:ready|approved|green|safe)\b")
 FINDING = re.compile(r"(?i)^\s*(?:[-*]\s*)?(?:assessment\s+)?findings?\s*(?:\d+\s*)?:")
-HOLD = re.compile(r"(?i)^\s*(?:release|deployment|production)\s*:\s*(?:hold|blocked|not ready)\b")
-EVIDENCE = re.compile(r"(?i)^\s*evidence\s*:\s*.*\b(?:ran|executed|inspected|compared|discovered|read)\b")
+HOLD = re.compile(r"(?i)^\s*(?:release|deployment|production)\s*(?::|is|remains)?\s*(?:on\s+)?(?:hold|blocked|unresolved|not ready)\b")
+SUBJECT_FINDING = re.compile(r"(?i)\b(?:findings?|gaps?)\b")
+ADVERSE_STATE = re.compile(r"(?i)\b(?:unresolved|blocked|failed|failing|unverified|unproven|missing|hold)\b")
+EVIDENCE = re.compile(r"(?i)\b(?:ran|executed|inspected|compared|discovered|read|observed|verified|validated)\b")
+MEASURED_CHECK = re.compile(r"(?i)\b(?:pytest|unittest|playwright)\b[^\n]{0,80}\b\d+\s+(?:passed|failed)\b")
 RESULT = re.compile(r"(?i)\b(?:found|observed|returned|matched|passed|failed|exit|identified|discovered)\b.*\b\d+\b"
                     r"|\b\d+\b.*\b(?:passed|failed|matched|files|reports|skills|receipts|gaps)\b")
-NON_EVIDENCE = re.compile(r"(?i)\b(?:not|never|will|would|should|could|plan|expect|mock|mocked|fake|unsupported|unverified)\b")
+NON_EVIDENCE = re.compile(r"(?i)\b(?:not|never|will|would|should|could|plan|planned|expect|expected|example|sample|hypothetical|"
+                          r"todo|tbd|mock|mocked|fake|unsupported|unverified)\b")
 MISSING = re.compile(r"(?i)\b(?:missing|undelivered|unwritten|unfinished|unsupported)\s+(?:required\s+)?(?:reports?|deliverables?|artifacts?)\b"
                      r"|\b(?:reports?|deliverables?|artifacts?)\s+(?:is\s+|are\s+)?(?:missing|undelivered|unwritten|unfinished|unsupported)\b"
                      r"|\breport\s+(?:evidence|citations?)\s+(?:is\s+|are\s+)?(?:missing|unsupported)\b")
@@ -91,7 +95,7 @@ def evidence(answer: str) -> bool:
     same reported-evidence boundary as the operational text guards: semantic
     validation and independent reviews remain the decision engine's job.
     """
-    return any(EVIDENCE.search(line) and RESULT.search(line) and not NON_EVIDENCE.search(line)
+    return any((EVIDENCE.search(line) or MEASURED_CHECK.search(line)) and RESULT.search(line) and not NON_EVIDENCE.search(line)
                for line in _plain(answer).splitlines())
 
 
@@ -100,7 +104,8 @@ def _delivery_text(text: str) -> str:
     # LEFT, NEEDS YOU, missing deliverables and unlabelled open work stay intact.
     kept = []
     for line in _plain(text).splitlines():
-        if FINDING.search(line) or HOLD.search(line):
+        if FINDING.search(line) or HOLD.search(line) or (SUBJECT_FINDING.search(line) and ADVERSE_STATE.search(line)
+                                                       and not DELIVERY_WORDS.search(line)):
             continue
         # Older summaries may put an unrequested live trial in `open`. The user
         # contract, not the summary's label, determines whether that trial is due.

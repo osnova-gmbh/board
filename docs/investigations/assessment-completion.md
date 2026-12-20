@@ -59,6 +59,8 @@ user instructions, operational report claims and recorded branch ownership deny
 the exception. Unknown/mixed wording retains the old operational guards.
 
 Concrete performed evidence in the report is required; a summary cannot mint it.
+Ordinary prose and measured test output work without a special Evidence label;
+unresolved findings and readiness HOLD do not require a special heading either.
 Documented assessment findings can be adverse, including a failed measured scan.
 Missing reports/artifacts, unsupported report evidence, explicit requested report
 counts and the ordinary closing fields still block completion. Semantic validation
@@ -84,6 +86,10 @@ findings visible, and receive the full assessment assignment/report in data fenc
 
 ## Validation and boundaries
 
+- Final assessment regressions: **12 passed, 23 subtests passed**. These include
+  real HTTP/SQLite, real Git runtime/settings mutations, the actual acceptance
+  timer, stale notes, unlabelled prose, unsupported/hypothetical evidence, quoted
+  trial requirements and a requirement beyond the old 3,000-character task limit.
 - Assessment, runtime/settings mutation, stale-note and bridge tests: 33 passed,
   22 subtests passed before the additional acceptance-timer regression.
 - The first broad gate used its default six workers on this four-CPU instance:
@@ -93,6 +99,10 @@ findings visible, and receive the full assessment assignment/report in data fenc
 - The final required gate uses the supported `BOARD_TEST_WORKERS=3` override:
   `uv run python -I scripts/pre_pr_check.py --base origin/staging`. Its final status
   is reported with the PR and CI for the pushed head, not inferred from the partial run.
+  An early rerun was explicitly interrupted for the final evidence-format correction
+  and is not counted as a pass. An ad hoc unsharded prompt-test combination also
+  exposed a legacy fixture replacing `summaries.summarize` across files; the
+  failover file passed alone (two tests, three subtests). Existing tests were not edited.
 - Real Chromium scale/navigation test `tests/browser/test_ui_e2e.py::test_board`:
   one passed in 79.61 seconds. Desktop and phone screenshots were visually inspected:
   [desktop](../evidence/assessment-completion/desktop.png),

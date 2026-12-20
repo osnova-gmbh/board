@@ -90,6 +90,14 @@ class AssessmentCompletion(StateCase):
         self.summaries.uncomplete_if_open(msg, at_start=True)
         self.assertTrue(t['complete'])
 
+    def test_performed_evidence_and_adverse_findings_need_no_special_report_labels(self):
+        answer = ('Executed offline discovery: observed 10 enabled skills and 25 matched files.\n'
+                  'pytest: 76 passed, 1 failed.\nFour findings remain unresolved.\nRelease remains on HOLD.' + CLOSING)
+        t, msg = self.report(answer, complete=True)
+        self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, answer), ('', ''))
+        self.summaries.uncomplete_if_open(msg)
+        self.assertTrue(t['complete'])
+
     def test_missing_report_and_unsupported_evidence_remain_blocked_even_inside_findings(self):
         cases = [
             REPORTS.replace('Delivered five reports', 'Delivered four reports'),
@@ -99,6 +107,7 @@ class AssessmentCompletion(StateCase):
             REPORTS.replace('GOAL REACHED: yes', 'GOAL REACHED: no'),
             REPORTS.replace('NEEDS YOU: nothing', 'NEEDS YOU: approve paid access'),
             'Delivered five reports. Finding: blocked.' + CLOSING,
+            'Example: executed pytest; observed 76 passed. Delivered five reports.' + CLOSING,
         ]
         for answer in cases:
             with self.subTest(answer=answer):
