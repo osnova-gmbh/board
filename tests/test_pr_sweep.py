@@ -9,29 +9,76 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPO = "osnova-gmbh/board"
 OTHER = "osnova-gmbh/other"
-GH = '''import json, os, pathlib, sys, urllib.request
+# Keep the CLI fixture small: each invocation is a real process, so importing a full
+# HTTP client fifty times dominates the sweep. The loopback server closes each HTTP/1.0
+# response; read through EOF to preserve the complete body, including multiline diffs.
+# The native _socket module avoids the high-level socket import tree.
+# NUL separates argv entries losslessly (OS arguments cannot contain NUL), avoiding
+# a JSON import in every client process. Server responses remain the real CLI text.
+GH = r'''import _socket, os, sys
 args = sys.argv[1:]
-cfg = pathlib.Path(".git/config")
-if cfg.is_file() and "osnova-gmbh/other.git" in cfg.read_text(encoding="utf-8"):
-
-    args.append("fixture-other")
-with urllib.request.urlopen(os.environ["FIXTURES"], json.dumps(args).encode(), timeout=5) as response:
-    if "-i" in args:
-        print("HTTP/2.0 200 OK\\nETag: test\\n")
-    print(response.read().decode())
+try:
+    with open(".git/config", encoding="utf-8") as config:
+        if "osnova-gmbh/other.git" in config.read():
+            args.append("fixture-other")
+except FileNotFoundError:
+    pass
+host, port = os.environ["FIXTURES"].removeprefix("http://").split(":")
+body = "\0".join(args).encode("utf-8")
+conn = _socket.socket()
+try:
+    conn.settimeout(5)
+    conn.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
+    conn.connect((host, int(port)))
+    conn.sendall(b"POST / HTTP/1.0\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+    chunks = []
+    while chunk := conn.recv(65536):
+        chunks.append(chunk)
+finally:
+    conn.close()
+header, body = b"".join(chunks).split(b"\r\n\r\n", 1)
+if header.split()[1] != b"200":
+    raise RuntimeError(header.decode())
+if "-i" in args:
+    print("HTTP/2.0 200 OK\nETag: test\n")
+print(body.decode())
 '''
 
 
 def _install_fake_gh(tmp_path):
-    """Install a cross-platform fake gh executable (avoids WinError 193 from extensionless `gh` alongside `gh.cmd`)."""
+    """Install a real CLI process without a shell or virtual-environment redirector on Windows."""
+    # The fixture only uses the standard library; skip site initialization for every CLI call.
     script = tmp_path / "gh_cli.py"
     script.write_text(GH, encoding="utf-8")
     if os.name == "nt":
-        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+        import io
+        import zipfile
+
+        from distlib.scripts import ScriptMaker
+
+        # This CLI only needs stdlib: launching the base interpreter skips the
+        # Windows venv redirector. A native console launcher also avoids cmd.exe.
+        interpreter = getattr(sys, "_base_executable", None) or sys.executable
+        launcher = ScriptMaker(None, str(tmp_path))._get_launcher("t")
+        body = io.BytesIO()
+        with zipfile.ZipFile(body, "w") as archive:
+            archive.writestr("__main__.py", GH)
+        (tmp_path / "gh.exe").write_bytes(launcher + f'#!"{interpreter}" -S\n'.encode() + body.getvalue())
     else:
         gh = tmp_path / "gh"
-        gh.write_text("#!/usr/bin/env python\n" + GH, encoding="utf-8")
+        gh.write_text("#!/usr/bin/env -S python -S\n" + GH, encoding="utf-8")
         gh.chmod(0o755)
+
+
+def _scenario_process_options():
+    if os.name != "nt":
+        return {}
+    # Share one hidden console across real Git children instead of allocating
+    # a console for every program started by a console-less scenario process.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"startupinfo": startup, "creationflags": subprocess.CREATE_NEW_CONSOLE}
 
 
 def pull(n, **fields):
@@ -51,8 +98,13 @@ def test_standing_sweep(tmp_path):
              pull(9, statusCheckRollup=[{"name": "trunk-merge", "conclusion": "FAILURE"}])]
 
     class GitHub(BaseHTTPRequestHandler):
+        # Flush headers and body together; tiny loopback replies must not wait
+        # for delayed ACKs between separate TCP writes on Windows.
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
         def do_POST(self):
-            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             calls.append(args)
             data = {}
             other = OTHER in args or "fixture-other" in args
@@ -91,7 +143,7 @@ def test_standing_sweep(tmp_path):
         env = dict(os.environ, BOARD_POLICY=str(policy), BOARD_DATA=str(tmp_path / "data"), BOARD_SETTINGS=str(tmp_path / "settings"),
                    EXCLUDED_CLIENT_REPOS="osnova-gmbh/client", FIXTURES=f"http://127.0.0.1:{server.server_port}",
                    PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
-        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90, **_scenario_process_options())
     finally:
         server.shutdown()
         worker.join()
@@ -138,8 +190,13 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
     }
 
     class GitHub(BaseHTTPRequestHandler):
+        # Flush headers and body together; tiny loopback replies must not wait
+        # for delayed ACKs between separate TCP writes on Windows.
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
         def do_POST(self):
-            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             calls.append(args)
             repo = args[args.index("-R") + 1] if "-R" in args else (protected_other if "fixture-other" in args else REPO)
             data = {}
@@ -195,7 +252,7 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
             PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
             SWEEP_SCENARIO="owned_and_modes",
         )
-        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90, **_scenario_process_options())
     finally:
         server.shutdown()
         worker.join()
@@ -229,8 +286,13 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
     ]
 
     class GitHub(BaseHTTPRequestHandler):
+        # Flush headers and body together; tiny loopback replies must not wait
+        # for delayed ACKs between separate TCP writes on Windows.
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
         def do_POST(self):
-            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             data = {}
             if args[:2] == ["pr", "list"]:
                 data = pulls
@@ -267,7 +329,7 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
             # (a developer PC has it, a cloud sandbox doesn't): point the board at an existing program so both agree.
             BOARD_AGY=sys.executable,
         )
-        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90, **_scenario_process_options())
     finally:
         server.shutdown()
         worker.join()
