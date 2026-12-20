@@ -27,7 +27,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import agents, config, continuity, ownbranches, quota, reviews, runs, store, threads  # noqa: E402
+from board import agents, config, ownbranches, quota, reviews, runs, store, threads
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 agents.find_codex = lambda: str(BIN / "codex")     # (the PC's newest codex lookup: the program put on PATH above)

@@ -93,11 +93,11 @@ def _codex_windows(rl: Any, camel: bool) -> list[dict[str, Any]]:
         used = _num(w.get("usedPercent" if camel else "used_percent"))
         if used is None:
             continue
-        mins = w.get("windowDurationMins" if camel else "window_minutes")
+        mins = _num(w.get("windowDurationMins" if camel else "window_minutes"))
         resets = _epoch(w.get("resetsAt" if camel else "resets_at"))
         if not resets and _num(w.get("resets_in_seconds")) is not None:
             resets = time.time() + float(w["resets_in_seconds"])
-        out.append({"window": f"{int(mins)}m" if _num(mins) else slot, "used": used, "resets": resets})
+        out.append({"window": f"{int(mins)}m" if mins else slot, "used": used, "resets": resets})
     return out
 
 
