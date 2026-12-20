@@ -1,0 +1,163 @@
+{
+  "revision": "a3f5b614540abe144ab1450cb509d890bfab85a5",
+  "width": 390,
+  "theme": "light",
+  "python": "3.11.18 (main, Nov 11 2026, 00:16:37) [Clang 23.1.3 ]",
+  "playwright": "1.66.1",
+  "results": [
+    {
+      "name": "late real upload load increases chat height and follows bottom",
+      "result": "pass",
+      "before": {
+        "top": 38766,
+        "height": 624,
+        "scroll": 39390,
+        "paneTop": 116,
+        "gap": 0
+      },
+      "after": {
+        "top": 38891,
+        "height": 624,
+        "scroll": 39515,
+        "paneTop": 116,
+        "gap": 0
+      },
+      "http": 200
+    },
+    {
+      "name": "late real upload load preserves visible text while reading upward",
+      "result": "pass",
+      "before": {
+        "top": 37991,
+        "height": 624,
+        "scroll": 39515,
+        "paneTop": 116,
+        "gap": 900
+      },
+      "after": {
+        "top": 38089,
+        "height": 624,
+        "scroll": 39613,
+        "paneTop": 116,
+        "gap": 900
+      },
+      "anchor_before": {
+        "y": 426.375,
+        "text": "eport. Detailed report. Detailed"
+      },
+      "anchor_after": {
+        "y": 426.8125,
+        "text": "eport. Detailed report. Detailed"
+      },
+      "http": 200
+    },
+    {
+      "name": "layout: browser console clean",
+      "result": "pass"
+    },
+    {
+      "name": "layout: server log clean",
+      "result": "pass"
+    },
+    {
+      "name": "grouping changes table order; Screens matches actual pinned/grouped rows",
+      "result": "pass",
+      "ungrouped": [
+        "ORCH",
+        "T2",
+        "T5",
+        "T4",
+        "T3",
+        "T1"
+      ],
+      "grouped": [
+        "ORCH",
+        "T2",
+        "T5",
+        "T1",
+        "T4",
+        "T3"
+      ]
+    },
+    {
+      "name": "real SSE pin/unpin reorders grouped table without changing active card T5",
+      "result": "pass",
+      "pinned": [
+        "ORCH",
+        "T2",
+        "T4",
+        "T3",
+        "T5",
+        "T1"
+      ]
+    },
+    {
+      "name": "pre-accept table order for T5",
+      "result": "pass",
+      "order": [
+        "ORCH",
+        "T2",
+        "T5",
+        "T1",
+        "T4",
+        "T3"
+      ]
+    },
+    {
+      "name": "pre-accept table order for T1",
+      "result": "pass",
+      "order": [
+        "ORCH",
+        "T2",
+        "T4",
+        "T3",
+        "T1"
+      ]
+    },
+    {
+      "name": "real accepts follow T5 -> T1; removal of last card T1 selects remaining last T3",
+      "result": "pass",
+      "after": [
+        "ORCH",
+        "T2",
+        "T4",
+        "T3"
+      ]
+    },
+    {
+      "name": "Done filter excludes folded members; unfolding restores actual table/card order",
+      "result": "pass",
+      "folded": [
+        "ORCH"
+      ],
+      "unfolded": [
+        "ORCH",
+        "T1",
+        "T5"
+      ]
+    },
+    {
+      "name": "groups: browser console clean",
+      "result": "pass"
+    },
+    {
+      "name": "groups: server log clean",
+      "result": "pass"
+    }
+  ],
+  "chromium": "156.0.8078.79",
+  "layout": {
+    "url": "http://127.0.0.1:39487",
+    "settings": {
+      "ci_watch": false,
+      "settle_routine": false
+    }
+  },
+  "groups": {
+    "url": "http://127.0.0.1:42877",
+    "settings": {
+      "ci_watch": false,
+      "settle_routine": false
+    }
+  }
+}
