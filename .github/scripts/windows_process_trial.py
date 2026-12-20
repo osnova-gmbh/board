@@ -54,7 +54,14 @@ def servers(folder, stack):
         if orphan:
             launcher = ("import subprocess,sys; p=subprocess.Popen(sys.argv[1:], stdout=sys.stderr); "
                         "print(p.pid, flush=True)")
-            pid = int(subprocess.check_output([sys.executable, "-c", launcher, *cmd], cwd=home, env=env))
+            # Keep the exited launcher's process handle open throughout the trial.
+            # Otherwise Windows can reuse its PID before the owner's startup scan.
+            parent = stack.enter_context(subprocess.Popen(
+                [sys._base_executable, "-c", launcher, *cmd], cwd=home, env=env, stdout=subprocess.PIPE))
+            stdout, _ = parent.communicate(timeout=15)
+            if parent.returncode:
+                raise RuntimeError(f"launcher exited with {parent.returncode}")
+            pid = int(stdout)
             # Only for failure cleanup on the disposable runner. Pin the handle
             # while the original PID is known, never look it up again by number.
             import _winapi
@@ -89,7 +96,14 @@ def servers(folder, stack):
                 raise RuntimeError(response.status)
             return response.json()["strayServers"]
 
-        wait_until(lambda: listed() == [orphan], "startup did not isolate the orphan")
+        try:
+            wait_until(lambda: listed() == [orphan], "startup did not isolate the orphan")
+        except TimeoutError:
+            print(f"Expected {orphan}, listed {listed()}", flush=True)
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"Get-CimInstance Win32_Process -Filter 'ProcessId={orphan}' | "
+                            "Format-List Name,ProcessId,ParentProcessId,CreationDate,CommandLine"])
+            raise
         print("Startup listed only the orphan", flush=True)
         result = page.evaluate("""async () => {
             const r = await fetch('/api/stray-servers/stop', {method:'POST',
