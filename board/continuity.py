@@ -58,7 +58,7 @@ SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with 
                           r"cloud startup did not produce a verified remote session)\b")
 CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
 # what an engine or its account runs out of for a while: a chain spent on one of these waits for an engine of the order
-# to be in again instead of asking the user (a refused model or a given-up handoff still asks)
+# to be in again instead of asking the user before routing an exhausted chain
 OUTAGES = ("limit", "quota", "auth", "capacity", SESSION)
 RESUMES_MAX = 3        # outage waits that started the thread's message again within CHAIN_HOURS; then it asks the user
 RESUME_FLOOR_SECS = 300   # an outage wait lasts at least this long (a lost session marks no engine out)
@@ -390,6 +390,8 @@ def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs:
     t.pop("autoContinue", None)
     t["limit"] = {"until": until, "when": "", "msg": msg.get("id"), "what": "run", "at": store.now(), "outage": kind,
                   "engines": engs, "notBefore": floor, "why": why[:240], **({"engine": account(eng)} if eng else {})}
+    from . import retries
+    retries.record(t, "outage", kind, resumes(t, now_s) + 1, until)
     at = _when_text(until, store.now())
     ground = (f"{why[:1].upper()}{why[1:]}. The board starts the same message again once an engine of the order is "
               f"back (by {at} at the latest). Nothing for you to do")
@@ -406,8 +408,7 @@ def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs:
 def exhaust(tid: str, t: Thread, msg: Message, why: str, kind: str = "") -> None:
     """Every engine of the user's order failed for this thread. On an outage (OUTAGES) it waits for an engine to be in
     again and the same message starts again by itself (wait_out), up to RESUMES_MAX times within CHAIN_HOURS. Otherwise,
-    or past that, it asks the user once and nothing continues it by itself (no retry, no wait for a reset) until the
-    user answers. Under the lock."""
+    or past that, route the failure to the orchestrator under the lock."""
     if t.get("chainExhausted") or tid == "ORCH" or t.get("kind") in ("probe", "review"):
         return                               # (the orchestrator, reviews and probes have fallbacks of their own)
     lim = t.get("limit")
@@ -417,13 +418,14 @@ def exhaust(tid: str, t: Thread, msg: Message, why: str, kind: str = "") -> None
         if resumes(t) < RESUMES_MAX:
             wait_out(tid, t, msg, why, kind)
             return
-        why = f"{why}; it was started again {resumes(t)} times after outages within {CHAIN_HOURS} h"
-    t["chainExhausted"] = {"at": store.now(), "msg": msg.get("id"), "why": why}
-    t.update(run="idle", status="need", updated=store.now(),
-             needs=f"{why[:1].upper()}{why[1:]}. Retry it, or move it to done?"[:300])
-    t.pop("autoContinue", None)
-    t.pop("limit", None)
-    t.pop("parked", None)
+    from . import retries
+    if kind == GAVE_UP:
+        return  # already with the orchestrator, handled by rounds.reconcile_handoffs
+    scope = "outage" if kind in OUTAGES else "failover"
+    attempts = resumes(t) if scope == "outage" else retries.count(t, scope)
+    t["run"], t["updated"] = "idle", store.now()
+    retries.exhaust(tid, t, msg, scope, kind or scope, attempts + 1,
+                    f"{why}. Check availability and route this thread.", f"{scope} retries exhausted")
     store.log_decision({"thread": tid, "decision": "failover-exhausted", "source": "rule", "reason": why,
                         "inputs": {"run": msg.get("id")}})
 
@@ -854,6 +856,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
     if t.get("adoptedPr"):
         return False  # Autonomous PR repair is restricted to Codex Cloud.
+    from . import retries
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
             and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
@@ -867,6 +870,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
                 msg.pop(key, None)
             msg.update(state="queued", now=True)
+            retries.record(t, "failover", "model", retries.count(t, "failover") + 1, store.now())
             t["run"], t["needs"] = "idle", ""
             return True
     if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
@@ -919,6 +923,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
+    retries.record(t, "failover", sig["kind"], retries.count(t, "failover") + 1, store.now())
     msg.update(state="queued", now=True, failoverFrom=old)
     t["needs"] = ""
     t["now"] = row_note(t)
@@ -1099,6 +1104,8 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
                               "Nothing for you to do"}
     else:
         t.pop("parked", None)
+    from . import retries
+    retries.record(t, "failover", "rehome", retries.count(t, "failover") + 1, t["limit"]["until"] if back else now)
     t["now"] = note
     store.log_decision({"thread": tid, "decision": "rehome", "from": old, "to": new, "source": "rule",
                         "resets": reset, "back": back, **({"cloud": True} if from_cloud else {}),

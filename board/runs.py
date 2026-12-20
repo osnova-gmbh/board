@@ -15,6 +15,7 @@ import time
 import uuid
 from functools import wraps
 from typing import Any
+from . import retries
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
@@ -142,6 +143,7 @@ def launch(tid, msg, args, cwd, prompt=None):
         t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
+        msg.pop("providerAt", None)
         msg.update(state="running", startedAt=store.now(), live="",
                    answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
         _start_cloud = cloud.provider(t) if t.get("cloud") else ""
@@ -311,6 +313,7 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
             t["limit"] = {"until": limits._stamp(continuity._secs(back) + limits.MARGIN_SECS), "when": str(acc.get("when") or ""),
                           "msg": msg.get("id"), "what": "run", "at": store.now(), "engine": continuity.account(eng),
                           "prestart": True}
+            retries.record(t, "limit", "prestart", retries.count(t, "limit") + 1, t["limit"]["until"])
             t["run"], t["needs"] = "idle", ""
             t["now"] = (f"waits for {eng}: out until {continuity._when_text(back, store.now())}; the board starts this "
                         "message then")
@@ -862,6 +865,7 @@ class RunActivity:
     the runner said the run is over."""
 
     def __init__(self):
+        self.progress = 0
         self.tools: set[str] = set()
         self.finished_at = 0.0
         self.done = False
@@ -876,7 +880,7 @@ class RunActivity:
         self.slot_token = ""          # ... its claim in the launch file, freed when the board closes the run
         self.slot_file = ""
 
-    def see(self, ev):
+    def see(self, ev, *, replay=False):
         ty = ev.get("type")
         if ty == "board.remote-request":
             self.remote_pending = bool(ev.get("pending"))
@@ -892,7 +896,17 @@ class RunActivity:
             self.slot_token = str(ev.get("slot") or "")[:64]
             self.slot_file = str(ev.get("file") or "")[:500]
             return
-        if self.slot_until and ty not in ("board.run",):
+        if ty == "board.finished":
+            self.finished_at = time.monotonic()
+        # board.alive is bounded by the provider session's idle window. Relay
+        # accounting and polling must neither clear a wait nor buy more time.
+        if ev.get("board_note") or ev.get("source") == "board-usage":
+            return
+        if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed", "board.alive")):
+            return
+        if not replay:
+            self.progress += 1
+        if self.slot_until:
             self.slot_until, self.slot_token = 0.0, ""   # the runner went on: its slot came and is used
         self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
         for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
@@ -906,8 +920,6 @@ class RunActivity:
             elif e.kind == "turn_end":
                 self.tools.clear()                   # a turn that ended has no tool call open
                 self.remote_pending = False
-        if ty == "board.finished":
-            self.finished_at = time.monotonic()
 
     def _limit(self, said, at):
         """The reset of the account's limit when `said` (the relay helper's own answer) is one, counted from `at`,
@@ -964,11 +976,9 @@ def slept_through(last: float, t: float, every: float | None = None) -> tuple[fl
 
 def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep, wall=time.time):
     """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
-    try:
-        size = os.path.getsize(log_path)
-        quiet_from = now() - max(0.0, time.time() - os.path.getmtime(log_path))   # a run re-attached after a restart
-    except OSError:
-        size, quiet_from = -1, now()
+    progress = 0
+    since = store.ts(msg.get("providerAt") or msg.get("startedAt"))
+    quiet_from = now() - (max(0.0, wall() - since) if since else 0.0)
     last = now()
     while not act.done:
         sleep(WATCH_EVERY)
@@ -979,18 +989,14 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
             quiet_from += slept
             if act.finished_at:
                 act.finished_at += slept
-        try:
-            grown = os.path.getsize(log_path)
-        except OSError:
-            grown = size
         with store.lock:
             if msg.get("state") != "running":       # stopped by the user, or already closed: their path ends it
                 return ""
-            if grown != size:
-                size = grown
+            if act.progress != progress:
+                progress = act.progress
                 if not act.unreadable and not act.slot_until:   # a failed read or a wait for a slot is no output
                     quiet_from = now()
-                    store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
+                    store.state["threads"].get(tid, {})["lastOutputAt"] = msg["providerAt"] = store.now()
             if card_open(tid):
                 quiet_from = now()
                 continue
@@ -1387,7 +1393,7 @@ def _read_run(
                 sandbox_down = True
             if expected:
                 turn.see(ev)
-            act.see(ev)
+            act.see(ev, replay=quiet)
             tokens.see(ev)                               # the tokens it used, for the run ledger
             if not quiet:
                 quota.see(_start_eng, ev)                # the account's usage windows, when the line names them (Yellow/Red)
@@ -1522,6 +1528,15 @@ def _read_run(
                     msg["live"] = "\n".join(live)[-4000:]
                     keep_place()
             if not quiet:
+                store.save_and_push()
+        elif ev.get("type") == "board.retry" and not quiet and _start_eng == "cloud":
+            attempt, deadline = ev.get("attempt"), ev.get("until")
+            if type(attempt) is int and 0 < attempt <= 100 and isinstance(deadline, (float, int)) and 0 < deadline < 1e10:
+                with store.lock:
+                    failure = str(ev.get("failure") or "relay")[:40]
+                    r = retries.record(store.state["threads"][tid], "relay", failure, attempt, limits._stamp(deadline))
+                    r["relay"] = {"failure": failure, "attempt": attempt}
+                    keep_place()
                 store.save_and_push()
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
@@ -1755,7 +1770,7 @@ def _read_run(
         elif expected and final and not all(msg["skillReceipts"].values()):
             missing = ", ".join(name for name in expected if not turn.verified(name))
             msg["state"], msg["answer"] = "failed", f"Missing native skill receipt for {missing}.\n\n{final}"
-        elif review_error or (cloud_run and eng in (engines.CODEX, engines.ANTIGRAVITY) and errored):
+        elif review_error or (cloud_run and errored):
             msg["state"], msg["answer"] = "failed", final or "the subscription cloud failed without an answer"
         else:
             msg["state"] = "answered" if final is not None else "failed"
@@ -1911,7 +1926,7 @@ def _read_run(
         moved = bool(t.get("kind") != "review" and not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
-        if not closed and not moved and current and not unresolved and t.get("cloud"):
+        if not closed and not moved and current and not unresolved and not t.get("handoff") and t.get("cloud"):
             # its cloud refused the launch (Claude full, Codex unreachable or out): the other cloud takes it over
             moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap)
         if not unresolved and not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
@@ -1927,6 +1942,9 @@ def _read_run(
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
+            if current:
+                for scope in ("run", "limit", "outage", "relay", "failover"):
+                    retries.reset(t, scope)
             t.pop("chainExhausted", None)    # an engine works for it again: the next failure may fail over again
             t.pop("outageResumes", None)     # (and the next outage gets its own restarts)
             if (t.get("failStreak") or {}).get("run") != msg.get("id"):
@@ -1940,7 +1958,7 @@ def _read_run(
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
                                continuity.SESSION)
-        if closed or moved:
+        if closed or moved or t.get("handoff"):
             pass                             # closed by the user while stopping, or moved to the next engine
         elif t.get("chainExhausted"):
             pass                             # every engine failed: the user decides, nothing goes on by itself
@@ -2014,16 +2032,16 @@ def _read_run(
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
-        if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
+        if (current and msg.get("brokeOff") and not t.get("handoff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
                 and not t.get("held") and t.get("status") != "done"):
-            n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
-            if n <= len(AUTO_BACKOFF):
+            n, due = retries.schedule_run(t, msg, "crash", AUTO_BACKOFF)
+            if due:
                 retry = (AUTO_BACKOFF[n - 1], n)
                 t["status"] = "working"
                 t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
                 # a dated entry in the state, not a timer in this process: a restart in between keeps it (auto_continue_due)
-                t["autoContinue"] = {"due": limits._stamp(time.time() + retry[0]), "msg": msg["id"], "n": n}
+                t["autoContinue"] = {"due": due, "msg": msg["id"], "n": n}
             else:
                 # its retries are used up: the orchestrator gets it as a board event, never "needs you"
                 limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))
@@ -2408,7 +2426,9 @@ def auto_continue_due(now: str | None = None) -> list[str]:
         due = [(tid, dict(t["autoContinue"])) for tid, t in store.state["threads"].items()
                if isinstance(t.get("autoContinue"), dict) and str(t["autoContinue"].get("due") or "") <= now][:RESUME_PER_ROUND]
         for tid, _a in due:
-            store.state["threads"][tid].pop("autoContinue", None)
+            t = store.state["threads"][tid]
+            t.pop("autoContinue", None)
+            _a["n"] = retries.count(t, "run", int(_a.get("n") or 1))
     for tid, a in due:
         auto_continue(tid, a.get("msg"), int(a.get("n") or 1))
     return [tid for tid, _a in due]
@@ -2536,10 +2556,11 @@ def sweep_queue() -> list[str]:
             t = store.state["threads"].get(tid) or {}
             ran = tid in store.procs or t.get("run") == "running" or m.get("state") == "running"
             went = ran or m.get("state") != "queued" or _sweep_waits(tid)
-            tries = int(m.get("sweepTries") or 0) + (0 if went else 1)
+            tries = retries.count(t, "queue", int(m.get("sweepTries") or 0)) + (0 if went else 1)
             why = textrules.short(str(t.get("needs") or "the board did not start a run for it"), 200)
             gave_up = not went and tries >= SWEEP_TRIES
             if went:
+                retries.reset(t, "queue")
                 m.pop("sweepTries", None)
                 m.pop("sweepNext", None)
             elif gave_up:
@@ -2547,11 +2568,11 @@ def sweep_queue() -> list[str]:
                 m.update(state="failed", sweepTries=tries, answeredAt=store.now(),
                          answer=f"the queued message couldn't start after {tries} tries: {why}")
                 if t:
-                    t.update(run="idle", status="need", updated=store.now(),
-                             needs=f"The queued message couldn't start: {why}. Retry, or move it to done?"[:300],
-                             options=[{"label": "retry", "rec": True, "text": str(m.get("text") or "")}])
+                    t["run"], t["updated"] = "idle", store.now()
+                    retries.exhaust(tid, t, m, "queue", "launch-refused", tries, m["answer"], "queue retries exhausted")
             else:
                 m.update(sweepTries=tries, sweepNext=time.time() + SWEEP_AFTER * (2 ** tries))
+                retries.record(t, "queue", "launch-refused", tries, limits._stamp(m["sweepNext"]))
         if went:
             if ran:
                 store.log_decision({"thread": tid, "decision": "queue-unstuck", "source": "rule",
@@ -2564,4 +2585,5 @@ def sweep_queue() -> list[str]:
                                 "source": "rule", "message": textrules.short(m["text"], 200), "reason": why,
                                 "tries": tries})
         store.save_and_push()
+        limits.flush_rest_events()
     return started

@@ -1560,7 +1560,7 @@ class FallbackBudget(Checked):
         self.assertNotIn("rest", self.decisions())
         self.assertIn("failover", self.decisions())
 
-    def test_a_chain_exhausted_by_a_refused_model_lands_in_need_and_stays_there_after_a_restart(self):
+    def test_a_chain_exhausted_by_a_refused_model_hands_off_once_across_restart(self):
         self.cfg["order"]["work"] = ["claude", "codex"]
         first = self.message()
         self.run_ends(first, LOST)
@@ -1572,8 +1572,10 @@ class FallbackBudget(Checked):
         self.run_ends(second, fixtures()["codex-model"]["text"])
         self.assertEqual(self.t["engine"], "codex")         # no second pass along the order
         self.assertEqual((self.t["status"], self.t["run"]), ("need", "idle"))
-        self.assertTrue(self.t.get("chainExhausted"))
-        self.assertIn("Retry it, or move it to done?", self.t["needs"])
+        self.assertEqual(self.t["retry"]["exhausted"], "failover")
+        self.assertTrue(self.t["handoff"])
+        self.assertFalse(self.t["needs"])
+        self.assertEqual(self.decisions().count("handoff"), 1)
         self.assertFalse(self.t.get("autoContinue") or self.t.get("limit") or self.t.get("rest"))
         self.assertEqual(self.started, [])                  # nothing starts it again by itself
         kinds = self.decisions()
@@ -1586,11 +1588,11 @@ class FallbackBudget(Checked):
                 "runs.sweep_queue()\n"
                 "limits.resume_due()\n"
                 "t = store.state['threads']['T1']\n"
-                "print(json.dumps([t['status'], bool(t.get('chainExhausted')), sorted(store.procs), runs.stranded()]))")
+                "print(json.dumps([t['needs'], bool(t.get('handoff')), sorted(store.procs), runs.stranded()]))")
         out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120,
                              env=dict(os.environ, BOARD_DATA=str(TMP)), cwd=str(HERE))
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), ["need", True, [], []])
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), ["", True, [], []])
 
     def test_the_decision_prompt_survives_threads_added_while_it_is_built(self):
         import threading
@@ -1802,7 +1804,7 @@ class OutageResume(Checked):
         self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
         self.assertEqual([m["id"] for _, m in self.started], [first["id"]])
 
-    def test_after_the_restarts_are_used_up_the_next_outage_asks(self):
+    def test_after_the_restarts_are_used_up_the_next_outage_hands_off(self):
         msg = self.both_signed_out()
         for _ in range(continuity.RESUMES_MAX):
             self.assert_waits(msg)
@@ -1813,9 +1815,10 @@ class OutageResume(Checked):
             self.started.clear()
             msg["state"], self.t["run"] = "running", "running"
             self.run_ends(msg, fixtures()["codex-auth"]["text"])
-        self.assertTrue(self.t.get("chainExhausted"))
-        self.assertEqual(self.t["status"], "need")
-        self.assertIn("Retry it, or move it to done?", self.t["needs"])
+        self.assertEqual(self.t["retry"]["exhausted"], "outage")
+        self.assertTrue(self.t["handoff"])
+        self.assertFalse(self.t["needs"])
+        self.assertEqual(self.decisions().count("handoff"), 1)
         self.assertNotIn("limit", self.t)
         self.assertEqual(limits.resume_due(stamp(continuity.OUT_SECS["auth"] + 120)), [])
         self.assertEqual(self.started, [])
@@ -1854,7 +1857,7 @@ class ParkedOnStart(Checked):
         self.assertTrue(cloudturns.has_guard("T1"))                         # never retired here
         self.assertNotIn("parkedRecovered", self.t)
 
-    def test_a_chain_exhausted_on_a_refused_model_is_left_asking(self):
+    def test_a_legacy_exhausted_model_question_is_handed_off_once(self):
         from board import parked
         self.t.update(cloud=False, needs="Every engine in your work order failed. Retry it, or move it to done?",
                       chainExhausted={"at": store.now(), "msg": self.msg["id"],
@@ -1862,8 +1865,12 @@ class ParkedOnStart(Checked):
                                              "refused on codex"})
         self.t.pop("cloudProvider")
         self.msg["account"] = "model"
+        self.assertEqual(parked.recover(start=False), ["T1"])
         self.assertEqual(parked.recover(start=False), [])
-        self.assertTrue(self.t.get("chainExhausted"))
+        self.assertEqual(self.t["retry"]["exhausted"], "failover")
+        self.assertFalse(self.t["needs"])
+        pending = store.state["orchEvents"]["pending"]
+        self.assertEqual(sum(e["decision"] == "handoff" and e["thread"] == "T1" for e in pending), 1)
 
 
 if __name__ == "__main__":

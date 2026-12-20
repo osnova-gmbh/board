@@ -10,6 +10,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
+from . import retries
 from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, pagefiles, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
 
 
@@ -97,6 +98,12 @@ RELAUNCH_GAP = float(os.environ.get("BOARD_RELAUNCH_GAP_S") or 20)    # seconds 
 _relaunched_at = 0.0
 
 
+def _admit_restart(t, cut):
+    t.pop("cutOff", None)
+    if t.get("cloud"):
+        retries.record(t, "run", "cloud-restart", retries.run_count(t, cut) + 1, store.now())
+
+
 def continue_cut_off() -> list[str]:
     """Retry temporary refusals each round. Consume the marker with the queued continuation. At most
     RELAUNCH_PER_ROUND threads go on per round, RELAUNCH_GAP seconds apart; the rest keep their marker for later."""
@@ -119,11 +126,30 @@ def continue_cut_off() -> list[str]:
         # watches it when it still works or finished meanwhile (cloud_runner attach_since); the message goes in only
         # when the session stands still
         cut_msg = next((m for m in store.state["messages"] if m.get("id") == cut), None) or {}
+        with store.lock:
+            retry = t.get("retry") or {}
+            if retry.get("scope") == "relay" and store.ts(retry.get("nextTry")) > time.time():
+                continue
+            if not _resume_ready(tid, t, cut, check_cloud=False):
+                continue
+            n = retries.run_count(t, cut_msg)
+            if t.get("cloud") and tid != "ORCH" and n >= len(limits.RETRY_SECS_RUN):
+                t.pop("cutOff", None)
+                retries.exhaust(tid, t, cut_msg, "run", "cloud-restart", n + 1,
+                                "The cloud runner keeps stopping. Check its session before continuing.",
+                                "cloud restart retries exhausted")
+                exhausted = True
+            else:
+                exhausted = False
+        if exhausted:
+            store.save_and_push()
+            limits.flush_rest_events()
+            continue
         attach = ({"attachSince": cut_msg.get("startedAt") or cut_msg.get("at")}
                   if t.get("cloud") and (cut_msg.get("startedAt") or cut_msg.get("at")) else {})
         msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True, **attach,
                               eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
-                              on_admit=partial(t.pop, "cutOff", None))
+                              on_admit=partial(_admit_restart, t, cut_msg))
         if msg is not None:
             continued.append(tid)
             store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
@@ -218,7 +244,7 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                 if str(thread.get("needs") or "").startswith(("running Windows staging verification", "checking Windows staging verification")):
                     thread["needs"] = "the board restarted during Windows staging verification; request again"
         if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
-                or thread.get("cutOff") or not thread.get("cwd") or thread.get("status") == "done"
+                or thread.get("cutOff") or thread.get("handoff") or not thread.get("cwd") or thread.get("status") == "done"
                 or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
                 or thread.get("held") or holds.hold_of(thread)):
             continue

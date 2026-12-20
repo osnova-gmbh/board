@@ -227,7 +227,10 @@ def engine_fallback(
         index = order.index(old)
         candidates = [e for e in order[index + 1:] + order[:index] if e in candidates]
     new = next(iter(candidates), "")
+    from . import retries
     rt["engineTries"] = tried
+    retries.record(rt, "review", str((sig or {}).get("kind") or "review-failure"), len(tried),
+                   store.now() if new else "")
     if not new or (from_cloud and (new not in cloud.PROVIDERS or new == src_cloud)):
         if msg.get("account") or msg.get("limit") or msg.get("stalled") or (msg.get("answer") and not msg.get("brokeOff")):
             rt["reviewExhausted"] = True
@@ -548,7 +551,11 @@ def review_handback(rtid, t, msg):
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
     if t.get("reviewExhausted"):
-        t.update(status="need", complete=False, reviewDone=False, needs="All available reviewer engines failed. Retry this review.")
+        from . import retries
+        t.update(status="need", complete=False, reviewDone=False)
+        retries.exhaust(rtid, t, msg, "review", "review-failure", len(t.get("engineTries") or []) or 1,
+                        f"All reviewer engines failed for {t.get('reviewOf') or rtid}. Route the review.",
+                        "review engines exhausted")
     return t.get("reviewOf"), s
 
 

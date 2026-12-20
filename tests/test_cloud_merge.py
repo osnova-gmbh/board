@@ -184,6 +184,20 @@ class CloudMerge(BoardCase):
         self.assertIn(self.remote_error, result["reason"])
         self.assertEqual(len(self.mutations), 1)
 
+    def test_same_refusal_survives_rounds_and_hands_off_once(self):
+        self.pr["headRefOid"] = "b" * 40
+        t = self.store.state["threads"]["T9"]
+        for i in range(5):
+            msg = {"id": str(i), "thread": "T9", "state": "answered", "at": self.store.now(), "text": "merge"}
+            self.store.state["messages"].append(msg)
+            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)], msg)
+            for m in self.store.state["messages"]:
+                m["state"] = "answered"
+        self.assertFalse(self.mutations)
+        self.assertEqual(t["handoff"]["msg"], "3")
+        self.assertEqual(t["retry"]["lastFailure"], "merge-refused")
+        self.assertEqual(sum(e["decision"] == "handoff" for e in self.store.state["orchEvents"]["pending"]), 1)
+
     def test_actual_worker_enqueues_one_durable_outcome(self):
         msg = {"id": "finished", "thread": "T9", "state": "answered", "text": "work", "at": self.store.now(),
                "answer": f"DONE: work\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"}

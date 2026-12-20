@@ -127,6 +127,7 @@ class Overflow(unittest.TestCase):
         # moved to Codex cloud, the same message started again there
         self.assertEqual((t["engine"], t["cloudProvider"], t["cloud"]), ("codex", "codex", True))
         self.assertEqual(t["overflows"][-1]["from"], "claude")
+        self.assertEqual(t["retry"]["counts"]["failover"], 1)
         self.assertEqual(msg.get("overflowFrom"), "claude")
         runner, cfg = self.plan_cfg()
         self.assertTrue(runner.endswith("codex_cloud_runner.py"))

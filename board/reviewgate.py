@@ -951,7 +951,10 @@ def empty_exhausted(t: dict[str, Any], kind: str, head: str) -> bool:
 def empty_verdict(t: dict[str, Any], key: str) -> int:
     """A review ended without a verdict: counted for its kind and commit. Returns the count. Under the lock."""
     box = t.setdefault("reviewEmpty", {})
-    box[key] = int(box.get(key) or 0) + 1
+    from . import retries
+    scope = "verdict:" + key
+    box[key] = retries.count(t, scope, int(box.get(key) or 0)) + 1
+    retries.record(t, scope, "empty-verdict", box[key], store.now() if box[key] < EMPTY_MAX else "")
     return box[key]
 
 

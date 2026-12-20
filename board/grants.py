@@ -118,6 +118,7 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
     """The user's own message to a thread. The steps it names are their go-ahead; a plain yes covers what the board
     last asked them about; a no takes back what was asked and what it names. Anything else leaves earlier go-aheads
     as they are. Returns the classes this message gave. Under the lock."""
+    t.pop("retry", None)
     asked = [c for c in (t.pop("askedClasses", None) or []) if c in policy.BY_ID]
     t.pop("askedStep", None)
     text = text or ""

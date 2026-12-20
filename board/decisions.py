@@ -195,6 +195,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
           if gone else []),
         *refusal_lines(t),
         *classifier.lines(t),
+        *classifier.earlier(t, mk),
         *permissions.unanswered_lines(tid, grants.run_now(t)),
         "Standing approvals for this thread: " + ("; ".join(approvals) if approvals else "none")
         + " (they cover exactly what they name, among the things the policy gives to you or to the agent. They are never "

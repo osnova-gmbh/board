@@ -1399,7 +1399,11 @@ def log_decision(entry: dict[str, Any]) -> None:
         with lock:
             entry["userMessageId"] = last_user_message(thread, state["messages"]).get("id")
             if entry["decision"] not in ("approve", "answer"):
-                state["threads"].get(thread, {}).pop("decisionRests", None)
+                from . import retries
+                t = state["threads"].get(thread, {})
+                t.pop("decisionRests", None)
+                for scope in ("engine", "stuck", "redecide"):
+                    retries.reset(t, scope)
     with _dec_lock:
         _ready()
         if entry["at"][:7] != _month[0]:

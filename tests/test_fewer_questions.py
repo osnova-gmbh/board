@@ -185,6 +185,16 @@ class NoReason(Base):
 
 
 class EngineFailing(Base):
+    def test_short_engine_retries_record_the_deadline_and_clear_on_success(self):
+        self.replies = ["", "", "DECISION: continue\nREASON: local work\nMESSAGE: Run tests"]
+        waits = []
+        config.SLEEP = lambda _: waits.append(dict(self.t["retry"]))
+        _, _, failed, calls = decider.ask_engine("T1", self.answered(), "decide", str(TMP), stamp())
+        self.assertEqual((failed, calls), ("", 3))
+        self.assertEqual({w["attempts"] for w in waits}, {1, 2})
+        self.assertTrue(all(w["lastFailure"] == "decision-engine" and w["nextTry"] for w in waits))
+        self.assertEqual(self.t["retry"]["attempts"], 0)
+
     def test_crash_inside_the_engine_rests(self):
         def boom(*a, **k):
             raise RuntimeError("broken")

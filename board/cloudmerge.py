@@ -25,7 +25,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import mergequeue, ownbranches, policy, status, store
+from . import mergequeue, ownbranches, policy, retries, status, store
 
 REQUEST = re.compile(
     r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
@@ -292,13 +292,15 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
     if not reqs or msg.get("mergeAsked"):
         return False
     msg["mergeAsked"] = True
-    threading.Thread(target=_work, args=(tid, reqs), daemon=True).start()
+    threading.Thread(target=_work, args=(tid, reqs, msg), daemon=True).start()
     return True
 
 
-def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
+def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None = None) -> None:
+    from . import limits
     from . import threads                       # (threads imports runs, which imports this module)
     parts = []
+    exhausted = []
     for repo, pr, sha in reqs:
         info_out: dict[str, Any] = {}
         try:
@@ -315,8 +317,45 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
                                              auto=True, review="quality", reviewLevel="deep", recoveryHead=sha,
                                              recoveryPr=pr, recoveryRepo=repo.lower()):
                 continue
+        # Each new request still passes every live gate. An unchanged refusal
+        # on the same head cannot send the agent around indefinitely.
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t:
+                return
+            key = f"merge:{repo.lower()}#{pr}"
+            if res.get("ok"):
+                retries.reset(t, key)
+                t.get("retry", {}).get("mergeRefusals", {}).pop(key, None)
+            elif tid != "ORCH":
+                r = retries.state(t)
+                refused = r.setdefault("mergeRefusals", {})
+                signature = [sha, str(res.get("reason", ""))[:300]]
+                n = retries.count(t, key) if refused.get(key) == signature else 0
+                if not n:
+                    retries.reset(t, key)
+                if key not in refused and len(refused) >= 12:
+                    oldest = next(iter(refused))
+                    refused.pop(oldest)
+                    retries.reset(t, oldest)
+                refused[key] = signature
+                if n >= len(limits.RETRY_SECS_RUN):
+                    exhausted.append((key, f"{repo}#{pr} at {sha}"))
+                    continue
+                retries.record(t, key, "merge-refused", n + 1, store.now())
         branch = str(info_out.get("baseRefName") or "main")
         parts.append(reply_text(repo, pr, sha, res, branch=branch))
+    if exhausted:
+        with store.lock:
+            latest = next((m for m in reversed(store.state["messages"])
+                           if m["thread"] == tid and m.get("state") != "deleted"), None)
+            if msg is not None and latest is msg and t.get("status") != "done" and not t.get("hold"):
+                key = exhausted[0][0]
+                retries.exhaust(tid, t, msg, key, "merge-refused", retries.count(t, key) + 1,
+                                "Repeated merge refusal for " + ", ".join(ref for _, ref in exhausted),
+                                "merge retries exhausted")
+        limits.flush_rest_events()
+        store.save_and_push()
     if parts:
         threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
 

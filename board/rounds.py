@@ -453,6 +453,11 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
         if misses >= 3 and _fall_back(tid, t, messages, available_cloud):
             del seen[tid]
             continue
+        if misses >= 3 and (t.get("retry") or {}).get("exhausted"):
+            # A missed retry handoff is still an operational failure. Keep it
+            # visible to ORCH without creating another event or an owner question.
+            seen[tid] = {"misses": 3, "handoff": dict(t["handoff"])}
+            continue
         if misses >= 3:
             item = textrules.short(t["handoff"].get("item"), 200)
             t.pop("handoff", None)

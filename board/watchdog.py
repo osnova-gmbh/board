@@ -805,6 +805,10 @@ def _exhausted_park_reason(tid: str, t: dict[str, Any], msgs: list[dict[str, Any
     parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
     lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
 
+    # Managed timers belong to limits.resume_due. Only legacy parks without
+    # a retry record need the watchdog's recovery buttons.
+    if lim and (t.get("retry") or {}).get("nextTry") == lim.get("until") and lim.get("until"):
+        return ""
     if parked:
         try:
             park_retries = int(parked.get("retries") or 0)
@@ -1007,7 +1011,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             if t.get("complete"):
                 continue
 
-            # Unrecoverable 3-retry park/outage resurfacing to Needs You.
+            # Adopt old exhausted timers into the shared retry record.
             reason = _exhausted_park_reason(tid, t, msgs)
             if reason and not status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
                 raw_parked = t.get("parked")
@@ -1023,16 +1027,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                 t["status"] = "need"
                 t["complete"] = False
                 if is_hard_exhausted:
-                    t.pop("limit", None)
-                    t.pop("parked", None)
-                    t["needs"] = reason
-                    t["lastDecision"] = {
-                        "kind": "ask-user",
-                        "source": "watchdog",
-                        "at": store.now(),
-                        "reason": reason,
-                    }
-                    t["options"] = status.recovery_options(note, t.get("options"), rec=True)
+                    from . import retries
+                    msg = last_non_review.get(tid) or {}
+                    outage = int(t.pop("outageRetries", 0) or 0)
+                    attempts = max(outage, int(parked.get("retries") or 0), int(msg.get("retryTry") or 0))
+                    retries.exhaust(tid, t, msg, "outage" if outage else "run", "legacy-retry",
+                                    attempts, note, "legacy retry budget exhausted")
                 else:
                     if textrules.is_none(t.get("needs")):
                         t["needs"] = reason
@@ -1055,13 +1055,15 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                 dirty = True
 
     if exhausted_tids:
+        from . import limits
+        limits.flush_rest_events()
         report["exhaustedSurfaced"] = len(exhausted_tids)
         for tid in exhausted_tids:
             store.log_decision({
                 "thread": tid,
                 "decision": "watchdog-stalled-surfaced",
                 "source": "watchdog",
-                "reason": "resurfaced unrecoverable 3-retry park or outage thread to Needs You",
+                "reason": "processed stalled park or outage",
             })
     if idle_working_tids:
         report["idleWorkingSurfaced"] = len(idle_working_tids)
