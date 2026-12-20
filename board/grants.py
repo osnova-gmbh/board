@@ -89,6 +89,7 @@ def _give(t: Thread, classes: list[str], why: str, at: str | None = None, used: 
     u = _user(t)
     for c in classes:
         if c in policy.BY_ID:
+            (t["goAheads"].get("approved") or {}).pop(c, None)
             u[c] = {"at": at or store.now(), "why": why, **({"used": used} if used else {})}
 
 
@@ -146,13 +147,16 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
 APPROVER = re.compile(r"^(ORCH|supervisor:[a-z0-9][a-z0-9-]{0,31})$")
 
 
-def _yes_to_asked(t: Thread, text: str, asked: list[str]) -> bool:
-    """The message is a yes to what the board asked about: a firm or plain yes, one of the question's own buttons, or
+def _yes_to_asked(text: str, asked: list[str]) -> bool:
+    """The message is a yes to what the board asked about: a firm or plain yes, or
     words that name an asked kind as a go-ahead; never a no or a yes that puts the step off."""
     if useronly.REFUSAL.match(text.replace("’", "'")) or _puts_off(text):
         return False
-    plain_yes = FIRM_YES.match(text) or (YES.match(text) and "?" not in text) or _their_button(t, text)
-    return bool(plain_yes or set(useronly.go_ahead_classes(text)) & set(asked))
+    # YES also accepts standalone commands such as "push". An instruction must cover
+    # every held class before it can answer the question on the approver's behalf.
+    plain_yes = re.fullmatch(r"(?i)\s*(?:yes|yep|yeah|ok(?:ay)?|approved?|agreed|confirmed?|sure|fine|"
+                             r"go\s+ahead|do\s+(?:it|that|so|both|all)|proceed)(?:,?\s+go\s+ahead)?[.!\s]*", text)
+    return bool(plain_yes or set(asked).issubset(useronly.go_ahead_classes(text)))
 
 
 def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[list[str], list[str]]:
@@ -162,17 +166,23 @@ def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[
     the user's: ([], the kinds only the user may approve). Anything that is no yes to a held step: ([], []). Under the
     lock."""
     asked = [c for c in t.get("askedClasses") or [] if c in policy.BY_ID]
-    if not APPROVER.match(by or "") or not asked or not _yes_to_asked(t, text or "", asked):
+    if not APPROVER.match(by or "") or not asked or not _yes_to_asked(text or "", asked):
         return [], []
     alone = [c for c in asked if c in USER_ALONE]
     if alone:
         return [], alone
+    if refusal_of(t, classes=asked):
+        return [], asked
     held = _held_back(text or "")
     if set(asked) & held:
         return [], []
     step = " ".join(str(t.get("needs") or "").split())[:300]
     ap = t.setdefault("goAheads", {}).setdefault("approved", {})
     for c in asked:
+        # A spent per-step grant must not mask the fresh approval in describe() or used().
+        user = t["goAheads"].get("user") or {}
+        if _spent(c, user.get(c), run_now(t), True):
+            user.pop(c, None)
         ap[c] = {"at": at or store.now(), "by": by, "step": step, "why": f"{by}: " + textrules.short(text, 120)}
     t.pop("askedClasses", None)
     return asked, []
@@ -454,6 +464,7 @@ def card_refused(t: Thread, classes: list[str], step: str, run: str, words: str 
     ga = t.get("goAheads") or {}
     for c in classes:
         (ga.get("user") or {}).pop(c, None)
+        (ga.get("approved") or {}).pop(c, None)
     orch = ga.get("orch") or {}
     if orch.get("classes"):
         orch["classes"] = [c for c in orch["classes"] if c not in classes]
@@ -581,7 +592,7 @@ def current(t: Thread | None, run: str | None = None, onward: bool = False) -> d
     # a held step an approver said yes to in its own name stands like the user's yes for its kinds ("user" here is the
     # level of the go-ahead; who gave it is approved_by), never for a kind that stays the user's alone
     for c, g in (ga.get("approved") or {}).items():
-        if c in policy.BY_ID and c not in USER_ALONE and c not in out and not _spent(c, g, run, onward):
+        if c in policy.BY_ID and c not in USER_ALONE and out.get(c) != "user" and not _spent(c, g, run, onward):
             out[c] = "user"
     said_no = {c for r in refused(t) for c in r.get("classes") or []}
     for c in everywhere()["classes"]:                # "always, in every thread" on a card; a no here still stands
