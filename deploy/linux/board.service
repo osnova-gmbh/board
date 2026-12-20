@@ -16,6 +16,9 @@ Environment=BOARD_DATA=/home/board/board-data
 Environment=BOARD_PORT=7820
 Environment=BOARD_NO_BROWSER=1
 Environment=PYTHONUNBUFFERED=1
+# Codex cloud runs with the stock CLI here: the patched client (tools/build_codex_cloud_client.py) is for a Windows
+# machine policy only (docs/subscription-cloud.md)
+Environment=BOARD_CODEX_CLOUD=/home/board/.npm-global/bin/codex
 Environment=PATH=/home/board/.local/bin:/home/board/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/home/board/board/.venv/bin/python -I server.py
 # The board restarts itself by starting a fresh process and ending its own; it names the fresh one as the service's
