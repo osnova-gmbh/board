@@ -93,7 +93,9 @@ class RemoteTransport(Protocol):
 
     def deliver(self, target: PeerTarget, outbox_item: dict[str, Any]) -> TransportResult: ...
     def pull_changes(self, target: PeerTarget, after_seq: int, limit: int = 200) -> ChangesPage: ...
-    def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]: ...
+    def fetch_thread_messages(
+        self, target: PeerTarget, thread_id: str, limit: int = 100, before: int | None = None,
+    ) -> dict[str, Any]: ...
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None: ...
 
 
@@ -173,6 +175,15 @@ def _http_json(
         raise TransportError(f"{type(exc).__name__}: {exc}", retryable=True) from exc
     finally:
         conn.close()
+
+
+def _check_history_page(page: dict[str, Any], before: int | None) -> None:
+    """The signed page must answer the cursor that was asked for, so a replayed page cannot pass."""
+    if page.get("before") != before:
+        raise TransportError("thread history page cursor mismatch", retryable=False)
+    nxt = page.get("next_before")
+    if nxt is not None and (isinstance(nxt, bool) or not isinstance(nxt, int) or (before is not None and nxt >= before)):
+        raise TransportError("thread history next_before invalid", retryable=False)
 
 
 def _verify_peer_response_signature(target: PeerTarget, payload: dict[str, Any]) -> tuple[bool, str]:
@@ -308,9 +319,13 @@ class DirectHttpsTransport:
         has_more = bool(data.get("has_more")) if "has_more" in data else (len(changes) >= lim)
         return ChangesPage(board_id=target.board_id, changes=changes, latest_seq=latest, has_more=has_more)
 
-    def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]:
+    def fetch_thread_messages(
+        self, target: PeerTarget, thread_id: str, limit: int = 100, before: int | None = None,
+    ) -> dict[str, Any]:
         encoded_tid = quote(str(thread_id), safe="")
         path = f"/remote/v1/threads/{encoded_tid}/messages?limit={max(1, int(limit))}"
+        if before is not None:
+            path += f"&before={int(before)}"
         status, data = self._signed_request(target, "GET", path)
         if status != 200:
             raise TransportError(
@@ -323,6 +338,7 @@ class DirectHttpsTransport:
         ok_sig, sig_err = _verify_peer_response_signature(target, data)
         if not ok_sig:
             raise TransportError(f"thread history receipt invalid: {sig_err}", http_status=status, retryable=False)
+        _check_history_page(data, before)
         return data
 
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
@@ -513,12 +529,17 @@ class CogitGatewayTransport:
         has_more = bool(receipt.get("has_more")) if "has_more" in receipt else (len(changes) >= lim)
         return ChangesPage(board_id=target.board_id, changes=changes, latest_seq=latest, has_more=has_more)
 
-    def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]:
+    def fetch_thread_messages(
+        self, target: PeerTarget, thread_id: str, limit: int = 100, before: int | None = None,
+    ) -> dict[str, Any]:
+        inner: dict[str, Any] = {"op": "thread.messages", "thread_id": str(thread_id), "limit": max(1, int(limit))}
+        if before is not None:
+            inner["before"] = int(before)
         status, data = self._send_gateway_message(
             target,
             operation="board.thread.messages",
             idempotency_key=f"history-{target.board_id}-{thread_id}-{uuid.uuid4().hex[:8]}",
-            inner_envelope={"op": "thread.messages", "thread_id": str(thread_id), "limit": max(1, int(limit))},
+            inner_envelope=inner,
         )
         if status != 200:
             raise TransportError(
@@ -540,6 +561,7 @@ class CogitGatewayTransport:
         ok_sig, sig_err = _verify_peer_response_signature(target, receipt)
         if not ok_sig:
             raise TransportError(f"gateway thread history receipt invalid: {sig_err}", http_status=inner_http, retryable=False)
+        _check_history_page(receipt, before)
         return receipt
 
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
@@ -600,8 +622,10 @@ class CompositeTransport:
     def pull_changes(self, target: PeerTarget, after_seq: int, limit: int = 200) -> ChangesPage:
         return self._carrier_for(target).pull_changes(target, after_seq, limit=limit)
 
-    def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]:
-        return self._carrier_for(target).fetch_thread_messages(target, thread_id, limit=limit)
+    def fetch_thread_messages(
+        self, target: PeerTarget, thread_id: str, limit: int = 100, before: int | None = None,
+    ) -> dict[str, Any]:
+        return self._carrier_for(target).fetch_thread_messages(target, thread_id, limit=limit, before=before)
 
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
         return self._carrier_for(target).fetch_quota_digest(target)
