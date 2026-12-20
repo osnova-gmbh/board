@@ -1074,8 +1074,12 @@ def affirmed(text: str | None, pol: dict | None = None, declared: tuple[str, ...
     out: dict[str, str] = {}
     do_it = _does_it(text)                  # "Don't just describe publishing; do it now.": the "it" points back
     gated = gated_spans(text)
+    # Reuse phrase matches within this message only. Gating still depends on each occurrence’s position.
+    matches: dict[str, list[re.Match]] = {}
     for pos, s in _sentences(text):
-        for m in _step_matches(s, pol):
+        if s not in matches:
+            matches[s] = _step_matches(s, pol)
+        for m in matches[s]:
             if not (do_it and not _feature_step(s, m)) and _not_asked(text, s, m, pos, gated):
                 continue
             for c in classes_of(s, m, pol, text):
