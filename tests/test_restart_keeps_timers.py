@@ -259,6 +259,9 @@ class SecondBoard(unittest.TestCase):
         self.fail(f"not within {secs} s: {what}")
 
     def test_a_restart_loses_no_promise_and_replays_nothing(self):
+        # A crashed retry can look stopped. The independent settlement watch may then
+        # send a fresh continue, obscuring whether startup replayed a promised retry.
+        (self.data / "board-settings.json").write_text(json.dumps({"settle_routine": False}), encoding="utf-8")
         d = self.data / "steer"
         d.mkdir()
         (d / "taken1.taken").write_text("{}", encoding="utf-8")
