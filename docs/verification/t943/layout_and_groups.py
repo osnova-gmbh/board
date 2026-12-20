@@ -18,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests' / 'browser'))
 from test_ui_e2e import capture, server  # noqa: E402
+from board import config  # noqa: E402
 from scale_state_500 import build  # noqa: E402
 
 OUT = Path(os.environ['BOARD_UAT_OUT'])
@@ -69,7 +70,7 @@ def test_late_images_and_grouped_screens(tmp_path, width, theme):
     combo = f'{width}-{theme}'
     dest = OUT / combo
     dest.mkdir(parents=True, exist_ok=True)
-    report = dict(revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+    report = dict(revision=subprocess.check_output(['git', *config.GIT_SAFE, 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         width=width, theme=theme, python=sys.version, playwright=importlib.metadata.version('playwright'), results=[])
     try:
         with sync_playwright() as pw:
