@@ -9,16 +9,35 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPO = "osnova-gmbh/board"
 OTHER = "osnova-gmbh/other"
-GH = '''import json, os, pathlib, sys, urllib.request
+# Keep the CLI fixture small: each invocation is a real process, so importing a full
+# HTTP client fifty times dominates the sweep. The loopback server closes each HTTP/1.0
+# response; read through EOF to preserve the complete body, including multiline diffs.
+GH = r'''import _socket, json, os, sys
 args = sys.argv[1:]
-cfg = pathlib.Path(".git/config")
-if cfg.is_file() and "osnova-gmbh/other.git" in cfg.read_text(encoding="utf-8"):
-
-    args.append("fixture-other")
-with urllib.request.urlopen(os.environ["FIXTURES"], json.dumps(args).encode(), timeout=5) as response:
-    if "-i" in args:
-        print("HTTP/2.0 200 OK\\nETag: test\\n")
-    print(response.read().decode())
+try:
+    with open(".git/config", encoding="utf-8") as config:
+        if "osnova-gmbh/other.git" in config.read():
+            args.append("fixture-other")
+except FileNotFoundError:
+    pass
+host, port = os.environ["FIXTURES"].removeprefix("http://").split(":")
+body = json.dumps(args).encode()
+conn = _socket.socket()
+try:
+    conn.settimeout(5)
+    conn.connect((host, int(port)))
+    conn.sendall(b"POST / HTTP/1.0\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+    chunks = []
+    while chunk := conn.recv(65536):
+        chunks.append(chunk)
+finally:
+    conn.close()
+header, body = b"".join(chunks).split(b"\r\n\r\n", 1)
+if header.split()[1] != b"200":
+    raise RuntimeError(header.decode())
+if "-i" in args:
+    print("HTTP/2.0 200 OK\nETag: test\n")
+print(body.decode())
 '''
 
 
