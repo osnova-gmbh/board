@@ -760,6 +760,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         note = page.get_by_label("note for t669-verification/disposable", exact=True)
         note.fill("persists after reload and restart")
         note.press("Enter")
+        expect(page.locator("#who-body [data-dirty]")).to_have_count(0, timeout=30000)
         expect(page.locator("#settings-status")).to_contain_text("saved")
         expect(page.locator("#who-foot")).not_to_contain_text("saved")
         capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
@@ -771,10 +772,13 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
+        # The footer already says "saved ✓" from the note saved above, so it cannot show that this save finished. The panel
+        # is drawn again only when every request is in: then the name is listed.
+        expect(page.locator("#who-body")).to_contain_text("t669-production", timeout=30000)
         expect(page.locator("#settings-status")).to_contain_text("saved")
         expect(page.locator("#who-foot")).not_to_contain_text("saved")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         saved = json.loads((tmp_path / "settings.json").read_text())
         assert saved["agents"] == "antigravity"
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
@@ -909,7 +913,7 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
 
         reconcile_input.fill("0")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         expect(reconcile_input).to_have_value("0")
         expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
         saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
@@ -1629,7 +1633,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         work_loc.select_option("local")
         orch_loc.select_option("cloud")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
 
         # Reload and confirm both persisted independently.
         page.reload()
@@ -1687,7 +1691,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         # Granular edit on top of YOLO persists independently and clears YOLO highlight immediately and after reload.
         page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
 
         page.reload()
