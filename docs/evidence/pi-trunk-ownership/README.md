@@ -88,3 +88,16 @@ but refused publication because the new internal permission-bridge route was
 missing from the existing route-boundary test's bridge exception list. That list
 was corrected; the policy's shell allowlist was not expanded. Final full-check
 results and Windows verification are reported with the branch delivery.
+
+The required sibling smoke also passed through `scripts/board_env.py`: an empty
+Main checkout on port 7820 reported `selfUpdateMode: manual`, and the sibling
+Staging checkout on port 7821 reported `selfUpdateMode: auto`. Both returned HTTP
+200 and healthy storage, and both were stopped after the trial. Their data was
+isolated; PR watching and cloud auto-provisioning were disabled for this smoke.
+The GitHub CLI fixture has a Windows `.cmd` launcher as well as a POSIX executable.
+
+A subsequent full gate reached 1,659 passing tests before an unrelated ORCH
+steering test observed `state == answered` before its `answer` field existed
+(`test_release_resume_held_send_and_startup_all_clear_stale_orch_hold`). This is
+being checked separately before rerunning the required gate; no ORCH production
+code was changed for this task.

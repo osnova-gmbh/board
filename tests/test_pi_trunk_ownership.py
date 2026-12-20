@@ -68,6 +68,10 @@ elif args[:1] == ['api'] and '/compare/' in args[1]: print(json.dumps(data['comp
 else: sys.exit('read-only trial: forbidden gh invocation ' + repr(args))
 ''')
     gh.chmod(0o755)
+    if os.name == 'nt':
+        script = gh.with_name('gh_fixture.py')
+        gh.rename(script)
+        gh.with_suffix('.cmd').write_text(f'@"{sys.executable}" "{script}" %*\n', encoding='utf-8')
     os.environ.update(PATH=str(bindir) + os.pathsep + os.environ['PATH'], PI_TRIAL_GITHUB=str(fixture),
                       PI_TRIAL_CALLS=str(base / "gh-calls.jsonl"))
     config.LOGS.mkdir(parents=True, exist_ok=True)
