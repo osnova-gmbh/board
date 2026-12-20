@@ -1563,7 +1563,7 @@ class H(BaseHTTPRequestHandler):
             engine = str(body.get("engine") or "").strip().lower()
             with store.lock:
                 was = (store.state.get("accounts") or {}).get(continuity.account(engine))
-                cleared = continuity.clear(engine) if engine else False
+                cleared = continuity.clear(engine, confirmed=True) if engine else False
             if not cleared:
                 return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
             said_by = ("supervisor:" + self._relayed) if self._relayed else "user"

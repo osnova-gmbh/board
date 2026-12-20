@@ -32,6 +32,9 @@ class RelayPageActions(RelayBoard):
         super().prepare_seed(seed)
         if self._testMethodName in ENGINE_CASES:      # Codex marked out by a usage limit until days from now
             seed['accounts'] = {'codex': {'kind': 'limit', 'until': '2099-01-01T00:00:00Z', 'at': '2026-12-18T02:44:00Z'}}
+        if self._testMethodName == 'test_signed_relay_clears_an_orphaned_thread_exclusion':
+            seed['threads']['T5']['failovers'] = [{'from': 'cloud:codex', 'to': 'claude',
+                                                   'at': '2026-12-18T02:44:00Z', 'until': '2099-01-01T00:00:00Z'}]
         if self._testMethodName in CLOUD_CASES:
             self.native_cloud_request(seed['threads']['T5'], seed['messages'])
 
@@ -168,6 +171,13 @@ class RelayPageActions(RelayBoard):
         [entry] = [e for e in self.decisions() if e['decision'] == 'engine-back']
         self.assertEqual((entry['engine'], entry['by']), ('codex', BY))
         self.relayed('/api/engines/back', {'engine': 'codex'}, expected=404)    # not marked out any more
+
+    def test_signed_relay_clears_an_orphaned_thread_exclusion(self):
+        self.assertNotIn('codex', self.snapshot().get('accounts') or {})
+        result = self.relayed('/api/engines/back', {'engine': 'codex'})
+        self.assertEqual(result['by'], BY)
+        self.assertTrue(self.snapshot()['threads']['T5']['failovers'][0]['clearedAt'])
+        self.relayed('/api/engines/back', {'engine': 'codex'}, expected=404)
 
     def test_unsigned_forged_and_agent_callers_cannot_say_an_engine_is_back(self):
         self.refused_everywhere('/api/engines/back', {'engine': 'codex'})

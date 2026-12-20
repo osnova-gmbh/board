@@ -435,12 +435,16 @@ def is_out(engine: str, now: str | None = None) -> bool:
     return isinstance(a, dict) and str(a.get("until") or "") > (now or store.now())
 
 
-def clear(engine: str, *, started_gen: int | None = None, started_at: str | None = None) -> bool:
-    """A run on the engine worked: its account is in again, unless a newer outage was recorded after the run started. Under the lock."""
+def clear(engine: str, *, started_gen: int | None = None, started_at: str | None = None,
+          confirmed: bool = False) -> bool:
+    """Retire an outage on success or explicit operator confirmation. Under the lock."""
     acc = store.state.get("accounts") or {}
     key = account(engine)
     entry = acc.get(key)
-    if key not in acc:
+    # Older stores can retain a thread exclusion after the account mark is gone.
+    # Require fresh proof before touching such history, even on a repeated clear.
+    marked = key in acc
+    if not marked and not (confirmed or started_at):
         return False
     entry = entry if isinstance(entry, dict) else {}
     entry_gen = entry.get("gen")
@@ -450,14 +454,20 @@ def clear(engine: str, *, started_gen: int | None = None, started_at: str | None
     if started_at and entry_at and started_at < entry_at:
         return False
     acc.pop(key, None)
-    # Keep the outage history, but stop its old reset excluding an account proven in again.
-    # Stamping existing records also handles same-second failovers and survives a restart.
+    # Without the account generation, a same-second success cannot prove which came first.
     now = store.now()
+    changed = marked
     for t in store.state.get("threads", {}).values():
         for f in t.get("failovers") or []:
-            if account(str(f.get("from") or "")) == key and str(f.get("until") or "") > now:
-                f.setdefault("clearedAt", now)
-    return True
+            if f.get("clearedAt") or str(f.get("until") or "") <= now or account(str(f.get("from") or "")) != key:
+                continue
+            if not marked and not confirmed:
+                at = str(f.get("at") or "")
+                if not at or not started_at or at >= started_at:
+                    continue
+            f["clearedAt"] = now
+            changed = True
+    return changed
 
 
 PAID = engines.names(paid=True)        # billed per token: they get the user's cost caps
