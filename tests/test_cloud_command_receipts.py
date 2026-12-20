@@ -30,11 +30,17 @@ SHA = "c" * 40
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
+    # Store opens SQLite on import. Select a disposable database before importing Board.
+    data = tmp_path / "data"
+    monkeypatch.setenv("BOARD_DATA", str(data))
+    for name in list(sys.modules):
+        if name == "board" or name.startswith("board."):
+            monkeypatch.delitem(sys.modules, name)
     from board import cloudmerge
     own, store = cloudmerge.ownbranches, cloudmerge.store
     config, policy = own.config, cloudmerge.policy
-    data, logs = tmp_path / "data", tmp_path / "data" / "logs"
-    logs.mkdir(parents=True)
+    logs = data / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(config, "DATA", data)
     monkeypatch.setattr(config, "LOGS", logs)
     monkeypatch.setattr(store, "DECISIONS_LOG", data / "decisions.jsonl")

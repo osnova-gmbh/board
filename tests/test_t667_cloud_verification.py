@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 @pytest.fixture
 def board(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOARD_DATA", str(tmp_path))
+    for name in list(sys.modules):
+        if name == "board" or name.startswith("board."):
+            monkeypatch.delitem(sys.modules, name)
     from board import cloudmerge
     # Other legacy suites reload board; use the modules currently attached to cloudmerge.
     ownbranches, store = cloudmerge.ownbranches, cloudmerge.store

@@ -4,7 +4,6 @@ import os
 import subprocess
 import threading
 import time
-import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -282,7 +281,7 @@ class CloudMerge(BoardCase):
         self.assertFalse(self.mutations)
 
 
-class Parse(unittest.TestCase):
+class Parse(BoardCase):
     def test_request_parser_deduplicates_and_rejects_embedded_or_short_heads(self):
         from board import cloudmerge
         sha = "abcdef01" * 5

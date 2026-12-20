@@ -81,6 +81,7 @@ def _native_owner(tid: str, thread: dict, repo: str, pr: int, info: dict, target
     cwd = str(thread.get("cwd") or "")
     branch = str(info.get("headRefName") or "")
     if (not branch or PROTECTED.match(branch) or branch == target or info.get("isCrossRepository") is not False
+            or not thread.get("created") or not info.get("createdAt") or not info.get("commits")
             or policy.repo_identity(cwd) != repo.lower() or ownbranches.claimed_elsewhere(tid, branch)):
         return False
     user = VIEW(["api", "user"], cwd)
@@ -148,7 +149,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if native and not owned:
         return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
                 f"{branch or '(unknown)'} and GitHub update for this head during a native run. PR authorship, dates and names do not prove "
-                "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
+                "ownership. Use this same thread's assigned fresh feature branch or a command-reporting runner to push a branch "
                 "carrying the task commits (local execution requires the user's choice); do not replay commands or "
                 "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
                 "and matching command completion."), ""
