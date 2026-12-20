@@ -90,6 +90,18 @@ import uuid
 import zlib
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+# Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
+# program it starts a window of its own (19 Dec: dozens popped up on the owner's desktop during test runs). A hidden
+# console (CREATE_NO_WINDOW) is shared by the child's own children, so nothing shows. A call that chose flags keeps them.
+if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_init(self, *args, **kw):
+        if len(args) < 13 and not kw.get("creationflags"):   # creationflags is Popen's 13th positional argument
+            kw["creationflags"] = 0x08000000                # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kw)
+    subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
+    subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
 HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
 ARG_LIMIT = 30000                         # a Windows command line holds 32767 characters
 LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
@@ -168,6 +180,11 @@ clock, nap = time.time, time.sleep          # the launch spacing's own clock (te
 LOG_CUTS = {"assistant": 2000, "user": 1000, "result": 1000, "tool_result": 400, "tool_use": 300}
 # an answer cut in the log is read again in parts (module docstring, "full"): each part is a tool output of its own,
 # so a part's whole line has to fit in LOG_CUTS["tool_result"]: "BOARD_PART " nonce k/n sha16 length, then the part
+# The limit: one part is 240 compressed bytes = 320 base64 characters (a line of about 375 with its header, under the
+# 400 the log keeps of a tool output), and the session prints one part per Bash call, so an answer takes at most
+# MAX_PARTS = 250 calls: 60,000 compressed bytes, about 190 kB of ordinary text. A longer one is not read again but
+# marked incomplete. tests/test_cloud_answer_parts.py rebuilds a real answer from its parts byte for byte and
+# checks these numbers against LOG_CUTS.
 PART_BYTES = 240                           # compressed bytes per part: 320 characters of base64, a line under 380
 MAX_PARTS = 250                            # longer answers (over 60 kB compressed) are not read again: marked incomplete
 FETCH_ROUNDS = 3                           # asks for the parts still missing after the session's turn ended
@@ -1204,7 +1221,7 @@ def fetch_full(cfg, sid, shown):
     digest, why = "", "the session printed no part of it"
     poll = cfg.get("poll", 45)
     for round_ in range(FETCH_ROUNDS + 1):
-        if round_:
+        if round_ and total:                      # no part yet (the first ask never reached the session): ask as at first
             missing = [k for k in range(total) if k not in parts]
             ask = FETCH_MORE.format(ks=", ".join(map(str, missing)), script=script)
         else:
@@ -1213,7 +1230,7 @@ def fetch_full(cfg, sid, shown):
             since = send(cfg, sid, ask)
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
             return None, "the request for the rest did not reach the session (" + str(e)[:200] + ")"
-        end, ended = time.time() + FETCH_WAIT, False
+        end, ended, refused = time.time() + FETCH_WAIT, False, ""
         while time.time() < end and not ended:
             time.sleep(poll)
             try:
@@ -1227,6 +1244,8 @@ def fetch_full(cfg, sid, shown):
                     continue
                 if kind == "result":
                     ended = True
+                elif kind.startswith("env[error]"):       # the cloud refused the ask (sandbox): the session never ran it
+                    refused = text[:120]
                 elif kind.startswith("tool_result"):
                     if nonce in text and text.count("BOARD_PART") > 1 and CUT.search(text):
                         crowded = True
@@ -1253,12 +1272,22 @@ def fetch_full(cfg, sid, shown):
                             trouble[k] = f"part {k + 1} came back unreadable"
             if total and len(parts) == total:
                 break
+            if refused:
+                break
             if not ended:
                 emit({"type": "board.alive", "session": sid})
         if total and len(parts) == total:
             break
         if not total:
-            return None, (why if not ended else "the session ended its turn without printing the parts")
+            if ended:
+                return None, "the session ended its turn without printing the parts"
+            # the turn did not end and no part came (the ask was lost, or the cloud refused it): ask again
+            why = ("the cloud refused the request for the rest (" + refused + ")" if refused else
+                   f"the session printed no part of it within {int(FETCH_WAIT)} s")
+            if round_ < FETCH_ROUNDS:
+                say("· no part of the answer came through (" + why + "); asking the session again")
+                continue
+            return None, "the session printed no part of it" + (" (" + why + ")" if refused else "")
         missing = [k for k in range(total) if k not in parts]
         why = (f"the session printed {len(parts)} of its {total} parts" if ended else
                f"only {len(parts)} of {total} parts came within {int(FETCH_WAIT)} s")
