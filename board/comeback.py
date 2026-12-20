@@ -43,8 +43,9 @@ def minutes() -> float:
 
 def _ask(engine: str) -> tuple[str, dict[str, Any]]:
     """The tiny call: the engine's own read-only one-shot (the decision engine's), in an empty temporary folder."""
-    if agents.engine_missing(engine):
-        return "", {"error": f"{engine} can't run here"}
+    why = agents.engine_missing(engine)
+    if why:
+        return "", {"error": why}
     driver = engines.get(engine)
     with tempfile.TemporaryDirectory(prefix="board-comeback-", ignore_cleanup_errors=True) as cwd:
         return driver.ask(PROMPT, cwd, summary_thread="comeback")
