@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import fence, followups, quality
+from . import engines, fence, followups, quality
 from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
@@ -344,11 +344,35 @@ def thread_now(tid: str, *, running_msg: Any = _UNSET, waiting_card: Any = _UNSE
     return f"{tid}: NOT finished; idle, with nothing asked.{aside}"
 
 
-def board_view() -> str:
-    """Goes with every message to ORCH: where each open thread stands by the board's own check, so that its overview
-    uses the board's states and not its own earlier words. (5 Dec: for more than four hours it reported seven waiting
-    threads as "complete; they only need your accept as done", with a button to move them to done.) '' when no thread
-    is open."""
+# Compare the rendered facts before adding the random fence. Only the main ORCH run
+# advances this process-local snapshot. Intake and on-demand reads always get everything.
+_Snapshot = dict[tuple[str, str], str]
+_previous: tuple[tuple[str, bool, str], _Snapshot] | None = None
+_pending: tuple[str, _Snapshot] | None = None
+
+
+def _session(t: dict[str, Any]) -> tuple[str, bool, str]:
+    engine = engines.engine_of(t)
+    cloud = bool(t.get("cloud"))
+    return engine, cloud, str(t.get("cloudSession" if cloud else engines.caps(engine).sid_field) or "")
+
+
+def finish_view(run_id: str, t: dict[str, Any], delivered: bool) -> None:
+    """Called under store.lock when the engine has reported its session ID."""
+    global _previous, _pending
+    if _pending and _pending[0] == run_id:
+        session = _session(t)
+        _previous = (session, _pending[1]) if delivered and session[2] else None
+        _pending = None
+
+
+def reset_view() -> None:
+    global _previous, _pending
+    with store.lock:
+        _previous = _pending = None
+
+
+def _snapshot() -> _Snapshot:
     with store.lock:
         now = time.time()
         running_by_tid: dict[str, dict[str, Any]] = {}
@@ -372,20 +396,49 @@ def board_view() -> str:
                 ptid = p.get("thread")
                 if ptid and ptid not in waiting_card_by_tid:
                     waiting_card_by_tid[ptid] = p
-        lines = [
-            thread_now(k, running_msg=running_by_tid.get(k), waiting_card=waiting_card_by_tid.get(k))
+        rows = {
+            ("thread", k): thread_now(k, running_msg=running_by_tid.get(k), waiting_card=waiting_card_by_tid.get(k))
             for k, t in store.state["threads"].items()
             if k != "ORCH" and t.get("status") != "done"
-        ]
+        }
         for k in list(store.state["threads"]):
             if k == "ORCH":
                 continue
             live = leased_by_tid.get(k)
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
-                lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
-                             + ". Send it no second order until this is answered: the board refuses it.")
+                rows["orders", k] = (f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
+                                     + ". Send it no second order until this is answered: the board refuses it.")
     if health := quality.health():
-        lines.append(health)
+        rows["quality", ""] = health
+    return rows
+
+
+def board_view(run_id: str = "") -> str:
+    global _pending
+    rows = _snapshot()
+    previous = None
+    if run_id:
+        with store.lock:
+            if _previous and _previous[0] == _session(store.state["threads"]["ORCH"]):
+                previous = _previous[1]
+            _pending = (run_id, rows)
+    if previous is not None:
+        lines = [line for key, line in rows.items() if previous.get(key) != line]
+        for kind, tid in previous:
+            if (kind, tid) not in rows:
+                if kind == "thread":
+                    lines.append(f"{tid}: no longer on the open board (closed or removed).")
+                elif kind == "orders":
+                    lines.append(f"{tid}: no open orders or decisions remain.")
+                else:
+                    lines.append("Quality (7d): no current data.")
+        hint = "Full view: POST /api/orch/view."
+        if not lines:
+            return f"The board's note: no changes. {hint}\n\n"
+        return (f"The board's note: changes only. Replace these entries, keep the others. {hint}\n"
+                + fence.RULE + "\n" + fence.block("Board changes", "\n".join("- " + ln for ln in lines), fence.new_marker())
+                + "\nEnd of the board's note. The message:\n\n")
+    lines = list(rows.values())
     if not lines:
         return ""
     return ("The board's note, read now: where every open thread stands by the board's own check. Use these states, "
@@ -397,11 +450,11 @@ def board_view() -> str:
             + "\nEnd of the board's note. The message:\n\n")
 
 
-def notes() -> str:
+def notes(run_id: str = "") -> str:
     """What the board puts before every message that goes to ORCH."""
     problem = store.save_problem()           # state.json can't be saved: the orchestrator hears it with every message
     from . import quota
-    return (f"The board's warning: {problem}\n\n" if problem else "") + board_view() + answered_note() + intake.note() \
+    return (f"The board's warning: {problem}\n\n" if problem else "") + board_view(run_id) + answered_note() + intake.note() \
         + quota.note()
 
 

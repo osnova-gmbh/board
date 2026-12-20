@@ -432,6 +432,8 @@ def read_messages():
             state["compacted"] = True
             if cfg.get("compact"):
                 done.set()
+            else:                                   # Codex compacted on its own mid-turn: the board must hear it
+                emit({"type": "thread.compacted"})
             continue
         if cfg.get("alive") and m == "item/started" and (p.get("item") or {}).get("type") == "commandExecution" and not watching[0]:
             watching[0] = True

@@ -23,7 +23,7 @@ TEST_SHELL = str(TMP / "trusted" / "Microsoft" / "WindowsApps" / "pwsh.exe")
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config
+from board import agents, config, runs
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -214,6 +214,8 @@ for line in sys.stdin:
         send({"id": rid, "result": {"turn": {"id": "u1"}}})
         send({"method": "turn/started", "params": {"turn": {"id": "u1"}}})
         send({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "i1", "command": "ls"}}})
+        if os.environ.get("FAKE_COMPACT"):
+            send({"method": "thread/compacted", "params": {"threadId": "t1", "turnId": "u1"}})
         if os.environ.get("FAKE_TOUCH"):
             time.sleep(0.5)
             pathlib.Path(os.environ["FAKE_TOUCH"]).write_text("1")
@@ -230,7 +232,7 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
     """codex_runner.py against a stand-in app-server: a program named app-server in the run's folder, started by
     python in place of codex (the runner starts `<codex> app-server ...`)."""
 
-    def run_runner(self, touch: bool, gate=None, server=FAKE_SERVER):
+    def run_runner(self, touch: bool, gate=None, server=FAKE_SERVER, extra_env=None):
         folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
         (folder / "app-server").write_text(server, encoding="utf-8")
         alive = folder / "alive"
@@ -238,7 +240,8 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
                "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"),
                "gate": gate or ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        env = dict(os.environ, FAKE_OUT=str(folder / "argv.json"), **({"FAKE_TOUCH": str(alive)} if touch else {}))
+        env = dict(os.environ, FAKE_OUT=str(folder / "argv.json"), **({"FAKE_TOUCH": str(alive)} if touch else {}),
+                   **(extra_env or {}))
         done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
                               capture_output=True, text=True, timeout=60, cwd=str(folder))
         lines = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
@@ -296,6 +299,16 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
         self.assertEqual(args.count("--dangerously-bypass-hook-trust"), 1)
         self.assertIn("features.hooks=true", args)
         self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in args))
+
+    def test_a_compaction_codex_makes_on_its_own_reaches_the_board(self):
+        """Codex squeezes a long conversation by itself mid-turn: the board hears it as an event its run reader knows,
+        so ORCH's next message carries the whole board view again, not only what changed since a view it lost."""
+        lines, _, done = self.run_runner(touch=True, extra_env={"FAKE_COMPACT": "1"})
+        compacted = [x for x in lines if x["type"] in runs.COMPACTED_EVENTS]
+        self.assertEqual(len(compacted), 1, done.stdout[-800:])
+        self.assertEqual(lines[-2]["status"], "completed")
+        plain, _, _ = self.run_runner(touch=True)
+        self.assertFalse([x for x in plain if x["type"] in runs.COMPACTED_EVENTS])
 
     def test_a_run_whose_check_shows_signs_of_life_goes_on(self):
         lines, _, done = self.run_runner(touch=True)

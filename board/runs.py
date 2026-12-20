@@ -557,8 +557,13 @@ def _start_run(tid, msg):
     agent_exe = ""                                 # the agent program a runner starts (checked before it does)
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
+    # Claude's plan falls back to a fresh session if the saved transcript disappeared.
+    # Check before composing the message, outside store.lock.
+    if (tid == "ORCH" and cloud_thread is None and engines.engine_of(t) == engines.CLAUDE
+            and t.get("ccid") and not agents.claude_transcript(t["ccid"])):
+        orch.reset_view()
+    text = (orch.notes(run_id) if tid == "ORCH" else "") + opening(tid, msg)
     if cloud_thread is not None:
-        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         try:
             if cloud_thread.get("cloudSkills"):
                 preflight = skills_check.cloud_skills_status(cloud_thread)
@@ -569,7 +574,6 @@ def _start_run(tid, msg):
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
     elif t.get("engine") == engines.PI:
-        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += skills_check.link_text(engines.PI, msg["text"], agents.skill_refs(t, msg["text"]))
         try:
             with store.lock:
@@ -583,7 +587,6 @@ def _start_run(tid, msg):
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
     elif t.get("engine") == engines.ANTIGRAVITY:
-        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         text += skills_check.link_text(engines.ANTIGRAVITY, msg["text"], agents.skill_refs(t, msg["text"]))
         try:
             plan = engines.get(engines.ANTIGRAVITY).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))
@@ -592,7 +595,6 @@ def _start_run(tid, msg):
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
     elif t.get("engine") == engines.FIXTURE:
-        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         try:
             with store.lock:
                 fx_thread = dict(t)
@@ -605,12 +607,10 @@ def _start_run(tid, msg):
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
     elif t.get("engine") == engines.CODEX:
-        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
         args, prompt, agent_exe = plan.args, plan.prompt, plan.exe
         env.update(plan.env)
     else:
-        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)     # (the board's view of every open thread first)
         text += skills_check.link_text(engines.CLAUDE, msg["text"], agents.skill_refs(t, msg["text"]))
         plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
@@ -1278,6 +1278,11 @@ def sandbox_failure(ev):
     return any(phrase in text for phrase in SANDBOX_PHRASES)
 
 
+# Event types (from the runners' streams) that say the agent compacted its conversation on its own. After one,
+# ORCH no longer holds the full board view it was given earlier: its next message must carry all of it again.
+COMPACTED_EVENTS = ("context_compacted", "thread.compacted", "auto_compaction_end")
+
+
 def _read_run(
     tid: str,
     msg: dict[str, Any],
@@ -1389,6 +1394,9 @@ def _read_run(
         except ValueError:
             continue
         if isinstance(ev, dict):
+            if tid == "ORCH" and ((ev.get("type") == "system" and ev.get("subtype") == "compact_boundary")
+                                  or ev.get("type") in COMPACTED_EVENTS):
+                orch.reset_view()
             if local_codex and sandbox_failure(ev):
                 sandbox_down = True
             if expected:
@@ -1974,6 +1982,8 @@ def _read_run(
             limits.retry_run(tid, t, msg, "it went silent and the board closed it" if msg.get("stalled")
                              else textrules.short(msg.get("answer") or "it ended without an answer", 160))
         if tid == "ORCH":
+            if current:
+                orch.finish_view(run_id, t, msg.get("state") == "answered" and not errored)
             intake.settle_merged(msg)        # the messages merged into this run end with it (or wait again)
             intake.main_ended(t)             # a question its intake run left on the row stays, unless this one asks
             orch.drop_closing(t)             # no button on ORCH's row closes threads: only the user does, on their rows
@@ -2226,6 +2236,8 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         msg["title"] = "conversation compacted" if ok and not stopped else "compact didn't run"
         t["run"], t["updated"] = "idle", store.now()
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
+        if orch_row and ok:
+            orch.reset_view()
         t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
         nxt = _next_queued(tid)
     usage.record_end(rid, msg, tokens)

@@ -747,6 +747,63 @@ class OrchSeesTheBoardsStates(Base):
         self.assertNotIn("The board's note", seen["T8"])       # a thread gets no note, only the message itself
         self.assertTrue(seen["T8"].startswith("Scheduled check-in: one line per open thread.\n\n"))
 
+    def test_rounds_report_only_changes_since_the_delivered_view(self):
+        self.addCleanup(orch.reset_view)
+        first = orch.notes("first")
+        for tid in ("T1", "T2", "T3", "T5", "T6", "T7", "T8"):
+            self.assertIn(f"- {tid}:", first)
+        self.o["ccid"] = "new-conversation"
+        orch.finish_view("first", self.o, True)
+        ts = store.state["threads"]
+        ts["T2"]["complete"] = True
+        ts["T3"]["status"] = "done"
+        ts["T9"] = dict(ts["T8"], id="T9")
+        ts["T8"]["needs"] = "Publish now?"
+        self.assertIn("- T1:", orch.board_view(), "an on-demand read is always full")
+        second = orch.notes("second")
+        self.assertIn("Board changes", second)
+        self.assertIn("<<UNTRUSTED", second)
+        self.assertIn("- T2: finished", second)
+        self.assertIn("- T3: no longer", second)
+        self.assertIn("- T8: NOT finished; its own row asks the user: Publish now?", second)
+        self.assertIn("- T9:", second)
+        self.assertNotIn("- T1:", second)
+        self.assertNotIn("- T7:", second)
+        orch.finish_view("second", self.o, True)
+        self.assertIn("no changes", orch.notes("third"))
+        self.o["ccid"] = "replacement"
+        self.assertIn("- T1:", orch.notes("replacement"))
+        orch.finish_view("replacement", self.o, True)
+        orch.reset_view()
+        self.assertIn("- T1:", orch.notes("after-compact"))
+
+    def test_order_changes_do_not_repeat_the_thread_or_leave_a_stale_lease(self):
+        self.addCleanup(orch.reset_view)
+        self.o["codex_sid"] = "resume"
+        self.o["engine"] = "codex"
+        orch.notes("first")
+        orch.finish_view("first", self.o, True)
+        order = {"thread": "T1", "decider": "orchestrator", "state": "queued", "at": stamp(),
+                 "text": "Check the package", "ref": "abcdefgh"}
+        store.state["messages"].append(order)
+        second = orch.notes("order")
+        self.assertIn("T1 has open: order abcdefgh", second)
+        self.assertNotIn("- T1:", second)
+        orch.finish_view("order", self.o, True)
+        order["state"] = "answered"
+        self.assertIn("T1: no open orders", orch.notes("answered"))
+
+    def test_an_undelivered_run_cannot_hide_a_new_question(self):
+        self.addCleanup(orch.reset_view)
+        self.o["ccid"] = "resume"
+        orch.notes("one")
+        orch.finish_view("one", self.o, True)
+        store.state["threads"]["T8"]["needs"] = "Ship?"
+        self.assertIn("Ship?", orch.notes("failed-launch"))
+        self.assertIn("Ship?", orch.notes("retry"))
+        orch.finish_view("retry", self.o, False)
+        self.assertIn("- T1:", orch.notes("recovery"))
+
     def test_no_open_thread_no_note(self):
         for k in [k for k in store.state["threads"] if k != "ORCH"]:
             store.state["threads"][k]["status"] = "done"

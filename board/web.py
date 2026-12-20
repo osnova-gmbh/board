@@ -117,7 +117,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
+AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
@@ -1806,6 +1806,10 @@ class H(BaseHTTPRequestHandler):
                 store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
             return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if self.path == "/api/orch/view":
+            if not self._may_orchestrate("read the board view at"):
+                return self._json(403, {"error": "only the orchestrator and the user may read the board view"})
+            return self._json(200, {"view": orch.board_view()})
         if self.path == "/api/policy/repo-rules":
             # a repository rule (policy.REPO_STEPS): added, changed or removed by the user on the page, or by the
             # orchestrator's run for the user. No other agent: a thread could otherwise allow itself a step
