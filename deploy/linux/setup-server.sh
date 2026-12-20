@@ -102,6 +102,7 @@ install -d -m 0755 /etc/board
 [ -f /etc/board/board.env ] || printf '# BOARD_TAILNET_HOST and BOARD_TAILNET_USERS: written by deploy/linux/enable-tailnet.sh\n' > /etc/board/board.env
 install -m 0644 "$H/board/deploy/linux/board.service" /etc/systemd/system/board.service
 install -m 0755 "$H/board/deploy/linux/board-relay" /usr/local/bin/board-relay
+install -m 0755 "$H/board/deploy/linux/hcloud-use-token" /usr/local/bin/hcloud-use-token
 systemctl daemon-reload
 systemctl enable board >/dev/null
 systemctl restart board
