@@ -186,7 +186,6 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     inp = args.get("input")
     guard = os.environ.get("BOARD_GIT_SAFE")
     if args.get("tool_name") == "Bash" and isinstance(inp, dict) and isinstance(command := inp.get("command"), str):
-        status = r"git status(?: (?:-s|-b|-sb|-uno|--short|--branch|--porcelain(?:=v1)?))*"
         log = r"git log(?: (?:--oneline|--decorate|--all|--graph|-n?[0-9]+|-n [0-9]+|HEAD))*"
         guarded = command
         if command.startswith("sqlite3 -readonly "):
@@ -195,11 +194,9 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
             if not command.startswith("curl -q "):
                 guarded = "curl -q --noproxy '*' " + command[len("curl "):]
         elif THREAD == "ORCH" and re.fullmatch(r"printf '%s' '[^'\r\n]+' > [A-Za-z0-9_.-]+\.json", command):
-            guarded = "set -C; " + command
-        elif guard and (re.fullmatch(status, command) or re.fullmatch(log, command)):
-            sub = command.split()[1]
-            flags = "--ignore-submodules=all" if sub == "status" else "--no-ext-diff --no-textconv --no-show-signature"
-            guarded = f"git {guard} {sub} {flags}" + command[len(sub) + 4:]
+            guarded = f"(set -C && {command})"
+        elif guard and re.fullmatch(log, command):
+            guarded = f"git {guard} log --no-ext-diff --no-textconv --no-show-signature" + command[len("git log"):]
         if guarded != command:
             args = {**args, "input": {**inp, "command": guarded}}
     rid = uuid.uuid4().hex[:12]

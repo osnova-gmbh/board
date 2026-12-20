@@ -7,7 +7,6 @@ import pathlib
 import re
 import secrets
 import shlex
-import stat
 import subprocess
 import time
 import uuid
@@ -319,15 +318,13 @@ def _simple_read(part: str, folder: str) -> bool:
         tail = words[len(prefix):]
         if words[:len(prefix)] != prefix:
             return False
-        if tail[:2] == ["status", "--ignore-submodules=all"]:
-            return all(w in {"-s", "-b", "-sb", "-uno", "--short", "--branch", "--porcelain", "--porcelain=v1"}
-                       for w in tail[2:])
+        # Even with GIT_SAFE, status can execute a clean filter from .gitattributes.
         return (tail[:4] == ["log", "--no-ext-diff", "--no-textconv", "--no-show-signature"]
                 and all(re.fullmatch(r"--oneline|--decorate|--all|--graph|-n?\d+|-n|\d+|HEAD", w) for w in tail[4:]))
     return words[0] in {"cat", "head", "tail", "wc", "pwd", "ls", "grep", "rg", "gh"} and safe_command(part, folder)
 
 
-def _order_path(folder: str, name: str, *, writing: bool) -> bool:
+def _new_order_path(folder: str, name: str) -> bool:
     # Plain, dedicated payload names only. Do not follow links or overwrite existing files.
     if not re.fullmatch(r"(?:order|orch-send)(?:-[A-Za-z0-9_-]{1,64})?\.json", name):
         return False
@@ -335,12 +332,12 @@ def _order_path(folder: str, name: str, *, writing: bool) -> bool:
     if policy.file_verdict("Write", {"file_path": str(path)}, folder, str(config.DATA)).action != "allow":
         return False
     try:
-        info = path.lstat()
+        path.lstat()
     except FileNotFoundError:
-        return writing
+        return True
     except OSError:
         return False
-    return not writing and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    return False
 
 
 def _order_json(value: str) -> bool:
@@ -355,11 +352,11 @@ def _order_json(value: str) -> bool:
 
 def _order_write(command: str, folder: str) -> bool:
     # Fixed format, quoted literal and noclobber. No interpolation or arbitrary redirection.
-    match = re.fullmatch(r"set -C; printf '%s' '([^'\r\n]+)' > ([A-Za-z0-9_.-]+)", command)
-    return bool(match and _order_json(match[1]) and _order_path(folder, match[2], writing=True))
+    match = re.fullmatch(r"\(set -C && printf '%s' '([^'\r\n]+)' > ([A-Za-z0-9_.-]+)\)", command)
+    return bool(match and _order_json(match[1]) and _new_order_path(folder, match[2]))
 
 
-def _board_call(command: str, folder: str) -> bool:
+def _board_call(command: str) -> bool:
     # One literal URL, no second transfer, config, proxy, redirect or output options.
     # shlex alone would erase the distinction between quoted JSON and Bash
     # brace expansion. Accept only complete literal tokens, never interpolation.
@@ -387,11 +384,9 @@ def _board_call(command: str, folder: str) -> bool:
         elif arg in ("-H", "--header") and next(it, "") in ("Origin: " + origin, "Content-Type: application/json"):
             continue
         elif arg in ("-d", "--data", "--data-binary", "--data-raw") and not data:
-            value = next(it, "")
-            if value.startswith("@"):
-                data = arg != "--data-raw" and _order_path(folder, value[1:], writing=False)
-            else:
-                data = _order_json(value)
+            # curl opens @file at execution, after our permission check. Only
+            # literal JSON binds the approved bytes to the actual transfer.
+            data = _order_json(next(it, ""))
             if not data:
                 return False
         else:
@@ -414,15 +409,15 @@ def _command_shape(req: dict[str, Any]) -> tuple[str, ...]:
     if not isinstance(command, str) or not re.fullmatch(r"[a-zA-Z0-9_. +/=-]{1,2048}", command):
         return ()
     words = tuple(command.split())
-    if not words or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", words[0]):
-        return ()
-    # Forced operations, mutable network requests and unsafe shell/SQL invocations
-    # must be evaluated each time, even when the previous decision was allow.
-    if words[0] in {"git", "gh", "curl", "wget", "sqlite3", "rm", "mv", "cp", "sudo", "bash", "sh", "eval"}:
-        return ()
-    if any(w in ("--", "-f") or w.startswith(("--force", "/")) or ".." in w for w in words):
-        return ()
-    return words
+    # The bridge cannot bind a future invocation to the same executable,
+    # scripts, dependencies or config. Never retain such approvals, even for
+    # identical argv. These Bash builtins only inspect names or shell state.
+    if words in (("pwd", "-P"), ("pwd", "-L"), ("jobs", "-p")):
+        return words
+    if (len(words) == 3 and words[:2] in (("type", "-t"), ("command", "-v"))
+            and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", words[2])):
+        return words
+    return ()
 
 
 def remember_step(t: dict[str, Any], req: dict[str, Any]) -> None:
@@ -445,7 +440,7 @@ def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -
     if cwd != t.get("cwd"):
         return ""
     if req.get("thread") == t.get("id") == "ORCH":
-        if _board_call(command, cwd):
+        if _board_call(command):
             return "ORCH calling this Board’s local API"
         if _order_write(command, cwd):
             return "ORCH creating a Board send payload"

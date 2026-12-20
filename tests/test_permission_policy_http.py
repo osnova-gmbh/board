@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -151,12 +152,31 @@ for line in sys.stdin:
         records = [d for d in self.decisions() if d.get('decision') == 'step' and d['inputs']['request'] == rid]
         self.assertEqual([(d['source'], d['verdict']) for d in records], [('rule', 'allow')])
 
-    def test_bridge_submits_and_returns_guarded_git_reads(self):
+    def test_bridge_git_log_guard_does_not_authorize_status_filters(self):
         bridge = self.bridge('T5')
-        for command in ('git status -sb', 'git log --oneline -5'):
-            updated = self.guarded(bridge, command)
-            self.assertIn('core.fsmonitor=false', updated)
+        updated = self.guarded(bridge, 'git log --oneline -5')
+        self.assertIn('core.fsmonitor=false', updated)
+        self.assertIn('core.hookspath=' + os.devnull.lower(), updated.lower())
+        log = subprocess.check_output(shlex.split(updated), cwd=self.repo, text=True, timeout=10)
+        self.assertIn('initial', log)
         self.assertFalse(self.model_calls())
+
+        # A harmless local clean filter leaves a marker even with GIT_SAFE.
+        self.git(self.repo, 'config', 'filter.record.clean', 'echo ran > filter-ran && cat')
+        (self.repo / '.gitattributes').write_text('README.md filter=record\n', encoding='utf-8')
+        os.utime(self.repo / 'README.md', (1000000000, 1000000000))
+        self.reply('STEP: deny\nREASON: repository filters may execute')
+        bridge.stdin.write('git status -sb\n')
+        bridge.stdin.flush()
+        self.assertEqual(json.loads(self.line(bridge))['behavior'], 'deny')
+        self.assertIn('git status -sb', self.model_calls()[0]['text'])
+        self.assertFalse((self.repo / 'filter-ran').exists())
+        self.git(self.repo, 'status', '--ignore-submodules=all', '-sb')
+        self.assertTrue((self.repo / 'filter-ran').is_file())
+        self.agent = self.caller('T5', run='r1')
+        old_status = updated.split(' log ')[0] + ' status --ignore-submodules=all -sb'
+        self.settled(self.ask(old_status), 'denied')
+        self.assertEqual(len(self.model_calls()), 2)
 
     def test_sqlite_bridge_suppresses_init_and_restricts_sql(self):
         bridge = self.bridge('T5')
@@ -191,12 +211,18 @@ for line in sys.stdin:
         bridge = self.bridge('ORCH')
         payload = '{"thread":"T5","text":"please continue"}'
         write = self.guarded(bridge, f"printf '%s' '{payload}' > orch-send-123.json")
-        subprocess.run(['bash', '-c', write], cwd=self.repo, check=True, timeout=10)
+        # A later redirect in the same shell must still be able to overwrite a file.
+        follow = '; echo before > follow; echo after > follow'
+        subprocess.run(['bash', '-c', 'set +C; ' + write + follow], cwd=self.repo, check=True, timeout=10)
+        self.assertEqual((self.repo / 'follow').read_text(encoding='utf-8').strip(), 'after')
         path = self.repo / 'orch-send-123.json'
         self.assertEqual(path.read_text(encoding='utf-8'), payload)
         self.assertNotEqual(subprocess.run(['bash', '-c', write], cwd=self.repo, timeout=10).returncode, 0)
         send = self.guarded(bridge, f'curl -s {self.origin}/api/send -H "Origin: {self.origin}" '
-                                    '-H "Content-Type: application/json" --data-binary @orch-send-123.json')
+                                    f"-H 'Content-Type: application/json' --data-binary '{payload}'")
+        # A swap after approval cannot affect the approved transfer.
+        path.write_text('{"thread":"T5","text":"replacement"}', encoding='utf-8')
+        self.assertNotIn('@orch-send-123.json', send)
         self.assertIn("--noproxy '*'", send)
         health = self.guarded(bridge, f'curl -s {self.origin}/api/health')
         (self.repo / '.curlrc').write_text('output = diverted\n', encoding='utf-8')
@@ -221,7 +247,7 @@ print(subprocess.check_output(["bash", "-c", sys.argv[1]], cwd=sys.argv[2], time
         self.assertFalse(self.model_calls())
 
     def test_orch_write_rule_rejects_unrelated_or_existing_files_and_extra_commands(self):
-        write = """set -C; printf '%s' '{"thread":"T5","text":"ok"}' > orch-send-1.json"""
+        write = """(set -C && printf '%s' '{"thread":"T5","text":"ok"}' > orch-send-1.json)"""
         self.assertEqual(self.settled(self.ask(write), 'allowed')['by'], 'orchestrator')
         self.agent = self.caller('ORCH', run='r1')
         self.tid = 'ORCH'
@@ -236,18 +262,18 @@ print(subprocess.check_output(["bash", "-c", sys.argv[1]], cwd=sys.argv[2], time
         self.assertEqual(len(self.model_calls()), 6)
 
     def test_learned_shape_preserves_arguments_and_rechecks_user_policy(self):
-        command = 'ruff check src --quiet'
+        command = 'type -t ruby'
         self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
-        repeat = self.ask('ruff   check src --quiet')
+        repeat = self.ask('type   -t ruby')
         self.assertEqual(self.settled(repeat, 'allowed')['by'], 'rule')
         self.assert_rule(repeat)
-        self.assertEqual(self.settled(self.ask('ruff check tests --quiet'), 'allowed')['by'], 'orchestrator')
+        self.assertEqual(self.settled(self.ask('type -t java'), 'allowed')['by'], 'orchestrator')
         self.reply('STEP: deny\nREASON: no changes')
         for _ in range(2):
             self.settled(self.ask('ruff check src --fix'), 'denied')
         self.assertEqual(len(self.model_calls()), 4)
         (self.data / 'case-policy.json').write_text(json.dumps({
-            'preset': 'hands-off', 'commands': {'change-credentials': ['ruff check src']}}), encoding='utf-8')
+            'preset': 'hands-off', 'commands': {'change-credentials': ['type -t ruby']}}), encoding='utf-8')
         card = self.settled(self.ask(command), 'waiting')
         self.assertIn('change-credentials', card['policy']['classes'])
         self.assertEqual(len(self.model_calls()), 4)
@@ -273,10 +299,16 @@ print(subprocess.check_output(["bash", "-c", sys.argv[1]], cwd=sys.argv[2], time
         self.agent = self.caller('ORCH', run='r1')
         self.tid = 'ORCH'
         (self.repo / 'order.json').write_text('{"thread":"T5","text":"ok"}', encoding='utf-8')
-        for command in (send, f"curl -q --noproxy '*' -s {self.origin}/api/send --data-binary @order.json",
-                        f"curl -q --noproxy '*' -s {self.origin}/api/health"):
+        for command in (send, f"curl -q --noproxy '*' -s {self.origin}/api/health"):
             self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'rule')
         self.assertEqual(len(self.model_calls()), 1)
+        self.reply('STEP: deny\nREASON: payload can change after approval')
+        file_send = f"curl -q --noproxy '*' -s {self.origin}/api/send --data-binary @order.json"
+        rid = self.ask(file_send)
+        self.settled(rid, 'denied')
+        self.assertFalse(self.answer(rid)['allow'])
+        self.assertIn(file_send, self.model_calls()[-1]['text'])
+        self.reply(ALLOW)
         for command in (send + ' https://example.org', send + ' -o out', send.replace(self.origin, 'http://127.0.0.1:1234'),
                         send.replace("-q --noproxy '*' ", ""), send.replace('text', 'stop_order'),
                         f"curl -q --noproxy '*' {self.origin}/api/send -d @package.json"):
@@ -287,13 +319,30 @@ print(subprocess.check_output(["bash", "-c", sys.argv[1]], cwd=sys.argv[2], time
             card = self.settled(self.ask(command), 'waiting')
             self.assertIn('change-credentials', card['policy']['classes'])
 
-    def test_exact_test_invocation_is_remembered_only_in_its_run(self):
-        for command, by in [('npm test', 'orchestrator'), ('npm test', 'rule'), ('npm run build', 'orchestrator')]:
+    def test_mutable_execution_inputs_never_reuse_an_engine_decision(self):
+        for command, name, first, changed in (
+            ('npm test', 'package.json', '{"scripts":{"test":"echo old"}}', '{"scripts":{"test":"echo new"}}'),
+            ('python task.py', 'task.py', 'print("old")', 'print("new")'),
+            ('ruff check src --quiet', 'ruff.toml', 'fix = false', 'fix = true'),
+        ):
+            target = self.repo / name
+            target.write_text(first, encoding='utf-8')
+            self.reply(ALLOW)
+            self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
+            target.write_text(changed, encoding='utf-8')
+            self.reply('STEP: deny\nREASON: executable input changed')
+            rid = self.ask(command)
+            self.settled(rid, 'denied')
+            self.assertFalse(self.answer(rid)['allow'])
+        self.assertEqual(len(self.model_calls()), 6)
+
+    def test_builtin_query_is_remembered_only_in_its_run(self):
+        for command, by in [('command -v ruby', 'orchestrator'), ('command -v ruby', 'rule'), ('command -v java', 'orchestrator')]:
             self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], by)
         self.assertEqual(len(self.model_calls()), 2)
         self.agent = self.caller('T5', run='r2')
         self.run_id = 'r2'
-        self.assertEqual(self.settled(self.ask('npm test'), 'allowed')['by'], 'orchestrator')
+        self.assertEqual(self.settled(self.ask('command -v ruby'), 'allowed')['by'], 'orchestrator')
         self.assertEqual(len(self.model_calls()), 3)
 
     def test_step_decision_records_real_prompt_and_reuses_only_its_grant(self):
