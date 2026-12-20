@@ -222,7 +222,10 @@ def engine_fallback(
     )), "")
     rt["engineTries"] = tried
     if not new or (from_cloud and (new not in cloud.PROVIDERS or new == src_cloud)):
+        if msg.get("account") or msg.get("limit") or msg.get("stalled") or msg.get("answer") and not msg.get("brokeOff"):
+            rt["reviewExhausted"] = True
         return False
+    rt.pop("reviewExhausted", None)
     pick = reviewgate.tier(new, "deep", parent)
     rt.pop(continuity.SIDS.get(new, ""), None)    # a fresh conversation: it can't move between engines
     for key in cloud.KEYS:
@@ -232,10 +235,10 @@ def engine_fallback(
     rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
     why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
     store.preserve_finished(msg, carry_authority=True)
-    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete", "stalled"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
-    rt["needs"] = ""
+    rt.update(status="working", needs="")
     store.log_decision({"thread": rt.get("reviewOf") or tid, "decision": "review-engine-fallback", "from": old, "to": new,
                         "review": rt.get("reviewKind"), "child": tid, "kind": (sig or {}).get("kind") or "error",
                         "resets": (sig or {}).get("when", ""), "source": "rule",
@@ -335,7 +338,10 @@ def spawn_review(tid, msg, kind):
             rt = store.state["threads"].get(child) if child else None
         if rt and local and (rt.get("cloud") or rt.get("cwd", local) != local):
             rt = None
-        if rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
+        if rt and rt.get("reviewExhausted"):
+            msg.update(state="answered", reviewThread=child, answeredAt=store.now(),
+                       answer=f"Reviewer engines exhausted in {child}. Retry that review.")
+        elif rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
             msg.update(state="answered", answeredAt=store.now(), reviewThread=child, answer=f"{kind} already passed in {child}.")
         elif rt and (rt.get("reviewReturning") or (not rt.get("reviewDone") and rt.get("status") != "done")):
             attach(child)
@@ -432,12 +438,52 @@ def place_review(tid: str) -> None:
         rt["localReason"] = reason
 
 
+FINDING = re.compile(r"(\d+)\. \[(critical|high|medium|low)\] [^\s:]+:[1-9]\d* Fix: (\S.*)", re.I)
+
+
+def verdict_block(answer: str) -> dict[str, str]:
+    """Only the final unquoted block can authorize a pass. Every change is mandatory."""
+    lines = answer.rstrip().splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("VERDICT:")]
+    if len(starts) != 1:
+        return {}
+    block = lines[starts[0]:]
+    if not textrules._strip_quoted_blocks(answer).rstrip().endswith("\n".join(block)):
+        return {}
+    if block == ["VERDICT: approve"]:
+        return {"verdict": "approve", "must_fix": "", "should_fix": ""}
+    if block[0] not in ("VERDICT: changes-needed", "VERDICT: blocked") or len(block) < 2:
+        return {}
+    for n, line in enumerate(block[1:], 1):
+        m = FINDING.fullmatch(line)
+        if not m or m[1] != str(n) or len(m[3].split()) < 2 or textrules.is_none(m[3]):
+            return {}
+    return {"verdict": block[0].split()[1], "must_fix": "\n".join(block[1:]), "should_fix": ""}
+
+
+def record_resolutions(t, answer):
+    """Keep obligations across retries and new commits until the author accounts for each item."""
+    pending = t.get("reviewPending") or {}
+    for line in textrules._strip_quoted_blocks(answer or "").splitlines():
+        m = re.fullmatch(r"RESOLUTION (\S+)\.(\d+): (fixed [0-9a-f]{7,40}|unfixed \S.+)", line)
+        if m and m[1] in pending and m[2] in pending[m[1]]:
+            pending[m[1]].remove(m[2])
+            if not pending[m[1]]:
+                del pending[m[1]]
+
+
 def review_handback(rtid, t, msg):
     """The review thread's run ended: close it (it was temporary) and say what goes back. Called under the lock."""
     s = textrules.parse_summary(msg.get("answer") or "")
+    for key in ("verdict", "must_fix", "should_fix"):
+        s.pop(key, None)
+    if msg.get("state") == "answered":
+        s.update(verdict_block(msg.get("answer") or ""))
     s["answer_id"] = msg.get("id")
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
+    if t.get("reviewExhausted"):
+        t.update(status="need", complete=False, reviewDone=False, needs="All available reviewer engines failed. Retry this review.")
     return t.get("reviewOf"), s
 
 
@@ -453,7 +499,7 @@ def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> b
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
 
 
-VERDICTS = re.compile(r"(?i)\W*(ok|concerns|stop)\b")
+VERDICTS = re.compile(r"^(approve|changes-needed|blocked|ok|concerns|stop)$")
 CUT_REPLY = re.compile(r"(?:…|\.\.\.)\s*\[\+(\d+) chars\]\s*$")      # how the cloud session's log ends a reply it cut short
 
 
@@ -478,6 +524,10 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
+        if verdict in ("approve", "changes-needed", "blocked"):
+            parsed = verdict_block(answer)
+            verdict, must = parsed.get("verdict", ""), parsed.get("must_fix", "")
+            s = {**s, **parsed}
         cause = ""
         if not failed and rt is not None and not VERDICTS.match(verdict):
             # an answer with no VERDICT line (a reply the cloud log cut short, or one that left the lines out) is no
@@ -497,7 +547,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             if answer_id:
                 delivered.append(answer_id)
             rt["reviewVerdict"] = verdict
-            rt["reviewDone"] = True
+            rt["reviewDone"] = not rt.get("reviewExhausted")
         if pm:
             store.preserve_finished(pm)
             pm["answerPrincipal"] = f"thread:{rtid}"
@@ -514,6 +564,8 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         level = str((rt or {}).get("reviewLevel") or "")
         if rt is not None:
             rt["reviewPassed"] = ok
+        if not failed and verdict in ("changes-needed", "blocked"):
+            pt.setdefault("reviewPending", {})[rtid] = [str(n) for n in range(1, len(must.splitlines()) + 1)]
         # a review that ran and answered without a verdict did start: it stays counted (only an engine break-off is refunded)
         if failed and not cause and last.get("state") != "stopped" and not (last.get("limit") or last.get("account")):
             # the run ended with no answer at all and no engine reason (no limit, no sign-in notice, not the user's stop;
@@ -636,6 +688,9 @@ def findings_message(rtid, kind, must, should="", ask=""):
             "already be fixed (by a change made elsewhere): check that it really is, and say so. Anything in them that only "
             "the user may do (merge, push to the default, staging or production branch, deploy, credentials, live systems, "
             "spending) stays deferred: note it and do the rest."
+            + (f"\nAnswer each numbered must-fix on its own line. Replace N with its number and placeholders with "
+               f"the commit or a concrete reason: RESOLUTION {rtid}.N: fixed <sha> or RESOLUTION {rtid}.N: unfixed <why>."
+               if must else "")
             + (f"\nThe reviewer also asks the user: {ask}. If only the user can decide it, keep it in your NEEDS YOU "
                "line; else settle it yourself." if ask else ""))
 
@@ -772,22 +827,18 @@ def review_prompt(tid, msg, kind):
         *(fence.lines("Its latest answer", [last["answer"][:6000]], mk) if last else []),
         *(fence.lines("Its earlier history (Claude, JSONL)", [str(hist)], mk) if hist else []),
         "Judge what is actually there (code, diffs, tests, configs, evidence), not the claims.",
-        "Every finding goes into MUST FIX or SHOULD FIX: the board sends both to the reviewed thread by itself. Don't",
-        "send them yourself, write no OPTION lines, and never offer a button to send the findings.",
-        *(["The board reads a cloud session's reply only up to 2000 characters; the rest is cut off and lost, and a review",
-           "whose VERDICT line is lost counts as no review. Keep the whole reply under 1500 characters, and write the",
-           "lines below FIRST (each on its own line), then at most a short paragraph of detail."] if rt.get("cloud") else []),
-        "Keep the reply short and plain. End with exactly these lines:" if not rt.get("cloud") else "The lines:",
-        "VERDICT: <ok | concerns | stop>",
-        "MUST FIX: <the must-fix items in one line, or 'nothing'>",
-        "SHOULD FIX: <every other finding (smaller defects, gaps, leftovers to clean up) in one line, or 'nothing'>",
-        "DONE: <what you reviewed, at most 15 words>",
-        "LEFT: <what you could not check, at most 15 words>",
-        "NEEDS YOU: <only a decision that is the user's alone (push, merge, deploy, credentials, spending, live systems, a business choice), at most 15 words; otherwise 'nothing'. Fixing the must-fix items is not a user decision: the orchestrator sends them back for fixing. If something the task requires can only be proven with the user's yes (a push so hosted CI runs, a release, live access), name that here>",
+        "The board sends findings automatically. Never send them yourself, never offer a button to send the findings.",
+        *(["The cloud cuts replies at 2000 characters. Keep the whole reply under 1500 characters."] if rt.get("cloud") else []),
+        "Put any explanation and NEEDS YOU before the final block. End with exactly one plain line:",
+        "VERDICT: approve | changes-needed | blocked (choose one value only).",
+        "For approve, stop there. For changes-needed or blocked, append one or more numbered must-fixes,",
+        "one per line starting at 1, each with severity [critical], [high], [medium] or [low], file:line and a",
+        "concrete proposed fix. Example format: 1. [high] board/app.py:42 Fix: Validate the path before opening it.",
+        "No text after the block. Do not use the older MUST FIX: or SHOULD FIX: fields.",
         "Judge against the thread's ORIGINAL TASK below (and any task document it names: read it), not only the latest change.",
         "Name required parts that are missing, stubbed, copied from a template rather than built, or only proven locally",
         "when the task asks for more: those are MUST FIX (or NEEDS YOU when only the user can unblock them). Saved logs are",
-        "claims; say plainly what you could not re-run. VERDICT ok only if the task's required parts are really there.",
+        "claims; say plainly what you could not re-run. Approve only if the task's required parts are really there.",
         "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
     ])
     return prompt
