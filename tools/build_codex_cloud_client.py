@@ -35,7 +35,10 @@ def remove_tree(folder: pathlib.Path) -> None:
     def writable(func: Any, path: str, _info: Any) -> None:
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
         func(path)
-    shutil.rmtree(folder, onexc=writable)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=writable)
+    else:
+        shutil.rmtree(folder, onerror=writable)
 
 
 def normalize_workspace_versions(project: pathlib.Path) -> None:
