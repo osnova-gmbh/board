@@ -711,6 +711,9 @@ class TokenCount:
 
     def see(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
+        if t == "event_msg" and isinstance(ev.get("payload"), dict) and ev["payload"].get("type") == "token_count":
+            ev = ev["payload"]
+            t = "token_count"
         if t in ("board.run", "board.cloud", "board.engine") and ev.get("model"):
             self.model_hint = str(ev["model"])
         elif t == "system" and ev.get("subtype") == "init" and ev.get("model"):
@@ -785,10 +788,20 @@ class TokenCount:
                     or ev.get("session") or ev.get("cumulative") or t == "token_count") and ev.get("cumulative") is not False:
                 self.codex_cum = True
                 self.use.clear()
+            elif ev.get("cumulative") is not False and self.session_id:
+                # A fresh exec can become the first baseline when this session resumes.
+                self.use_source = "turn.completed"
             self.add(str(ev.get("model") or u.get("model") or self.model_hint), new_in, cw,
                      out_tok, cached, None, _reasoning(u))
         elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi, Antigravity)
+            if self.codex_cum and not self.seen_board_usage:
+                self.use.clear()  # prefer runner deltas over a redundant stream snapshot
+                self.codex_cum = False
             self.seen_board_usage = True
+            if ev.get("scope") in ("session", "cumulative") or ev.get("cumulative"):
+                self.codex_cum = True
+                self.session_id = str(ev.get("session") or ev.get("thread_id") or self.session_id)
+                self.use.clear()
             self.add(str(ev.get("model") or self.model_hint or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
                      ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0)
         elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
@@ -855,6 +868,11 @@ def _wake_stats() -> None:
     statscache._wake.set()
 
 
+def _primary(use: dict[str, Any]) -> int:
+    return sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
+               for u in use.values() if isinstance(u, dict))
+
+
 def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Subtract counters by model, including snapshots whose model was previously unnamed."""
     own_use: dict[str, dict[str, Any]] = {}
@@ -885,8 +903,8 @@ def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any]) -> dict[str, 
 def _session_delta(raw: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
     """Keep the original counters for the next run, but book only this run's share."""
     baseline = (previous.get("sessionUse") or previous["use"]) if previous else {}
-    prior = sum(u["in"] + u.get("cw", 0) + u["out"] for u in baseline.values())
-    use = _difference(raw["use"], {} if raw["tokens"] < prior * 0.95 else baseline)
+    prior = _primary(baseline)
+    use = _difference(raw["use"], {} if _primary(raw["use"]) < prior * 0.95 else baseline)
     tokens = sum(u["in"] + u["cw"] + u["out"] for u in use.values())
     by = {m: u["usd"] for m, u in use.items() if u.get("usd") is not None}
     delta = dict(sessionUse=raw["use"], use=use, tokens=tokens, cum=False)
@@ -911,7 +929,7 @@ def record_end(run_id: str, msg: dict[str, Any], tokens: TokenCount | None = Non
     cost = msg.get("cost")
     row = {"ev": "end", "run": run_id, "end": now_s(), "outcome": str(msg.get("state") or ""),
            "cost": cost if isinstance(cost, (int, float)) else None, **(tokens.fields() if tokens else {})}
-    if row.get("use") and (row.get("cum") or (tokens and tokens.session_id and not tokens.seen_board_usage)):
+    if row.get("use") and (row.get("cum") or row.get("useSource") == "turn.completed"):
         _safe(lambda: _settle_session(run_id, row))
     _safe(lambda: _append([row]))
     _safe(_wake_stats)
@@ -1191,9 +1209,9 @@ def _repair_sessions() -> None:
             continue
         if not r.get("sessionUse"):
             path = config.LOGS / f"{r['thread']}-{rid}.jsonl"
-            got = log_tokens(path)
+            got = log_tokens(path, resumed_codex=engine == engines.CODEX)
             if got.get("use"):
-                if not got.get("cum") and not (engine == engines.CODEX and _inspect_codex_log(path)[:2] == (True, False)):
+                if not got.get("cum"):
                     continue  # app-server and ACP already report deltas
                 r.update(got)
             elif not (r.get("cum") or (engine == engines.ANTIGRAVITY and r.get("where") == "local")
@@ -1384,8 +1402,7 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
             tok = r.get("tokens")
             if r.get("cum") and r.get("kind") != "review":
                 if raw_use is not None:
-                    cur_primary = sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
-                                      for u in raw_use.values() if isinstance(u, dict))
+                    cur_primary = _primary(raw_use)
                     reset = prev_use is None or (prev_primary > 0 and cur_primary < prev_primary * 0.95)
                     own_use = _difference(raw_use, {} if reset else prev_use or {})
                     prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
@@ -1403,8 +1420,7 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
                 # A non-cumulative first turn on a session (e.g. initial codex exec --cloud before resume) seeds the
                 # baseline so a subsequent cum=True resumed turn subtracts turn 1 instead of counting turn 1 twice.
                 if raw_use is not None and r.get("kind") != "review":
-                    cur_primary = sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
-                                      for u in raw_use.values() if isinstance(u, dict))
+                    cur_primary = _primary(raw_use)
                     if prev_use is None:
                         prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
                         prev_primary = cur_primary

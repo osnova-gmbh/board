@@ -135,9 +135,9 @@ class Ledger(unittest.TestCase):
         usage._tokens_filled = usage._spend_filled = usage._use_filled = False
 
     def test_session_snapshots_book_only_growth_across_days(self):
-        for engine, header in (
-            ("antigravity", {"type": "board.session", "engine": "antigravity", "id": "agy"}),
-            ("codex", {"type": "board.cloud", "provider": "codex", "session": "cx"}),
+        for engine, model, header in (
+            ("antigravity", "gemini-3-pro", {"type": "board.session", "engine": "antigravity", "id": "agy"}),
+            ("codex", "gpt-5", {"type": "board.cloud", "provider": "codex", "session": "cx"}),
         ):
             for index, n in enumerate((28_740_000, 28_740_000, 28_740_020)):
                 rid = f"{engine}-{index}"
@@ -145,7 +145,7 @@ class Ledger(unittest.TestCase):
                 tc = usage.TokenCount()
                 tc.see(header)
                 for total in (n - 1, n):
-                    tc.see({"type": "turn.completed", "model": "gpt-6.1-sol",
+                    tc.see({"type": "turn.completed", "model": model,
                             "usage": {"input_tokens": total, "cached_input_tokens": 10, "output_tokens": 10}})
                 usage.record_end(rid, {"state": "error" if index == 1 else "answered"}, tc)
             ledger = usage.load()[0]
@@ -156,6 +156,30 @@ class Ledger(unittest.TestCase):
                 row["end"] = NOW + i * 86400
             window = tokenstats.window({str(i): r for i, r in enumerate(rows)}, [], [], NOW + 86400, NOW + 3 * 86400)
             self.assertEqual(window["rows"][0]["new"], 20)
+
+    def test_repair_existing_ledger_replays_session_logs_once(self):
+        logs = TMP / "logs-session"
+        logs.mkdir(exist_ok=True)
+        for engine, header, totals in (
+            ("antigravity", {"type": "board.session", "engine": "antigravity", "id": "agy"}, [28_740_000] * 58),
+            ("codex", {"type": "thread.started", "thread_id": "cx"}, [440_000_000, 456_000_000]),
+        ):
+            for i, n in enumerate(totals):
+                rid = f"{engine}{i}"
+                usage._append([{"ev": "start", "run": rid, "at": NOW + i, "thread": "ORCH", "engine": engine},
+                               {"ev": "end", "run": rid, "end": NOW + i + 1, "tokens": n, "cum": False,
+                                "use": {"": {"in": n, "cw": 0, "cr": 0, "out": 0}}}])
+                turn = {"type": "turn.completed", "usage": {"input_tokens": n}}
+                (logs / f"ORCH-{rid}.jsonl").write_text(json.dumps(header) + "\n" + json.dumps(turn), encoding="utf-8")
+        usage._append([{"ev": marker} for marker in ("backfill", "tokens-filled", "use-filled", "spend-filled", "usage-reconcile-v2")])
+        with mock.patch.object(config, "LOGS", logs):
+            usage.ensure_backfill()
+            size = usage.LEDGER.stat().st_size
+            usage._repair_sessions()
+        self.assertEqual(usage.LEDGER.stat().st_size, size)
+        ledger = usage.load()[0]
+        self.assertEqual(sum(r["tokens"] for r in ledger.values() if r["engine"] == "antigravity"), 28_740_000)
+        self.assertEqual(ledger["codex1"]["tokens"], 16_000_000)
 
     def test_codex_cloud_token_count_survives_empty_completion(self):
         log = TMP / "cloud-stream.jsonl"
