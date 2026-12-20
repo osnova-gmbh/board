@@ -19,10 +19,12 @@ def test_silence_cloud_error_and_crash_share_one_budget_across_restarts(tmp_path
         BOARD_CANARY="0",
         BOARD_SELF_UPDATE="0",
         BOARD_WATCH_EVERY_S=".1",
-        BOARD_STALL_QUIET_S="5",
         BOARD_CLAUDE=str(tmp_path / "missing"),
     )
     for turn in range(5):
+        # Only the two silence turns use a compressed watchdog. A slow
+        # process exit check must not turn a crash or error into a stall.
+        env["BOARD_STALL_QUIET_S"] = "5" if turn in (0, 3) else "60"
         subprocess.run(
             [sys.executable, "-I", __file__, str(turn)], cwd=Path(__file__).resolve().parents[1], env=env, check=True, timeout=90
         )

@@ -129,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
             extra = extra[1:]
         if args.windows_smoke:
             # Preserve per-test outcomes in CI, including skip reasons, even with -q.
-            extra.extend(["-rA", "--show-capture=no"])
+            extra.append("-rap")
         return subprocess.run([sys.executable, "-m", "pytest", *files, *extra], cwd=ROOT).returncode
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
