@@ -237,8 +237,12 @@ def mentions(text: str, tid: str) -> bool:
     return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text))
 
 
-def user_answered(tid: str, text: str, *, queued: dict[str, Any] | None = None) -> None:
-    """The user answered a thread in the thread itself: ORCH must stop asking about it. Its waiting events go,
+KEEP_WHEN_BOARD_CLOSES = ("review-no-verdict",)      # what ORCH has not heard yet and only it can act on
+
+
+def user_answered(tid: str, text: str, *, queued: dict[str, Any] | None = None, by_board: bool = False) -> None:
+    """The user answered a thread in the thread itself: ORCH must stop asking about it. Its waiting events go
+    (by_board: the board's own routine accepted the thread, no one read them: the ones in KEEP_WHEN_BOARD_CLOSES stay),
     and if ORCH's NEEDS line or buttons are about it, they are regenerated for what is still open."""
     with store.lock:
         # Commit the notification and its replay marker together. Never hold the
@@ -247,7 +251,8 @@ def user_answered(tid: str, text: str, *, queued: dict[str, Any] | None = None) 
             return
         if tid and tid != "ORCH":
             box = events.events_box()
-            box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
+            box["pending"] = [e for e in box["pending"]
+                              if e["thread"] != tid or (by_board and e.get("decision") in KEEP_WHEN_BOARD_CLOSES)]
             o = store.state["threads"].get("ORCH")
             if o:
                 o.setdefault("answeredElsewhere", [])
