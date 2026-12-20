@@ -16,7 +16,7 @@ from functools import wraps
 from typing import Any
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import local_worktree, quiet, skills_check, winverify
+from . import cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -99,17 +99,24 @@ def agent_env(**extra):
 
 def fail_start(tid, msg, why):
     """The run couldn't start: the message fails with the reason, the thread waits for the user."""
+    ready = cloud.available_providers() if msg.get("review") and store.state["threads"][tid].get("cloud") else None
+    moved = False
     with store.lock:
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         if tid == "ORCH":
             intake.settle_merged(msg)
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
-        if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
+        if msg.get("review") and t.get("kind") == "review":
+            eng = cloud.provider(t) if t.get("cloud") else t.get("engine", "")
+            moved = reviews.engine_fallback(tid, t, msg, continuity.classify(eng, why), eng, available_cloud=ready)
+        elif not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()
     limits.flush_rest_events()
+    if moved:
+        start_run(tid, msg)
 
 
 def launch(tid, msg, args, cwd, prompt=None):
@@ -474,6 +481,8 @@ def _start_run(tid, msg):
         return
     if first is not None and first is not msg:
         return start_run(tid, first)             # the re-home picked the thread's waiting message: that one goes first
+    # a Claude cloud thread needing a new session while Claude's cloud is full starts on Codex cloud instead
+    cloudoverflow.before_start(tid, msg)
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
     # which waits there)
     reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
@@ -996,7 +1005,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
                 msg["live"] = ((msg.get("live") or "") + "\n· " + UNGATED_NOTE)[-4000:]
             elif act.finished_at and now() - act.finished_at >= LINGER:
                 what = "lingered"
-            elif quiet >= (STALL_TOOL if act.tools or act.remote_pending else STALL_QUIET):
+            elif quiet >= (STALL_TOOL if act.tools or act.remote_pending else STALL_QUIET * (2 if msg.get("review") else 1)):
                 what = "stalled"
                 mins = max(1, round(quiet / 60))
                 msg["stalled"] = mins
@@ -1371,6 +1380,8 @@ def _read_run(
                 turn.see(ev)
             act.see(ev)
             tokens.see(ev)                               # the tokens it used, for the run ledger
+            if not quiet:
+                quota.see(_start_eng, ev)                # the account's usage windows, when the line names them (Yellow/Red)
             classifier.see(ev, refused)
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 if not quiet:
@@ -1633,9 +1644,26 @@ def _read_run(
             and not (expected and not all(turn.verified(name) for name in expected))
         )
         need_cloud_probe = not clean_answer
+        if not need_cloud_probe and (quota.level(src_cloud_snap) == "red" or t_snap.get("redHandover")):
+            need_cloud_probe = True          # a Red cloud thread hands over at this turn boundary (quota.red_handover)
+    if is_cloud_thread and msg.get("review") and final:
+        final = reviews.restore_cloud_review(final)
+    review_error = bool(msg.get("review") and (errored or (
+        re.search(r"(?i)running-environment limit|\[WinError 5\] Access is denied|hit your usage limit", final or "")
+        and not reviews.verdict_block(final or ""))))
+    if is_cloud_thread and msg.get("review") and (review_error or msg.get("stalled")):
+        need_cloud_probe = True
     # Probe subscription cloud availability and cloud guard/request files outside store.lock.
     cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
+    # The end of a Red hand-over push turn: origin must hold its commit before the thread may leave the session
+    # (git fetch, outside store.lock: quota.verify_wip)
+    red_pending = t_snap.get("redHandover") if is_cloud_thread else None
+    wip_proof = quota.verify_wip(tid, t_snap) if isinstance(red_pending, dict) and red_pending.get("msg") == msg.get("id") \
+        else None
+    overflow_repo = cloudoverflow.repo_of(t_snap) if need_cloud_probe else ""      # (git: outside the lock)
     from . import cloudturns, delivery
+    if errored and cloud_run:
+        cloudoverflow.retire_failed_launch(tid, t_snap, final)     # an overflowed Codex launch that never reached Codex
     unresolved_codex = bool(cloud_run and cloud.provider(t_snap) == engines.CODEX
                             and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t_snap)))
     rejected_record = delivery.rejected(tid, t_snap, msg_snap) if unresolved_codex else None
@@ -1673,13 +1701,17 @@ def _read_run(
         # Antigravity ACP appends its trailing quota banner to a normal stream and closes with is_error=False.
         errored = errored or (final or "").startswith("the run ended with an error:")
         account = {} if unresolved or msg.get("state") == "stopped" or msg.get("stalled") else (
-            continuity.classify(eng, final) if errored else continuity.classify_trailing(eng, final)
+            continuity.classify(eng, final) if errored or review_error else continuity.classify_trailing(eng, final)
         )
         if not account and errored and not unresolved and msg.get("state") != "stopped" and not msg.get("stalled"):
             # its conversation or remote session is gone: resting and resuming it fails the same way (19 Dec: 15 rests
             # on "Session not found: ab3ac6ad-…"); the next engine of the user's order starts it fresh with a hand-over
             lost = continuity.session_lost(final)
             account = {"engine": eng, **lost} if lost else {}
+        if not account and errored and not unresolved and cloudoverflow.busy_refusal(t, final):
+            # Claude's cloud is full: no failure of the engine (never counted toward its failures in a row, never marks
+            # the account out); the other cloud takes it over (cloudoverflow.after_run, below) or the run is retried
+            account = {"engine": eng, "kind": cloudoverflow.BUSY_KIND}
         if not account and errored and not unresolved and msg.get("state") != "stopped" and not msg.get("stalled") \
                 and not msg.get("review"):
             # an error ending no signature knows is still a failure of this engine: the second in a row hands the
@@ -1713,13 +1745,18 @@ def _read_run(
         elif expected and final and not all(msg["skillReceipts"].values()):
             missing = ", ".join(name for name in expected if not turn.verified(name))
             msg["state"], msg["answer"] = "failed", f"Missing native skill receipt for {missing}.\n\n{final}"
-        elif cloud_run and eng in (engines.CODEX, engines.ANTIGRAVITY) and errored:
+        elif review_error or (cloud_run and eng in (engines.CODEX, engines.ANTIGRAVITY) and errored):
             msg["state"], msg["answer"] = "failed", final or "the subscription cloud failed without an answer"
         else:
             msg["state"] = "answered" if final is not None else "failed"
             msg["answer"] = textrules.split_closing(final) if final is not None else "the run ended without an answer. press play to continue it."
             if final is None:
                 msg["brokeOff"] = True     # not stopped, no limit, no stall: the process ended (crash, kill, API drop)
+        if msg.get("state") == "answered" and t.get("reviewPending") and not msg.get("review"):
+            reviews.record_resolutions(t, msg.get("answer"))
+            if msg.get("reviewFix") in t["reviewPending"]:
+                missing = ", ".join(t["reviewPending"][msg["reviewFix"]])
+                msg.update(state="failed", answer=f"Missing resolutions for {msg['reviewFix']} items {missing}.\n{msg['answer']}")
         if msg.get("state") != "answered":
             msg.pop("incomplete", None)        # only an answer is incomplete; a failed run says its own why
         msg["answeredAt"], msg["cost"] = store.now(), cost
@@ -1728,6 +1765,8 @@ def _read_run(
             msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+            if not cloud_run:      # codex exec writes its usage windows only into its session file (token_count)
+                quota.record(eng, quota.codex_session(agents.codex_session_file(codex_sid)), "codex-session")
             # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.
             title = str(t.get("title") or "").strip() or tid
             if (t.get("runId") == run_id and (msg.get("review") or t.get("codex_sid") == codex_sid)
@@ -1859,10 +1898,13 @@ def _read_run(
             if t.get("claimsDone") and delivery.pending(tid):
                 t.update(claimsDone=False, complete=False)
             status.show_need(tid, t, msg, check_latest=False)
-        moved = bool(not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
+        moved = bool(t.get("kind") != "review" and not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
-        if not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
+        if not closed and not moved and current and not unresolved and t.get("cloud"):
+            # its cloud refused the launch (Claude full, Codex unreachable or out): the other cloud takes it over
+            moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap)
+        if not unresolved and not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
             moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
@@ -1882,6 +1924,9 @@ def _read_run(
                                              # taken as an answer is the one just counted, not a success)
             gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
             continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
+            if current and not closed and not moved and not msg.get("review"):
+                quota.red_handover(tid, t, str(msg.get("id") or ""),   # Red: the next turn runs on the next engine
+                                   available_cloud=cloud_ready, wip_proof=wip_proof)
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
                                continuity.SESSION)
@@ -1935,7 +1980,7 @@ def _read_run(
         if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review") and not moved:
             handback = probes.probe_handback(tid, t, msg, live)
         # (a run the user stopped hands back as broken off: its parent must not wait for it forever)
-        if t.get("kind") == "review" and not t.get("reviewDone") and not moved:
+        if t.get("kind") == "review" and not t.get("reviewDone") and not moved and not unresolved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back

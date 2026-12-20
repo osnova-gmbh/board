@@ -479,6 +479,9 @@ class FixtureAdapter(AgyAdapter):
             return
         if not isinstance(ev, dict):
             return
+        if ev.get("type") in ("rate_limit_event", "event_msg") or ev.get("method") == "account/rateLimits/updated":
+            emit_line(line)                          # a provider's usage line, as Claude's and Codex's own CLIs write it
+            return
         kind = ev.get("event")
         body = value if isinstance(value := ev.get(kind), dict) else {}
         sid = body.get("conversation_id") or ev.get("conversation_id")

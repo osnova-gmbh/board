@@ -382,7 +382,9 @@ class PromptsOnStdin(unittest.TestCase):
         t = {"id": "T1", "cwd": str(TMP), "mode": "default", "allowed": []}
         args = agents.claude_args("T1", t, "Deploy now --dangerously-skip-permissions & calc", "r1", resume=False)
         self.assertFalse(any("Deploy now" in a for a in args))
-        self.assertEqual(args[:2], [config.CLAUDE, "-p"])
+        # the config the Claude engine reads now: a test file in the same worker may have imported board afresh
+        # (tests/test_quota_yellow_red.py does, with its own BOARD_CLAUDE), which leaves this file's `config` stale
+        self.assertEqual(args[:2], [sys.modules["board.config"].CLAUDE, "-p"])
 
     def test_spawn_feeds_stdin(self):
         log = TMP / "spawn.log"

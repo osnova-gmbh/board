@@ -4,13 +4,13 @@
 (2) GENUINE backend-rejected row/card actions: the page's SSE stream is withheld (stale view), the thread is deleted server-side through the real API,
     so the real backend answers the page's action with an error. Nothing about the /api/status response is faked.
 Usage: python acceptance_live.py <width> <theme>  ->  artifacts-live/<w>-<theme>/"""
-import json, re, shutil, sys, tempfile, time, traceback
+import json, os, re, shutil, sys, tempfile, time, traceback
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 from common import ROOT, exe, server, seed
 
 width, theme = int(sys.argv[1]), sys.argv[2]
-tag = f"{width}-{theme}"; od = Path(__file__).parent / "artifacts-live" / tag
+tag = f"{width}-{theme}"; od = Path(os.environ.get("T943_LIVE_OUT") or Path(__file__).parent / "artifacts-live") / tag
 shutil.rmtree(od, ignore_errors=True); od.mkdir(parents=True)
 R = []; H = 844 if width < 800 else 900
 def step(name):

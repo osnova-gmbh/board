@@ -12,8 +12,11 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_security import Server, config
-from board import pagefiles
+from test_security import Server, config, web
+
+# the pagefiles the test server's web module serves from: a test file in the same worker may have imported board afresh
+# (tests/test_quota_yellow_red.py does), and a fresh `from board import pagefiles` would then not be the served one
+pagefiles = web.pagefiles
 
 PAGE_FILES = ["/", "/static/board.js", "/static/board.css"]     # what board.js's checkPage() fetches
 

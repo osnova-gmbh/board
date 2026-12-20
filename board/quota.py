@@ -1,0 +1,470 @@
+"""Yellow/Red: each subscription's real usage and reset, read where the provider says it, and what the board does with
+it (docs/research/quota-telemetry-throttling.md, section 7, phases 1, 3 and 4).
+
+  see(engine, ev)          a line of a run's stream: Claude's rate_limit_event (utilization 0..1, resetsAt, status,
+                           unifiedWindows), Codex's token_count (rate_limits.primary/secondary used_percent) and its
+                           app-server account/rateLimits/updated (usedPercent, windowDurationMins, resetsAt) are kept
+                           per account and window in store.state["quota"]
+  codex_session(path)      the last token_count of a Codex session file (~/.codex/sessions), after a codex exec run
+  level(engine)            "green", "yellow" (about 80 % of a window used, or Claude's allowed_warning) or "red"
+                           (about 95 %, or rejected). A window whose reset has passed counts no more
+  route(engine, kind)      the engine a NEW thread or review goes to: the given one unless it is Yellow or Red and an
+                           engine of the owner's order for that kind is greener; never "none" (total work never slows:
+                           when every engine is Yellow, the work still starts)
+  prefer(candidates)       the same for a list of review candidates: the greenest ones, in their order
+  red_handover(tid, t)     at a turn boundary (the run just answered) a thread on a Red engine moves to the next engine
+                           of the owner's order that is not Red: work in progress committed on its branch, a
+                           hand-over note for its next message (continuity.wip_commit, continuity.handover_note)
+
+Settings (board-settings.json "continuity"): "yellow": 80, "red": 95 (percent of a window), "quota": false turns all of
+this off. Only with continuity enabled does anything move; the readings are kept either way (GET /api/quota)."""
+import json
+import time
+import uuid
+from typing import Any
+
+from . import agents, cloud, config, continuity, ownbranches, store
+from .shapes import Thread
+
+YELLOW, RED = 80.0, 95.0
+MARGIN_SECS = 90                      # a window counts this long past its reset, then it is gone
+LEVELS = ("green", "yellow", "red")
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v) if v is not None and v != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _epoch(v: Any) -> float:
+    """A reset as Unix seconds: epoch seconds (or milliseconds), or an ISO stamp; 0 when none."""
+    n = _num(v)
+    if n is not None:
+        return n / 1000 if n > 1e12 else n
+    return continuity._secs(str(v)) if isinstance(v, str) and v else 0.0
+
+
+def thresholds() -> tuple[float, float]:
+    s = continuity.settings()
+    y, r = _num(s.get("yellow")), _num(s.get("red"))
+    y = y if y is not None and 0 < y <= 100 else YELLOW
+    r = r if r is not None and y < r <= 100 else max(RED, y)
+    return y, r
+
+
+def on() -> bool:
+    """Whether the controller moves work: continuity is on and "quota" isn't set to false."""
+    return continuity.enabled() and continuity.settings().get("quota", True) is not False
+
+
+# ---- reading ---------------------------------------------------------------------------------------------------------
+
+def _claude(ev: dict[str, Any]) -> list[dict[str, Any]]:
+    info = ev.get("rate_limit_info") or ev.get("rateLimitInfo") or {}
+    if not isinstance(info, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    status = str(info.get("status") or "")
+    wins = info.get("unifiedWindows") or info.get("unified_windows") or {}
+    if isinstance(wins, dict):
+        for name, w in wins.items():
+            if isinstance(w, dict) and _num(w.get("utilization")) is not None:
+                out.append({"window": str(name), "used": _num(w.get("utilization")) * 100,  # type: ignore[operator]
+                            "resets": _epoch(w.get("resetsAt") or w.get("resets_at"))})
+    name = str(info.get("rateLimitType") or info.get("rate_limit_type") or "")
+    util = _num(info.get("utilization"))
+    resets = _epoch(info.get("resetsAt") or info.get("resets_at"))
+    if util is not None or status in ("allowed_warning", "rejected"):
+        win = name or "unified"
+        out = [w for w in out if w["window"] != win]
+        out.append({"window": win, "used": (util * 100) if util is not None else None, "resets": resets, "status": status})
+    return out
+
+
+def _codex_windows(rl: Any, camel: bool) -> list[dict[str, Any]]:
+    if not isinstance(rl, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for slot in ("primary", "secondary"):
+        w = rl.get(slot)
+        if not isinstance(w, dict):
+            continue
+        used = _num(w.get("usedPercent" if camel else "used_percent"))
+        if used is None:
+            continue
+        mins = _num(w.get("windowDurationMins" if camel else "window_minutes"))
+        resets = _epoch(w.get("resetsAt" if camel else "resets_at"))
+        if not resets and _num(w.get("resets_in_seconds")) is not None:
+            resets = time.time() + float(w["resets_in_seconds"])
+        out.append({"window": f"{int(mins)}m" if mins else slot, "used": used, "resets": resets})
+    return out
+
+
+def samples(ev: Any) -> list[dict[str, Any]]:
+    """The usage windows a stream line names: [{"window", "used" (percent or None), "resets" (epoch), "status"?}]."""
+    if not isinstance(ev, dict):
+        return []
+    if ev.get("type") == "rate_limit_event":
+        return _claude(ev)
+    p = ev.get("payload") if ev.get("type") == "event_msg" else ev
+    if isinstance(p, dict) and p.get("type") == "token_count":
+        return _codex_windows(p.get("rate_limits"), camel=False)
+    res = ev.get("result")
+    if ev.get("method") == "account/rateLimits/updated" or (isinstance(res, dict) and "rateLimits" in res):
+        body = ev.get("params") if ev.get("method") else res
+        by_id = body.get("rateLimitsByLimitId") if isinstance(body, dict) else None
+        rl = (by_id or {}).get("codex") if isinstance(by_id, dict) else None
+        return _codex_windows(rl or (body.get("rateLimits") if isinstance(body, dict) else None), camel=True)
+    return []
+
+
+def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
+    """Keeps the windows read for the engine's account (the newest reading of each window). Under the lock."""
+    acc = continuity.account(engine)
+    if not acc or not got:
+        return
+    box = store.state.setdefault("quota", {}).setdefault(acc, {})
+    now = store.now()
+    for w in got:
+        box[str(w["window"])] = {"used": w.get("used"), "resets": continuity._stamp(w["resets"]) if w.get("resets") else "",
+                                 "status": w.get("status", ""), "at": now, "source": source}
+
+
+def see(engine: str, ev: Any, source: str = "stream") -> int:
+    """A line of a run's stream: its usage windows are kept. The number of windows read."""
+    try:
+        got = samples(ev)
+    except Exception:          # a line of a shape nobody expected never breaks the run that wrote it
+        return 0
+    if got:
+        with store.lock:
+            record(engine, got, source)
+    return len(got)
+
+
+def codex_session(path: str) -> list[dict[str, Any]]:
+    """The windows of the last token_count in a Codex session file; [] when it has none."""
+    last: list[dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"token_count"' not in line or "rate_limits" not in line:
+                    continue
+                try:
+                    got = samples(json.loads(line))
+                except ValueError:
+                    continue
+                last = got or last
+    except OSError:
+        return []
+    return last
+
+
+# ---- judging ---------------------------------------------------------------------------------------------------------
+
+def windows(engine: str, now: float | None = None) -> dict[str, dict[str, Any]]:
+    """The account's windows that still count (their reset hasn't passed). Under the lock."""
+    now = time.time() if now is None else now
+    box = (store.state.get("quota") or {}).get(continuity.account(engine)) or {}
+    live: dict[str, dict[str, Any]] = {}
+    for name, w in box.items():
+        if not isinstance(w, dict):
+            continue
+        r = continuity._secs(str(w.get("resets") or ""))
+        if r and now > r + MARGIN_SECS:
+            continue                               # the window reset: what it said is over
+        live[str(name)] = w
+    return live
+
+
+def level(engine: str, now: float | None = None) -> str:
+    """green, yellow or red for the engine's account, from its most used window."""
+    y, r = thresholds()
+    worst = 0
+    for w in windows(engine, now).values():
+        used = _num(w.get("used"))
+        status = str(w.get("status") or "")
+        lv = 0
+        if used is not None:
+            lv = 2 if used >= r else 1 if used >= y else 0
+        if status == "allowed_warning":
+            lv = max(lv, 1)
+        elif status == "rejected":
+            lv = 2
+        worst = max(worst, lv)
+    return LEVELS[worst]
+
+
+def rank(engine: str, now: float | None = None) -> int:
+    lv = LEVELS.index(level(engine, now))
+    return 3 if continuity.is_out(engine) else lv
+
+
+def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "") -> str:
+    """The engine new work goes to: `engine` while it is green; else the first engine of the owner's order for `kind`
+    (after it, then from the start) that is greener, can run here, isn't out and is within its cost cap. `engine`
+    itself when none is greener: the work never waits for a reset because of Yellow."""
+    if not on() or not engine:
+        return engine
+    mine = rank(engine)
+    if mine == 0:
+        return engine
+    o = continuity.order(kind)
+    if engine not in o:
+        return engine
+    at = o.index(engine)
+    ro = agents.read_only(t) if t is not None else False
+    best, best_rank = engine, mine
+    for e in o[at + 1:] + o[:at]:
+        if e == engine or continuity.account(e) == continuity.account(engine):
+            continue
+        if ro and e not in continuity.READ_ONLY_ENGINES:
+            continue
+        if agents.engine_missing(e) or continuity.over_cap(e, tid):
+            continue
+        if t is not None and continuity.model_unavailable(e, continuity.model_for(e, t)):
+            continue
+        r = rank(e)
+        if r < best_rank:
+            best, best_rank = e, r
+            if r == 0:
+                break
+    return best
+
+
+def prefer(candidates: list[str]) -> list[str]:
+    """Review candidates without the Yellow and Red ones while a greener one is among them (their order kept)."""
+    if not on() or not candidates:
+        return candidates
+    ranks = {e: rank(e) for e in candidates}
+    least = min(ranks.values())
+    return [e for e in candidates if ranks[e] == least]
+
+
+WIP_SUBJECT = "wip: hand-over to {new}"
+WIP_PUSH = ("(board: this subscription is close to its usage limit, so the thread moves to {new} after this turn. "
+            "Before anything else, save the work for {new} in exactly one commit and push it: git add -A, then "
+            "git commit --allow-empty with the subject line \"" + WIP_SUBJECT + "\" and, as its body, a short hand-over "
+            "note for {new} (what is done, what is left, what to do next, anything half-finished), then git push origin "
+            "HEAD:{branch}. The board checks that commit on origin before {new} starts; without it the thread stays here. "
+            "Do no other work in this turn. Reply with the branch name and the commit sha you pushed.)")
+NOTE_MAX = 2000                       # characters of the session's hand-over note carried into the next engine's note
+
+
+def _successor(tid: str, t: Thread, old: str, *, cloud_only: bool,
+               available_cloud: frozenset[str] | set[str] | None) -> str:
+    """The next engine of the owner's order after `old` that is not Red, not out, within its cost cap and able to run
+    the thread here (a cloud thread: a subscription cloud provider that is available). '' when none is."""
+    o = continuity.order(continuity.kind_of(tid, t))
+    if old not in o:
+        return ""
+    at = o.index(old)
+    ro = agents.read_only(t)
+    for e in o[at + 1:] + o[:at]:
+        if continuity.account(e) == continuity.account(old) or continuity.is_out(e) or level(e) == "red":
+            continue
+        if ro and e not in continuity.READ_ONLY_ENGINES:
+            continue
+        if continuity.over_cap(e, tid):
+            continue
+        if cloud_only:
+            if e not in cloud.PROVIDERS:
+                continue                           # a cloud thread never moves onto paid/metered pi or the PC
+            if not ((e in available_cloud) if available_cloud is not None else cloud.available(e)):
+                continue
+        elif agents.engine_missing(e) or continuity.model_unavailable(e, continuity.model_for(e, t)):
+            continue
+        return e
+    return ""
+
+
+def _session_branch(tid: str, t: Thread) -> str:
+    """The branch a cloud session's work is on: a confirmed push or PR head (continuity._cloud_branch), else the newest
+    branch the thread's own commands made (a cloud runner reports no exit status, so its pushes are never confirmed)."""
+    return continuity._cloud_branch(tid, t) or next(
+        (b for b in ownbranches.newest(tid) if not continuity.PROTECTED.match(b)), "")
+
+
+def _window_facts(old: str) -> tuple[float, str]:
+    live = windows(old).values()
+    used = max((_num(w.get("used")) or 0.0 for w in live), default=0.0)
+    resets = min((str(w.get("resets") or "") for w in live if w.get("resets")), default="")
+    return used, resets
+
+
+def verify_wip(tid: str, t: Thread) -> dict[str, Any]:
+    """The proof a cloud session's hand-over push landed, read from origin itself (the cloud runner reports no exit
+    status, so the session's word is not enough): the branch is fetched in the thread's folder and its tip must be the
+    hand-over commit (subject WIP_SUBJECT) with a note in its body. {"sha", "subject", "note", "branch"}, or
+    {"error"} when it isn't there. Never under the lock: it runs git against the remote."""
+    import subprocess
+    raw = t.get("redHandover")
+    pending: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    branch = str(pending.get("branch") or "")
+    new = str(pending.get("to") or "")
+    cwd = str(t.get("cwd") or "")
+    if not branch or not cwd or not new:
+        return {"error": "no branch or folder to check the hand-over commit in"}
+
+    def git(*args: str) -> tuple[int, str]:
+        try:
+            r = subprocess.run(["git", *config.GIT_SAFE, "-C", cwd, *args], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 1, type(e).__name__
+        return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip()
+
+    rc, out = git("fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}")
+    if rc:
+        return {"error": f"git fetch origin {branch} failed: {out[:200]}", "branch": branch}
+    rc, out = git("log", "-1", "--format=%H%x00%s%x00%b", "FETCH_HEAD")
+    if rc or out.count("\0") < 2:
+        return {"error": f"no commit on origin/{branch}", "branch": branch}
+    sha, subject, body = out.split("\0", 2)
+    if subject.strip() != WIP_SUBJECT.format(new=new):
+        return {"error": f"the tip of origin/{branch} is not the hand-over commit ({subject.strip()[:80]!r})",
+                "branch": branch, "sha": sha}
+    if not body.strip():
+        return {"error": f"the hand-over commit {sha[:12]} on origin/{branch} carries no note", "branch": branch, "sha": sha}
+    return {"sha": sha, "subject": subject.strip(), "note": body.strip()[:NOTE_MAX], "branch": branch}
+
+
+def red_handover(tid: str, t: Thread, msg_id: str = "", *,
+                 available_cloud: frozenset[str] | set[str] | None = None,
+                 wip_proof: dict[str, Any] | None = None) -> str:
+    """The run just answered and the thread's engine is Red: before the account hits the wall, the thread moves to
+    the next engine of the owner's order that is not Red, with its work in progress kept and a hand-over note for its
+    next message. Returns the new engine ('' when it stays). Under the lock; callers pass pre-probed
+    `available_cloud` for cloud threads.
+
+    Local thread: the work in progress is committed on its own branch (continuity.wip_commit) and the thread moves now.
+    Cloud thread (section 7, phase 4: one guarded hand-over push turn): its work lives in the remote session, so the
+    board first asks that same session, in one turn, to commit and push it (WIP_PUSH, first in line); when that turn
+    ends the session is left and the next message starts a fresh session on the successor provider, on the pushed
+    branch. The thread keeps its one slot all along: nothing waits and no run is added."""
+    pending = t.get("redHandover")
+    if isinstance(pending, dict) and t.get("cloud"):
+        if pending.get("msg") == msg_id or not any(
+                m.get("id") == pending.get("msg") and m.get("state") in ("queued", "running", "steering")
+                for m in store.state["messages"]):
+            return _cloud_switch(tid, t, pending, msg_id, wip_proof or {})
+        return ""
+    if not on() or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
+        return ""
+    from_cloud = bool(t.get("cloud"))
+    old = cloud.provider(t) if from_cloud else str(t.get("engine") or "claude")
+    if level(old) != "red":
+        return ""
+    new = _successor(tid, t, old, cloud_only=from_cloud, available_cloud=available_cloud)
+    if not new:
+        return ""
+    used, resets = _window_facts(old)
+    if from_cloud:
+        branch = _session_branch(tid, t) or f"wip/{tid.lower()}-handover"   # always one the board can check
+        push = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "queued", "now": True,
+                "principal": "board", "redHandover": True,
+                "text": WIP_PUSH.format(new=new, branch=branch)}
+        store.state["messages"].append(push)
+        t["redHandover"] = {"from": old, "to": new, "msg": push["id"], "at": store.now(), "after": msg_id,
+                            "used": round(used, 1), "resets": resets, **({"branch": branch} if branch else {})}
+        t["now"] = f"{old} near its limit: its session pushes its work, then {new} takes over"
+        store.log_decision({"thread": tid, "decision": "red-handover-push", "from": old, "to": new, "source": "rule",
+                            "used": round(used, 1), "resets": resets, "cloud": True, "msg": push["id"],
+                            **({"branch": branch} if branch else {}),
+                            "reason": f"{old} is at {used:.0f}% of a usage window: its cloud session commits and pushes "
+                                      f"its work in one turn, then {new} takes the thread"})
+        return ""
+    why = "usage near its limit (Red)"
+    wip = continuity.wip_commit(tid, t, why)
+    t.pop(continuity.SIDS.get(new, ""), None)
+    t["engine"], t["model"] = new, ("" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
+    t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, wip)
+    moved = {"from": old, "to": new, "why": why, "kind": "red", "until": resets, "at": store.now(),
+             "msg": msg_id, **({"wip": wip} if wip else {})}
+    t.setdefault("failovers", []).append(moved)
+    t["movedFrom"] = moved
+    t["now"] = continuity.row_note(t)
+    store.log_decision({"thread": tid, "decision": "red-handover", "from": old, "to": new, "source": "rule",
+                        "used": round(used, 1), "resets": resets, **({"wip": wip} if wip else {}),
+                        "reason": f"{old} is at {used:.0f}% of a usage window; {new} takes the thread at this turn "
+                                  "boundary, before the account hits its limit"})
+    return new
+
+
+def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, proof: dict[str, Any]) -> str:
+    """The hand-over push turn ended: when origin holds the hand-over commit (verify_wip's proof), the thread leaves
+    its cloud session for the successor provider, on that branch, and the successor's note quotes the commit and the
+    session's own note. Without the proof the thread stays on its session: nothing it did is left behind. Under the
+    lock."""
+    t.pop("redHandover", None)
+    old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
+    if not new or new == old or new not in cloud.PROVIDERS:
+        return ""
+    if not proof.get("sha") or proof.get("error"):
+        t["now"] = f"{old} near its limit: its hand-over commit is not on origin, so it stays on its session"
+        store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
+                            "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
+                            "reason": str(proof.get("error") or "no proof of the hand-over commit")
+                                      + f"; the thread stays on its {old} session instead of leaving work behind"})
+        return ""
+    why = "usage near its limit (Red)"
+    branch = str(proof.get("branch") or pending.get("branch") or "")
+    for k in cloud.KEYS:
+        t.pop(k, None)
+    t.update(cloud=True, cloudProvider=new)
+    t.pop(continuity.SIDS.get(new, ""), None)
+    t["model"] = continuity._cloud_default_model(tid, t, new)
+    t["run"] = "idle"
+    wip = str(proof["sha"])
+    t["handoverNote"] = (continuity.handover_note(tid, t, old, new, why, wip, branch, from_cloud=True, to_cloud=True)
+                         + f"\n(board: checked on origin before you started: {branch} is at {wip[:12]}, the hand-over "
+                           f"commit \"{proof.get('subject')}\". The {old} session's own hand-over note:\n"
+                         + str(proof.get("note") or "") + "\n)")
+    moved = {"from": old, "to": new, "why": why, "kind": "red", "until": str(pending.get("resets") or ""),
+             "at": store.now(), "msg": msg_id, "cloud": True, **({"branch": branch} if branch else {}),
+             **({"wip": wip} if wip else {})}
+    t.setdefault("failovers", []).append(moved)
+    t["movedFrom"] = moved
+    t["now"] = continuity.row_note(t)
+    store.log_decision({"thread": tid, "decision": "red-handover", "from": old, "to": new, "source": "rule",
+                        "cloud": True, "used": pending.get("used"), "resets": pending.get("resets"),
+                        **({"branch": branch} if branch else {}), **({"wip": wip} if wip else {}),
+                        "reason": f"origin/{branch} holds {old}'s hand-over commit {wip[:12]} with its note"
+                                  + f"; {new} takes the thread in a fresh session at this turn boundary"})
+    return new
+
+
+def view() -> dict[str, Any]:
+    """GET /api/quota: per account, its level and the windows that still count."""
+    y, r = thresholds()
+    with store.lock:
+        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
+        out = {a: {"level": "out" if continuity.is_out(a) else level(a), "windows": windows(a)} for a in accs}
+    return {"yellow": y, "red": r, "enforce": on(), "accounts": out}
+
+
+def note() -> str:
+    """For ORCH's notes: one line naming each engine that is Yellow, Red or out, with its most used window and reset;
+    '' when every engine with a reading is green."""
+    parts: list[str] = []
+    with store.lock:
+        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
+        for a in accs:
+            if continuity.is_out(a):
+                parts.append(f"{a} out until {continuity.back_at(a)}")
+                continue
+            lv = level(a)
+            if lv == "green":
+                continue
+            live = windows(a)
+            name, w = max(live.items(), key=lambda kv: _num(kv[1].get("used")) or 0.0, default=("", {}))
+            used = _num(w.get("used"))
+            parts.append(f"{a} {lv}" + (f" ({used:.0f}% of {name}" if used is not None else f" ({name}")
+                         + (f", resets {w['resets']})" if w.get("resets") else ")"))
+    if not parts:
+        return ""
+    how = ("new threads and reviews go to the next engine of the order; threads on a Red engine move at their next turn "
+           "boundary" if on() else "readings only: continuity is off, nothing moves")
+    return "\n(board: subscription usage: " + "; ".join(parts) + f". {how}.)"

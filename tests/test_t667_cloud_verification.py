@@ -183,6 +183,8 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
         moved = cloudmerge.request("T667", "org/repo", 12, "b" * 40)
         assert not moved["ok"] and "moved" in moved["reason"]
         assert not own.has_record("T667")
+        store.state["threads"]["T667"]["reviewOk"] = {"quality": {"verdict": "approve",
+            "src": [{"kind": "pr", "repo": "org/repo", "pr": 12, "head": "a" * 40}]}}
         result = cloudmerge.request("T667", "org/repo", 12, "a" * 40)
         assert result["ok"] and result["queued"]
         assert info["comments"][0]["body"] == "/trunk merge"

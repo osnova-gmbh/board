@@ -110,6 +110,7 @@ def mcp_config(tid, run_id):
     otherwise, after which the agent only hears that the tool hung). So the one clock on a card is the bridge's own,
     BOARD_CARD_WAIT, which is handed on as it is set for the board."""
     env = {"BOARD_DIR": str(config.DATA), "BOARD_THREAD": tid, "BOARD_RUN": run_id, "BOARD_PORT": str(config.PORT)}
+    env["BOARD_GIT_SAFE"] = " ".join(config.GIT_SAFE)
     if os.environ.get("BOARD_CARD_WAIT"):
         env["BOARD_CARD_WAIT"] = os.environ["BOARD_CARD_WAIT"]
     folder = runtime()[0]

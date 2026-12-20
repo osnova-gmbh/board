@@ -166,14 +166,18 @@ SQLite SQL encapsulated inside `board/db.py`:
   rejected for non-loopback hosts unless explicitly opted in, and Master validates exact
   receipt fields (`board_id`, `request_id`, `thread_id`, `op`) plus Ed25519 `receipt_signature`
   signed by the peer node key. Every peer must configure `peer_public_key_b64`; a peer without it is
-  skipped at load unless it explicitly sets `require_signed_receipts: false`.
+  skipped at load unless it explicitly sets `require_signed_receipts: false` (never allowed for
+  `cogit_gateway` peers, which cannot deliver without the key). Paging parameters (`after`,
+  `limit`, `before`) must be plain non-negative integers within SQLite's range on both carriers;
+  anything else is a `400`.
 - **Durable outbox worker and live state reconciliation (`board/federation.py`,
   `board/federation_http.py`, `board/db.py`):** Master persists outbound commands in `outbox`
   with per-target monotonic FIFO ordering (`obx-<seq>-<hex>`), exponential backoff, strict
   timezone-aware `expires_at` validation, optimistic `expected_rev` CAS (`409 revision_conflict`),
   idempotency hashes binding payload + `expected_rev` + `expires_at`, idempotent receipt replay
-  across retries and commit-before-ack crashes, and per-target parallel delivery so one
-  disconnected or slow VPS never stalls healthy peers. Remote mutations enforce strict per-op
+  across retries and commit-before-ack crashes, and per-target scheduling: each tick starts a
+  drain for every peer that has none in flight and never waits on another peer, so a
+  disconnected or slow VPS holds only its own drain and never delays healthy peers. Remote mutations enforce strict per-op
   RBAC (`thread.delete` restricted to `"owner"`), field/status allowlists protecting grants and
   `ORCH`/`__BOARD__`, recursive prompt-fence sanitization, bounded listener concurrency/read
   timeouts, and reconciliation of committed remote writes into live `store.state`.
@@ -183,8 +187,12 @@ SQLite SQL encapsulated inside `board/db.py`:
   repeated updates per thread without streaming raw agent stdout. Master paginates all pages of
   `GET /remote/v1/changes?after=<seq>&limit=<n>` into `remote_threads` (advancing
   `@fed:cursor:<board_id>` only to each page's max `seq` while `has_more` is true) and fetches
-  full message history on demand only when a remote thread is opened
-  (`GET /remote/v1/threads/<id>/messages`).
+  message history on demand only when a remote thread is opened
+  (`GET /remote/v1/threads/<id>/messages?limit=<n>&before=<seq>`, or the gateway
+  `board.thread.messages` operation with the same fields). Pages hold at most 500 messages,
+  newest page first; a page reports `has_more` and `next_before`, which is passed back as
+  `before` to read the next older page. Master rejects a signed page whose `before` does not
+  match the cursor it asked for.
 - **Opt-in 1-minute fleet quota digests (`QuotaDigestManager`, `OutboxWorker.enqueue_rebalanced`):**
   When `quota_digest.enabled` is true, nodes publish 1-minute spend/capacity/throttle digests
   (`green`/`yellow`/`red`) computed from live SQLite tables as coalesced `fleet.quota` events
@@ -228,3 +236,20 @@ export COGIT_GATEWAY_BIN_DIR="$(mktemp -d)"
  go build -o "$COGIT_GATEWAY_BIN_DIR/token-fixture" ./cmd/token-fixture)
 python -m pytest -q tests/test_federation.py
 ```
+
+### Live local trial
+
+`scripts/federation_live_trial/trial.py` runs the whole fleet path locally with real processes: a Master
+`FederationRuntime` (settings plus 0600 runtime credentials, live outbox and mirror loops), two VPS boards
+as separate OS processes with their own disk SQLite, `vps-b` reached through the real `cogit-messaging`
+binary, and real faults (SIGKILL of a VPS, a VPS exiting after commit before the ack, SIGKILL of the
+gateway). It needs `COGIT_GATEWAY_BIN_DIR` as above and exits non-zero unless every check passes.
+`scripts/federation_live_trial/fleet5.py` does the same with five VPS boards, two of them behind their own
+real gateway. `tests/test_federation.py` runs both scripts whenever `COGIT_GATEWAY_BIN_DIR` is set.
+
+### CI against the real gateway
+
+`.github/workflows/gateway-interop.yml` builds `cogit-messaging` and `token-fixture` from a pinned
+cogit-core commit, runs `tests/test_federation.py` (failing if the real-gateway test is skipped) and the
+live trial. cogit-core is private, so the job needs a read-only token in the `COGIT_CORE_READ_TOKEN`
+repository secret; without it, or on fork pull requests, the job reports a warning that it did not run.

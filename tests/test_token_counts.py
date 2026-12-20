@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, runs, store, tokenstats, usage
+from board import config, continuity, runs, store, tokenstats, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 OPUS = "claude-opus-5-5"
@@ -133,6 +133,69 @@ class Ledger(unittest.TestCase):
     def setUp(self):
         usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
         usage._tokens_filled = usage._spend_filled = usage._use_filled = False
+
+    def test_session_snapshots_book_only_growth_across_days(self):
+        for engine, model, header in (
+            ("antigravity", "gemini-3-pro", {"type": "board.session", "engine": "antigravity", "id": "agy"}),
+            ("codex", "gpt-5", {"type": "board.cloud", "provider": "codex", "session": "cx"}),
+        ):
+            for index, n in enumerate((28_740_000, 28_740_000, 28_740_020)):
+                rid = f"{engine}-{index}"
+                usage._append([{"ev": "start", "run": rid, "at": NOW + index, "thread": "ORCH", "engine": engine}])
+                tc = usage.TokenCount()
+                tc.see(header)
+                for total in (n - 1, n):
+                    tc.see({"type": "turn.completed", "model": model,
+                            "usage": {"input_tokens": total, "cached_input_tokens": 10, "output_tokens": 10}})
+                usage.record_end(rid, {"state": "error" if index == 1 else "answered"}, tc)
+            ledger = usage.load()[0]
+            rows = [ledger[f"{engine}-{i}"] for i in range(3)]
+            self.assertEqual([r["tokens"] for r in rows], [28_740_000, 0, 20])
+            self.assertEqual(rows[1]["spend"], 0)
+            for i, row in enumerate(rows):
+                row["end"] = NOW + i * 86400
+            window = tokenstats.window({str(i): r for i, r in enumerate(rows)}, [], [], NOW + 86400, NOW + 3 * 86400)
+            self.assertEqual(window["rows"][0]["new"], 20)
+
+    def test_repair_existing_ledger_replays_session_logs_once(self):
+        logs = TMP / "logs-session"
+        logs.mkdir(exist_ok=True)
+        for engine, header, totals in (
+            ("antigravity", {"type": "board.session", "engine": "antigravity", "id": "agy"}, [28_740_000] * 58),
+            ("codex", {"type": "thread.started", "thread_id": "cx"}, [440_000_000, 456_000_000]),
+        ):
+            for i, n in enumerate(totals):
+                rid = f"{engine}{i}"
+                usage._append([{"ev": "start", "run": rid, "at": NOW + i, "thread": "ORCH", "engine": engine},
+                               {"ev": "end", "run": rid, "end": NOW + i + 1, "tokens": n, "cum": False,
+                                "use": {"": {"in": n, "cw": 0, "cr": 0, "out": 0}}}])
+                turn = {"type": "turn.completed", "usage": {"input_tokens": n}}
+                (logs / f"ORCH-{rid}.jsonl").write_text(json.dumps(header) + "\n" + json.dumps(turn), encoding="utf-8")
+        usage._append([{"ev": marker} for marker in ("backfill", "tokens-filled", "use-filled", "spend-filled", "usage-reconcile-v2")])
+        with mock.patch.object(config, "LOGS", logs):
+            usage.ensure_backfill()
+            size = usage.LEDGER.stat().st_size
+            usage._repair_sessions()
+        self.assertEqual(usage.LEDGER.stat().st_size, size)
+        ledger = usage.load()[0]
+        self.assertEqual(sum(r["tokens"] for r in ledger.values() if r["engine"] == "antigravity"), 28_740_000)
+        self.assertEqual(ledger["codex1"]["tokens"], 16_000_000)
+
+    def test_codex_cloud_token_count_survives_empty_completion(self):
+        log = TMP / "cloud-stream.jsonl"
+        events = [{"type": "board.cloud", "provider": "codex", "session": "cx", "model": "gpt-6.1-sol"},
+                  {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 456_000_000,
+                   "cached_input_tokens": 440_000_000, "output_tokens": 50}}},
+                  {"type": "turn.completed", "usage": {}}]
+        log.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        got = usage.log_tokens(log)
+        self.assertEqual(got["tokens"], 16_000_050)
+        self.assertEqual(got["use"]["gpt-6.1-sol"]["cr"], 440_000_000)
+
+    def test_orchestrator_daily_spend_ignores_running_cost(self):
+        rows = {str(i): {"engine": "claude", "thread": "ORCH", "at": NOW - i * 86400,
+                         "cost": 1181, "spend": 0.25} for i in range(2)}
+        self.assertEqual(continuity.spent("claude", "ORCH", rows, NOW), (0.5, 0.25))
 
     def test_the_end_line_carries_the_use_and_the_run_merges_it(self):
         tc = usage.TokenCount()

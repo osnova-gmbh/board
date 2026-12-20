@@ -9,7 +9,7 @@ never loaded inline from agent-readable ``board-settings.json``.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import json
@@ -227,8 +227,10 @@ def load_config(
 
         peer_pub = str(item.get("peer_public_key_b64") or pcreds.get("peer_public_key_b64") or "").strip()
         # Fail closed: receipts must be Ed25519-verified unless the operator explicitly opts out.
+        carrier = str(item.get("carrier") or "direct").strip().lower()
         require_signed = item.get("require_signed_receipts", True) is not False
-        if require_signed and not peer_pub:
+        # The gateway carrier cannot deliver without the peer key, so no opt-out applies to it.
+        if (require_signed or carrier == "cogit_gateway") and not peer_pub:
             print(
                 f"federation: peer {pid!r} rejected: peer_public_key_b64 is required "
                 "(set require_signed_receipts: false to accept unsigned receipts)",
@@ -237,7 +239,7 @@ def load_config(
             continue
         peers_map[pid] = PeerTarget(
             board_id=pid,
-            carrier=str(item.get("carrier") or "direct").strip().lower(),
+            carrier=carrier,
             url=str(item.get("url") or "").strip(),
             key_id=str(item.get("key_id") or pcreds.get("key_id") or "").strip(),
             private_key_b64=priv_key,
@@ -559,6 +561,33 @@ class OutboxWorker:
                 results[target_board] = fut.result()
         return results
 
+    def dispatch_ready(
+        self,
+        pool: ThreadPoolExecutor,
+        inflight: dict[str, Future[list[dict[str, Any]]]],
+        *,
+        max_items_per_target: int = 16,
+    ) -> list[str]:
+        """Start a drain for every target that has none in flight, without waiting on any peer.
+
+        Each target is scheduled independently: a stalled VPS keeps only its own drain busy,
+        so items newly queued for healthy peers go out on the next tick instead of waiting
+        for the slowest peer of the previous round.
+        """
+        for target_board, fut in list(inflight.items()):
+            if fut.done():
+                del inflight[target_board]
+                exc = fut.exception()
+                if exc is not None:
+                    print(f"federation outbox {target_board}: {type(exc).__name__}: {exc}", flush=True)
+        started: list[str] = []
+        for target_board in self.repository.list_outbox_targets():
+            if target_board in inflight:
+                continue
+            inflight[target_board] = pool.submit(self.drain_target, target_board, max_items=max_items_per_target)
+            started.append(target_board)
+        return started
+
 
 # ---- Coalesced Changes Mirror & On-Demand History -----------------------------------------------------------------
 
@@ -663,12 +692,18 @@ class FleetMirror:
                 results[bid] = fut.result()
         return results
 
-    def fetch_thread_history(self, board_id: str, thread_id: str, *, limit: int = 100) -> dict[str, Any]:
-        """Fetch full message history for one remote thread on demand only when opened."""
+    def fetch_thread_history(
+        self, board_id: str, thread_id: str, *, limit: int = 100, before: int | None = None,
+    ) -> dict[str, Any]:
+        """Fetch one page of a remote thread's history on demand, only when it is opened.
+
+        Pages run newest to oldest: pass the returned ``next_before`` as ``before`` to read
+        the next older page while ``has_more`` is true.
+        """
         peer = self.peers.get(board_id)
         if peer is None:
             raise KeyError(f"unknown peer board: {board_id}")
-        return self.transport.fetch_thread_messages(peer, thread_id, limit=limit)
+        return self.transport.fetch_thread_messages(peer, thread_id, limit=limit, before=before)
 
     def fleet_summary(self) -> dict[str, Any]:
         """Hub-and-spoke fleet summary computed strictly from local SQLite mirror tables (zero cross-VPS joins)."""
@@ -1118,12 +1153,17 @@ class FederationRuntime:
         self._threads.clear()
 
     def _outbox_loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self.outbox.drain_once()
-            except Exception as exc:
-                print(f"federation outbox loop: {type(exc).__name__}: {exc}", flush=True)
-            self._stop.wait(self.cfg.outbox_interval_s)
+        inflight: dict[str, Future[list[dict[str, Any]]]] = {}
+        pool = ThreadPoolExecutor(max_workers=max(8, len(self.cfg.peers)), thread_name_prefix="federation-outbox")
+        try:
+            while not self._stop.is_set():
+                try:
+                    self.outbox.dispatch_ready(pool, inflight)
+                except Exception as exc:
+                    print(f"federation outbox loop: {type(exc).__name__}: {exc}", flush=True)
+                self._stop.wait(self.cfg.outbox_interval_s)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _mirror_loop(self) -> None:
         while not self._stop.is_set():

@@ -39,6 +39,48 @@ class GrantCase(StateCase):
 
 
 class GoAheads(GrantCase):
+    def test_card_refusal_revokes_held_approval_and_prevents_reapproval(self):
+        g, t = self.grants, self.t
+        t.update(askedClasses=['push-feature'], options=[{'text': 'Run local tests'}])
+        self.assertEqual(g.approve_held(t, 'Run local tests', 'ORCH'), ([], []))
+        self.assertEqual(g.approve_held(t, 'Yes', 'ORCH'), (['push-feature'], []))
+        g.card_refused(t, ['push-feature'], 'push this branch', 'r1')
+        t['askedClasses'] = ['push-feature']
+        self.assertEqual(g.approve_held(t, 'Yes', 'ORCH'), ([], ['push-feature']))
+        self.assertNotIn('push-feature', g.current(t))
+        g.user_spoke(t, 'Summarize the tests.')
+        self.assertNotIn('push-feature', g.current(t))
+
+    def test_specific_instruction_cannot_approve_unrelated_or_additional_steps(self):
+        for asked in (['real-people'], ['push-feature', 'real-people']):
+            self.t['askedClasses'] = asked
+            for words in ('Push this branch', 'Yes, push this branch', 'Deploy to staging'):
+                self.assertEqual(self.grants.approve_held(self.t, words, 'ORCH'), ([], []))
+                self.assertEqual(self.t['askedClasses'], asked)
+
+    def test_an_approval_ends_with_the_run_that_used_it(self) -> None:
+        g, t = self.grants, self.t
+        t.update(askedClasses=['push-feature'], runId='r1')
+        self.assertEqual(g.approve_held(t, 'Yes', 'ORCH'), (['push-feature'], []))
+        self.assertEqual(g.current(t).get('push-feature'), 'user')
+        g.used(t, ['push-feature'], 'r1')
+        self.assertEqual(g.current(t).get('push-feature'), 'user', 'it stands for the rest of the run that used it')
+        t['runId'] = 'r2'
+        self.assertNotEqual(g.current(t).get('push-feature'), 'user', 'a later push of its kind needs a new yes')
+
+    def test_new_supervisor_approval_after_spent_user_grant_lasts_one_run(self):
+        g, t = self.grants, self.t
+        t['askedClasses'] = ['real-people']
+        g.user_spoke(t, 'Yes')
+        g.used(t, ['real-people'], 'r1')
+        self.assertEqual(t['goAheads']['user']['real-people']['used'], 'r1')
+        t.update(askedClasses=['real-people'], runId='r2')
+        g.approve_held(t, 'Yes', 'supervisor:desktop')
+        self.assertEqual(g.describe(t)[0]['by'], 'supervisor:desktop')
+        self.assertIn('real-people', g.untouched(t))
+        g.used(t, ['real-people'], 'r2')
+        self.assertNotIn('real-people', g.for_next(t))
+
     def test_the_users_own_message_is_the_go_ahead_for_the_steps_it_names(self):
         got = self.grants.user_spoke(self.t, "Deploy the fix to production and check it is healthy.")
         self.assertEqual(got, ["production"])

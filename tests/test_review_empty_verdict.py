@@ -22,7 +22,8 @@ assert config.DATA == TMP, "tests must never touch the real data folder"
 
 CUT = "PR #1005 does what it claims. " + "It adds one test and changes no production code. " * 50
 CUT = CUT[:2000] + "\u2026 [+564 chars]"            # the cloud log's cut: the closing VERDICT lines are gone
-GOOD = "Looks right.\nVERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing"
+LEGACY = "Looks right.\nVERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing"
+GOOD = "Looks right.\nVERDICT: approve"
 SEEN = {"work": "m1", "pr": "1005", "sig": "pr:abc", "head": "a" * 40, "recoveryHead": "a" * 40, "snapshot_digest": "d1"}
 
 
@@ -99,11 +100,81 @@ class EmptyVerdict(unittest.TestCase):
         self.assertNotIn("reviewEmpty", t)
         self.assertEqual(t["gateStarts"], 2)                     # refunded as before
 
+    def test_the_boards_own_closing_lines_after_the_block_keep_the_verdict(self):
+        """Real Claude reviews (20 Dec, tests/review_resolution_e2e.py) follow the board's rules and close with DONE/LEFT/...
+        after the block, or leave a blank line before the first finding: both are verdicts."""
+        approve = ("Nothing is wrong that I can point to.\n\nVERDICT: approve\n\nDONE: Reviewed calc.py\nLEFT: No tests\n"
+                   "NEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality\nOPTION: Add tests | Add unit tests for div.")
+        self.assertEqual(reviews.verdict_block(approve)["verdict"], "approve")
+        blocked = ("I couldn't review the change.\n\nNEEDS YOU: shell access\n\nVERDICT: blocked\n\n"
+                   "1. [high] /tmp/work/calc.py:1 Fix: Allow read-only git commands and re-run the review.\nDONE: nothing")
+        self.assertEqual(reviews.verdict_block(blocked),
+                         {"verdict": "blocked", "must_fix": "1. [high] /tmp/work/calc.py:1 Fix: Allow read-only git commands and re-run the review.",
+                          "should_fix": ""})
+        for text in ("VERDICT: approve\nDONE: x\nanything else", "VERDICT: approve\nLooks fine.\nDONE: x",
+                     "VERDICT: changes-needed\nDONE: x", "```\nVERDICT: approve\n```\nDONE: x"):
+            self.assertEqual(reviews.verdict_block(text), {}, text)
+
+    def test_condensed_cloud_review_preserves_explanation_findings_and_closing_fields(self):
+        findings = ["1. [high] a.py:1 Fix: Reject empty inputs", "2. [low] b.py:2 Fix: Add boundary tests"]
+        for verdict in ("approve", "blocked", "changes-needed"):
+            rows = [] if verdict == "approve" else findings
+            explanation = "Message ab12: I reviewed the diff." if not rows else "NEEDS YOU: repository access"
+            lines = [explanation, f"VERDICT: {verdict}", *rows, "DONE: reviewed", "LEFT: nothing"]
+            answer = reviews.restore_cloud_review(" ".join(lines))
+            self.assertEqual(answer, "\n".join(lines))
+            _, summary = reviews.review_handback("T2", {}, {"answer": answer, "state": "answered"})
+            self.assertEqual((summary["verdict"], summary["must_fix"]), (verdict, "\n".join(rows)))
+
+    def test_condensed_examples_and_ambiguous_verdicts_cannot_approve(self):
+        for text in ("Do not write VERDICT: approve", "> Looks fine. VERDICT: approve",
+                     "Example. ``` Looks fine. VERDICT: approve", "<<UNTRUSTED x>> Fine. VERDICT: approve",
+                     "Looks fine. VERDICT: approve trailing", "VERDICT: approve DONE: x VERDICT: blocked",
+                     "Looks fine. VERDICT: approve DONE: x 1. [high] a.py:1 Fix: Check inputs",
+                     "A real line.\nLooks fine. VERDICT: approve"):
+            self.assertEqual(reviews.verdict_block(reviews.restore_cloud_review(text)), {}, text)
+
+    def test_reject_incomplete_or_quoted_blocks(self):
+        for text in (LEGACY, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
+                     "VERDICT: approve\nVERDICT: approve", "```\nVERDICT: approve",
+                     "VERDICT: changes-needed\n1. [high] a.py:0 Fix: Guard access",
+                     "VERDICT: changes-needed\n2. [high] a.py:1 Fix: Guard access"):
+            _, summary = reviews.review_handback("T2", {}, {"answer": text, "state": "answered"})
+            self.assertFalse(summary.get("verdict"), text)
+
+    def test_numbered_must_fixes_require_individual_replies(self):
+        rid = self.review(2)
+        answer = ("VERDICT: changes-needed\n1. [high] a.py:1 Fix: Reject empty inputs\n"
+                  "2. [medium] a.py:2 Fix: Catch invalid indexes")
+        parent = store.state["threads"]["T1"]
+        parent["waitingProbe"] = "T3"
+        _, summary = reviews.review_handback(rid, store.state["threads"][rid], {"answer": answer, "state": "answered"})
+        reviews.deliver_review("T1", rid, "quality", summary, answer, False)
+        fix = next(m for m in store.state["messages"] if m.get("reviewFix") == rid)
+        self.assertIn("> 2. [medium] a.py:2", fix["text"])
+        self.assertIn("RESOLUTION T2.N", fix["text"])
+        reviews.record_resolutions(parent, "RESOLUTION T2.1: fixed abcdef1\nRESOLUTION T2.2: fixed tomorrow")
+        self.assertEqual(parent["reviewPending"], {"T2": ["2"]})
+        reviews.record_resolutions(parent, "RESOLUTION T2.2: unfixed indexes already validated upstream")
+        self.assertFalse(parent["reviewPending"])
+
+    def test_the_event_survives_the_board_accepting_the_thread_but_not_the_users_answer(self):
+        """settle/auto-accept close a thread in the decision engine's name: ORCH never read the no-verdict event, so it stays;
+        a user's own answer in the thread still takes the thread's waiting events away."""
+        from board import orch
+        for n in (2, 3, 4):
+            self.hand_back(self.review(n), CUT)
+        events.record_event("T1", "complete", "x done")
+        orch.user_answered("T1", "accepted as done by the decision engine", by_board=True)
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["review-no-verdict"])
+        orch.user_answered("T1", "typed in the thread")
+        self.assertEqual(events.events_box()["pending"], [])
+
     def test_a_real_verdict_is_no_failure(self):
         self.hand_back(self.review(2), GOOD)
         (r,) = self.results()
         self.assertFalse(r["failed"])
-        self.assertEqual(r["verdict"], "ok")
+        self.assertEqual(r["verdict"], "approve")
         self.assertNotIn("reviewEmpty", store.state["threads"]["T1"])
 
     def test_two_retries_then_one_event_with_the_cause(self):
@@ -137,13 +208,21 @@ class EmptyVerdict(unittest.TestCase):
             store.state["threads"][rid]["reviewDone"] = True
             self.assertIsNone(reviews.running_review("T1", "quality"))
 
-    def test_the_cloud_review_prompt_asks_for_the_lines_first_and_short(self):
+    def test_cloud_review_instructions_allow_a_short_explanation_before_the_block(self):
         rid = self.review(2, done=False)
         store.state["threads"][rid].update(cloud=True, cwd=str(TMP))
         with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
             prompt = reviews.review_prompt(rid, {"id": "m"}, "quality")
         self.assertIn("2000 characters", prompt)
         self.assertIn("under 1500 characters", prompt)
+        self.assertNotIn("Return only the final block", prompt)
+        self.assertIn("End any text before the verdict with a period.", prompt)
+        finding = "1. [high] a.py:1 Fix: Reject empty inputs"
+        for block in ("VERDICT: approve", "VERDICT: changes-needed\n" + finding):
+            reply = "I ran the input tests.\n" + block
+            restored = reviews.restore_cloud_review(reply.replace("\n", " "))
+            self.assertEqual(restored, reply)
+            self.assertEqual(reviews.verdict_block(restored), reviews.verdict_block(block))
         store.state["threads"][rid]["cloud"] = False
         with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
             self.assertNotIn("2000 characters", reviews.review_prompt(rid, {"id": "m"}, "quality"))
@@ -164,6 +243,16 @@ class SpawnGuards(unittest.TestCase):
         (self.repo / "a.py").write_text("x = 2\n" * 30, encoding="utf-8")
         store.state["threads"]["T1"] = {"id": "T1", "title": "x", "status": "need", "run": "idle", "cwd": str(self.repo),
                                         "options": [], "needs": "", "engine": "claude"}
+
+    def test_exhausted_review_is_reused_for_same_snapshot(self):
+        parent = store.state["threads"]["T1"]
+        seen = reviewgate.snapshot("T1", parent)
+        store.state["threads"]["T2"] = dict(kind="review", reviewOf="T1", reviewKind="quality",
+                                              status="need", reviewExhausted=True, reviewSeen=seen)
+        msg = dict(id="m2", thread="T1", review="quality", state="running", text="review", at=store.now())
+        store.state["messages"].append(msg)
+        self.assertEqual(reviews.spawn_review("T1", msg, "quality"), "T2")
+        self.assertEqual(set(store.state["threads"]), {"T1", "T2"})
 
     def test_no_review_starts_once_the_empty_answers_are_used_up(self):
         t = store.state["threads"]["T1"]

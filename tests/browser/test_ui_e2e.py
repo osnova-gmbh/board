@@ -1734,6 +1734,10 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         threads[f"T{i}"] = {"id": f"T{i}", "title": f"Card {i}", "status": "need", "driver": "board",
                              "run": "idle", "updated": stamp, "needs": "Choose the next step",
                              "options": [{"label": "Keep waiting", "text": "Keep waiting", "rec": True}]}
+    threads["T2"]["options"].extend([
+        {"label": "Not now", "text": "Not now"},
+        {"label": "Leave edit blocked", "text": "Leave edit blocked"},
+    ])
     threads["T1"]["complete"] = True
     threads["T3"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
     messages = [{"id": "long", "thread": "T2", "state": "answered", "text": "Read report", "at": stamp,
@@ -1793,7 +1797,35 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
             assert page.evaluate("localStorage.getItem('board.view')") != "chat"
             assert msg.bounding_box()["height"] == height
         assert dock.evaluate("el => el.nextElementSibling.id") == "composer"
-        assert abs(msg.bounding_box()["y"] - dock.bounding_box()["y"] - dock.bounding_box()["height"] - 6) < 1
+        OUT.mkdir(parents=True, exist_ok=True)
+        screenshots = []
+        for focus in ("unfocused", "reply-focused", "decision-focused"):
+            if focus == "reply-focused":
+                msg.focus()
+            elif focus == "decision-focused":
+                dock.locator("button").first.focus()
+                page.keyboard.press("Tab")
+                page.keyboard.press("Shift+Tab")
+                assert dock.locator("button").first.evaluate("el => el.matches(':focus-visible')")
+            else:
+                page.evaluate("document.activeElement.blur()")
+            spacing = msg.evaluate("""el => {
+                const outside = node => {
+                    const style = getComputedStyle(node);
+                    return style.outlineStyle === 'none' ? 0 :
+                        Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
+                };
+                const buttons = [...document.querySelectorAll('#scr-actions button')];
+                const bottom = Math.max(...buttons.map(button => button.getBoundingClientRect().bottom + outside(button)));
+                return {gap: el.getBoundingClientRect().top - outside(el) - bottom,
+                        height: el.getBoundingClientRect().height, focused: document.activeElement === el};
+            }""")
+            assert spacing["gap"] >= 4, (viewport, focus, spacing)
+            assert spacing["height"] == (56 if viewport[1] <= 640 else 64)
+            assert spacing["focused"] == (focus == "reply-focused")
+            print(f"composer {viewport} {focus}: {spacing}")
+            capture(page, screenshots, f"composer-gap-{viewport[0]}x{viewport[1]}-{focus}.png", "screens")
+        _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
         if viewport[0] == 390:
             y = dock.bounding_box()["y"]
             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")

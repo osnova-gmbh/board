@@ -776,6 +776,8 @@ class MergeRequestFromTheCondensedLog(unittest.TestCase):
         self.assertEqual(out[-1]["result"], reply)                  # what the board gets: one line, as the log gave it
 
         thread(cloud=True, run="running", status="working")
+        store.state["threads"]["T5"]["reviewOk"] = {"quality": {"verdict": "approve",
+            "src": [{"kind": "pr", "repo": "osnova-gmbh/board", "pr": 12, "head": self.SHA}]}}
         msg = {"id": "mr1", "thread": "T5", "text": "carry on", "state": "running", "at": store.now()}
         store.state["messages"].append(msg)
         cm = runs.cloudmerge

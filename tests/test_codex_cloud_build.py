@@ -48,5 +48,64 @@ checksum = "must-stay-exactly-the-same"
             self.assertEqual((folder / "Cargo.lock").read_bytes(), before)
 
 
+class BuildFolders(unittest.TestCase):
+    """ensure_installed runs for real on a temp root; only the network/Rust steps write small stand-in files."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.calls = 0
+        self.fail = False
+        names = ("rust_missing_reason", "source", "build")
+        saved = [getattr(builder, n) for n in names]
+        self.addCleanup(lambda: [setattr(builder, n, v) for n, v in zip(names, saved, strict=True)])
+        builder.rust_missing_reason = lambda: ""
+
+        def source(folder):
+            self.calls += 1
+            locked = folder / "src" / "locked.rs"
+            locked.parent.mkdir()
+            locked.write_text("x", encoding="utf-8")
+            locked.chmod(0o444)
+            return folder / "src"
+
+        def build(project, target):
+            if self.fail:
+                raise RuntimeError("cargo failed")
+            (target / "debug").mkdir(parents=True)
+            exe = target / "debug" / builder.CLIENT_NAME
+            exe.write_bytes(b"binary")
+            return exe
+
+        builder.source, builder.build = source, build
+
+    def folders(self):
+        scratch = self.root / ".scratch"
+        return sorted(p.name for p in scratch.glob(builder.BUILD_PREFIX + "*")) if scratch.exists() else []
+
+    def test_repeated_launches_leave_no_build_folder_and_reuse_the_install(self):
+        (self.root / ".scratch" / "codex-cloud-build-not-ours").mkdir(parents=True)
+        first = builder.ensure_installed(self.root)
+        second = builder.ensure_installed(self.root)
+        self.assertEqual((first["status"], second["status"]), ("installed", "already-installed"))
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(self.folders(), ["codex-cloud-build-not-ours"])
+
+    def test_failed_build_is_cleaned_and_not_retried_every_launch(self):
+        self.fail = True
+        with self.assertRaises(RuntimeError):
+            builder.ensure_installed(self.root)
+        self.assertEqual(self.folders(), [])
+        again = builder.ensure_installed(self.root)
+        self.assertEqual(again["status"], "failed")
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(self.folders(), [])
+        self.fail = False
+        (self.root / ".cloud-clients" / builder.CLIENT_NAME).with_suffix(".failed").unlink()
+        self.assertEqual(builder.ensure_installed(self.root)["status"], "installed")
+        self.assertEqual(self.folders(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

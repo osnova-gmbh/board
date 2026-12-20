@@ -10,9 +10,11 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.request
 import zipfile
@@ -24,6 +26,19 @@ SHA256 = "70a5c8cafb195a6d124a9400cf222f1e423ae127d0ef86df21ad08eb834aee5d"
 TOOLCHAIN = "1.99.1"
 CLIENT_NAME = "codex-exec.exe" if os.name == "nt" else "codex-exec"
 PATCHES = ("codex-cloud-updater-policy.patch", "codex-cloud-observe.patch")
+BUILD_PREFIX = "codex-cloud-build-"
+RETRY_AFTER = 6 * 3600  # seconds a failed build for the same inputs is not retried
+
+
+def remove_tree(folder: pathlib.Path) -> None:
+    """Remove a build folder we created, clearing read-only bits (git/cargo files on Windows) so it really goes."""
+    def writable(func: Any, path: str, _info: Any) -> None:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        func(path)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=writable)
+    else:
+        shutil.rmtree(folder, onerror=writable)
 
 
 def normalize_workspace_versions(project: pathlib.Path) -> None:
@@ -134,6 +149,13 @@ def ensure_installed(
         if allow_missing_rust:
             return {"ok": False, "status": "rust-missing", "reason": why, "path": str(destination)}
         raise RuntimeError(why)
+    failed = destination.with_suffix(".failed")
+    stamp = expected_stamp()
+    if if_missing and work is None and failed.is_file():
+        recorded, _, when = failed.read_text(encoding="utf-8", errors="replace").strip().partition(" ")
+        if recorded == stamp and when.isdigit() and time.time() - int(when) < RETRY_AFTER:
+            return {"ok": False, "status": "failed", "path": str(destination),
+                    "reason": f"previous build of these inputs failed; not retrying before {RETRY_AFTER // 3600}h (delete {failed.name} to force)"}
     scratch = target_root / ".scratch"
     scratch.mkdir(parents=True, exist_ok=True)
     cleanup_work = work is None
@@ -141,7 +163,7 @@ def ensure_installed(
         folder = work.resolve()
         folder.mkdir(parents=True, exist_ok=False)
     else:
-        folder = pathlib.Path(tempfile.mkdtemp(prefix="codex-cloud-build-", dir=scratch))
+        folder = pathlib.Path(tempfile.mkdtemp(prefix=BUILD_PREFIX, dir=scratch))
     try:
         project = source(folder)
         binary = build(project, folder / "target")
@@ -149,11 +171,20 @@ def ensure_installed(
         temporary = destination.with_suffix(".installing")
         shutil.copy2(binary, temporary)
         temporary.replace(destination)
-        destination.with_suffix(".stamp").write_text(expected_stamp() + "\n", encoding="utf-8")
+        destination.with_suffix(".stamp").write_text(stamp + "\n", encoding="utf-8")
+        failed.unlink(missing_ok=True)
         return {"ok": True, "status": "installed", "path": str(destination)}
+    except BaseException as exc:
+        if cleanup_work and not isinstance(exc, KeyboardInterrupt):
+            try:
+                failed.parent.mkdir(parents=True, exist_ok=True)
+                failed.write_text(f"{stamp} {int(time.time())}\n", encoding="utf-8")
+            except OSError:
+                pass
+        raise
     finally:
         if cleanup_work:
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder)
 
 
 def main() -> None:

@@ -36,6 +36,7 @@ only the first N characters of every message that goes into the session. Every m
 in <dir>/inbox-<session>.jsonl, whole.
 """
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -316,6 +317,12 @@ def plan_turn(c, sid, text, start):
     ev.append([start + 1.1, "tool_result", "Switched to a new branch"])
     ev.append([t, "tool_use Bash", json.dumps({"command": "echo working"})])
     ev.append([t + 1, "tool_result", "working"])
+    handover = re.search(r'subject line "([^"]+)".*?git push origin HEAD:(\S+?)\. ', text, re.S)
+    if handover:                                  # the board's Red hand-over turn: one commit with its note, then the push
+        ev.append([t + 1.2, "tool_use Bash", json.dumps({"command": f'git commit --allow-empty -m "{handover.group(1)}"'})])
+        ev.append([t + 1.3, "tool_result", "[" + (c.get("branch") or "e2e/cloud-work") + " 1a2b3c4] " + handover.group(1)])
+    if c.get("repo"):
+        real_git(c, text, handover)
     ev.append([t + 1.5, "tool_use Bash", json.dumps({"command": f"git push origin {c.get('branch') or 'e2e/cloud-work'}"})])
     ev.append([t + 1.6, "tool_result", "pushed"])
     done = "Done in the cloud session." + (f" Ticked for {slow.group(1)} s." if slow else "")
@@ -329,6 +336,31 @@ def plan_turn(c, sid, text, start):
     ev.append([t + 3, "result", f"success is_error=false — {done}"])
     transcribe(c, sid, t + 2, done)
     save_session(c, sid, s)
+
+
+def real_git(c, text, handover):
+    """With "repo" in the control file the session's work is real: a clone of a (disposable) remote where each turn
+    commits and pushes. The hand-over turn makes the board's commit, with its subject and a note as its body, and
+    pushes it to the branch the board named; "skip_push" leaves the push out (a session that never saved its work)."""
+    import subprocess
+    repo = c["repo"]
+    branch = (handover.group(2) if handover else "") or c.get("branch") or "e2e/cloud-work"
+
+    def git(*args):
+        subprocess.run(["git", "-C", repo, "-c", "user.name=cloud", "-c", "user.email=cloud@example.invalid", *args],
+                       check=True, capture_output=True, text=True)
+    git("checkout", "-q", "-B", branch)
+    work = pathlib.Path(repo) / "work.txt"
+    with open(work, "a", encoding="utf-8") as f:
+        f.write("half-finished parser change\n" if handover else "turn: " + text[:40] + "\n")
+    git("add", "-A")
+    if handover:
+        git("commit", "-q", "--allow-empty", "-m", handover.group(1), "-m",
+            "done: the tokenizer\nleft: the parser's error paths\nnext: run tests/test_parser.py")
+    else:
+        git("commit", "-q", "-m", "work: " + text[:40])
+    if not c.get("skip_push"):
+        git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
 
 
 def condensed(text, kind="assistant"):
@@ -365,6 +397,17 @@ def trigger_answer(c, inp, direct=False):
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         return 200, json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]}), None
     if action == "get_run_log":
+        if c.get("log_port"):
+            conn = http.client.HTTPConnection("127.0.0.1", c["log_port"], timeout=5)
+            try:
+                conn.request("GET", "/" + inp["session_id"])
+                response = conn.getresponse()
+                body = response.read().decode()
+                if response.status != 200:
+                    return response.status, body, None
+                return 200, json.dumps({"next_cursor": None}), body
+            finally:
+                conn.close()
         lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)

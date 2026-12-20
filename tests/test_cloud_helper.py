@@ -68,10 +68,15 @@ class Stage:
         return [r for r in map(json.loads, lines) if kind is None or r["kind"] == kind]
 
     def helper(self, **env):
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_helper.py"), self.file, self.claude],
+        from board.cloudhelper import helper_python
+        p = subprocess.Popen([helper_python(), "-I", str(HERE / "cloud_helper.py"), self.file, self.claude],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env(**env))
         self.started.append(p)
-        wait_for(lambda: (cloud_helper.ping(self.file) or {}).get("pid") == p.pid, 30, "the helper listens")
+        # Restart tests must terminate the listener itself, even under a Windows venv.
+        info = wait_for(lambda: cloud_helper.ping(self.file), 30, "the helper listens")
+        published = json.loads(pathlib.Path(self.file).read_text(encoding="utf-8"))
+        assert p.poll() is None and info["pid"] == published["pid"] == p.pid > 0
+        assert published["claude"] == self.claude
         return p
 
     def run(self, text="say ready", env=None, **cfg):
@@ -285,9 +290,9 @@ def test_a_session_gone_quiet_at_the_usage_limit_ends_its_run_with_the_notice(st
 
 
 BOARD = """
-import json, pathlib, sys
+import json, os, pathlib, sys
 from board import cloudhelper, config
-print(json.dumps({"file": cloudhelper.ensure()}), flush=True)
+print(json.dumps({"file": cloudhelper.ensure(), "board_pid": os.getpid()}), flush=True)
 for line in sys.stdin:
     if line.strip() != "again":
         config.DATA = pathlib.Path(line.strip())       # as a check does that gives each of its boards its own folder
@@ -302,7 +307,9 @@ def board(stage, settings=None):
     p = subprocess.Popen([sys.executable, "-c", BOARD], cwd=str(HERE), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                          env=stage.env(BOARD_DATA=str(stage.data), BOARD_CLAUDE=stage.claude, BOARD_SETTINGS=str(settings_file)))
     stage.started.append(p)
-    return p, json.loads(p.stdout.readline())["file"]
+    ready = json.loads(p.stdout.readline())
+    p.board_pid = ready["board_pid"]
+    return p, ready["file"]
 
 
 def test_the_board_keeps_one_helper_starts_it_again_and_it_ends_with_the_board(stage):
@@ -313,14 +320,21 @@ def test_the_board_keeps_one_helper_starts_it_again_and_it_ends_with_the_board(s
     assert cloud_helper.call(file, ask, 30, stage.claude).startswith("HTTP 200")   # for the board's own Claude Code
     p.stdin.write("again\n")
     p.stdin.flush()
-    assert json.loads(p.stdout.readline()) == {"file": file, "pid": first["pid"]}   # asked again: the same one
+    keeper = json.loads(p.stdout.readline())
+    assert keeper["file"] == file and keeper["pid"] == first["pid"] > 0
+    assert cloud_helper.ping(file)["pid"] == first["pid"]
+    p.stdin.write("again\n")
+    p.stdin.flush()
+    assert json.loads(p.stdout.readline()) == keeper   # both launcher and listener remain the same
     os.kill(first["pid"], signal.SIGTERM)                                         # the helper dies
     wait_for(lambda: (h := cloud_helper.ping(file)) and h["pid"] != first["pid"], 30, "a new helper")
     port = json.loads(pathlib.Path(file).read_text(encoding="utf-8"))["port"]
     wait_for(lambda: len(stage.records("mcp-exit")) == 1, 20, "the dead helper's server ended by itself")
     assert cloud_helper.call(file, ask, 30, stage.claude).startswith("HTTP 200")
     assert len(stage.records("mcp-serve")) == 2
-    p.kill()                                                                      # the board is gone, with no goodbye
+    # Terminate the Board itself, not just its Windows venv launcher.
+    os.kill(p.board_pid, signal.SIGTERM)
+    p.wait(timeout=20)
     wait_for(lambda: cloud_helper.ping(file) is None, 30, "the helper ended with its board")
     wait_for(lambda: len(stage.records("mcp-exit")) == 2, 20, "and its server with it")
     wait_for(lambda: not os.path.exists(file), 10, "and it took its file along")

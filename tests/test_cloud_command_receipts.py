@@ -193,7 +193,7 @@ def test_relay_reports_each_remote_command_bound_to_the_thread_folder(world):
     pushes = [e["item"] for e in events if e.get("item", {}).get("type") == "command_execution"
               and "push" in e["item"]["command"]]
     assert [p["command"] for p in pushes] == ["git push -u origin feat/cloud-shape"] * 2
-    assert all("cwd" not in p and p["remote_cwd"].endswith("org/repo") for p in pushes)
+    assert all("cwd" not in p and Path(p["remote_cwd"]) == world["tmp"] / "workspace-shape" / REPO for p in pushes)
     assert all(p["shell_command"].startswith("/bin/bash -lc ") for p in pushes)
     assert pushes[-1]["exit_code"] == 0
     # The push really reached the origin.
@@ -205,6 +205,8 @@ def test_recorded_cloud_push_grants_ownership_and_enters_trunk(world, github, mo
     save_run(world, "TCODEX", "r1", cloud_codex(world, "own", push("feat/cloud-own")))
     cloud_thread(world, monkeypatch, "TCODEX")
     open_pr(github, "feat/cloud-own")
+    cm.store.state["threads"]["TCODEX"]["reviewOk"] = {"quality": {"verdict": "approve",
+        "src": [{"kind": "pr", "repo": REPO, "pr": 42, "head": SHA}]}}
     result = cm.request("TCODEX", REPO, 42, SHA)
     assert result["ok"] and result["queued"], result
     assert [c[-1] for c in trunk_comments(github)] == ["/trunk merge"]

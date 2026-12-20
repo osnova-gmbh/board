@@ -1,0 +1,285 @@
+{
+ "revision": "c7087122156b1d901738d7a981b2fabbda9a96ef",
+ "combos": {
+  "1440-light": {
+   "pass": 29,
+   "fail": 0,
+   "pngs": 12,
+   "videos": 2,
+   "files": {
+    "chat-after-history-load.png": {
+     "bytes": 175590,
+     "sha256": "04c46ae10bbb3496"
+    },
+    "chat-after-switches.png": {
+     "bytes": 175977,
+     "sha256": "46620561d0496161"
+    },
+    "chat-bottom-final.png": {
+     "bytes": 99550,
+     "sha256": "1560538357a71b2a"
+    },
+    "chat-bottom-open.png": {
+     "bytes": 99480,
+     "sha256": "27ac849a0f0e0b0a"
+    },
+    "chat-reading-preserved.png": {
+     "bytes": 175933,
+     "sha256": "6f5a2f41af24402b"
+    },
+    "results.json": {
+     "bytes": 4293,
+     "sha256": "118a3711aafd6475"
+    },
+    "screens-after-switches.png": {
+     "bytes": 158576,
+     "sha256": "6c36206452bbd8fe"
+    },
+    "screens-card-scrolled.png": {
+     "bytes": 164076,
+     "sha256": "1d585d2f631dd113"
+    },
+    "screens-newest-top.png": {
+     "bytes": 82595,
+     "sha256": "23ada463856ba49b"
+    },
+    "screens-rejected-action-backend-down.png": {
+     "bytes": 71970,
+     "sha256": "8a9c0708e7b3c6b2"
+    },
+    "screens-rejected-action-injected-409.png": {
+     "bytes": 72120,
+     "sha256": "a455a2003b55d75f"
+    },
+    "screens-sse-active-preserved.png": {
+     "bytes": 82108,
+     "sha256": "2092dea31a6b615d"
+    },
+    "screens-table-order.png": {
+     "bytes": 81583,
+     "sha256": "4dd72e94e326b8a8"
+    },
+    "video-chat.webm": {
+     "bytes": 1071581,
+     "sha256": "01c3e4a359bb3129",
+     "seconds": 8.04
+    },
+    "video-screens.webm": {
+     "bytes": 285186,
+     "sha256": "96217e9f33b3e4fb",
+     "seconds": 5.76
+    }
+   }
+  },
+  "1440-dark": {
+   "pass": 29,
+   "fail": 0,
+   "pngs": 12,
+   "videos": 2,
+   "files": {
+    "chat-after-history-load.png": {
+     "bytes": 178096,
+     "sha256": "ed8d12fc9198e479"
+    },
+    "chat-after-switches.png": {
+     "bytes": 178478,
+     "sha256": "d6d6d5ed1d508e81"
+    },
+    "chat-bottom-final.png": {
+     "bytes": 100061,
+     "sha256": "402ec7b430259b67"
+    },
+    "chat-bottom-open.png": {
+     "bytes": 100061,
+     "sha256": "402ec7b430259b67"
+    },
+    "chat-reading-preserved.png": {
+     "bytes": 178299,
+     "sha256": "cec0f6eaaf83ad26"
+    },
+    "results.json": {
+     "bytes": 4291,
+     "sha256": "f04625d7ec0575dc"
+    },
+    "screens-after-switches.png": {
+     "bytes": 160477,
+     "sha256": "ec4729b5c87acfa1"
+    },
+    "screens-card-scrolled.png": {
+     "bytes": 162303,
+     "sha256": "4db78112690fc689"
+    },
+    "screens-newest-top.png": {
+     "bytes": 82868,
+     "sha256": "be7a00049691f84a"
+    },
+    "screens-rejected-action-backend-down.png": {
+     "bytes": 71820,
+     "sha256": "83359affabf2bfe8"
+    },
+    "screens-rejected-action-injected-409.png": {
+     "bytes": 72015,
+     "sha256": "c2366d8bbb83003f"
+    },
+    "screens-sse-active-preserved.png": {
+     "bytes": 81920,
+     "sha256": "56bfc220867f192c"
+    },
+    "screens-table-order.png": {
+     "bytes": 81420,
+     "sha256": "a07d5305a71a5fd3"
+    },
+    "video-chat.webm": {
+     "bytes": 1128260,
+     "sha256": "e78d88b33fee0942",
+     "seconds": 8.32
+    },
+    "video-screens.webm": {
+     "bytes": 286627,
+     "sha256": "bc0a267692935cfc",
+     "seconds": 5.8
+    }
+   }
+  },
+  "390-light": {
+   "pass": 29,
+   "fail": 0,
+   "pngs": 12,
+   "videos": 2,
+   "files": {
+    "chat-after-history-load.png": {
+     "bytes": 43463,
+     "sha256": "9035520f51b2ed8f"
+    },
+    "chat-after-switches.png": {
+     "bytes": 61072,
+     "sha256": "36dc360abcc72ba6"
+    },
+    "chat-bottom-final.png": {
+     "bytes": 43305,
+     "sha256": "d3f69b4ed3d134c5"
+    },
+    "chat-bottom-open.png": {
+     "bytes": 46004,
+     "sha256": "1a20dc7558195fcc"
+    },
+    "chat-reading-preserved.png": {
+     "bytes": 43562,
+     "sha256": "08ebfe8465a06811"
+    },
+    "results.json": {
+     "bytes": 4292,
+     "sha256": "1e95e3bee623f2f8"
+    },
+    "screens-after-switches.png": {
+     "bytes": 55872,
+     "sha256": "d921713c07a515e6"
+    },
+    "screens-card-scrolled.png": {
+     "bytes": 59763,
+     "sha256": "c60cbcbde0e087b6"
+    },
+    "screens-newest-top.png": {
+     "bytes": 28987,
+     "sha256": "9cfd05abca26d0ab"
+    },
+    "screens-rejected-action-backend-down.png": {
+     "bytes": 28350,
+     "sha256": "4d96ce066cfd7c87"
+    },
+    "screens-rejected-action-injected-409.png": {
+     "bytes": 28366,
+     "sha256": "5ec1a185d9cab24c"
+    },
+    "screens-sse-active-preserved.png": {
+     "bytes": 26460,
+     "sha256": "9aa52ff8b8aa9f1a"
+    },
+    "screens-table-order.png": {
+     "bytes": 25972,
+     "sha256": "d38ab8884c8c3528"
+    },
+    "video-chat.webm": {
+     "bytes": 2039923,
+     "sha256": "2e947a596706c5f8",
+     "seconds": 17.4
+    },
+    "video-screens.webm": {
+     "bytes": 142962,
+     "sha256": "70803681f8b905fa",
+     "seconds": 5.52
+    }
+   }
+  },
+  "390-dark": {
+   "pass": 29,
+   "fail": 0,
+   "pngs": 12,
+   "videos": 2,
+   "files": {
+    "chat-after-history-load.png": {
+     "bytes": 43696,
+     "sha256": "74651853179c3c99"
+    },
+    "chat-after-switches.png": {
+     "bytes": 63102,
+     "sha256": "9b25e2be90795a0b"
+    },
+    "chat-bottom-final.png": {
+     "bytes": 43439,
+     "sha256": "fd369eff25bf99ba"
+    },
+    "chat-bottom-open.png": {
+     "bytes": 46951,
+     "sha256": "af6440247d72e79f"
+    },
+    "chat-reading-preserved.png": {
+     "bytes": 43639,
+     "sha256": "079e729d44aa3349"
+    },
+    "results.json": {
+     "bytes": 4290,
+     "sha256": "eec04109a96b2fcf"
+    },
+    "screens-after-switches.png": {
+     "bytes": 60106,
+     "sha256": "8cf741a894c7c161"
+    },
+    "screens-card-scrolled.png": {
+     "bytes": 64365,
+     "sha256": "3ac3f30d45e536ad"
+    },
+    "screens-newest-top.png": {
+     "bytes": 31526,
+     "sha256": "6cb9da695bfd6440"
+    },
+    "screens-rejected-action-backend-down.png": {
+     "bytes": 28236,
+     "sha256": "327ee7a0bcf8056b"
+    },
+    "screens-rejected-action-injected-409.png": {
+     "bytes": 28275,
+     "sha256": "216596ca99c92110"
+    },
+    "screens-sse-active-preserved.png": {
+     "bytes": 26426,
+     "sha256": "2ceeba74139801ba"
+    },
+    "screens-table-order.png": {
+     "bytes": 25915,
+     "sha256": "15da003350b4efa5"
+    },
+    "video-chat.webm": {
+     "bytes": 2223690,
+     "sha256": "3014a4d1b727c0f3",
+     "seconds": 18.28
+    },
+    "video-screens.webm": {
+     "bytes": 132769,
+     "sha256": "c7980fa879f8d550",
+     "seconds": 5.36
+    }
+   }
+  }
+ }
+}

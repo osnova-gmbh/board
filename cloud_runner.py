@@ -2,7 +2,7 @@
 
 Started detached by the board:  python -I cloud_runner.py <run.json>
 run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
-           skills_check: null | {skill, expect}, launch_file, helper_file, end_on_limit, handover}
+           skills_check: null | {skill, expect}, launch_file, helper_file, end_on_limit, handover, overflow}
 
 How (the route a board thread proved on 11 Dec 2026):
   start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
@@ -116,6 +116,9 @@ BUSY = re.compile(r"too many tasks", re.I)
 BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
 BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
 BUSY_FIRST = float(os.environ.get("BOARD_CLOUD_BUSY_WAIT_S") or 60)   # the first such wait (it doubles, jittered)
+# with cfg["overflow"] the first such refusal ends the run with this text: the board starts the thread on its other
+# subscription cloud (board/cloudoverflow.py) instead of the run waiting here
+OVERFLOW_TEXT = "the cloud refused the task: too many tasks at once (it goes to another cloud)"
 # seconds between two session creations: burst smoothing only, never a queue (the owner: dispatch starts at once).
 # A restart's relaunch is spread out where it starts, in board/app.py continue_cut_off
 LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 0.25)
@@ -647,6 +650,10 @@ def start(cfg):
                     finish("core skills did not load", error=True)
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
+        if cfg.get("overflow"):
+            # the board starts the thread on its other subscription cloud instead of waiting here (board/cloudoverflow.py)
+            say(f"· the cloud refused the new session ({refused[:120]}); the board starts the thread on another cloud")
+            finish(OVERFLOW_TEXT, error=True)
         wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
         # this run's own wait: a refusal never holds the board's other runs back (as with a 429)
         say(f"· the cloud refused the new session ({refused[:120]}); a new one is made in {round(wait)} s")
@@ -672,6 +679,9 @@ def read_since(cfg, sid, since):
         if cursor:
             inp["cursor"] = cursor
         body = remote(cfg["claude"], inp)
+        # Only trust an explicit refusal. Normal log events can quote an archive error.
+        if body.startswith(("HTTP 4", "HTTP 5")) and re.search(rf"cloud session {re.escape(sid)} is archived\b", body[:500], re.I):
+            raise SessionArchived(f"cloud session {sid} is archived")
         page = log_lines(body)
         lines = page + lines
         try:
@@ -990,6 +1000,8 @@ def watch(cfg, sid, since, sent="", usage_since=""):
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
+        except SessionArchived as e:
+            finish(str(e), error=True)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             said = (getattr(e, "said", "") or str(e))[:300]
             emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": said})
@@ -1013,6 +1025,9 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 started = True
             if kind.startswith("env[error]") and BUSY.search(text) and not started:
                 busy += 1
+                if cfg.get("overflow"):
+                    say("· the cloud runs too many tasks at once; the board starts the thread on another cloud")
+                    finish(OVERFLOW_TEXT, error=True)
                 if busy > BUSY_TRIES:
                     finish(f"the cloud refused the task {BUSY_TRIES} times: " + text[:200], error=True)
                 wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto

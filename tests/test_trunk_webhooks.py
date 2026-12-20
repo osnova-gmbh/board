@@ -439,6 +439,8 @@ class TrunkWebhooksTest(unittest.TestCase):
             patch("board.policy.rules_for", return_value=[{"repo": REPO, "allow": ["admin-merge"]}]),
             patch("board.policy.pr_check", return_value=("green", "main")),
         ):
+            store.state["threads"]["T30"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": REPO, "pr": 730, "head": HEAD1}]}}
             res = cloudmerge.request("T30", REPO, 730, HEAD1)
             self.assertTrue(res["ok"])
             self.assertTrue(res["queued"])

@@ -22,7 +22,7 @@ from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -618,6 +618,15 @@ class H(BaseHTTPRequestHandler):
                 if closed:
                     store.log_decision(closed)
                     store.save_and_push()
+            if closed and closed.get("held"):
+                # never dropped quietly: the orchestrator hears of the held step at once (it may approve it in its own
+                # name when no kind of it stays the user's alone); the user's "needs you" question follows the run
+                h = closed["held"]
+                events.record_event(closed["thread"], "ask-user",
+                                    f"a card got no answer in time, held for "
+                                    f"{'the user' if h.get('userAlone') else 'an approval'}: "
+                                    f"{textrules.short(closed.get('message'), 120)} (rule: {textrules.short(h.get('rule'), 80)})",
+                                    events.event_level("ask-user", ""))
             if req.get("state") in ("allowed", "denied"):
                 # the user's own no on a card is told to the agent as what it is: a no to this step, not a blocked tool
                 theirs = req["state"] == "denied" and not req.get("auto")
@@ -801,6 +810,10 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+        elif url.path == "/api/quota":
+            # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
+            from . import quota
+            self._json(200, quota.view())
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls
@@ -2147,9 +2160,32 @@ class H(BaseHTTPRequestHandler):
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
                         return (409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
+                    # the orchestrator or a named supervisor (relay-signed) answering a step the board held back and
+                    # asked about: its yes approves the step in its own name (grants.approve_held), recorded as its
+                    # approval, never as the user's. A step that stays the user's alone is refused, and stays asked
+                    approver = ("supervisor:" + self._relayed) if self._relayed else "ORCH" if who_sent == "ORCH" else ""
+                    approved: list[str] = []
+                    if approver and tid != "ORCH" and not compact and not ordered:
+                        step = " ".join(str(t.get("needs") or "").split())
+                        approved, alone = grants.approve_held(t, text, approver)
+                        if alone:
+                            store.log_decision({"thread": tid, "decision": "held-approval-refused", "by": approver,
+                                                "classes": alone, "step": textrules.short(step, 300),
+                                                "reason": "only the user may approve this kind of step"})
+                            return (403, {"error": "only the user may approve this step ("
+                                                   + ", ".join(policy.BY_ID[c].title for c in alone if c in policy.BY_ID)
+                                                   + "): it stays asked", "userOnly": alone})
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **flags}       # not the user: see do_POST
+                    if approved:
+                        msg["heldApproved"] = {"by": approver, "classes": approved}
+                        store.log_decision({"thread": tid, "decision": "held-approved", "by": approver,
+                                            "class": approved[0], "classes": approved,
+                                            "step": textrules.short(step, 300), "message": msg["id"]})
+                        # its answer takes the question off the row, as the user's own words would
+                        t["options"], t["needs"], t["status"] = [], "", "working"
+                        t.pop("escalated", None)
                     if t.get("cloud") and self._page_or_supervisor() and text == message_text.strip():
                         msg["text"] = message_text
                     if msg["principal"] == "orchestrator" and tid != "ORCH":

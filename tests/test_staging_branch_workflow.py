@@ -368,6 +368,8 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
 
         with patch.object(self.ghcalls, "RUNNER", fake_github), patch.object(self.cloudmerge, "RUN", fake_mutation):
             # 1. Green owned feature PR targeting staging lands directly without --admin or Trunk.
+            self.store.state["threads"]["T1"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": BOARD_REPO, "pr": 42, "head": self.feat_sha}]}}
             res = self.cloudmerge.request("T1", BOARD_REPO, 42, self.feat_sha)
             self.assertEqual(res, {"ok": True, "reason": "", "commit": self.feat_sha})
             self.assertEqual(

@@ -1,0 +1,46 @@
+{
+  "head": "dfbab0a3b83dc35085c7ecff3918bf98433b24bd",
+  "refs": 727,
+  "unique_tips": 714,
+  "advertised_heads": 727,
+  "patterns": [
+    [
+      "thread-id",
+      "T896|t896-thread-view|t896-screens-order",
+      [
+        "."
+      ]
+    ],
+    [
+      "requirement-phrases",
+      "chosen (thread |panel )?view|newest message|screens.{0,30}(order|scroll)|chat.{0,30}bottom",
+      [
+        "*.md",
+        "*.txt",
+        "*.jsonl"
+      ]
+    ]
+  ],
+  "hits": [
+    {
+      "pattern": "requirement-phrases",
+      "revision": "090d59d8d6d38a56640c1ea75e7db20139522202",
+      "refs": [
+        "refs/remotes/origin/recovery/docs-specs"
+      ],
+      "paths": [
+        "090d59d8d6d38a56640c1ea75e7db20139522202:docs/specs/detachable-orchestrator.md"
+      ]
+    },
+    {
+      "pattern": "requirement-phrases",
+      "revision": "6c7612a43319403d91e4faaaa42cfdc44b4b171b",
+      "refs": [
+        "refs/remotes/origin/review/approval-input-quality-20261216"
+      ],
+      "paths": [
+        "6c7612a43319403d91e4faaaa42cfdc44b4b171b:review/T800/782357e/browser-origin/README.md"
+      ]
+    }
+  ]
+}

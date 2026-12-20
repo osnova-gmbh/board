@@ -758,7 +758,11 @@ class SqliteBoardStore:
             return json.loads(row[0]) if row else None
 
     def read_recent_messages(
-        self, limits_by_thread: dict[str, int], *, active_states: tuple[str, ...] = ()
+        self,
+        limits_by_thread: dict[str, int],
+        *,
+        active_states: tuple[str, ...] = (),
+        before_seqs: dict[str, int] | None = None,
     ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
         """Read non-deleted message counts and up to N recent (+ active) messages per thread on one connection."""
         by_tid: dict[str, list[dict[str, Any]]] = {}
@@ -787,10 +791,11 @@ class SqliteBoardStore:
             all_rids: list[str] = []
             for tid, lim in want:
                 rows_map: dict[str, tuple[int, dict[str, Any]]] = {}
+                before = (before_seqs or {}).get(tid)
                 for rid, seq, body in con.execute(
                     "SELECT id, seq, body_json FROM messages WHERE thread_id=? "
-                    "AND (state IS NULL OR state != 'deleted') ORDER BY seq DESC LIMIT ?",
-                    (ids.get(tid, tid), lim),
+                    "AND (state IS NULL OR state != 'deleted') AND (? IS NULL OR seq < ?) ORDER BY seq DESC LIMIT ?",
+                    (ids.get(tid, tid), before, before, lim),
                 ):
                     rows_map[str(rid)] = (int(seq), json.loads(body))
                 if active_sql:
@@ -1972,6 +1977,30 @@ class SqliteBoardStore:
         """On-demand fetch of full message history for one thread (never streamed via changes)."""
         by_tid, _ = self.read_recent_messages({thread_id: max(1, int(limit))})
         return by_tid.get(thread_id, [])
+
+    def read_thread_messages_page(
+        self, thread_id: str, limit: int = 100, before_seq: int | None = None
+    ) -> tuple[list[dict[str, Any]], int | None]:
+        """One page of a thread's history, newest first by page, oldest first within it.
+
+        Returns (messages, next_before_seq). Pass next_before_seq back as before_seq to read
+        the next older page; it is None once the oldest message has been returned.
+        """
+        lim = max(1, int(limit))
+        with self._connection() as con:
+            ids = self._ids(con)
+            seqs = [int(r[0]) for r in con.execute(
+                "SELECT seq FROM messages WHERE thread_id=? AND (state IS NULL OR state != 'deleted') "
+                "AND (? IS NULL OR seq < ?) ORDER BY seq DESC LIMIT ?",
+                (ids.get(thread_id, thread_id), before_seq, before_seq, lim + 1),
+            )]
+        if not seqs:
+            return [], None
+        by_tid, _ = self.read_recent_messages(
+            {thread_id: lim}, before_seqs={thread_id: before_seq} if before_seq is not None else None,
+        )
+        next_before = seqs[lim - 1] if len(seqs) > lim else None
+        return by_tid.get(thread_id, []), next_before
 
     def delete_thread(self, thread_id: str, expected_rev: int | None = None) -> int:
         with self._transaction() as con:

@@ -1,0 +1,58 @@
+import ast, hashlib, json, subprocess, sys
+from pathlib import Path
+ROOT=Path.cwd();sys.path.insert(0,str(ROOT))
+from board import config
+out=ROOT/'docs/verification/t943/historical-source-search';out.mkdir(parents=True,exist_ok=True)
+records=[]
+def run(name,args):
+    p=subprocess.run(args,cwd=ROOT,capture_output=True,text=True)
+    record={'name':name,'argv':args,'exit':p.returncode,'stdout':p.stdout,'stderr':p.stderr}
+    records.append(record)
+    (out/'searches.json').write_text(json.dumps(records,indent=2))
+    return p.stdout
+
+def git(name,*args):return run(name,['git',*config.GIT_SAFE,*args])
+head=git('audit-head','rev-parse','HEAD').strip()
+git('shallow-status','rev-parse','--is-shallow-repository')
+remote=git('advertised-remote-heads','ls-remote','--heads','origin')
+refs=git('fetched-remote-refs','for-each-ref','--format=%(refname)\t%(objectname)','refs/remotes/origin')
+rows=[line.split('\t') for line in refs.splitlines()]
+bysha={}
+for ref,sha in rows:bysha.setdefault(sha,[]).append(ref)
+# Search each distinct advertised branch tip, retaining exactly which refs share it.
+patterns=[('thread-id',r'T896|t896-thread-view|t896-screens-order',['.']),('requirement-phrases',r'chosen (thread |panel )?view|newest message|screens.{0,30}(order|scroll)|chat.{0,30}bottom',['*.md','*.txt','*.jsonl'])]
+hits=[]
+for sha,names in bysha.items():
+    for label,pat,paths in patterns:
+        args=['git',*config.GIT_SAFE,'grep','-l','-I','-i','-E',pat,sha,'--',*paths,':!docs/verification/t943/**']
+        p=subprocess.run(args,cwd=ROOT,capture_output=True,text=True)
+        if p.returncode not in (0,1):raise RuntimeError((args,p.stderr))
+        if p.stdout:hits.append({'pattern':label,'revision':sha,'refs':names,'paths':p.stdout.splitlines()})
+(out/'branch-tip-hits.json').write_text(json.dumps({'head':head,'refs':len(rows),'unique_tips':len(bysha),'advertised_heads':len(remote.splitlines()),'patterns':patterns,'hits':hits},indent=2))
+git('history-commit-messages','log','--all','-i','--format=%H %s','--grep=T896')
+git('history-id-content-outside-t943','log','--all','--format=%H %s','--name-only','-i','-G',r'T896|t896-thread-view|t896-screens-order','--','.',':!docs/verification/t943/**')
+git('history-requirement-phrases-outside-t943','log','--all','--format=%H %s','--name-only','-i','-G',r'chosen (thread |panel )?view|newest message|screens.{0,30}(order|scroll)|chat.{0,30}bottom','--','*.md','*.txt','*.jsonl',':!docs/verification/t943/**')
+git('history-primary-paths','log','--all','--format=%H %s','--name-only','--','data/transcripts/T896.jsonl','*T896*','*t896*')
+git('history-report-paths','log','--all','--format=%H %s','--name-only','--','*REPORT*','*requirements*','*RECONCILIATION*')
+for n in (794,833,1063,865):
+    s=run(f'github-pr-{n}',['gh','pr','view',str(n),'--json','number,title,body,url,headRefOid,mergeCommit,comments'])
+    (out/f'pr-{n}.json').write_text(s)
+run('github-issue-search',['gh','search','issues','T896','--repo','osnova-gmbh/board','--limit','100','--json','number,title,url'])
+run('github-pr-search',['gh','search','prs','T896','--repo','osnova-gmbh/board','--merged','--limit','100','--json','number,title,url'])
+# Preserve exact original merged test spans as secondary, executable sources.
+spans=[]
+for sha,fn in [('2f39bea8dbc772efd011758699ee3a034ee504b2','test_thread_view_and_latest_message'),('7631e3499b78241aea23dcba6ecd3fea15c096e3','test_screens_table_order_actions_and_errors'),('c106082f453e9f5a71a5158ae940adfc4748a798','test_thread_view_and_latest_message')]:
+    text=git('source-test-'+sha[:8],'show',sha+':tests/browser/test_ui_e2e.py')
+    node=next(n for n in ast.parse(text).body if isinstance(n,ast.FunctionDef) and n.name==fn)
+    start=min([node.lineno,*[d.lineno for d in node.decorator_list]])
+    span='\n'.join(text.splitlines()[start-1:node.end_lineno])+'\n'
+    (out/f'{sha[:8]}-{fn}.txt').write_text(span)
+    spans.append({'revision':sha,'path':'tests/browser/test_ui_e2e.py','function':fn,'start':start,'end':node.end_lineno,'sha256':hashlib.sha256(span.encode()).hexdigest()})
+# Full retained reports are read from their original commit, not owner Board data.
+for sha in ['e9524424fa8b0d37fc8d5b52188e821de3852105','4517daf86aec38b1819eb0908a710a0823b55c5b','cfd3de4e5a6abdf323c6d135bf7e11e2f6f12026','19e376c547c98a3639da19f4cc3d4b7c1d35d055']:
+    for path in ['docs/verification/t943/REPORT.md','docs/verification/t943/RECONCILIATION.md']:
+        p=subprocess.run(['git',*config.GIT_SAFE,'show',sha+':'+path],capture_output=True,text=True)
+        if p.returncode==0:records.append({'name':'retained-report','revision':sha,'path':path,'stdout':p.stdout,'exit':0})
+(out/'searches.json').write_text(json.dumps(records,indent=2))
+(out/'source-test-spans.json').write_text(json.dumps(spans,indent=2))
+print(json.dumps({'head':head,'advertised':len(remote.splitlines()),'fetched':len(rows),'unique':len(bysha),'non_t943_hits':len(hits),'source_spans':spans},indent=2))

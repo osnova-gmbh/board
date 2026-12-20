@@ -1,0 +1,98 @@
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_thread_view_and_latest_message(tmp_path, width, theme):
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    ids = ("T509", "T541", "T512", "T508", "ORCH", "T1")
+    state["threads"] = {tid: state["threads"][tid] for tid in ids}
+    state["permissions"] = []
+    state["messages"] = [m for m in state["messages"] if m["thread"] in ids]
+    # Startup clears stale runs. A recent answer awaiting its summary is working.
+    next(m for m in reversed(state["messages"]) if m["thread"] == "T541")["answeredAt"] = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    state["threads"]["T512"]["hold"] = {"by": "user", "why": "Waiting for review", "stop": True}
+    state["threads"]["T508"]["snoozeUntil"] = "2999-01-01T00:00:00Z"
+    state["messages"] = [m for m in state["messages"] if m["thread"] != "T1"]
+    for i in range(65):
+        state["messages"].append(dict(id=f"long{i:02}", thread="T1", state="answered",
+                                      at=f"2026-01-01T12:{i // 60:02}:{i % 60:02}Z", text=f"Question {i}",
+                                      title=f"Result {i}", subtitle="Export checked", summary="Totals match",
+                                      answer=f"Answer {i} " + "Detailed report. " * 250))
+    path.write_text(json.dumps(state))
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+        page.goto("/#T509")
+        threads = page.request.get("/api/state").json()["threads"]
+        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "waiting", "waiting", "done"]
+        assert threads["T508"]["snoozeUntil"]
+        assert page.locator("html").evaluate("el => el.classList.contains('dark')") == (theme == "dark")
+        toggle = page.locator("#panel-view")
+        conv = page.locator("#conv")
+        card = page.locator('.scr-scroll[data-tid="T1"]')
+
+        def bottom():
+            expect(conv).to_contain_text("Question 45")
+            expect(conv).to_contain_text("Question 64")
+            page.wait_for_function("""() => {
+                const c = document.querySelector('#conv');
+                return c.scrollTop > 0 && Math.abs(c.scrollHeight - c.clientHeight - c.scrollTop) <= 1;
+            }""")
+
+        def select(tid, screens):
+            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+            expect(toggle).to_have_attribute("aria-pressed", str(screens).lower())
+            assert page.evaluate("localStorage.getItem('board.view') || 'screens'") == ("screens" if screens else "chat")
+            if screens:
+                expect(page.locator("#scr-actions")).to_have_attribute("data-key", re.compile(rf"^{tid}\|"))
+                expect(page.locator(f'.scr-scroll[data-tid="{tid}"]')).to_have_js_property("scrollTop", 0)
+            else:
+                expect(conv).to_be_visible()
+                expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator" if tid == "ORCH" else tid))
+
+        for screens in (True, False):
+            page.locator('[data-f="all"]').click()
+            for tid in ids:
+                select(tid, screens)
+            if screens:
+                expect(card.locator(".scr-h")).to_have_text("Result 64")
+                expect(card.locator(".scr-sub")).to_have_text("Export checked")
+                expect(card.locator(".scr-body")).to_contain_text("Totals match")
+                expect(card.locator(".scr-fulltext")).to_contain_text("Answer 64")
+                card.locator(".scr-full summary").click()
+                card.evaluate("c => c.scrollTop = c.scrollHeight")
+                assert card.evaluate("c => c.scrollTop") > 0
+                page.locator('[data-scr-open="T1"]').click()
+                expect(toggle).to_have_attribute("aria-pressed", "true")
+                expect(card).to_have_js_property("scrollTop", 0)
+                page.reload()
+                expect(card.locator(".scr-h")).to_have_text("Result 64")
+                toggle.click()
+        bottom()
+        page.reload()
+        bottom()
+        expect(conv.locator(".screen.done")).to_have_count(1)
+        assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "need"}).ok
+        expect(conv.locator(".screen.done")).to_have_count(0)
+        bottom()
+        select("ORCH", False)
+        select("T1", False)
+        bottom()
+        expect(conv).not_to_contain_text("Question 24")
+        conv.evaluate("c => c.scrollTop = 0")
+        expect(conv).to_contain_text("Question 25")
+        with page.expect_response("**/api/history?thread=T1&before=*"):
+            conv.evaluate("c => c.scrollTop = 0")
+        expect(conv).to_contain_text("Question 24")
+        assert conv.evaluate("c => c.scrollTop > 0 && c.scrollTop + c.clientHeight < c.scrollHeight")
+        reading = conv.evaluate("c => c.scrollTop")
+        assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "done"}).ok
+        expect(conv.locator(".screen.done")).to_have_count(1)
+        assert abs(conv.evaluate("c => c.scrollTop") - reading) <= 1
+        page.evaluate("location.hash = 'ORCH'")
+        expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator"))
+        page.evaluate("location.hash = 'T1'")
+        bottom()
+        browser.close()

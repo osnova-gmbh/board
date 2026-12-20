@@ -120,6 +120,40 @@ class Replay(Base):
 
 
 class OtherEnding(Base):
+    def assert_retried(self):
+        self.assertEqual(self.started, [("T2", self.msg)])
+        self.assertEqual(set(store.state["threads"]), {"T1", "T2"})
+        self.assertEqual(self.review["engine"], "claude")
+        self.assertEqual(self.msg["state"], "queued")
+        self.assertNotIn("stalled", self.msg)
+        self.assertEqual(self.handed, [])
+
+    def test_retry_rotates_from_failed_engine_in_owner_order(self):
+        self.missing.remove("antigravity")
+        self.work["engine"] = "antigravity"
+        self.cfg["continuity"] = {"enabled": True, "order": {"review": ["claude", "codex", "antigravity"]}}
+        self.ends_in_codex_limit()
+        self.assertEqual(self.review["engine"], "antigravity")
+        self.assertEqual(self.started, [("T2", self.msg)])
+
+    def test_silence_does_not_poison_next_engine(self):
+        self.msg["stalled"] = 30
+        self.ends_after_a_crash()
+        self.assert_retried()
+        self.ends([json.dumps({"type": "result", "result": "VERDICT: approve"})])
+        self.assertEqual(self.handed[0][3]["verdict"], "approve")
+
+    def test_access_denied_reported_as_answer(self):
+        self.ends([json.dumps({"type": "result", "result": "[WinError 5] Access is denied"})])
+        self.assert_retried()
+
+    def test_environment_limit_reported_as_answer(self):
+        self.review["engine"] = "antigravity"
+        self.missing.add("codex")
+        self.ends([json.dumps({"type": "result", "result": "Antigravity Remote Agents reached its running-environment limit"})])
+        self.assert_retried()
+        self.assertTrue(continuity.is_out("antigravity"))
+
     def test_a_crash_with_no_output_starts_again_on_claude(self):
         self.ends_after_a_crash()
         self.assertEqual((self.review["engine"], self.msg["state"]), ("claude", "queued"))
@@ -169,6 +203,8 @@ class NoEngineLeft(Base):
         self.missing.add("claude")
         self.ends_in_codex_limit()
         self.assertEqual((len(self.handed), self.started), (1, []))
+        self.assertEqual(self.review["status"], "need")
+        self.assertFalse(self.review["reviewDone"])
 
     def test_one_engine_is_not_tried_twice_for_one_review(self):
         self.ends_after_a_crash()                               # codex -> claude

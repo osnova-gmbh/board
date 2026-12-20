@@ -1,0 +1,85 @@
+{
+ "width": 390,
+ "theme": "light",
+ "revision": "c7087122156b1d901738d7a981b2fabbda9a96ef",
+ "results": [
+  {
+   "name": "A (chat, T1, 65 msgs) opens at bottom",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "message typed and sent in client B (real UI send) is appended on the server",
+   "result": "pass",
+   "secs": 0.4,
+   "detail": "server message state=queued thread=T1"
+  },
+  {
+   "name": "client A shows the newly appended user message AND the real agent reply over SSE (no reload) and stays at bottom",
+   "result": "pass",
+   "secs": 23.3,
+   "detail": "[[\"answered\", \"LIVE-SSE-ONE\"]]"
+  },
+  {
+   "name": "A deliberately scrolled up keeps reading position while a second message arrives over SSE",
+   "result": "pass",
+   "secs": 6.3,
+   "detail": "scrollTop 2262->2262"
+  },
+  {
+   "name": "after scrolling back to bottom the newest appended message is visible; reload lands at bottom",
+   "result": "pass",
+   "secs": 0.3
+  },
+  {
+   "name": "keyboard Enter on focused row switches thread and keeps screens mode across 6 thread types",
+   "result": "pass",
+   "secs": 0.6
+  },
+  {
+   "name": "keyboard Enter on focused row switches thread and keeps chat mode across 6 thread types",
+   "result": "pass",
+   "secs": 0.8
+  },
+  {
+   "name": "chat/SSE-append: server stderr free of Traceback",
+   "result": "pass"
+  },
+  {
+   "name": "server-side: a second real client starts a genuinely RUNNING agent process on both done threads T5 and T4 (page A does not see it)",
+   "result": "pass",
+   "secs": 22.4,
+   "detail": {
+    "T5": [
+     "working",
+     "running"
+    ],
+    "T4": [
+     "working",
+     "running"
+    ]
+   }
+  },
+  {
+   "name": "ROW action (reopen) on stale T5: REAL backend answers 409 'still running'; error visible, in viewport, button re-enabled",
+   "result": "pass",
+   "secs": 0.6,
+   "detail": "HTTP 409 {\"error\":\"it's still running\"} | p-sub: it's still running"
+  },
+  {
+   "name": "CARD action (reopen) on stale active card T4: REAL backend answers 409 'still running'; error visible, card stays active, button enabled",
+   "result": "pass",
+   "secs": 0.6,
+   "detail": "HTTP 409 {\"error\":\"it's still running\"} | p-sub: t4: not sent: it's still running"
+  },
+  {
+   "name": "backend state unchanged by the rejected actions (T4, T5 still running on the server, not reopened)",
+   "result": "pass",
+   "secs": 1.1
+  },
+  {
+   "name": "genuine-reject: server stderr free of Traceback",
+   "result": "pass"
+  }
+ ]
+}

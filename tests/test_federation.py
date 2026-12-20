@@ -1827,11 +1827,16 @@ def test_load_config_requires_peer_receipt_key_unless_explicitly_opted_out(tmp_p
                 "vps-nokey": dict(base),
                 "vps-optout": {**base, "require_signed_receipts": False},
                 "vps-keyed": {**base, "peer_public_key_b64": node_pub},
+                "vps-gw-optout": {
+                    "carrier": "cogit_gateway", "gateway_url": "https://gw.example.internal",
+                    "key_id": kid, "private_key_b64": priv, "require_signed_receipts": False,
+                },
             },
         },
         allow_inline_secrets=True,
     )
     assert "vps-nokey" not in cfg.peers
+    assert "vps-gw-optout" not in cfg.peers  # the gateway carrier cannot deliver without the key
     assert cfg.peers["vps-keyed"].require_signed_receipts is True
     assert cfg.peers["vps-optout"].require_signed_receipts is False
 
@@ -1867,6 +1872,15 @@ def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
         ("board.changes.pull", {"op": "changes.pull", "after": "nope", "limit": 10}),
         ("board.changes.pull", {"op": "changes.pull", "after": 0, "limit": [1]}),
         ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "limit": "many"}),
+        ("board.changes.pull", {"op": "changes.pull", "after": 2**63}),
+        ("board.changes.pull", {"op": "changes.pull", "after": []}),
+        ("board.changes.pull", {"op": "changes.pull", "after": -1}),
+        ("board.changes.pull", {"op": "changes.pull", "after": True}),
+        ("board.changes.pull", {"op": "changes.pull", "after": "5"}),
+        ("board.changes.pull", {"op": "changes.pull", "limit": 0}),
+        ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "before": 0}),
+        ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "before": 2**63}),
+        ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "before": 1.5}),
         # Past SQLite's signed 64-bit range: must be a 400, not an OverflowError that drops the socket.
         ("board.changes.pull", {"op": "changes.pull", "after": 2**63, "limit": 10}),
         ("board.changes.pull", {"op": "changes.pull", "after": "9223372036854775808", "limit": 10}),
@@ -1895,11 +1909,154 @@ def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
                 conn.close()
             assert resp.status == 400, (operation, envelope, data)
             assert "invalid" in data["error"]
+
+        # The direct carrier's query parameters are just as strict.
+        for query in (
+            "after=9223372036854775808", "after=-1", "after=abc", "after=1&after=2", "limit=1.5",
+        ):
+            path = f"/remote/v1/changes?{query}"
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request("GET", path, headers={HEADER: sign_request(priv, kid, "vps-bad", "GET", path, b"")})
+                resp = conn.getresponse()
+                resp.read()
+            finally:
+                conn.close()
+            assert resp.status == 400, query
+        path = "/remote/v1/threads/T1/messages?before=9223372036854775808"
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        try:
+            conn.request("GET", path, headers={HEADER: sign_request(priv, kid, "vps-bad", "GET", path, b"")})
+            resp = conn.getresponse()
+            resp.read()
+        finally:
+            conn.close()
+        assert resp.status == 400
     finally:
         srv.shutdown()
         srv.server_close()
 
 
+class _StallingPeer(ThreadingHTTPServer):
+    """A VPS that accepts the connection and then hangs until released."""
+
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.hits = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                outer.hits += 1
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                outer.release.wait(10)
+                body = b'{"error":"busy"}'
+                self.send_response(503)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        super().__init__(("127.0.0.1", 0), Handler)
+
+
+def test_outbox_schedules_each_peer_independently_so_a_stalled_vps_never_delays_healthy_ones(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-ok")
+    master_db = SqliteBoardStore(tmp_path / "master.db")
+    ok_db, ok_srv, _, ok_url = _start_vps_node(tmp_path, "vps-ok", kid, pub, node_private_key_b64=node_priv)
+    stall = _StallingPeer()
+    threading.Thread(target=stall.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    pool = ThreadPoolExecutor(max_workers=4)
+    try:
+        peers = {
+            "vps-ok": PeerTarget(board_id="vps-ok", carrier="direct", url=ok_url, key_id=kid, private_key_b64=priv, peer_public_key_b64=node_pub),
+            "vps-stall": PeerTarget(
+                board_id="vps-stall", carrier="direct", url=f"http://127.0.0.1:{stall.server_address[1]}",
+                key_id=kid, private_key_b64=priv, peer_public_key_b64=node_pub, timeout_s=8.0,
+            ),
+        }
+        worker = OutboxWorker(master_db, peers)
+        inflight: dict[str, Any] = {}
+        worker.enqueue("vps-stall", "T-s", "thread.create", {"title": "Stuck"}, expected_rev=0, request_id="stall-1")
+        assert worker.dispatch_ready(pool, inflight) == ["vps-stall"]
+        deadline = time.monotonic() + 5
+        while stall.hits == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert stall.hits == 1
+
+        # Queued after the stalled VPS's delivery is already hanging: must go out on the next tick.
+        worker.enqueue("vps-ok", "T-ok", "thread.create", {"title": "Healthy"}, expected_rev=0, request_id="ok-1")
+        started = time.monotonic()
+        assert worker.dispatch_ready(pool, inflight) == ["vps-ok"]  # the busy peer is not scheduled twice
+        outcomes = inflight["vps-ok"].result(timeout=5)
+        elapsed = time.monotonic() - started
+        assert outcomes[0]["outcome"] == "acked"
+        assert ok_db.get_thread("T-ok") is not None
+        assert elapsed < 1.0, f"healthy delivery waited {elapsed:.2f}s behind the stalled peer"
+        assert not inflight["vps-stall"].done()
+
+        stall.release.set()
+        assert inflight["vps-stall"].result(timeout=10)[0]["outcome"] == "retry"
+    finally:
+        stall.release.set()
+        pool.shutdown(wait=True)
+        stall.shutdown()
+        stall.server_close()
+        ok_srv.shutdown()
+        ok_srv.server_close()
+
+
+def test_thread_history_pages_past_500_messages_on_both_carriers(tmp_path):
+    kid, priv, pub = generate_keypair(issuer="master")
+    _, d_priv, d_pub = generate_keypair(issuer="vps-hd")
+    _, g_priv, g_pub = generate_keypair(issuer="vps-hg")
+    master_db = SqliteBoardStore(tmp_path / "master.db")
+    d_db, d_srv, _, d_url = _start_vps_node(tmp_path, "vps-hd", kid, pub, node_private_key_b64=d_priv)
+    g_db, g_srv, _, g_url = _start_vps_node(tmp_path, "vps-hg", kid, pub, node_private_key_b64=g_priv, gateway_auth_token="gw-down")
+    gw = _GatewayRelayServer({"board:vps-hg": g_url}, expected_token="gw-up", downstream_token="gw-down", async_mode=False)
+    threading.Thread(target=gw.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    total = 1203
+    for repo in (d_db, g_db):
+        repo.write_state({
+            "threads": {"TH": {"id": "TH", "status": "working", "title": "Long", "needs": "", "run": "idle", "engine": "claude"}},
+            "messages": [{"id": f"m{i:05d}", "thread": "TH", "state": "answered", "text": f"msg {i}"} for i in range(total)],
+            "permissions": [],
+        })
+    try:
+        peers = {
+            "vps-hd": PeerTarget(board_id="vps-hd", carrier="direct", url=d_url, key_id=kid, private_key_b64=priv, peer_public_key_b64=d_pub),
+            "vps-hg": PeerTarget(
+                board_id="vps-hg", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw.server_address[1]}",
+                gateway_token="gw-up", recipient_id="board:vps-hg", key_id=kid, private_key_b64=priv, peer_public_key_b64=g_pub,
+            ),
+        }
+        mirror = FleetMirror(master_db, peers)
+        for bid in peers:
+            first = mirror.fetch_thread_history(bid, "TH", limit=501)
+            assert len(first["messages"]) == 500 and first["has_more"] is True
+            assert first["messages"][-1]["text"] == f"msg {total - 1}"
+            seen = [m["text"] for m in first["messages"]]
+            page, pages = first, 1
+            while page["has_more"]:
+                page = mirror.fetch_thread_history(bid, "TH", limit=500, before=page["next_before"])
+                seen = [m["text"] for m in page["messages"]] + seen
+                pages += 1
+            assert pages == 3, bid
+            assert seen == [f"msg {i}" for i in range(total)], bid
+            assert page["next_before"] is None
+    finally:
+        gw.shutdown()
+        gw.server_close()
+        for srv in (d_srv, g_srv):
+            srv.shutdown()
+            srv.server_close()
 def test_direct_changes_pull_rejects_out_of_range_after_with_400_and_keeps_serving(tmp_path):
     kid, priv, pub = generate_keypair(issuer="master")
     _, node_priv, node_pub = generate_keypair(issuer="vps-range")
@@ -1917,3 +2074,15 @@ def test_direct_changes_pull_rejects_out_of_range_after_with_400_and_keeps_servi
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.skipif(not os.getenv("COGIT_GATEWAY_BIN_DIR"), reason="requires cogit-messaging and token-fixture")
+@pytest.mark.parametrize("script", ["trial.py", "fleet5.py"])
+def test_live_federation_trials_with_real_processes_and_gateway(script):
+    # Master runtime plus separate VPS processes (disk SQLite), real cogit gateway(s) and real faults:
+    # SIGKILL disconnect isolation, commit-before-ack receipt replay, ordering, stale revisions, mirror recovery.
+    path = Path(__file__).resolve().parents[1] / "scripts" / "federation_live_trial" / script
+    proc = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=240, check=False)
+    lines = [line for line in proc.stdout.splitlines() if line.startswith(("[PASS]", "[FAIL]"))]
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-2000:]
+    assert lines and all(line.startswith("[PASS]") for line in lines), "\n".join(lines)

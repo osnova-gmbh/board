@@ -309,6 +309,10 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
             "ask_read": [],
             "never_touch": [],
         }
+        # The gate registers runtime copies by name. Restore the worker's imports
+        # before tearDown removes the files those modules read.
+        names = ("policy_hook", "perm_mcp", "board_policy")
+        previous = {name: sys.modules[name] for name in names if name in sys.modules}
         prev_here = pi_gate.HERE
         prev_env = os.environ.get("BOARD_POLICY")
         pi_gate.HERE = runtime
@@ -335,6 +339,9 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
             self.assertEqual(len(recorded), 4)
         finally:
             pi_gate.HERE = prev_here
+            for name in names:
+                sys.modules.pop(name, None)
+            sys.modules.update(previous)
             if prev_env is None:
                 os.environ.pop("BOARD_POLICY", None)
             else:

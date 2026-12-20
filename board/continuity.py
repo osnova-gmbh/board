@@ -246,7 +246,9 @@ def order(kind: str = "work") -> list[str]:
     never silently overrides `"agents"`.
     """
     o = (settings().get("order") or {}).get(kind) or []
-    result = [e for e in o if isinstance(e, str) and e in agents.ENGINES] if isinstance(o, list) else []
+    # the fixture engine (zero cost, scratch boards) counts only while it is explicitly enabled
+    known = set(agents.ENGINES) | ({engines.FIXTURE} if agents.fixture_enabled() else set())
+    result = [e for e in o if isinstance(e, str) and e in known] if isinstance(o, list) else []
     if kind in ("work", "probe") and result and config.SETTINGS_FILE.exists():
         try:
             raw = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8")).get("agents")
@@ -455,7 +457,7 @@ def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = N
     mine = day = 0.0
     for r in runs.values():
         # a paid engine's dollars are its reported cost; a subscription engine's are the API-equivalent estimate (spend)
-        amount = r.get("cost") if isinstance(r.get("cost"), (int, float)) else r.get("spend") if engine not in PAID else None
+        amount = r.get("cost") if engine in PAID else r.get("spend")
         if r.get("engine") != engine or not isinstance(amount, (int, float)):
             continue
         if tid and r.get("budget_thread", r.get("thread")) == tid:

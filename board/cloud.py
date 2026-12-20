@@ -117,7 +117,7 @@ def handover(tid: str, t: dict[str, Any]) -> str:
              "Branches this thread made (its work so far is pushed there): " + ", ".join(own[:8]) if own else "")
     with store.lock:
         last = next((m for m in reversed(store.state["messages"])
-                     if m["thread"] == tid and m.get("answer") and not m.get("review")), None)
+                     if m["thread"] == tid and m.get("answer") and not m.get("review") and not m.get("launchRefused")), None)
     before = (f"Until now it ran in an earlier cloud session ({t.get('cloudUrl') or t.get('cloudSid')}) on another "
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
@@ -276,7 +276,7 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             return why
     if on and not t.get("cloud"):
         from . import grants          # (grants imports modules that import this one)
-        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        yes = [g["title"] for g in grants.describe(t) if g["by"] != "orchestrator"]   # also an approver's yes
         if yes:
             # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
             # with nothing between it and the step
@@ -533,7 +533,7 @@ WIN_VERIFY_RULE = (
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
-    from . import agents, cloudhelper, continuity            # (continuity imports this module)
+    from . import agents, cloudhelper, cloudoverflow, continuity            # (they import this module)
     target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
              if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
@@ -543,7 +543,9 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
             # the board's one process for the runs' RemoteTrigger calls (cloudhelper.py); '' when it is turned off
             "helper_file": cloudhelper.ensure(),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
-            "end_on_limit": continuity.enabled()}
+            "end_on_limit": continuity.enabled(),
+            # a refusal as busy ends the run at once: the board starts the thread on Codex cloud (board/cloudoverflow.py)
+            "overflow": cloudoverflow.allowed(tid, t)}
 
 
 # The launch file cloud_runner.py spaces session creations with (run_config's launch_file): {"slots": {token: epoch},

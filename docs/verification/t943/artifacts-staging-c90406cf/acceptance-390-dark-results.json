@@ -1,0 +1,164 @@
+{
+ "width": 390,
+ "theme": "dark",
+ "revision": "c90406cf5c5ff78c8b5b3be6ee9a290fa0b1438b",
+ "results": [
+  {
+   "name": "theme dark applied",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "five varied thread types present (need/working/paused-held/waiting-snoozed/done + ORCH)",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "mode screens survives switching across all 6 thread types (click)",
+   "result": "pass",
+   "secs": 4.1
+  },
+  {
+   "name": "mode screens survives hash navigation across thread types",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "mode screens survives reload (on each of 3 hashes)",
+   "result": "pass",
+   "secs": 0.7
+  },
+  {
+   "name": "screens: newest answer at top of T1 card, reload keeps it",
+   "result": "pass",
+   "secs": 0.5
+  },
+  {
+   "name": "mode chat survives switching across all 6 thread types (click)",
+   "result": "pass",
+   "secs": 5.5
+  },
+  {
+   "name": "mode chat survives hash navigation across thread types",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "mode chat survives reload (on each of 3 hashes)",
+   "result": "pass",
+   "secs": 0.6
+  },
+  {
+   "name": "chat >=60 msgs opens at bottom (65 msgs)",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "chat bottom after reload",
+   "result": "pass",
+   "secs": 0.3
+  },
+  {
+   "name": "chat bottom after switching away and back (ORCH -> T1, T509 -> T1, via click and hash)",
+   "result": "pass",
+   "secs": 0.6
+  },
+  {
+   "name": "chat bottom survives real SSE (status done->need->done)",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "history load: scroll to top fetches older page and keeps reading place; then follows to bottom",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "deliberate upward scrolling preserves reading position across real SSE updates",
+   "result": "pass",
+   "secs": 1.8
+  },
+  {
+   "name": "switch away/back after reading upward returns to bottom; reload returns to bottom",
+   "result": "pass",
+   "secs": 0.3
+  },
+  {
+   "name": "chat: browser console errors (deliberate 409 / killed-server resource errors excluded)",
+   "result": "pass",
+   "detail": []
+  },
+  {
+   "name": "chat: server stderr free of Traceback",
+   "result": "pass"
+  },
+  {
+   "name": "screens cards follow actual table order incl. pinned (ORCH,T2,T5,T4,T3,T1)",
+   "result": "FAIL",
+   "error": "Locator expected to have count '6'\nActual value: 1 \nCall log:\n  - Expect \"to_have_count\" locator(\"#rows tr[data-t]\") with timeout 5000ms\n  - waiting for locator(\"#rows tr[data-t]\")\n    14 \u00d7 locator resolved to 1 element\n       - unexpected value \"1\"\n",
+   "tb": "   return task.result()\n           ~~~~~~~~~~~^^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 465, in to_have_count\n    await self._expect_impl(\n    ...<5 lines>...\n    )\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\n    ~~~~~~~~~~~~~~~~~~~~~^\n        AssertionError(\n        ^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        self._is_soft,\n        ^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 60, in _record_soft_or_raise\n    raise error\nAssertionError: Locator expected to have count '6'\nActual value: 1 \nCall log:\n  - Expect \"to_have_count\" locator(\"#rows tr[data-t]\") with timeout 5000ms\n  - waiting for locator(\"#rows tr[data-t]\")\n    14 \u00d7 locator resolved to 1 element\n       - unexpected value \"1\"\n\n"
+  },
+  {
+   "name": "keyboard advance ArrowRight -> T5",
+   "result": "FAIL",
+   "error": "Locator expected to have attribute 're.compile('^T5\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"",
+   "tb": "t_impl(\n    ...<7 lines>...\n    )\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\n    ~~~~~~~~~~~~~~~~~~~~~^\n        AssertionError(\n        ^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        self._is_soft,\n        ^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 60, in _record_soft_or_raise\n    raise error\nAssertionError: Locator expected to have attribute 're.compile('^T5\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"\n"
+  },
+  {
+   "name": "real SSE (pin T1 via API) inserts a row before the active card: active card stays T5",
+   "result": "FAIL",
+   "error": "Locator expected to have attribute 'T1'\nActual value: None\nError: element(s) not found \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#rows tr[data-t]\").nth(2) with timeout 5000ms\n  - waiting for locator(\"#rows tr[data-t]\").nth(2)\n\nAria snapshot:\n- complementary \"conversation with the selected thread\":\n  - strong: board\n  - button \"screens\" [pressed]\n  - button \"clean this thread's history\"\n  - button \"compact the conversation\"\n  - 'button \"run: continue where it left off\" [disabled]'\n  - text: T2\n  - button \"switch engine, currently claude\": claude\n  - region \"the panel as cards, one at a",
+   "tb": "ton \"send\"\n- main:\n  - tablist \"filter threads\":\n    - tab \"needs you0\" [selected]\n    - tab \"working0\"\n    - tab \"paused0\"\n    - tab \"waiting5\"\n    - tab \"done0\"\n    - tab \"all1\"\n  - button \"accept\" [disabled]\n  - button \"stats\"\n  - button \"new thread\"\n  - button \"Switch to light version\"\n  - button \"board settings\": \u2699\n  - table:\n    - rowgroup:\n      - row \"thread goal \u00b7 where it stands Group multi-thread batches action updated\":\n        - columnheader \"thread\"\n        - columnheader \"goal \u00b7 where it stands Group multi-thread batches\":\n          - text: goal \u00b7 where it stands\n          - button \"Group multi-thread batches\"\n        - columnheader \"action\"\n        - columnheader \"updated\"\n    - rowgroup:\n      - row \"ORCH Orchestrator needs you \u2014\":\n        - cell \"ORCH\"\n        - cell \"Orchestrator needs you\"\n        - cell \"\u2014\"\n        - cell\n  - text: enter sends \u00b7 shift+enter new line\n"
+  },
+  {
+   "name": "card order matches server table order (/api/state tab=need sorted as rendered)",
+   "result": "FAIL",
+   "error": "Page.wait_for_function: Timeout 30000ms exceeded.",
+   "tb": "ght/_impl/_page.py\", line 1153, in wait_for_function\n    return await self._main_frame.wait_for_function(**locals_to_params(locals()))\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_frame.py\", line 941, in wait_for_function\n    await self._channel.send(\"waitForFunction\", self._timeout, params)\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_connection.py\", line 76, in send\n    return await self._connection.wrap_api_call(\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ...<3 lines>...\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_connection.py\", line 632, in wrap_api_call\n    raise rewrite_error(error, f\"{parsed_st['apiName']}: {error}\") from None\nplaywright._impl._errors.TimeoutError: Page.wait_for_function: Timeout 30000ms exceeded.\n"
+  },
+  {
+   "name": "accept advances deterministically T5->T4->T3 (real /api/status, disk updated)",
+   "result": "FAIL",
+   "error": "Locator expected to have attribute 're.compile('^T5\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"",
+   "tb": "t_impl(\n    ...<7 lines>...\n    )\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\n    ~~~~~~~~~~~~~~~~~~~~~^\n        AssertionError(\n        ^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        self._is_soft,\n        ^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 60, in _record_soft_or_raise\n    raise error\nAssertionError: Locator expected to have attribute 're.compile('^T5\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"\n"
+  },
+  {
+   "name": "unpin T2 after both accepts + delayed-advance window: active still T3",
+   "result": "FAIL",
+   "error": "Locator expected to have attribute 'T1'\nActual value: None\nError: element(s) not found \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#rows tr[data-t]\").nth(1) with timeout 5000ms\n  - waiting for locator(\"#rows tr[data-t]\").nth(1)\n\nAria snapshot:\n- complementary \"conversation with the selected thread\":\n  - strong: board\n  - button \"screens\" [pressed]\n  - button \"clean this thread's history\"\n  - button \"compact the conversation\"\n  - 'button \"run: continue where it left off\" [disabled]'\n  - text: T2\n  - button \"switch engine, currently claude\": claude\n  - region \"the panel as cards, one at a",
+   "tb": "ton \"send\"\n- main:\n  - tablist \"filter threads\":\n    - tab \"needs you0\" [selected]\n    - tab \"working0\"\n    - tab \"paused0\"\n    - tab \"waiting5\"\n    - tab \"done0\"\n    - tab \"all1\"\n  - button \"accept\" [disabled]\n  - button \"stats\"\n  - button \"new thread\"\n  - button \"Switch to light version\"\n  - button \"board settings\": \u2699\n  - table:\n    - rowgroup:\n      - row \"thread goal \u00b7 where it stands Group multi-thread batches action updated\":\n        - columnheader \"thread\"\n        - columnheader \"goal \u00b7 where it stands Group multi-thread batches\":\n          - text: goal \u00b7 where it stands\n          - button \"Group multi-thread batches\"\n        - columnheader \"action\"\n        - columnheader \"updated\"\n    - rowgroup:\n      - row \"ORCH Orchestrator needs you \u2014\":\n        - cell \"ORCH\"\n        - cell \"Orchestrator needs you\"\n        - cell \"\u2014\"\n        - cell\n  - text: enter sends \u00b7 shift+enter new line\n"
+  },
+  {
+   "name": "rejected row+card actions visibly reported (409 injected at the HTTP layer, as repo test does; backend not reached)",
+   "result": "FAIL",
+   "error": "Locator expected to have attribute 're.compile('^T3\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"",
+   "tb": "t_impl(\n    ...<7 lines>...\n    )\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\n    ~~~~~~~~~~~~~~~~~~~~~^\n        AssertionError(\n        ^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        self._is_soft,\n        ^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 60, in _record_soft_or_raise\n    raise error\nAssertionError: Locator expected to have attribute 're.compile('^T3\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"\n"
+  },
+  {
+   "name": "remaining need set after two accepts = ORCH,T1,T2,T3",
+   "result": "FAIL",
+   "error": "Locator expected to have count '4'\nActual value: 1 \nCall log:\n  - Expect \"to_have_count\" locator(\"#rows tr[data-t]\") with timeout 5000ms\n  - waiting for locator(\"#rows tr[data-t]\")\n    14 \u00d7 locator resolved to 1 element\n       - unexpected value \"1\"\n",
+   "tb": "   return task.result()\n           ~~~~~~~~~~~^^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 465, in to_have_count\n    await self._expect_impl(\n    ...<5 lines>...\n    )\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\n    ~~~~~~~~~~~~~~~~~~~~~^\n        AssertionError(\n        ^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        self._is_soft,\n        ^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 60, in _record_soft_or_raise\n    raise error\nAssertionError: Locator expected to have count '4'\nActual value: 1 \nCall log:\n  - Expect \"to_have_count\" locator(\"#rows tr[data-t]\") with timeout 5000ms\n  - waiting for locator(\"#rows tr[data-t]\")\n    14 \u00d7 locator resolved to 1 element\n       - unexpected value \"1\"\n\n"
+  },
+  {
+   "name": "REAL backend failure: my own Board process is killed; row+card actions visibly report the error, stay active/enabled, nothing closes on disk",
+   "result": "FAIL",
+   "error": "Locator expected to have attribute 're.compile('^T3\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"",
+   "tb": "t_impl(\n    ...<7 lines>...\n    )\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\n    ~~~~~~~~~~~~~~~~~~~~~^\n        AssertionError(\n        ^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        self._is_soft,\n        ^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/usr/local/lib/python3.13/site-packages/playwright/_impl/_assertions.py\", line 60, in _record_soft_or_raise\n    raise error\nAssertionError: Locator expected to have attribute 're.compile('^T3\\\\|')'\nActual value: T2|m:bebeca7fe9 \nCall log:\n  - Expect \"to_have_attribute\" locator(\"#scr-actions\") with timeout 5000ms\n  - waiting for locator(\"#scr-actions\")\n    14 \u00d7 locator resolved to <div class=\"scr-acts\" id=\"scr-actions\" data-key=\"T2|m:bebeca7fe9\" aria-label=\"active card actions\">\u2026</div>\n       - unexpected value \"T2|m:bebeca7fe9\"\n\nAria snapshot:\n- button \"continue\"\n"
+  },
+  {
+   "name": "screens: browser console errors (deliberate 409 / killed-server resource errors excluded)",
+   "result": "pass",
+   "detail": [
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED"
+   ]
+  },
+  {
+   "name": "screens: server stderr free of Traceback",
+   "result": "pass"
+  }
+ ]
+}

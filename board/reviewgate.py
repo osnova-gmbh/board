@@ -1002,11 +1002,11 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
     snapshot taken when it started), never for work the thread did while it ran; without a snapshot it counts for
     nothing. Must-fix items are kept with that snapshot: the next review of this kind re-checks them against the fix.
     The other kind's pass stays. Returns whether it passed. Under the lock."""
-    ok = verdict.strip().lower() in {"ok", "concerns"} and (textrules.is_none(must) or not must.strip())
+    ok = verdict.strip().lower() in {"approve", "ok", "concerns"} and (textrules.is_none(must) or not must.strip())
     if not (seen and (seen.get("work") or seen.get("sig"))):
         return ok
     if ok:
-        t.setdefault("reviewOk", {})[kind] = {**{k: v for k, v in seen.items() if k != "paths"}, "at": store.now()}
+        t.setdefault("reviewOk", {})[kind] = {**{k: v for k, v in seen.items() if k != "paths"}, "verdict": verdict, "at": store.now()}
         (t.get("reviewFix") or {}).pop(kind, None)
     else:
         (t.get("reviewOk") or {}).pop(kind, None)

@@ -57,6 +57,11 @@ OWNER_CLASSES = frozenset({
 IN_FOLDER_CLASSES = frozenset({"local-work", "sandbox", "own-cleanup", "technical-choice", "dependencies",
                                "optional-extra", "review", "flagged-step", "push-feature"})
 READ_TOOLS = frozenset({"Read", "NotebookRead", "Glob", "Grep", "LS"})
+# a command that names a configuration folder or file (the agents' and git's own settings) stays the owner's
+PROTECTED_IN_COMMAND = re.compile(r"(?i)(?:^|[\s/\\\"'=])\.(?:claude|codex|agents|git|github|githooks|vscode|env)\b")
+DELETES = re.compile(r"(?i)(?:^|[\s;&|(])(?:rm|rmdir|del|erase|rd|unlink|shred|Remove-Item|ri)\b|\bgit\s+(?:clean|reset\s+--hard|"
+                     r"branch\s+-[dD]|push\s+[^;&|]*(?:--delete|\s:))|\btruncate\b|\bdrop\s+(?:table|database)\b")
+SHARED_BRANCHES = frozenset({"main", "master", "staging", "production", "prod", "release", "develop"})
 
 OWNER_WORDS = re.compile(
     r"(?i)\b(?:merg\w*|push\w*|promot\w*)\b[^.?!\n]{0,40}\b(?:main|master|production|prod)\b"
@@ -64,10 +69,12 @@ OWNER_WORDS = re.compile(
     r"|\bspend\w*|\bpay(?:s|ing|ment)?\b|\bbilling\b|\bpurchas\w*|\bbuy\b|\bsubscri(?:be|ption)\b|\binvoice"
     r"|\bcredential|\bapi[- ]?keys?\b|\bsecrets?\b|\bpasswords?\b|\bnew\s+(?:token|key|account)s?\b"
     r"|\bgrant\w*\b[^.?!\n]{0,30}\b(?:access|permission|rights?)\b|\bpermission\s+grant"
-    r"|\bdelet\w+\b[^.?!\n]{0,30}\b(?:data|database|records?|users?|tables?|bucket|backups?)\b|\bdrop\s+(?:table|database)\b"
-    r"|\bwipe\b|\bpurge\b"
-    r"|\bpublish\w*|\bannounc\w*|\bemail\w*|\bnewsletter|\btweet|\bpost\s+(?:it\s+)?(?:on|to)\b|\bcustomers?\b"
-    r"|\bsend\b[^.?!\n]{0,30}\b(?:to|message)\b")
+    r"|\bdelet\w*|\bremov\w*|\berase\w*|\bdestroy\w*|\bdrop\s+(?:table|database|the)\b|\bwipe\w*|\bpurge\w*"
+    r"|\btruncat\w*"
+    r"|\bpublish\w*|\bannounc\w*|\be-?mail\w*|\bnewsletter|\btweet\w*|\bpost\w*\b[^.?!\n]{0,30}\b(?:on|to|in)\b"
+    r"|\bcustomers?\b|\bslack\b|\bteams\b|\bdiscord\b|\bchannel\b|\bwebhook|\bnotify\b|\bsocial\b|\bpress\b"
+    r"|\bsend\b[^.?!\n]{0,30}\b(?:to|message)\b|\bshare\b[^.?!\n]{0,30}\b(?:with|publicly)\b|\bexternal\b"
+    r"|\bsettings?\.json\b|\bpolicy\b|\bpermissions?\b[^.?!\n]{0,20}\b(?:grant|give|add|widen)")
 ROUTINE_WORDS = re.compile(
     r"(?i)\b(?:allow|continue|go\s+on|go\s+ahead|proceed|retry|try\s+again|restart|resume|verify|re-?check|"
     r"accept(?:ed)?\s+as\s+done|move\s+it\s+to\s+done|run\s+(?:it\s+)?again|another\s+engine|switch\s+(?:the\s+)?engine|"
@@ -135,6 +142,9 @@ def card_class(t: dict[str, Any], card: dict[str, Any], *, may_orch: bool | None
     def inside(p: Any) -> bool:
         return isinstance(p, str) and bool(p.strip()) and policy.inside_folder(p, cwd) and not policy.file_names_keys(p)
 
+    def writable(p: Any) -> bool:            # in the folder and no dotfile (.claude/settings.json, .git/hooks, .env)
+        return inside(p) and policy._write_ok(str(p), cwd)
+
     if tool in READ_TOOLS:
         paths = [inp.get(k) for k in ("file_path", "notebook_path", "path") if inp.get(k)]
         if all(inside(p) for p in paths):           # no path: Glob/Grep from the thread's own folder
@@ -143,11 +153,14 @@ def card_class(t: dict[str, Any], card: dict[str, Any], *, may_orch: bool | None
     if reads and all(inside(p) for p in reads):
         return "permission-read"
     if tool in policy.FILE_TOOLS:
-        if inside(inp.get(policy.FILE_TOOLS[str(tool)])) and set(classes) <= IN_FOLDER_CLASSES:
+        if writable(inp.get(policy.FILE_TOOLS[str(tool)])) and set(classes) <= IN_FOLDER_CLASSES:
             return "permission-own-folder"
         return "permission-owner"
     if tool in ("Bash", "PowerShell") and isinstance(inp.get("command"), str):
-        if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(inp["command"], cwd):
+        command = inp["command"]
+        if PROTECTED_IN_COMMAND.search(command) or DELETES.search(command):
+            return "permission-owner"
+        if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(command, cwd) and own_pushes(t, command):
             return "permission-own-folder"
     if may_orch or (may_orch is None and classes == ["change-credentials"] and reads
                     and all(policy.inside_folder(p, cwd) for p in reads)):
@@ -155,6 +168,18 @@ def card_class(t: dict[str, Any], card: dict[str, Any], *, may_orch: bool | None
     if classes and all(policy.tier(c) in (policy.T, policy.O) for c in classes):
         return "permission-policy"
     return "permission-owner"
+
+
+def own_pushes(t: dict[str, Any], command: str) -> bool:
+    """Every branch the command pushes is the thread's own (its branch, or one it made or pushed in its own runs) and
+    none is a shared branch. True when it pushes nothing."""
+    pushed = policy.branches_pushed(command)
+    if not pushed:
+        return "push" not in command.lower() or "git" not in command.lower()
+    from . import ownbranches
+    tid = str(t.get("id") or "")
+    mine = set(ownbranches.of(tid)) | {str(t.get("branch") or "")} - {""}
+    return all(b in mine and b.lower() not in SHARED_BRANCHES for b in pushed)
 
 
 def _last_msg(tid: str, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -191,24 +216,32 @@ def classify(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], perms:
     routine = _routine_class(tid, t, messages, now_s)
     if routine and recent_settles(t, now_s) >= MAX_SETTLES:
         return "settle-limit"
-    return routine or _user_class(t)
+    return routine or _user_class(t, _last_msg(tid, messages))
 
 
-def _user_class(t: dict[str, Any]) -> str:
+def _user_class(t: dict[str, Any], last: dict[str, Any] | None = None) -> str:
     if (t.get("startWhen") or {}).get("blocked"):
         return "start-blocked"
-    if OWNER_WORDS.search(str(t.get("needs") or "")):
+    if owner_ask(t, last):
         return "owner"
     return "question"
+
+
+def owner_ask(t: dict[str, Any], last: dict[str, Any] | None) -> str:
+    """The owner-only step the thread asks about ('' for none): its needs line, or its last report's NEEDS YOU line."""
+    for text in (str(t.get("needs") or ""), str(textrules.parse_summary(str((last or {}).get("answer") or "")).get("needs") or "")):
+        if not textrules.is_none(text) and OWNER_WORDS.search(text):
+            return text
+    return ""
 
 
 def _routine_class(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], now_s: float) -> str:
     needs = str(t.get("needs") or "")
     if status.cloud_blocked(t):
-        return "cloud-request" if _age(t.get("updated"), now_s) >= STALE_CLOUD_S else ""
+        return "cloud-request"                        # (retired once stale: due)
     if (t.get("startWhen") or {}).get("blocked"):
         return ""
-    if OWNER_WORDS.search(needs) and not t.get("complete"):
+    if owner_ask(t, _last_msg(tid, messages)) and not t.get("complete"):
         return ""
     if t.get("complete"):
         return "accept-done"
@@ -267,18 +300,30 @@ def _log(tid: str, cls: str, did: str, by: str, **extra: Any) -> None:
                         "path": PATHS[cls][1], **extra})
 
 
-def _send(tid: str, cls: str, text: str, by: str, did: str) -> bool:
-    """One instruction to the thread in the decider's name (threads.enqueue keeps its user-only backstops)."""
+KEPT = ("needs", "parked", "status", MARK, "lastDecision", "limit", "chainExhausted", "handoff")
+
+
+def _send(tid: str, cls: str, text: str, by: str, did: str, *, revalidate: bool = True,
+          before: dict[str, Any] | None = None, drop: tuple[str, ...] = ()) -> bool:
+    """One instruction to the thread in the decider's name (threads.enqueue keeps its user-only backstops).
+    revalidate: the thread must still be this class (nothing answered it meanwhile) before anything changes. When the
+    message is not sent, the thread gets back what it had (before: the caller's snapshot from before its own change)."""
     from . import threads
     now = store.now()
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or t.get("status") == "done" or tid in store.procs or t.get("run") == "running" or holds.hold_of(t):
             return False
+        if revalidate and classify(tid, t, store.state["messages"], store.state["permissions"]) != cls:
+            return False
+        kept = before if before is not None else {k: json.loads(json.dumps(t[k])) for k in KEPT if k in t}
+        for k in drop:
+            t.pop(k, None)
         t["needs"] = ""
         t.pop("parked", None)
         t["status"] = "working"
         _note(tid, t, cls, did, by, now)
+        mine = str(t.get("updated") or "")
     flags: dict[str, Any] = {"by_orch": True, "orch_kind": "continue", "settled": cls}
     if by == ORCHESTRATOR:
         flags["decider"] = "orchestrator"
@@ -288,8 +333,12 @@ def _send(tid: str, cls: str, text: str, by: str, did: str) -> bool:
     if msg is None:
         with store.lock:
             t = store.state["threads"].get(tid)
-            if t and t.get("status") == "working" and tid not in store.procs:
-                t["status"] = "need"
+            # (only when nothing else changed it meanwhile: enqueue's own hold_for_user writes its question)
+            if (t and tid not in store.procs and str(t.get("updated") or "") == mine and t.get("status") == "working"
+                    and t.get("needs") == ""):
+                for k in KEPT:
+                    t.pop(k, None)
+                t.update(kept)
         store.save_and_push()
         return False
     _log(tid, cls, did, by, message=msg.get("id"))
@@ -379,7 +428,7 @@ def settle_accept(tid: str) -> str:
     _log(tid, "accept-done", "accepted as done: " + reason, DECIDER, pr=merged)
     store.save_and_push()
     from . import orch
-    orch.user_answered(tid, "accepted as done by the decision engine")
+    orch.user_answered(tid, "accepted as done by the decision engine", by_board=True)
     return "accepted"
 
 
@@ -391,9 +440,10 @@ def settle_engine(tid: str, cls: str) -> str:
         t = store.state["threads"].get(tid)
         if not t:
             return ""
-        ce = t.get("chainExhausted") if isinstance(t.get("chainExhausted"), dict) else {}
-        if ce and _age(ce.get("at"), time.time()) < CHAIN_COOLDOWN_S:
+        if (classify(tid, t, store.state["messages"], store.state["permissions"]) != cls
+                or not due(t, cls, time.time()) or tid in store.procs or holds.hold_of(t)):
             return ""
+        before = {k: json.loads(json.dumps(t[k])) for k in KEPT if k in t}
         old = str(t.get("engine") or "claude")
         new = "" if t.get("cloud") else continuity.next_engine(t, old, "work", tid)
         moved = ""
@@ -405,7 +455,7 @@ def settle_engine(tid: str, cls: str) -> str:
         t.pop("handoff", None)
         why = _why(t, "every engine of the order failed")
     did = f"restarted on {moved}" if moved else f"restarted on {old}"
-    return did if _send(tid, cls, CONTINUE_TEXT.format(why=why), DECIDER, did) else ""
+    return did if _send(tid, cls, CONTINUE_TEXT.format(why=why), DECIDER, did, revalidate=False, before=before) else ""
 
 
 def settle_review_limit(tid: str) -> str:
@@ -427,7 +477,7 @@ def settle_review_limit(tid: str) -> str:
     _log(tid, "review-limit", f"review limit: {choice}", ORCHESTRATOR, choice=choice)
     store.save_and_push()
     if message:
-        _send(tid, "review-limit", message, ORCHESTRATOR, "review limit: fix")
+        _send(tid, "review-limit", message, ORCHESTRATOR, "review limit: fix", revalidate=False)
     return f"review limit: {choice}"
 
 
@@ -476,18 +526,23 @@ def settle(tid: str, cls: str) -> str:
         t = store.state["threads"].get(tid)
         if not t:
             return ""
-        if cls in ("continue-outage", "continue-brake"):
-            t.pop("limit", None)
         why = _why(t, "it stopped" if cls == "continue-stopped" else "nothing is asked")
     text = (VERIFY_TEXT if cls.startswith("verify") or cls == "continue-brake" else CONTINUE_TEXT).format(why=why)
     did = "verify" if text.startswith("Verify") else "continue"
-    return did if _send(tid, cls, text, DECIDER, did) else ""
+    drop = ("limit",) if cls in ("continue-outage", "continue-brake") else ()
+    return did if _send(tid, cls, text, DECIDER, did, drop=drop) else ""
 
 
 def due(t: dict[str, Any], cls: str, now_s: float) -> bool:
     """Whether the decider settles this routine class now. A rest, an outage wait or an outside park is the board's own
     wait first (limits.resume_due, continuity): the decider continues it only once that wait ran out and GRACE_S
     passed without the board's own resume, or, with no end known, CHAIN_COOLDOWN_S after it began."""
+    if cls == "cloud-request":
+        return _age(t.get("updated"), now_s) >= STALE_CLOUD_S
+    if cls == "engine-switch":
+        raw_ce = t.get("chainExhausted")
+        ce: dict[str, Any] = raw_ce if isinstance(raw_ce, dict) else {}
+        return _age(ce.get("at"), now_s) >= CHAIN_COOLDOWN_S
     ac = t.get("autoContinue")
     if isinstance(ac, dict):                          # the board's own promised continue (runs.auto_continue_due) first
         return now_s - store.ts(ac.get("due")) >= GRACE_S
@@ -509,51 +564,133 @@ def sweep(now_s: float | None = None, *, limit: int = 16) -> list[str]:
     if not enabled():
         return []
     now_s = time.time() if now_s is None else now_s
+    asked = False
     with store.lock:
         msgs, perms = store.state["messages"], store.state["permissions"]
-        found = [(tid, c) for tid, t in list(store.state["threads"].items())
-                 if isinstance(t, dict) and (c := classify(tid, t, msgs, perms, now_s)) in ROUTINE
-                 and due(t, c, now_s)][:limit]
+        found: list[tuple[str, str]] = []
+        for tid, t in list(store.state["threads"].items()):
+            if not isinstance(t, dict):
+                continue
+            c = classify(tid, t, msgs, perms, now_s)
+            if c in ("owner", "permission-owner"):
+                asked = show_owner_question(tid, t, c, msgs) or asked
+            elif c in ROUTINE and due(t, c, now_s) and now_s - _tried.get(tid, 0.0) >= RETRY_S:
+                found.append((tid, c))           # (ineligible ones are left out before the limit is applied)
+        found = found[:limit]
+    if asked:
+        store.save_and_push()
     out = []
     for tid, cls in found:
         did = settle(tid, cls)
         if did:
+            _tried.pop(tid, None)
             out.append(f"{tid}: {did}")
+        else:
+            _tried[tid] = now_s                  # nothing done: it doesn't take a slot again for RETRY_S
     return out
 
 
-def owner_question(t: dict[str, Any], cls: str) -> str:
-    """The one clear question an owner-only thread shows."""
-    needs = " ".join(str(t.get("needs") or "").split())
+_tried: dict[str, float] = {}
+RETRY_S = 5 * 60
+
+
+def show_owner_question(tid: str, t: dict[str, Any], cls: str, messages: list[dict[str, Any]]) -> bool:
+    """An owner-only thread shows the owner one clear question as its needs line. Under the lock. True if changed."""
+    q = owner_question(t, cls, _last_msg(tid, messages))
+    if not q or str(t.get("needs") or "") == q:
+        return False
+    t["needs"] = q
+    t["ownerQuestion"] = {"at": store.now(), "class": cls}
+    return True
+
+
+def owner_question(t: dict[str, Any], cls: str, last: dict[str, Any] | None = None) -> str:
+    """The one clear question an owner-only thread shows: a single sentence that ends in a question mark."""
     if cls == "permission-owner":
-        return "A step only you may allow waits on its card: allow it, or say no?"
-    if needs.endswith("?"):
-        return needs
-    return (needs.rstrip(" .") + ": yes, or no?") if needs else "Something only you decide waits here: what should happen?"
+        needs = " ".join(str(t.get("needs") or "").split())
+        return needs if needs.endswith("?") and needs.count("?") == 1 else \
+            "A step only you may allow waits on its card: allow it, or say no?"
+    ask = " ".join(owner_ask(t, last).split())
+    if not ask:
+        return ""
+    questions = re.findall(r"[^.?!]*\?", ask)
+    owner_qs = [q.strip() for q in questions if OWNER_WORDS.search(q)]
+    if len(questions) == 1 and owner_qs:
+        return ask if ask.endswith("?") else owner_qs[0]
+    if owner_qs:
+        return owner_qs[0]
+    return textrules.short(ask.rstrip(" ."), 220) + ": yes, or no?"
 
 
 # ---- the read-only report (scripts/needs_you_report.py) ------------------------------------------------------------
 
-DECISION_CLASS = {                     # decisions.jsonl rows that move a thread to needs-you, and their class
-    "failover-exhausted": "engine-switch", "card-answer-refused": "permission-owner", "complete-reconciled": "accept-done",
-    "ask-kept": "verify-routine", "review-limit": "review-limit", "intake-stopped": "continue-stopped",
-    "cloud-request-abandoned": "cloud-request", "outage-wait": "continue-outage", "ask-user": "question",
-    "park": "continue-parked",
+# decisions.jsonl rows that move a thread into needs-you, and their class ("ask-user" and "park" are read further in
+# transition_class). Rows that resolve a thread, wait on the board's own timers or only log an attempt are not counted.
+DECISION_CLASS = {
+    "failover-exhausted": "engine-switch",          # continuity.exhaust
+    "complete-reconciled": "accept-done",           # decisions.mark_complete_if_ready
+    "complete": "accept-done",                      # the decision engine's goal-reached decision
+    "park-to-needs": "continue-parked",             # status.parked_to_needs
+    "watchdog-stalled-surfaced": "verify-empty",    # watchdog surfaces a stalled thread with nothing asked
+    "watchdog-idle-working-surfaced": "verify-empty",
+    "start-when-blocked": "start-blocked",
+    "stray-run-question": "question",
 }
+DEDUPE_S = 600                                      # the same thread and class again within this time: one transition
 
 
 def transition_class(row: dict[str, Any]) -> str:
     """The class of one decisions.jsonl row that put a thread in needs-you ('' for other rows)."""
     kind = str(row.get("decision") or "")
+    if not row.get("thread") or row.get("thread") == "ORCH":
+        return ""
     if kind == "ask-user":
         text = " ".join(str(row.get(k) or "") for k in ("ask_user", "reason"))
-        if OWNER_WORDS.search(text):
-            return "owner"
-        if row.get("source") == "guard":
+        if row.get("source") == "guard" or OWNER_WORDS.search(text):
             return "owner"
         if "handoff" in text and "unresolved" in text:
             return "handoff"
-        return "verify-routine" if ROUTINE_WORDS.search(text) else "question"
-    if kind == "park" and row.get("brake"):
-        return "continue-brake"
+        return "verify-routine" if routine_ask(text) else "question"
+    if kind == "park":
+        if row.get("brake") and "continue" in str(row.get("reason") or "").lower():
+            return "continue-brake"
+        return "" if row.get("brake") else "continue-parked"
     return DECISION_CLASS.get(kind, "")
+
+
+def transitions(rows: list[dict[str, Any]], since_s: float) -> list[tuple[str, str, float]]:
+    """(thread, class, time) for every transition into needs-you since since_s, oldest first; a repeat of the same
+    thread and class within DEDUPE_S is one transition."""
+    out: list[tuple[str, str, float]] = []
+    last: dict[tuple[str, str], float] = {}
+    for row in sorted(rows, key=lambda r: str(r.get("at") or "")):
+        at = store.ts(row.get("at"))
+        if not at or at < since_s:
+            continue
+        cls = transition_class(row)
+        if not cls:
+            continue
+        key = (str(row["thread"]), cls)
+        if at - last.get(key, -1e18) < DEDUPE_S:
+            continue
+        last[key] = at
+        out.append((key[0], cls, at))
+    return out
+
+
+def projected(moves: list[tuple[str, str, float]]) -> list[tuple[str, str, float]]:
+    """The transitions that would still reach the owner with this module: the owner's classes, and routine ones
+    past MAX_SETTLES for the same thread within SETTLE_WINDOW_S (they stay as "settle-limit")."""
+    out: list[tuple[str, str, float]] = []
+    seen: dict[str, list[float]] = {}
+    for tid, cls, at in moves:
+        if cls not in ROUTINE:
+            out.append((tid, cls, at))
+            continue
+        recent = [x for x in seen.get(tid, []) if at - x < SETTLE_WINDOW_S]
+        if len(recent) >= MAX_SETTLES:
+            out.append((tid, "settle-limit", at))
+        else:
+            recent.append(at)
+        seen[tid] = recent
+    return out

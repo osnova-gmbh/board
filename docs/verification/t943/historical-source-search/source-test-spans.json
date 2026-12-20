@@ -1,0 +1,26 @@
+[
+  {
+    "revision": "2f39bea8dbc772efd011758699ee3a034ee504b2",
+    "path": "tests/browser/test_ui_e2e.py",
+    "function": "test_thread_view_and_latest_message",
+    "start": 1731,
+    "end": 1828,
+    "sha256": "140330d6a94604c4fb1290862379ff8f64a25b6a411c9807376886e5bb1d9d0e"
+  },
+  {
+    "revision": "7631e3499b78241aea23dcba6ecd3fea15c096e3",
+    "path": "tests/browser/test_ui_e2e.py",
+    "function": "test_screens_table_order_actions_and_errors",
+    "start": 2099,
+    "end": 2173,
+    "sha256": "ec2c23d49f8f37fe79b2b05585ee1a357580d2ee7d6ba3b209781686bf690a50"
+  },
+  {
+    "revision": "c106082f453e9f5a71a5158ae940adfc4748a798",
+    "path": "tests/browser/test_ui_e2e.py",
+    "function": "test_thread_view_and_latest_message",
+    "start": 1897,
+    "end": 2001,
+    "sha256": "c6ac524e3a1db07c42d49764f6e07cc87bee58c5e92e3a1f43e5124b15ddc2d6"
+  }
+]

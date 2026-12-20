@@ -266,7 +266,10 @@ def build_turn_plan(
             usage_map: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
             if not chunks_list:
                 chunks_list = _split_chunks(response, 4)
+            raw_events = entry.get("events")
             return {
+                # stream lines of a real CLI the turn writes as they are, before its result (a usage event, say)
+                "events": [e for e in raw_events if isinstance(e, dict)] if isinstance(raw_events, list) else [],
                 "tools": [str(t) for t in tools_list],
                 "chunks": [str(c) for c in chunks_list],
                 "response": response,
@@ -596,6 +599,8 @@ def run_stream(args: argparse.Namespace) -> int:
             if chunk_delay_ms > 0:
                 time.sleep(min(chunk_delay_ms, 500) / 1000.0)
 
+        for raw_event in plan.get("events") or []:
+            emit_json(raw_event)
         sess["turns_completed"] = turn_num
         _save_session_state(state_path, sess)
         emit_json({

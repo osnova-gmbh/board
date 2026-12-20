@@ -661,6 +661,29 @@ class FindingsReachTheReviewedThread(Base):
             decisions.decide_next = old
         self.assertTrue(decided)
 
+    def test_clean_probe_preserves_explicit_approval_and_open_fixes(self):
+        parent = store.state["threads"]["T1"]
+        for key, record in (("reviewOk", {"verdict": "approve"}), ("reviewFix", {"must": "repair the header"})):
+            parent[key] = {"quality": record}
+            probes.deliver_probe_result("T9", "T10", "RESULT: no defects found")
+            self.assertEqual(parent.pop(key)["quality"], record)
+
+    def test_probe_and_malformed_followup_cannot_approve(self):
+        parent = store.state["threads"]["T1"]
+        probes.deliver_probe_result("T9", "T10", "VERDICT: approve")
+        reviews.forward_findings("T9", "VERDICT: APPROVE\nStill investigating", "T9")
+        self.assertNotEqual(parent.get("reviewOk", {}).get("quality", {}).get("verdict"), "approve")
+
+    def test_recovery_reuses_only_current_parent_approval(self):
+        msg = {"recoveryRepo": "org/repo", "recoveryPr": 123, "recoveryHead": "a" * 40}
+        seen = {"verdict": "ok", "src": [{"kind": "pr", "repo": "org/repo", "pr": 123, "head": "a" * 40}]}
+        parent = {"reviewOk": {"quality": seen}}
+        self.assertFalse(reviews.reusable_pass(parent, msg, "quality"))
+        seen["verdict"] = "approve"
+        self.assertTrue(reviews.reusable_pass(parent, msg, "quality"))
+        msg["recoveryHead"] = "b" * 40
+        self.assertFalse(reviews.reusable_pass(parent, msg, "quality"))
+
     def test_an_ordinary_threads_probe_still_goes_to_its_parent(self):
         self.assertEqual(probes.deliver_probe_result("T1", "T10", "RESULT: fine\nCONFIDENCE: high"), "sent")
         self.assertIn("RESULT: fine", self.fix_message()["text"])

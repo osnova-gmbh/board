@@ -40,3 +40,4 @@ class Decision(TypedDict, total=False):
     spawn: Spawn
     blocked: str                    # set by the board: the step the user-only filter held back from a continue
     asked: list[str]                # set by the board: the policy classes a held step's question is about
+    held_step: dict[str, Any]       # set by the board: the held step a question asks (step, its cards' commands)

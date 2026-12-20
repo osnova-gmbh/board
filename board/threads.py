@@ -502,6 +502,11 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
+    if not extra.get("cloud"):
+        # Yellow/Red: a new thread starts on the next engine of the owner's order while its own is near its limit
+        from . import quota
+        engine = quota.route(engine, "probe" if extra.get("kind") == "probe" else
+                             "review" if extra.get("kind") == "review" else "work")
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:

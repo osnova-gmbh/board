@@ -393,7 +393,7 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
     )
 
     cfg = data / "board-settings.json"
-    cfg.write_text(json.dumps({"ci_watch": True, "nightly_ci_autodispatch": True, "default_where": "local"}), encoding="utf-8")
+    cfg.write_text(json.dumps({"ci_watch": True, "nightly_ci_autodispatch": True, "default_where": "local", "agents": "claude"}), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(
         BOARD_DATA=str(data),
@@ -412,7 +412,7 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
     code = f"""
 import json, os, pathlib, sys, threading, time
 sys.path.insert(0, {str(ROOT)!r})
-from board import ciwatch, ghcalls, store, watchdog
+from board import ciwatch, ghcalls, runs, store, watchdog
 
 repo = "osnova-gmbh/nightly-demo"
 repo_dir = os.environ["NW_REPO_DIR"]
@@ -491,10 +491,19 @@ assert res1["detected"] == 3, res1
 assert res1["created"] == 3, res1
 assert res1["notified"] == 0, res1
 
-# Wait briefly for stand-in claude runs to finish so threads settle cleanly.
-deadline = time.monotonic() + 10.0
-while time.monotonic() < deadline and store.procs:
-    time.sleep(0.05)
+# Stop each stand-in after dispatch. Its generic completion would trigger unrelated
+# decision-engine follow-ups, which are not nightly notifications.
+def settle_dispatch():
+    with store.lock:
+        active = list(store.procs)
+    for tid in active:
+        runs.stop_run(tid)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and store.procs:
+        time.sleep(0.05)
+    assert not store.procs, list(store.procs)
+
+settle_dispatch()
 
 with store.lock:
     nightly_threads = {{
@@ -589,9 +598,7 @@ write_scenario({{
 
 res3 = watchdog.check_nightly_ci(now_s=now + 900, force=True)
 assert res3["created"] == 0 and res3["notified"] == 1 and res3["cleared"] >= 2, res3
-deadline = time.monotonic() + 10.0
-while time.monotonic() < deadline and store.procs:
-    time.sleep(0.05)
+settle_dispatch()
 
 with store.lock:
     assert set(store.state["threads"]) == before_threads, "must notify existing open thread, not create duplicate"
@@ -606,6 +613,7 @@ with store.lock:
 # Phase 4: Prior mutation thread finishes (done), nightly goes green (91003), then later regresses (91004).
 # Must create ONE fresh follow-up thread for the new regression.
 with store.lock:
+    assert mut_tid not in store.procs and store.state["threads"][mut_tid]["run"] == "idle"
     store.state["threads"][mut_tid]["status"] = "done"
 
 write_scenario({{
@@ -645,9 +653,7 @@ write_scenario({{
 }})
 res5 = watchdog.check_nightly_ci(now_s=now + 1800, force=True)
 assert res5["created"] == 1 and res5["notified"] == 0, res5
-deadline = time.monotonic() + 10.0
-while time.monotonic() < deadline and store.procs:
-    time.sleep(0.05)
+settle_dispatch()
 
 with store.lock:
     new_tids = set(store.state["threads"]) - before_threads
