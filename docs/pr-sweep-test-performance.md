@@ -91,3 +91,34 @@ uv run pytest tests/test_pr_sweep.py::test_sweep_owned_idle_parked_checks_and_mo
 uv run pytest tests/test_pr_sweep.py -n 4 -q --durations=0
 uv run python -I scripts/pre_pr_check.py --base origin/staging
 ```
+
+## Reproducible Windows verification
+
+The existing `Nightly Windows tests` workflow accepts an optional
+`sweep_performance=true` dispatch. Scheduled and ordinary manual runs retain the
+full Windows suite. The targeted job uses a hosted `windows-latest` runner and
+`scripts/benchmark_pr_sweep.py` to:
+
+1. Check that every assertion matches the selected baseline commit.
+2. Create and later remove a detached baseline worktree.
+3. Run three baseline and three optimized standalone measurements using pytest's
+   call durations from JUnit XML.
+4. Run the entire file five consecutive times with `-n 4`, rejecting skipped or
+   failed tests.
+5. Require at least a twofold reduction in the median standalone duration.
+
+The job records the platform, exact commits, timings, assertion count, and test
+counts in its summary, a check annotation, and a JSON artifact. It uses the same
+locked Python environment for both revisions. The test's own subprocess timeout
+is unchanged.
+
+```sh
+gh workflow run nightly-windows.yml --ref <feature-branch> \
+  -f sweep_performance=true -f baseline_ref=<unchanged-commit>
+```
+
+This produces actual Windows execution evidence independently of the local Board
+helper. It does not enable that helper or manufacture a local verification
+receipt. The helper's effective enablement is the conjunction of its enabled
+flag and a nonempty staging directory; a generic disabled receipt cannot identify
+which underlying setting or environment override caused it.
