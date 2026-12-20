@@ -42,6 +42,28 @@ OP_ROLES: dict[str, frozenset[str]] = {
 }
 
 
+SQLITE_MAX_INT = 2**63 - 1
+
+
+def _page_int(value: Any, default: int, *, low: int, high: int | None = None) -> int:
+    """Parse a pagination value; raise ValueError unless it is a whole number SQLite can bind.
+
+    Accepts an int (not bool) or a decimal string. Missing values take the default. When
+    `high` is given the value is clamped to [low, high]; otherwise it must lie in
+    [low, SQLITE_MAX_INT], so e.g. after=2**63 is a 400, not an OverflowError mid-query.
+    """
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("pagination value must be an integer")
+    number = int(value)
+    if high is not None:
+        return min(high, max(low, number))
+    if not low <= number <= SQLITE_MAX_INT:
+        raise ValueError("pagination value out of range")
+    return number
+
+
 def _sanitize_remote_value(value: Any, marker: str) -> Any:
     """Recursively strip forged prompt-fence lookalikes from untrusted remote strings, dicts, and lists."""
     if isinstance(value, str):
@@ -350,8 +372,8 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
 
         if path == "/remote/v1/changes":
             try:
-                after = int((qs.get("after") or ["0"])[0])
-                limit = min(500, max(1, int((qs.get("limit") or ["200"])[0])))
+                after = _page_int((qs.get("after") or [""])[0], 0, low=0)
+                limit = _page_int((qs.get("limit") or [""])[0], 200, low=1, high=500)
             except ValueError:
                 self._send_json(400, {"error": "invalid after or limit parameter"})
                 return
@@ -372,7 +394,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "invalid thread id"})
                 return
             try:
-                limit = min(500, max(1, int((qs.get("limit") or ["100"])[0])))
+                limit = _page_int((qs.get("limit") or [""])[0], 100, low=1, high=500)
             except ValueError:
                 self._send_json(400, {"error": "invalid limit parameter"})
                 return
@@ -508,8 +530,8 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "forbidden"})
                 return
             try:
-                after = int(envelope.get("after") or 0)
-                limit = min(500, max(1, int(envelope.get("limit") or 200)))
+                after = _page_int(envelope.get("after"), 0, low=0)
+                limit = _page_int(envelope.get("limit"), 200, low=1, high=500)
             except (TypeError, ValueError):
                 self._send_json(400, {"error": "invalid after or limit"})
                 return
@@ -537,7 +559,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 return
             tid = str(envelope.get("thread_id") or "")
             try:
-                limit = min(500, max(1, int(envelope.get("limit") or 100)))
+                limit = _page_int(envelope.get("limit"), 100, low=1, high=500)
             except (TypeError, ValueError):
                 self._send_json(400, {"error": "invalid limit"})
                 return
