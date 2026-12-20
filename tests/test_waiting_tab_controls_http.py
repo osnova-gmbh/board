@@ -39,10 +39,10 @@ class _LiveBoard:
             t.setdefault("cwd", str(self.work))
             t.setdefault("engine", "claude")
         SqliteBoardStore(tmp / "board.db").write_state(seed)
-        # Only the HTTP actions under test may start work. The independent routine
-        # sweep can otherwise send a verification prompt before Run All is confirmed.
-        (tmp / "settings.json").write_text(
-            json.dumps({"ci_watch": False, "agents": "claude", "settle_routine": False}), encoding="utf-8")
+        # Only the HTTP actions under test may dispatch work. The independent needs-you
+        # watcher would otherwise verify the idle upstream thread during the negative checks.
+        settings = {"ci_watch": False, "agents": "claude", "settle_routine": False}
+        (tmp / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         (tmp / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
         self.ctl = tmp / "provider.json"
         self.provider_dir = tmp / "provider"

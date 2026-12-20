@@ -448,5 +448,83 @@ class TheBridge(Base):
         self.assertEqual([m.get("id") for m in sent], [7])
 
 
+class ACardNobodyAnsweredIsNeverDroppedQuietly(Base):
+    """19 Dec: steps of a thread went unanswered for 25 minutes each; the owner never saw a prompt and the thread never
+    ran them. The step is held: the orchestrator hears of it at once, and when the run is over the user gets it in
+    "needs you" with the exact command and the rule that matched; one no kind of which stays the user's alone the
+    orchestrator may approve in its own name."""
+    REPORT = "Built it.\nDONE: built\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no"
+
+    def setUp(self):
+        super().setUp()
+        store.state["orchEvents"] = {"pending": [], "sent": []}
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        self.engine_calls = []
+        decider.ENGINE = lambda prompt, cwd: (self.engine_calls.append(prompt) or "DECISION: park\nREASON: x", {"secs": 0.1})
+
+    def time_out(self, command):
+        _, rid = self.ask(command)
+        self.assertEqual(self.gave_up(rid)[0], 200)
+        return rid
+
+    def end_run_and_decide(self):
+        self.t.update(run="idle", status="need", deciding=True)
+        m = {"id": "m9", "thread": "T1", "text": "go", "at": stamp(600), "state": "answered", "answer": self.REPORT,
+             "startedAt": stamp(600), "answeredAt": stamp(0), "cost": 0.1}
+        store.state["messages"].append(m)
+        return decisions.decide_next("T1", m, textrules.parse_summary(m["answer"]))
+
+    def test_the_held_step_keeps_the_command_and_the_rule(self):
+        self.time_out(KEY)
+        held = self.t["heldAsk"]
+        self.assertEqual(held["command"], KEY)
+        self.assertIn(KEY, held["q"])
+        self.assertIn("change-credentials", held["classes"])
+        self.assertEqual(held["userAlone"], ["change-credentials"])
+        self.assertTrue(held["rule"])
+        d = store.recent_decisions("T1", n=9)[-1]
+        self.assertEqual(d["decision"], "card-unanswered")
+        self.assertEqual(d["held"]["userAlone"], ["change-credentials"])
+
+    def test_the_orchestrator_hears_of_it_at_once(self):
+        self.time_out(KEY)
+        [ev] = store.state["orchEvents"]["pending"]
+        self.assertEqual((ev["thread"], ev["decision"]), ("T1", "ask-user"))
+        self.assertIn("held for the user", ev["line"])
+        self.assertIn("cat ~/.ssh", ev["line"])
+
+    def test_when_the_run_ends_the_user_gets_it_in_needs_you(self):
+        self.time_out(KEY)
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertEqual(self.engine_calls, [], "the board asks it itself")
+        self.assertEqual(self.t["status"], "need")
+        self.assertIn(KEY, self.t["needs"])
+        self.assertIn("got no answer on its card", self.t["needs"])
+        self.assertIn("change-credentials", self.t["askedClasses"])
+        self.assertEqual(self.t["options"][0]["label"], "yes, go ahead")
+        self.assertNotIn("heldAsk", self.t)
+
+    def test_a_kind_that_is_not_the_users_alone_the_orchestrator_may_approve(self):
+        step = "gh release create v1.0 --notes done"       # publishing: the user's under the policy, not theirs alone
+        self.time_out(step)
+        self.assertEqual(self.t["heldAsk"]["userAlone"], [])
+        self.assertIn("held for an approval", store.state["orchEvents"]["pending"][0]["line"])
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        asked = list(self.t["askedClasses"])
+        self.assertIn("publish", asked)
+        with store.lock:
+            self.assertEqual(grants.approve_held(self.t, "Yes, go ahead.", "ORCH"), (asked, []))
+        self.assertEqual(grants.approved_by(self.t, "publish"), "ORCH")
+        self.assertEqual(grants.current(self.t).get("publish"), "user")
+        self.assertNotIn("publish", (self.t.get("goAheads") or {}).get("user", {}))
+
+    def test_a_step_that_is_the_users_alone_the_orchestrator_may_not(self):
+        self.time_out(KEY)
+        self.end_run_and_decide()
+        with store.lock:
+            self.assertEqual(grants.approve_held(self.t, "Yes, go ahead.", "ORCH")[0], [])
+        self.assertIn("change-credentials", self.t["askedClasses"])
+
+
 if __name__ == "__main__":
     unittest.main()
