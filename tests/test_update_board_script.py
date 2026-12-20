@@ -100,10 +100,20 @@ class UpdateBoardTest(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
         self.tmp = tmp
-        subprocess.run(["git", "clone", "-q", "--bare", "--depth", "1", ROOT.as_uri(), str(tmp / "origin.git")], check=True)   # one commit: the clones stay small
-        head = git(ROOT, "rev-parse", "HEAD")
-        git(tmp / "origin.git", "update-ref", "refs/heads/main", head)
-        git(tmp / "origin.git", "symbolic-ref", "HEAD", "refs/heads/main")
+        # the origin holds one commit of the files under test (tracked files, minus what a running board never reads)
+        seed = tmp / "seed"
+        seed.mkdir()
+        skip = ("tests/", "docs/", "board-skills/", "patches/", ".github/", ".worktrees/")
+        for name in git(ROOT, "ls-files").splitlines():
+            src = ROOT / name
+            if name.startswith(skip) or not src.is_file():
+                continue
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, seed / name)
+        git(seed, "init", "-q", "-b", "main")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "files under test")
+        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(tmp / "origin.git")], check=True)
         subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(tmp / "board")], check=True)
         self.clone = tmp / "board"
         self.pusher = tmp / "pusher"
