@@ -60,15 +60,15 @@ Bring current main into the fix or revert and wait for its own CI to go green. W
 
 ## Native cloud ownership
 
-Codex and Antigravity cloud runs do not emit terminal tool events. For an explicit
-PR link in their reply or a `MERGE REQUEST`, Board can instead record GitHub
-attribution in `data/own-branches/<thread>.json` and `decisions.jsonl`. It checks
-same-repository origin, the default target, an unprotected head, no conflicting
-thread claim, and the authenticated GitHub author or a thread ID branch slug.
-Both PR creation and every returned PR commit must postdate thread creation.
-GitHub does not expose branch creation time; missing timestamps or old commits
-fail closed rather than guessing ownership. Existing command-derived JSON lists
-remain readable; new attribution records preserve command-derived branches.
+For Codex and Antigravity, Board checks for a successful origin push in a saved
+run bound to the same thread and repository. It records the evidence in
+`data/own-branches/<thread>.json` and `decisions.jsonl`. A PR link, author,
+date or branch name alone cannot establish ownership.
+
+When another thread already claims the branch, Board reports the conflict
+even if push evidence is missing. Leave both ownership records intact and
+use a fresh feature branch from the requesting thread. The runner must
+report the push and its successful completion.
 
 Attribution alone does not queue a PR. A head-pinned merge request still needs
 repository authorization and green CI. Trunk receives `/trunk merge` (or
