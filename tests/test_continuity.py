@@ -1869,7 +1869,8 @@ class ParkedOnStart(Checked):
         self.assertEqual(parked.recover(start=False), [])
         self.assertEqual(self.t["retry"]["exhausted"], "failover")
         self.assertFalse(self.t["needs"])
-        self.assertEqual(self.decisions().count("handoff"), 1)
+        pending = store.state["orchEvents"]["pending"]
+        self.assertEqual(sum(e["decision"] == "handoff" and e["thread"] == "T1" for e in pending), 1)
 
 
 if __name__ == "__main__":
