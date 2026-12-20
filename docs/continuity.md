@@ -96,8 +96,12 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   conversation. A move costs a fresh conversation, so a reset at 4:30 for a 4:10 cut-off is not worth it.
 - **Accounts are board-wide.** The board keeps `state.accounts[engine] = {kind, until, at, sample}`. When one thread
   finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
-  finds the account working again clears the entry.
+  finds the account working again clears the entry. When `clear()` removes it, matching unexpired thread
+  `failovers` records are stamped with `clearedAt` in saved state: their old reset no longer excludes that account,
+  including after a restart. A rejected or no-op clear leaves the records alone.
 - **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
+  A thread also skips accounts it left whose recorded reset is still in the future, unless a successful account
+  clear has stamped that record. This applies to both failover and re-homing.
   If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
 - **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
   run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
@@ -252,8 +256,8 @@ so threads waited for their own engine's reset, days away, and nothing looked at
 - **Which threads:** idle, not done, not held by the user, with a message waiting to run (a usage-limit wait, a
   queued message, or a last run that ended on an account notice), whose engine is out until later than another engine
   of the user's order is in or back. The target follows `next_engine`'s rules: `cloud_only` for cloud threads (never
-  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. adoptedPr
-  threads stay on Codex. A reset within `wait_minutes` is waited for instead.
+  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. Adopted
+  PR repair threads in cloud move between subscription clouds by the same rules; local repair threads stay put. A reset within `wait_minutes` is waited for instead.
 - **The `limit`:** the old engine's wait is cleared (it belongs to that account). The message is queued again and
   starts at once when the new engine is in; when the new engine is still out but back sooner, the message waits until
   that engine's `accounts[...].until + MARGIN_SECS`. `threads.change_engine` drops a foreign-account `limit` the same
@@ -320,7 +324,7 @@ per thread and 20 USD per day):
 | 1 detection | per-engine signatures for limit, quota, sign-in and refused model (18 fixtures); Codex's own error events in the log tail, including the API error inside them; board-wide `accounts` (out until the reset, cleared by a run that works); `data/logs/unclassified-endings.jsonl` | `continuity.classify`, `from_log`, `mark_out`, `is_out`, `clear`, `note_unclassified` |
 | 2 hand-over | the portable transcript `data/transcripts/<thread>.jsonl` (one engine-neutral line per run); the next run reads why it moved, the goal, the folder, your messages, and the last 8 turns, once | `record_turn`, `history`, `handover_note`, `runs.opening` |
 | 3 WIP commit | committed by the board on the thread's own branch, never on main, master, staging or a release branch | `wip_commit` |
-| 4 cloud | every cloud message says to push at every report (`cloud.PUSH_RULE`); a cloud run at the limit moves the thread to this PC, told to fetch its pushed branch into a worktree | `failover` (`from_cloud`) |
+| 4 cloud | every cloud message says to push at every report (`cloud.PUSH_RULE`); a cloud run at the limit moves between eligible subscription clouds, with a hand-over naming its pushed branch; never onto Pi or this PC | `failover` (`from_cloud`) |
 | 5 board's own runs | the orchestrator, reviews (not closed by the move) and probes (no hand-back) move by their own orders; the decision engine walks its `decider` order | `kind_of`, `decider_chain`, `decider.FALLBACKS` |
 | 6 back again | `return`: back to the first engine at the next message after its reset, resuming its old conversation, told what happened meanwhile; the orchestrator always goes back | `return_due` (a board watch) |
 | 6 visibility | the row shows "moved from X to Y: reason"; the stats page counts moves per engine pair; the orchestrator hears once per engine going out | `static/board.js`, `stats.window`, `mark_out` |

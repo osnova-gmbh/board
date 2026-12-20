@@ -440,11 +440,9 @@ def clear(engine: str, *, started_gen: int | None = None, started_at: str | None
     acc = store.state.get("accounts") or {}
     key = account(engine)
     entry = acc.get(key)
-    if not isinstance(entry, dict):
-        if key in acc:
-            acc.pop(key, None)
-            return True
+    if key not in acc:
         return False
+    entry = entry if isinstance(entry, dict) else {}
     entry_gen = entry.get("gen")
     if started_gen is not None and isinstance(entry_gen, int) and entry_gen > started_gen:
         return False
@@ -452,6 +450,13 @@ def clear(engine: str, *, started_gen: int | None = None, started_at: str | None
     if started_at and entry_at and started_at < entry_at:
         return False
     acc.pop(key, None)
+    # Keep the outage history, but stop its old reset excluding an account proven in again.
+    # Stamping existing records also handles same-second failovers and survives a restart.
+    now = store.now()
+    for t in store.state.get("threads", {}).values():
+        for f in t.get("failovers") or []:
+            if account(str(f.get("from") or "")) == key and str(f.get("until") or "") > now:
+                f.setdefault("clearedAt", now)
     return True
 
 
@@ -551,7 +556,7 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     With cloud_only=True, only eligible subscription cloud providers (claude, codex, antigravity) are returned:
     never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`."""
     o = order(kind)
-    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if str(f.get("until") or "") > store.now()}
+    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("until") or "") > store.now()}
     at = o.index(failed) if failed in o else -1
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
@@ -598,7 +603,7 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     for f in t.get("failovers") or []:
         u = str(f.get("until") or "")
         k = account(str(f.get("from") or ""))
-        if u > now and u > gone.get(k, ""):
+        if not f.get("clearedAt") and u > now and u > gone.get(k, ""):
             gone[k] = u
     ro = agents.read_only(t)
     later: list[tuple[str, str]] = []
@@ -876,8 +881,8 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
-    if t.get("adoptedPr"):
-        return False  # Autonomous PR repair is restricted to Codex Cloud.
+    if t.get("adoptedPr") and not t.get("cloud"):
+        return False  # Local repair threads keep their existing engine.
     from . import retries
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
@@ -1069,9 +1074,10 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     when it stays; else {"engine", "from", "back", "msg", "start"}: start is True when its message may start now,
     False when it waits (a usage-limit wait) for the new engine's reset. Under the lock."""
     now = now or store.now()
-    if not enabled() or tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("adoptedPr"):
-        return {}                                    # (the orchestrator, reviews and probes have their own fallbacks;
-    #                                                  adopted PR repair stays on Codex)
+    if not enabled() or tid == "ORCH" or t.get("kind") in ("probe", "review"):
+        return {}                                    # the orchestrator, reviews and probes have their own fallbacks
+    if t.get("adoptedPr") and not t.get("cloud"):
+        return {}                                    # local repair threads keep their existing engine
     if t.get("status") == "done" or tid in store.procs or t.get("run") == "running" or t.get("deciding") \
             or t.get("held") or t.get("hold"):
         return {}
