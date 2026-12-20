@@ -851,6 +851,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
     if t.get("adoptedPr"):
         return False  # Autonomous PR repair is restricted to Codex Cloud.
+    from . import retries
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
             and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
@@ -864,6 +865,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
                 msg.pop(key, None)
             msg.update(state="queued", now=True)
+            retries.record(t, "failover", "model", retries.count(t, "failover") + 1, store.now())
             t["run"], t["needs"] = "idle", ""
             return True
     if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
@@ -916,6 +918,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
+    retries.record(t, "failover", sig["kind"], retries.count(t, "failover") + 1, store.now())
     msg.update(state="queued", now=True, failoverFrom=old)
     t["needs"] = ""
     t["now"] = row_note(t)

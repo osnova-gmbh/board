@@ -244,6 +244,15 @@ def emit(ev):
     sys.stdout.flush()
 
 
+def resumed_attempts(cfg, kind):
+    """Only a replacement watcher inherits its interrupted operation's budget."""
+    saved = cfg.get("relay_retry") or {}
+    if cfg.get("attach_since") and saved.get("failure") == kind:
+        cfg.pop("relay_retry", None)
+        return saved["attempt"]
+    return 0
+
+
 def retry(kind, attempt, delay):
     emit({"type": "board.retry", "failure": kind, "attempt": attempt, "until": clock() + delay})
 
@@ -539,7 +548,7 @@ def rate_limited(path, seconds):
 
 def create(cfg, body):
     """Create the one-off cloud task, spaced out from the board's other launches and tried again after a 429."""
-    for attempt in range(CREATE_TRIES):
+    for attempt in range(resumed_attempts(cfg, "rate-limit"), CREATE_TRIES):
         launch_slot(cfg.get("launch_file"))
         # the slot may have taken minutes: the run time is set only now, so it lies ahead when the create goes in
         body["run_once_at"] = (now_utc() + datetime.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -618,7 +627,7 @@ def start(cfg):
                                                         "uuid": str(uuid.uuid4())}}],
                                    "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
-    for busy in range(1, BUSY_TRIES + 1):
+    for busy in range(1 + resumed_attempts(cfg, "session-refused"), BUSY_TRIES + 1):
         body["job_config"]["ccr"]["events"][0]["data"]["uuid"] = str(uuid.uuid4())
         made = create(cfg, body)
         trig = (made.get("trigger") or {}).get("id")
@@ -652,6 +661,8 @@ def start(cfg):
                     finish("core skills did not load", error=True)
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
+        if busy == BUSY_TRIES:
+            break
         wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
         # this run's own wait: a refusal never holds the board's other runs back (as with a 429)
         retry("session-refused", busy, wait)
@@ -745,7 +756,7 @@ def send(cfg, sid, text):
         raise RuntimeError(f"a message of {len(text)} characters is longer than a command line holds")
     since = stamp()
     said = ""
-    for attempt in range(SEND_TRIES):
+    for attempt in range(resumed_attempts(cfg, "send"), SEND_TRIES):
         try:
             p = subprocess.run([cfg["claude"], "-p", text, "--cloud", sid, "--output-format", "json"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
@@ -990,7 +1001,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     waiting: collections.deque[bool] = collections.deque()
     tool_ids: collections.deque[str] = collections.deque()
     tool_seq = 0
-    started, busy = False, 0                     # the task began (the session answered or called a tool); refusals
+    started, busy = False, resumed_attempts(cfg, "task-refused")                     # the task began (the session answered or called a tool); refusals
     checked = not sent                          # the message's own user event: how much of it the session got
     quiet_from = time.time()                    # when the session last showed something new
     while True:
@@ -1069,9 +1080,11 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 emit({"type": "assistant", "message": {"role": "assistant", "content": [
                     {"type": "tool_use", "id": call_id, "name": kind.split(" ", 1)[-1], "input": shown}]}})
             elif kind == "result":
-                answer, incomplete = complete(cfg, sid, last or text.split(" — ", 1)[-1])
-                failed_result = bool(re.match(r"(?i)^error\b|^error_", text) or "is_error=true" in text.lower())
-                finish(text if failed_result else answer, error=failed_result, incomplete=incomplete)
+                header, _, detail = text.partition(" — ")
+                if re.match(r"(?i)^error(?:\b|_)", header) or "is_error=true" in header.lower():
+                    finish(detail or text, error=True)
+                answer, incomplete = complete(cfg, sid, last or detail or text)
+                finish(answer, incomplete=incomplete)
         if fresh:
             quiet_from = time.time()
         elif helper_file and time.time() - quiet_from >= PROBE_QUIET:

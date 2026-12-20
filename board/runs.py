@@ -1514,8 +1514,9 @@ def _read_run(
             attempt, deadline = ev.get("attempt"), ev.get("until")
             if type(attempt) is int and 0 < attempt <= 100 and isinstance(deadline, (float, int)) and 0 < deadline < 1e10:
                 with store.lock:
-                    retries.record(store.state["threads"][tid], "relay", str(ev.get("failure") or "relay")[:40],
-                                   attempt, limits._stamp(deadline))
+                    failure = str(ev.get("failure") or "relay")[:40]
+                    r = retries.record(store.state["threads"][tid], "relay", failure, attempt, limits._stamp(deadline))
+                    r["relay"] = {"failure": failure, "attempt": attempt}
                     keep_place()
                 store.save_and_push()
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
@@ -1893,7 +1894,7 @@ def _read_run(
             t.pop("limit", None)
         if msg.get("state") == "answered":
             if current:
-                for scope in ("run", "limit", "outage", "relay"):
+                for scope in ("run", "limit", "outage", "relay", "failover"):
                     retries.reset(t, scope)
             t.pop("chainExhausted", None)    # an engine works for it again: the next failure may fail over again
             t.pop("outageResumes", None)     # (and the next outage gets its own restarts)

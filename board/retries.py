@@ -30,6 +30,8 @@ def reset(t: Thread, scope: str) -> None:
     if not r:
         return
     r["counts"].pop(scope, None)
+    if scope == "relay":
+        r.pop("relay", None)
     if r.get("scope") == scope:
         r.update(attempts=0, nextTry="", scope="")
     if r.get("exhausted") == scope:

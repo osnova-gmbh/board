@@ -198,14 +198,15 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     if kind in CAPPED_RESTS and before >= BRAKE_RESTS_MAX:
         said = (f"the thread hit a brake {before + 1} times since the user last wrote" if kind == "brake"
                 else f"the thread rested {before + 1} times in a row on the same ground ({REST_WORDS.get(kind, kind)})")
-        retries.exhaust(tid, t, msg, kind, kind, before + 1, f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
-                             "why it keeps looping, then continue, redirect or stop it", f"too many {kind} rests in a row")
+        item = (f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
+                "why it keeps looping, then continue, redirect or stop it")
+        retries.exhaust(tid, t, msg, kind, kind, before + 1, item, f"too many {kind} rests in a row")
         return
     if kind == "engine":
         retries.reset(t, "decision")
     if kind == "brake":
         t["brakeRests"] = {"user": _user_id(tid), "count": before + 1, "at": store.now()}
-    elif kind in CAPPED_RESTS:
+    if kind in (*CAPPED_RESTS, "restart"):
         retries.record(t, kind, kind, before + 1, _stamp(until_s))
     urgent = before + 1 >= ESCALATE_AFTER
     again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
