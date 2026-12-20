@@ -679,6 +679,9 @@ def read_since(cfg, sid, since):
         if cursor:
             inp["cursor"] = cursor
         body = remote(cfg["claude"], inp)
+        # Only trust an explicit refusal. Normal log events can quote an archive error.
+        if body.startswith(("HTTP 4", "HTTP 5")) and re.search(rf"cloud session {re.escape(sid)} is archived\b", body[:500], re.I):
+            raise SessionArchived(f"cloud session {sid} is archived")
         page = log_lines(body)
         lines = page + lines
         try:
@@ -997,6 +1000,8 @@ def watch(cfg, sid, since, sent="", usage_since=""):
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
+        except SessionArchived as e:
+            finish(str(e), error=True)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             said = (getattr(e, "said", "") or str(e))[:300]
             emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": said})

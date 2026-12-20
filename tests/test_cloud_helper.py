@@ -68,14 +68,14 @@ class Stage:
         return [r for r in map(json.loads, lines) if kind is None or r["kind"] == kind]
 
     def helper(self, **env):
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_helper.py"), self.file, self.claude],
+        from board.cloudhelper import helper_python
+        p = subprocess.Popen([helper_python(), "-I", str(HERE / "cloud_helper.py"), self.file, self.claude],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env(**env))
         self.started.append(p)
-        # Windows venv python.exe launches a second process. Match the live listener
-        # to the PID published in this stage's private rendezvous file.
+        # Restart tests must terminate the listener itself, even under a Windows venv.
         info = wait_for(lambda: cloud_helper.ping(self.file), 30, "the helper listens")
         published = json.loads(pathlib.Path(self.file).read_text(encoding="utf-8"))
-        assert p.poll() is None and info["pid"] == published["pid"] > 0
+        assert p.poll() is None and info["pid"] == published["pid"] == p.pid > 0
         assert published["claude"] == self.claude
         return p
 
@@ -321,7 +321,7 @@ def test_the_board_keeps_one_helper_starts_it_again_and_it_ends_with_the_board(s
     p.stdin.write("again\n")
     p.stdin.flush()
     keeper = json.loads(p.stdout.readline())
-    assert keeper["file"] == file and keeper["pid"] > 0
+    assert keeper["file"] == file and keeper["pid"] == first["pid"] > 0
     assert cloud_helper.ping(file)["pid"] == first["pid"]
     p.stdin.write("again\n")
     p.stdin.flush()
