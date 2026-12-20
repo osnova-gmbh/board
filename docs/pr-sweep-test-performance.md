@@ -134,3 +134,33 @@ five parallel runs, but measured only a 1.68-fold standalone improvement (median
 launch overhead that Linux measurements did not cover. The native launcher and
 base-interpreter change addresses that remaining overhead; it requires another
 hosted measurement before the Windows performance goal can be considered met.
+
+## Current Windows result
+
+Hosted Windows run https://github.com/osnova-gmbh/board/actions/runs/50563868819
+executed the unchanged baseline and the feature head. All 30 assertions matched.
+The baseline calls were 9.984, 8.973, and 8.634 seconds; optimized calls were
+5.945, 5.037, and 5.089 seconds. Median speedup was **1.763 times**. The Windows
+performance requirement is therefore **not yet met**: the optimized median must
+be at most 4.4865 seconds for this baseline.
+
+Five consecutive full-file runs with four workers passed all three tests each.
+Their target call durations were 6.048, 6.158, 6.081, 6.052, and 6.016 seconds.
+The benchmark correctly failed its twofold-speed gate despite those functional
+passes. No assertion or subprocess timeout was relaxed.
+
+A separate profiled real scenario took 5.050 seconds, including 3.994 seconds in
+82 subprocess calls. CLI runner calls accounted for 2.295 seconds and review-gate
+Git calls for 1.080 seconds; imports accounted for approximately 1.012 seconds.
+These cumulative profile times overlap and profiling overhead is excluded from
+the standalone timing samples above.
+
+The local helper remains independently unavailable from this cloud session: no
+Board URL, relay configuration, host settings file, host receipt store, or sibling
+staging checkout is configured here. Its refusal establishes only that effective
+`enabled` was false on the originating Windows Board. Source configuration
+combines `windows_staging_verify.enabled` (overridable by
+`BOARD_WIN_VERIFY_ENABLED`) with a nonempty `staging_dir` (overridable by
+`BOARD_STAGING_DIR`). The exact raw host values cannot be inferred from that
+receipt. Hosted execution provides actual Windows evidence without changing or
+bypassing those host settings.
