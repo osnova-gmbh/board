@@ -682,6 +682,10 @@ def read_since(cfg, sid, since):
         # Only trust an explicit refusal. Normal log events can quote an archive error.
         if body.startswith(("HTTP 4", "HTTP 5")) and re.search(rf"cloud session {re.escape(sid)} is archived\b", body[:500], re.I):
             raise SessionArchived(f"cloud session {sid} is archived")
+        # A failed page is not an empty log. Retry the whole read without relaying the error body.
+        status = re.match(r"HTTP (\d{3})\b", body)
+        if status and not status[1].startswith("2"):
+            raise RuntimeError(status[0])
         page = log_lines(body)
         lines = page + lines
         try:
