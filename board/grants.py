@@ -119,6 +119,7 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
     last asked them about; a no takes back what was asked and what it names. Anything else leaves earlier go-aheads
     as they are. Returns the classes this message gave. Under the lock."""
     asked = [c for c in (t.pop("askedClasses", None) or []) if c in policy.BY_ID]
+    t.pop("askedStep", None)
     text = text or ""
     (t.get("goAheads") or {}).pop("orch", None)      # the user took over: the orchestrator's go-ahead ended with its run
     if useronly.REFUSAL.match(text.replace("’", "'")):
@@ -145,6 +146,23 @@ def user_spoke(t: Thread, text: str, at: str | None = None, msg_id: str = "") ->
 
 
 APPROVER = re.compile(r"^(ORCH|supervisor:[a-z0-9][a-z0-9-]{0,31})$")
+# the step a question's own button quotes: "Yes, go ahead (12:00): <the step>"
+QUOTED_STEP = re.compile(r"\(\d{1,2}:\d{2}\):\s*(.+)$", re.S)
+
+
+def _norm(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def _approval_spent(g: object, run: str, onward: bool) -> bool:
+    """An approver's yes is for the held step it answered: it ends with the run that used it (and an instruction
+    starting another run needs a new one), and when nobody acted on it for a day."""
+    if not isinstance(g, dict):
+        return False
+    if not g.get("used"):
+        given = store.ts(g.get("at"))
+        return bool(given) and time.time() - given > UNUSED_FOR
+    return g["used"] != run or onward
 
 
 def _yes_to_asked(text: str, asked: list[str]) -> bool:
@@ -176,15 +194,29 @@ def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[
     held = _held_back(text or "")
     if set(asked) & held:
         return [], []
-    step = " ".join(str(t.get("needs") or "").split())[:300]
+    # the yes is bound to the step the board actually asked about: a button that quotes another step (a stale card,
+    # a step asked earlier) approves nothing, and the question stays asked
+    asked_step = t.get("askedStep")
+    target: dict[str, Any] = asked_step if isinstance(asked_step, dict) else {}
+    bound = _norm(str(target.get("step") or t.get("needs") or ""))
+    quoted = QUOTED_STEP.search(text or "")
+    if quoted and _norm(quoted.group(1)) not in bound:
+        return [], []
+    step = _norm(str(target.get("step") or t.get("needs") or ""))[:300]
+    cards = [c for c in target.get("cards") or [] if isinstance(c, dict) and c.get("command")]
+    prose = set(target.get("classes") or []) if target.get("prose") else set()
     ap = t.setdefault("goAheads", {}).setdefault("approved", {})
     for c in asked:
         # A spent per-step grant must not mask the fresh approval in describe() or used().
         user = t["goAheads"].get("user") or {}
         if _spent(c, user.get(c), run_now(t), True):
             user.pop(c, None)
-        ap[c] = {"at": at or store.now(), "by": by, "step": step, "why": f"{by}: " + textrules.short(text, 120)}
+        # a held command (an unanswered card) is approved as that command, never as every step of its kind
+        commands = [] if c in prose else [str(k["command"]) for k in cards if c in (k.get("classes") or [])]
+        ap[c] = {"at": at or store.now(), "by": by, "step": step, "why": f"{by}: " + textrules.short(text, 120),
+                 **({"commands": commands} if commands else {})}
     t.pop("askedClasses", None)
+    t.pop("askedStep", None)
     return asked, []
 
 
@@ -574,9 +606,11 @@ def _spent(c: str, g: object, run: str, onward: bool) -> bool:
     return g["used"] != run or onward
 
 
-def current(t: Thread | None, run: str | None = None, onward: bool = False) -> dict[str, str]:
+def current(t: Thread | None, run: str | None = None, onward: bool = False,
+            command: str | None = None) -> dict[str, str]:
     """class -> who gave the go-ahead ("user" or "orchestrator") for the thread as it stands. onward: for an
-    instruction the board is about to send (see for_next). Under the lock."""
+    instruction the board is about to send (see for_next). command: the command being checked; an approver's yes to a
+    held command counts for that command only (None: no command is checked, as for a description). Under the lock."""
     ga = (t or {}).get("goAheads") or {}
     run = run or run_now(t)
     out: dict[str, str] = {}
@@ -592,7 +626,10 @@ def current(t: Thread | None, run: str | None = None, onward: bool = False) -> d
     # a held step an approver said yes to in its own name stands like the user's yes for its kinds ("user" here is the
     # level of the go-ahead; who gave it is approved_by), never for a kind that stays the user's alone
     for c, g in (ga.get("approved") or {}).items():
-        if c in policy.BY_ID and c not in USER_ALONE and out.get(c) != "user" and not _spent(c, g, run, onward):
+        if c in policy.BY_ID and c not in USER_ALONE and out.get(c) != "user" and not _approval_spent(g, run, onward):
+            cmds = g.get("commands") if isinstance(g, dict) else None
+            if command is not None and cmds and _norm(command) not in {_norm(str(x)) for x in cmds}:
+                continue                             # approved as another command: not this one
             out[c] = "user"
     said_no = {c for r in refused(t) for c in r.get("classes") or []}
     for c in everywhere()["classes"]:                # "always, in every thread" on a card; a no here still stands
@@ -663,6 +700,7 @@ def closed(t: Thread) -> None:
     """The thread was closed (moved to done): every go-ahead ends with it. Under the lock."""
     t.pop("goAheads", None)
     t.pop("askedClasses", None)
+    t.pop("askedStep", None)
     t.pop("refused", None)
     t.pop("saidOnce", None)
 
