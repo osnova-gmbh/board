@@ -514,8 +514,10 @@ class TrunkWebhooksTest(unittest.TestCase):
                 self.assertNotEqual(store.state["threads"]["T52"]["startWhen"]["conds"][0].get("checks"), "green")
 
         # Once authoritative gh status confirms green checks, T52 unlocks.
+        # The HTTP handler records its check after the signed request timestamp.
+        # Advance from the completed request so its processing time cannot shorten the interval.
         with patch.object(startwhen, "pr_info", return_value={"state": "MERGED", "checks": "green"}):
-            unlocked_after_gh = startwhen.due(now_s=float(now_int + startwhen.FINISHED_EVERY + 1))
+            unlocked_after_gh = startwhen.due(now_s=time.time() + startwhen.FINISHED_EVERY + 1)
             self.assertIn("T52", unlocked_after_gh)
 
         # Reconciler with authoritative green statusCheckRollup unlocks is:green immediately.
