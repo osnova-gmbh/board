@@ -460,15 +460,24 @@ def place_review(tid: str) -> None:
 FINDING = re.compile(r"(\d+)\. \[(critical|high|medium|low)\] [^\s:]+:[1-9]\d* Fix: (\S.*)", re.I)
 
 
+# the board's own closing lines (prompts.rules asks every run for them, a review's too): after the block they carry no
+# verdict and are left out of it. A live Claude review on 20 Dec ended "VERDICT: approve" and then DONE/LEFT/NEEDS YOU/
+# GOAL REACHED/CHECKPOINT/OPTION, and was counted as an empty verdict.
+CLOSING_TAIL = re.compile(r"(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):(\s.*)?", re.I)
+
+
 def verdict_block(answer: str) -> dict[str, str]:
-    """Only the final unquoted block can authorize a pass. Every change is mandatory."""
-    answer = answer.rstrip()
-    lines = answer.splitlines()
+    """Only the final unquoted block can authorize a pass. Every change is mandatory. The board's closing lines after
+    it and blank lines inside it are left out; any other text after it voids it."""
+    lines = answer.rstrip().splitlines()
+    while lines and (not lines[-1].strip() or CLOSING_TAIL.fullmatch(lines[-1].strip())):
+        lines.pop()
+    answer = "\n".join(lines)
     starts = [i for i, line in enumerate(lines) if line.startswith("VERDICT:")]
     if len(starts) != 1:
         return {}
-    block = lines[starts[0]:]
-    if textrules._strip_quoted_blocks(answer).splitlines()[starts[0]:len(lines)] != block:
+    block = [line for line in lines[starts[0]:] if line.strip()]
+    if [line for line in textrules._strip_quoted_blocks(answer).splitlines()[starts[0]:len(lines)] if line.strip()] != block:
         return {}
     if block == ["VERDICT: approve"]:
         return {"verdict": "approve", "must_fix": "", "should_fix": ""}
