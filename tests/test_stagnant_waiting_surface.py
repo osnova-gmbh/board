@@ -267,7 +267,9 @@ class StartupClassificationRealServer(unittest.TestCase):
             },
         }
         (data / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+        # settle_routine off: this checks where startup puts each thread; board/settle.py, which settles the
+        # routine ones afterwards, has its own test (tests/test_routine_needs_you.py)
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False}), encoding="utf-8")
         (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
 
         with socket.socket() as sock:
