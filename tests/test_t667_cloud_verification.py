@@ -80,6 +80,9 @@ def test_live_success_not_reopened(board):
         "The gate rejects pure mocks. Live HTTP behavior passed.",
         "Tests do not use only mocks: real git and HTTP checks passed.",
         "Live verification was not skipped.",
+        "I never skipped the live queue trial.",
+        "I never tested exclusively with mocks. Live HTTP passed.",
+        "I tested with mocks and a real SQLite database.",
         "No live tests were deferred.",
         "Separately, the decision engine now refuses to mark a thread complete if it skipped a live trial or only has mock tests.",
         "The orchestrator rejects GOAL REACHED when a live queue trial was skipped.",
@@ -87,7 +90,8 @@ def test_live_success_not_reopened(board):
         assert not rules.verification_gap(answer), answer
 
 
-def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
+@pytest.mark.parametrize("provider", ["codex", "antigravity"])
+def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
     """Use a real git checkout and HTTP transport, retaining ownership/CI/queue logic."""
     import http.server
     import subprocess
@@ -114,11 +118,19 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     def git(*args):
         command = ["git", *own.config.GIT_SAFE, *args]
         iid = str(len(events))
-        events.append({"type": "item.started", "item": {
-            "type": "command_execution", "id": iid, "command": shlex.join(command)}})
+        item = {"type": "command_execution", "id": iid, "command": shlex.join(command)}
+        if provider == "codex":
+            events.append({"type": "item.started", "item": item})
+        else:
+            events.append({"type": "assistant", "message": {"content": [{
+                "type": "tool_use", "name": "Bash", "id": iid, "input": {"command": item["command"]}}]}})
         result = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, check=True)
-        events.append({"type": "item.completed", "item": {"type": "command_execution", "id": iid,
-            "command": shlex.join(command), "exit_code": result.returncode, "status": "completed"}})
+        if provider == "codex":
+            events.append({"type": "item.completed", "item": {
+                **item, "exit_code": result.returncode, "status": "completed"}})
+        else:
+            events.append({"type": "user", "message": {"content": [{
+                "type": "tool_result", "tool_use_id": iid, "is_error": result.returncode != 0}]}})
         return result.stdout.strip()
 
     git("init", "--bare", str(bare))
@@ -127,7 +139,8 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     git("commit", "--allow-empty", "-m", "base")
     git("switch", "-c", "fix/t667-cloud")
     git("push", "origin", "fix/t667-cloud")
-    (data / "T667-proof.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    head = git("rev-parse", "HEAD")
+    assert git("--git-dir", str(bare), "rev-parse", "refs/heads/fix/t667-cloud") == head
     (data / "usage.jsonl").write_text(json.dumps({"ev": "start", "thread": "T667", "run": "proof",
         "cwd": str(repo), "repo": "org/repo"}))
     policy_file = data / "policy.json"
@@ -139,7 +152,8 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     monkeypatch.setenv("BOARD_MERGE_QUEUE", "trunk")
     monkeypatch.setattr(policy, "PR_STATE", None)
     monkeypatch.setattr(policy, "PR_GREEN", None)
-    info = {**facts(), "state": "OPEN", "baseRefName": "develop", "comments": [],
+    info = {**facts(), "headRefOid": head, "commits": [{**facts()["commits"][0], "oid": head}],
+            "state": "OPEN", "baseRefName": "develop", "comments": [],
             "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}
     received = []
 
@@ -177,21 +191,28 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     monkeypatch.setattr(cloudmerge, "VIEW", transport)
     monkeypatch.setattr(policy, "_gh_json", transport)
     monkeypatch.setattr(cloudmerge, "RUN", lambda args, cwd: (0, json.dumps(transport(args, cwd))))
-    thread = {"cloud": True, "engine": "codex", "created": "2026-02-01T00:00:00Z", "cwd": str(repo)}
+    thread = {"cloud": True, "engine": provider, "cloudToolEvents": False,
+               "created": "2026-02-01T00:00:00Z", "cwd": str(repo)}
     monkeypatch.setitem(store.state["threads"], "T667", thread)
     try:
         moved = cloudmerge.request("T667", "org/repo", 12, "b" * 40)
         assert not moved["ok"] and "moved" in moved["reason"]
         assert not own.has_record("T667")
         store.state["threads"]["T667"]["reviewOk"] = {"quality": {"verdict": "approve",
-            "src": [{"kind": "pr", "repo": "org/repo", "pr": 12, "head": "a" * 40}]}}
-        result = cloudmerge.request("T667", "org/repo", 12, "a" * 40)
+            "src": [{"kind": "pr", "repo": "org/repo", "pr": 12, "head": head}]}}
+        # A matching author, fresh PR, thread slug and launch row still lack a successful push receipt.
+        missing = cloudmerge.request("T667", "org/repo", 12, head)
+        assert not missing["ok"] and "no matching saved successful origin-push" in missing["reason"]
+        assert not info["comments"] and not own.of("T667")
+        (data / "T667-proof.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+        assert own.saved_push_evidence("T667", "org/repo", "fix/t667-cloud")["basis"] == "successful-origin-push"
+        result = cloudmerge.request("T667", "org/repo", 12, head)
         assert result["ok"] and result["queued"]
         assert info["comments"][0]["body"] == "/trunk merge"
-        assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, "a" * 40, result)
-        assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["already"]
+        assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, head, result)
+        assert cloudmerge.request("T667", "org/repo", 12, head)["already"]
         info["createdAt"] = "2026-01-01T00:00:00Z"
-        assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert cloudmerge.request("T667", "org/repo", 12, head)["ok"]
         info["createdAt"] = facts()["createdAt"]
         assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
         (data / "own-branches/T667.json").unlink()
@@ -200,20 +221,20 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
         assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
         for unsafe in ("main", "master", "staging", "production", "prod", "release2026"):
             info["headRefName"] = unsafe
-            assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+            assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
         info["headRefName"] = "fix/t667-cloud"
         (data / "own-branches/T667.json").unlink()
         info["createdAt"] = "2026-01-01T00:00:00Z"
-        assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert cloudmerge.request("T667", "org/repo", 12, head)["ok"]
         info["createdAt"] = facts()["createdAt"]
         (data / "own-branches/T9.json").write_text(json.dumps(["fix/t667-cloud"]))
-        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
         (data / "own-branches/T9.json").unlink()
         info["baseRefName"] = "staging"
-        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
         info["baseRefName"] = "develop"
         info["isCrossRepository"] = True
-        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
     finally:
         server.shutdown()
         worker.join()
