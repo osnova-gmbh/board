@@ -316,10 +316,7 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
         after = self.post("/api/send", {"thread": "ORCH", "text": "Hello after stop-all", "by": "you", "via": "typed"})
         self.assertTrue(after.get("ok"))
         self.assertIsNone(after["thread"].get("hold"))
-        self.wait_for(
-            lambda: next(m for m in self.store.state["messages"] if m["id"] == after["id"])["state"] == "answered",
-            label="post-stop-all ORCH message answered",
-        )
+        self.assert_orch_dispatched_and_answered(after["id"], "post-stop-all ORCH message answered")
         with self.store.lock:
             ans = next(m for m in self.store.state["messages"] if m["id"] == after["id"])["answer"]
         self.assertIn("Hello after stop-all", ans)
@@ -341,7 +338,7 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
         rel = self.post("/api/threads/release", {"thread": "ORCH"})
         self.assertEqual(rel, {"ok": True, "released": True})
         self.assertIsNone(self.holds.hold_of(self.store.state["threads"]["ORCH"]))
-        self.wait_for(lambda: q1["state"] == "answered", label="queued ORCH message woken by /api/threads/release")
+        self.assert_orch_dispatched_and_answered(q1["id"], "queued ORCH message woken by /api/threads/release")
         self.assertIn("Queued before release", q1["answer"])
 
         # 3) Stale hold + queued message -> /api/resume-held clears & wakes ORCH.
@@ -355,7 +352,7 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
         res = self.post("/api/resume-held", {})
         self.assertIn("ORCH", res["resumed"])
         self.assertIsNone(self.holds.hold_of(self.store.state["threads"]["ORCH"]))
-        self.wait_for(lambda: q2["state"] == "answered", label="queued ORCH message woken by /api/resume-held")
+        self.assert_orch_dispatched_and_answered(q2["id"], "queued ORCH message woken by /api/resume-held")
 
         # 4) Stale hold + stopped recovery UI markers -> typed /api/send clears hold/needs/options and runs immediately.
         self.wait_for(lambda: "ORCH" not in self.store.procs, label="ORCH idle before typed send")
@@ -372,10 +369,7 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
         self.assertIsNone(sent["thread"].get("hold"))
         self.assertEqual(sent["thread"]["needs"], "")
         self.assertEqual(sent["thread"]["options"], [])
-        self.wait_for(
-            lambda: next(m for m in self.store.state["messages"] if m["id"] == sent["id"])["state"] == "answered",
-            label="typed message cleared stale ORCH hold and answered",
-        )
+        self.assert_orch_dispatched_and_answered(sent["id"], "typed message cleared stale ORCH hold and answered")
 
         # 5) Startup reconciliation clears any stale persisted hold on ORCH.
         fake_state = {
@@ -384,6 +378,16 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
         }
         self.app.reconcile_startup_state(fake_state, set())
         self.assertNotIn("hold", fake_state["threads"]["ORCH"])
+
+    def assert_orch_dispatched_and_answered(self, mid: str, label: str) -> None:
+        def state() -> str:
+            with self.store.lock:
+                return str(next(m for m in self.store.state["messages"] if m["id"] == mid)["state"])
+
+        # Measure dispatch separately from process startup, exit and log draining.
+        # A queued message must not pass by waiting out the 12-second intake timer.
+        self.wait_for(lambda: state() in ("running", "answered"), timeout=10.0, label=label)
+        self.wait_for(lambda: state() == "answered", timeout=60.0, label=f"runner completed: {label}")
 
     def test_idle_orch_with_older_queued_event_starts_typed_user_message_immediately(self) -> None:
         self.store.background = True
@@ -395,10 +399,7 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
             })
         sent = self.post("/api/send", {"thread": "ORCH", "text": "Urgent user ask on idle ORCH", "by": "you", "via": "typed"})
         mid = sent["id"]
-        self.wait_for(
-            lambda: next(m for m in self.store.state["messages"] if m["id"] == mid)["state"] == "answered",
-            label="user message started ahead of older queued board event on idle ORCH",
-        )
+        self.assert_orch_dispatched_and_answered(mid, "user message started ahead of older queued board event on idle ORCH")
         with self.store.lock:
             m = next(m for m in self.store.state["messages"] if m["id"] == mid)
             self.assertIn("Urgent user ask on idle ORCH", m["answer"])
@@ -414,11 +415,7 @@ class OrchStopAllAndStaleHoldTests(RealBoardHTTPFixture):
         self.assertIsNone(followup.get("steered"), "must not steer into a stopping run")
         self.assertIsNone(followup.get("intake"), "must not defer behind intake while stopping")
 
-        self.wait_for(
-            lambda: next(m for m in self.store.state["messages"] if m["id"] == followup["id"])["state"] == "answered",
-            timeout=15.0,
-            label="follow-up sent during stop answered by fresh ORCH run",
-        )
+        self.assert_orch_dispatched_and_answered(followup["id"], "follow-up sent during stop answered by fresh ORCH run")
         with self.store.lock:
             m1 = next(m for m in self.store.state["messages"] if m["id"] == first["id"])
             m2 = next(m for m in self.store.state["messages"] if m["id"] == followup["id"])

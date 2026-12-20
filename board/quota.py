@@ -217,7 +217,7 @@ def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "
     at = o.index(engine)
     ro = agents.read_only(t) if t is not None else False
     best, best_rank = engine, mine
-    for e in o[at + 1:] + o[:at]:
+    for e in continuity.paid_last(o[at + 1:] + o[:at]):
         if e == engine or continuity.account(e) == continuity.account(engine):
             continue
         if ro and e not in continuity.READ_ONLY_ENGINES:
@@ -262,7 +262,7 @@ def _successor(tid: str, t: Thread, old: str, *, cloud_only: bool,
         return ""
     at = o.index(old)
     ro = agents.read_only(t)
-    for e in o[at + 1:] + o[:at]:
+    for e in continuity.paid_last(o[at + 1:] + o[:at]):
         if continuity.account(e) == continuity.account(old) or continuity.is_out(e) or level(e) == "red":
             continue
         if ro and e not in continuity.READ_ONLY_ENGINES:

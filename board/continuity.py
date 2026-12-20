@@ -238,6 +238,15 @@ def kind_of(tid: str, t: Thread) -> str:
     return str(t.get("kind")) if t.get("kind") in ("review", "probe") else "work"
 
 
+PAID_LAST = ("pi",)   # the user pays extra for these: every chain asks them only after every other engine of the order
+
+
+def paid_last(engines_: list[str]) -> list[str]:
+    """The same engines with the paid ones (Pi) moved to the end, the rest in their order (the user, 20 Dec: "If
+    Claude fails, in the failover order, for every situation, Pi should be the last one because I pay extra for it")."""
+    return [e for e in engines_ if e not in PAID_LAST] + [e for e in engines_ if e in PAID_LAST]
+
+
 def order(kind: str = "work") -> list[str]:
     """The user's failover order for this kind of thread; only engines the board knows.
 
@@ -256,7 +265,7 @@ def order(kind: str = "work") -> list[str]:
             raw = None
         if isinstance(raw, str) and raw in agents.ENGINES:
             result = [raw, *[e for e in result if e != raw]]
-    return result
+    return paid_last(result)
 
 
 def wait_instead(sig: dict[str, Any], now: float | None = None) -> bool:
@@ -545,7 +554,7 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
     ro = agents.read_only(t)
-    for e in o[at + 1:] + o[:at]:
+    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
         if cloud_only and e not in cloud.PROVIDERS:
             continue                                 # a cloud thread never fails over onto paid/metered pi
         if ro and e not in READ_ONLY_ENGINES:
@@ -591,7 +600,7 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
             gone[k] = u
     ro = agents.read_only(t)
     later: list[tuple[str, str]] = []
-    for e in o[at + 1:] + o[:at]:
+    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
         if e == failed or account(e) == account(failed):
             continue
         if cloud_only and e not in cloud.PROVIDERS:
@@ -927,8 +936,8 @@ def decider_chain(failed: str) -> list[str]:
     without the one that failed (so its last engine is asked last, whichever one ran out), skipping engines that are
     out, over their cap or without their model; else Claude after Codex, as before."""
     if enabled() and order("decider"):
-        return [e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
-                and not model_unavailable(e)]
+        return paid_last([e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
+                          and not model_unavailable(e)])
     return ["claude"] if failed == "codex" else []
 
 
@@ -940,7 +949,7 @@ def review_engine(reviewed: str, want: str) -> str:
     reviewed = account(reviewed or "claude")
     if want != reviewed:
         return want
-    for e in [*order("review"), "claude", "codex", "pi"]:
+    for e in paid_last([*order("review"), "claude", "codex", "pi"]):
         if e != reviewed and e in agents.ENGINES and not agents.engine_missing(e) and not is_out(e) \
                 and not model_unavailable(e):
             return e
