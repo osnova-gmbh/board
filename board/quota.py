@@ -31,7 +31,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, cloud, config, continuity, ownbranches, store
+from . import agents, cloud, config, continuity, engines, ownbranches, store
 from .shapes import Thread
 
 YELLOW, RED = 80.0, 95.0
@@ -130,7 +130,7 @@ def samples(ev: Any) -> list[dict[str, Any]]:
     if ev.get("method") == "account/rateLimits/updated" or (isinstance(res, dict) and ("rateLimits" in res or "rateLimitsByLimitId" in res)):
         body = ev.get("params") if ev.get("method") else res
         by_id = body.get("rateLimitsByLimitId") if isinstance(body, dict) else None
-        rl = (by_id or {}).get("codex") if isinstance(by_id, dict) else None
+        rl = (by_id or {}).get(engines.CODEX) if isinstance(by_id, dict) else None
         return _codex_windows(rl or (body.get("rateLimits") if isinstance(body, dict) else None), camel=True)
     return []
 
@@ -150,7 +150,7 @@ def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
             continue
         reset = _num(w.get("resets"))
         resets = continuity._stamp(reset) if reset and 0 < reset < 253402300800 else ""
-        if not resets and acc == "codex" and continuity._secs(prev.get("resets", "")) > time.time():
+        if not resets and acc == engines.CODEX and continuity._secs(prev.get("resets", "")) > time.time():
             resets = prev["resets"]  # sparse app-server notification
         row = dict(w, used=used, resets=resets, status=w.get("status", ""), at=now, source=source,
                    basis=w.get("basis", "subscription_allowance"))
@@ -166,7 +166,7 @@ def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
 
 
 def freshness(acc: str) -> int:
-    if acc == "claude":
+    if acc == engines.CLAUDE:
         return 1800
     with store.lock:
         active = any(continuity.account(str(t.get("cloudProvider") or t.get("engine"))) == acc
@@ -242,7 +242,7 @@ def level(engine: str, now: float | None = None) -> str:
         elif status == "rejected":
             lv = 2
         if w.get("stale"):
-            lv = min(lv, 1) if continuity.account(engine) == "claude" and w.get("resets") else 0
+            lv = min(lv, 1) if continuity.account(engine) == engines.CLAUDE and w.get("resets") else 0
         worst = max(worst, lv)
     return LEVELS[worst]
 
@@ -404,7 +404,7 @@ def _still_current(tid: str, t: Thread, snapshot: Thread) -> bool:
 def finish_turn(tid: str, t: Thread, msg: dict[str, Any], run: str, *,
                 available_cloud: frozenset[str] | None, wip_proof: dict[str, Any] | None) -> None:
     """Persist the answered turn before allowing a Red transition. Called with store.lock."""
-    source = cloud.provider(t) if t.get("cloud") else str(t.get("engine") or "claude")
+    source = cloud.provider(t) if t.get("cloud") else str(t.get("engine") or engines.CLAUDE)
     if not t.get("redHandover") and (not on() or level(source) != "red"):
         return
     snapshot = dict(t)
@@ -428,7 +428,7 @@ def finish_turn(tid: str, t: Thread, msg: dict[str, Any], run: str, *,
         store.lock.acquire()
     if not _still_current(tid, t, snapshot) or msg.get("state") != "answered":
         return
-    if not saved or store.save_fault_view() or not store.is_committed_finished(msg):
+    if not saved or store.has_save_problem() or not store.is_committed_finished(msg):
         store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": source,
                             "source": "rule", "reason": "answered turn or transcript not durably saved"})
         return
@@ -458,7 +458,7 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
     if not on() or agents.read_only(t) or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
         return ""
     from_cloud = bool(t.get("cloud"))
-    old = cloud.provider(t) if from_cloud else str(t.get("engine") or "claude")
+    old = cloud.provider(t) if from_cloud else str(t.get("engine") or engines.CLAUDE)
     if level(old) != "red":
         return ""
     new = _successor(tid, t, old, cloud_only=from_cloud, available_cloud=available_cloud)
@@ -640,8 +640,8 @@ def tick() -> None:
     """Single flight via orch.dispatch_watches. Never perform I/O under store.lock."""
     if not on() or continuity.settings().get("quota_probes") is False:
         return
-    for engine, probe in (("codex", probe_codex), ("antigravity", probe_agy), ("pi", probe_openrouter)):
-        if engine == "pi" and continuity.settings().get("probe_openrouter") is not True:
+    for engine, probe in ((engines.CODEX, probe_codex), (engines.ANTIGRAVITY, probe_agy), (engines.PI, probe_openrouter)):
+        if engine == engines.PI and continuity.settings().get("probe_openrouter") is not True:
             continue
         with store.lock:
             last = _health.get(engine, {})
