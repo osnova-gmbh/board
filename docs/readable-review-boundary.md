@@ -317,3 +317,47 @@ reproduced baseline failures, unreproduced outcomes and existing portability own
 Board's running process is not reloaded: `board/agents.py` states that runtime code
 is "read once per board process". These changes take effect after the next normal
 Board restart, not in the currently running process.
+
+
+## Staging verification and review scope
+
+The fresh cloud verification is recorded in
+[readable-review-staging-verification.md](readable-review-staging-verification.md).
+Its tested application/test revision is `c7087122156b1d901738d7a981b2fabbda9a96ef`.
+The report's **18 tests / 68 subtests** cover
+`test_readable_tool_boundary.py`, `test_approval_metadata_boundary.py` and
+`test_approval_shape_boundary.py`. Its **85 tests / 73 subtests** separately cover
+`test_codex_gate.py`, `test_caller_check.py`, `test_user_only_gates.py`,
+`test_hook_allows_go_aheads.py`, `test_script_step_go_ahead.py` and
+`test_remembered_yes.py`. These are two runs, not interchangeable coverage counts.
+
+The original implementation described above changes code and generated prompts.
+The later verification PR #1129 changes only
+`docs/readable-review-staging-verification.md`; GitHub records merge commit
+`7b154d57b987474bcb5b885f81668cd666197c96`. It contains no application, browser
+or UI change. Its push CI was cancelled by subsequent staging activity; the
+containing staging revision `f5d89519456a2db24fadc6d8a325156b0ddd4876` passed
+push CI run `50566149902`. This is staging evidence, not a main promotion or
+activation of code in a running Board.
+
+The existing admission contract distinguishes malformed shape from excessive
+size. After authenticating the run/process, `board/web.py` chooses
+`413 if isinstance(body.get("tool"), str) and isinstance(body.get("input"), dict) else 400`
+when `request_limit_error` reports an error. Thus a non-string tool or non-object
+input returns 400; valid shapes that exceed the input/name ceiling return 413.
+Neither creates a partial permission request. `permissions.take_request` also
+prevents retry overwrite: it returns `"again"` for an existing HTTP ID only when
+`same_question` matches thread, run, proof, tool, complete input and cwd. A changed
+request with that ID returns an empty result before routing or persistence; HTTP
+then reports 400. This guard and T619's receipt-matching contract are unchanged.
+
+The synthetic fixtures use fixed deadlines: 5 seconds for direct shape-test HTTP
+connections, 10 seconds for gate/card waits and process/thread cleanup, and a
+15-second synthetic card lifetime. A timeout under heavy load cannot establish a
+representation defect or a passing result. The earlier serial runs passed; they
+do not certify operation under arbitrary contention. Reported load-sensitive
+timeouts in the shape/readable tests have not been independently reproduced in
+this cloud worktree. No retries, assertion weakening or deadline increases are
+included here. A future recurrence needs the failing test name, tested revision,
+load/concurrency and phase (HTTP response, card admission, decision or cleanup)
+to distinguish fixture scheduling from a functional regression.
