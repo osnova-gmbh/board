@@ -351,6 +351,8 @@ def main() -> None:
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
+    from . import comeback
+    orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
@@ -364,9 +366,10 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import cloudobserve, pr_recovery, watchdog
+    from . import cloudhelper, cloudobserve, pr_recovery, watchdog
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(cloudobserve.tick)
+    orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
     orch.WATCHES.append(watchdog.tick)
     orch.WATCHES.append(cleanup.disk_pressure_tick)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)

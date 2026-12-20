@@ -17,7 +17,7 @@ def exe():
     return str(p)
 
 @contextmanager
-def server(data, overrides=None):
+def server(data, overrides=None, settings=None):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
     assert port != 7820
@@ -26,7 +26,7 @@ def server(data, overrides=None):
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
     env.update(overrides or {})
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False}))
+    (data / "settings.json").write_text(json.dumps({"ci_watch": False, **(settings or {})}))
     (data / "policy.json").write_text(json.dumps({"preset": "strict"}))
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:

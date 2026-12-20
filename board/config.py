@@ -184,6 +184,7 @@ def setting(name: str, default: Any = None) -> Any:
       auto_accept_complete_after_minutes  minutes before guarded auto-accept closes a verified complete thread (0 = off unless auto_accept_complete is true)
       local_worktree  true: fetch origin and isolate new local Git work threads; false/missing: existing checkout
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
+      cloud_helper     false: every look at a Claude cloud session starts a `claude -p` of its own; true or missing: one process per board makes them all (cloudhelper.py)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
       protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)

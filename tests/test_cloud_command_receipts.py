@@ -206,6 +206,8 @@ def test_recorded_cloud_push_grants_ownership_and_enters_trunk(world, github, mo
     save_run(world, "TCODEX", "r1", cloud_codex(world, "own", push("feat/cloud-own")))
     cloud_thread(world, monkeypatch, "TCODEX")
     open_pr(github, "feat/cloud-own")
+    cm.store.state["threads"]["TCODEX"]["reviewOk"] = {"quality": {"verdict": "approve",
+        "src": [{"kind": "pr", "repo": REPO, "pr": 42, "head": SHA}]}}
     result = cm.request("TCODEX", REPO, 42, SHA)
     assert result["ok"] and result["queued"], result
     assert [c[-1] for c in trunk_comments(github)] == ["/trunk merge"]

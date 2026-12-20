@@ -167,6 +167,13 @@ class SecondBoard(unittest.TestCase):
     def setUp(self):
         self.data = pathlib.Path(tempfile.mkdtemp(prefix="board-second-", dir=TMP))
         self.data_root = self.data.resolve()
+        # Exercise persisted timers and restart recovery, without the independent
+        # needs-you watcher submitting new work for a stopped fixture run. With a
+        # missing agent, that legitimate continue-stopped action can land after
+        # the third start and look like replay. Its default behavior is covered
+        # by test_routine_needs_you.py with a real stand-in agent.
+        (self.data / "board-settings.json").write_text(
+            json.dumps({"settle_routine": False}), encoding="utf-8")
         self.port = free_port()
         self.proc = None
         self.job = None

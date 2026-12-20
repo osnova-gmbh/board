@@ -186,6 +186,30 @@ def from_log(engine: str, log: str | None) -> dict[str, Any]:
     return {}
 
 
+FAILS_TO_SWITCH = 2   # failed runs in a row on one engine, whatever their ending says, before the next engine takes over
+
+
+def repeated_failure(tid: str, t: Thread, engine: str, run: str = "") -> dict[str, Any]:
+    """A run failed with an ending no signature knew. The second such failure in a row on the same engine counts as
+    that engine being out for a while (capacity): the thread fails over like on a known limit, and the next failure
+    of any thread does not try that engine first (18-19 Dec: ORCH failed 95 runs in a row on an exhausted engine
+    whose new wording the board did not know, and no orchestrator ran for 29 h). {} until then. Under the lock."""
+    raw = t.get("failStreak")
+    s: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    if run and s.get("run") == run:
+        return {}                     # this run is counted already
+    n = int(s.get("n") or 0) + 1 if s.get("engine") == engine else 1
+    need = max(1, int(settings().get("fails_to_switch") or FAILS_TO_SWITCH))
+    if n < need:
+        t["failStreak"] = {"engine": engine, "n": n, "at": store.now(), "run": run}
+        return {}
+    t.pop("failStreak", None)
+    store.log_decision({"thread": tid, "decision": "engine-failing", "engine": engine, "fails": n, "source": "rule",
+                        "reason": f"{engine} failed {n} runs in a row with an ending the board does not know: "
+                                  f"it counts as out for {OUT_SECS['capacity'] // 60} min and the next engine takes over"})
+    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"])}
+
+
 def note_unclassified(tid: str, engine: str, text: str) -> None:
     """A failed run's ending that no signature knew: kept, so a new wording is seen and becomes a fixture."""
     try:
@@ -222,7 +246,9 @@ def order(kind: str = "work") -> list[str]:
     never silently overrides `"agents"`.
     """
     o = (settings().get("order") or {}).get(kind) or []
-    result = [e for e in o if isinstance(e, str) and e in agents.ENGINES] if isinstance(o, list) else []
+    # the fixture engine (zero cost, scratch boards) counts only while it is explicitly enabled
+    known = set(agents.ENGINES) | ({engines.FIXTURE} if agents.fixture_enabled() else set())
+    result = [e for e in o if isinstance(e, str) and e in known] if isinstance(o, list) else []
     if kind in ("work", "probe") and result and config.SETTINGS_FILE.exists():
         try:
             raw = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8")).get("agents")

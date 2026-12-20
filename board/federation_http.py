@@ -31,6 +31,42 @@ from .federation_crypto import (
 )
 
 MAX_REMOTE_BODY = 1024 * 1024  # 1 MiB
+MAX_SEQ = 2**63 - 1  # SQLite INTEGER range
+MAX_PAGE = 500
+
+
+def _int_param(value: Any, *, default: int, lo: int, hi: int, clamp: bool = False, query: bool = False) -> int:
+    """Strictly parse a paging parameter: a JSON integer, or a plain decimal string from a query.
+
+    Booleans, floats, lists, signs and out-of-range values raise ValueError (-> 400) so a
+    malformed request can never reach SQLite or be silently treated as the default.
+    """
+    if value is None:
+        return default
+    if isinstance(value, str) and query:
+        if not value.isascii() or not value.isdigit() or len(value) > 19:
+            raise ValueError("not a non-negative integer")
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("not an integer")
+    if value > hi and clamp:
+        return hi
+    if not lo <= value <= hi:
+        raise ValueError("out of range")
+    return value
+
+
+def _opt_int_param(value: Any, *, lo: int, hi: int, query: bool = False) -> int | None:
+    return None if value is None else _int_param(value, default=lo, lo=lo, hi=hi, query=query)
+
+
+def _query_param(qs: dict[str, list[str]], name: str) -> str | None:
+    vals = qs.get(name)
+    if not vals:
+        return None
+    if len(vals) != 1:
+        raise ValueError(f"repeated {name}")
+    return vals[0]
 READ_ROLES = frozenset({"peer", "manager", "master", "owner"})
 OP_ROLES: dict[str, frozenset[str]] = {
     "command.noop": frozenset({"manager", "master", "owner"}),
@@ -328,6 +364,20 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
 
         return 200, {**receipt, "replayed": replayed}, replayed
 
+    def _thread_page(self, tid: str, found: tuple[dict[str, Any], int], limit: int, before: int | None) -> dict[str, Any]:
+        body, rev = found
+        messages, next_before = self.server.repository.read_thread_messages_page(tid, limit=limit, before_seq=before)
+        return {
+            "board_id": self.server.board_id,
+            "thread_id": tid,
+            "rev": rev,
+            "thread": body,
+            "messages": messages,
+            "before": before,
+            "has_more": next_before is not None,
+            "next_before": next_before,
+        }
+
     def do_GET(self) -> None:
         if self.path == "/remote/v1/gateway/ready" and self.server.gateway_auth_token:
             self._send_json(200, {"ok": True})
@@ -350,8 +400,8 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
 
         if path == "/remote/v1/changes":
             try:
-                after = int((qs.get("after") or ["0"])[0])
-                limit = min(500, max(1, int((qs.get("limit") or ["200"])[0])))
+                after = _int_param(_query_param(qs, "after"), default=0, lo=0, hi=MAX_SEQ, query=True)
+                limit = _int_param(_query_param(qs, "limit"), default=200, lo=1, hi=MAX_PAGE, clamp=True, query=True)
             except ValueError:
                 self._send_json(400, {"error": "invalid after or limit parameter"})
                 return
@@ -372,23 +422,16 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "invalid thread id"})
                 return
             try:
-                limit = min(500, max(1, int((qs.get("limit") or ["100"])[0])))
+                limit = _int_param(_query_param(qs, "limit"), default=100, lo=1, hi=MAX_PAGE, clamp=True, query=True)
+                before = _opt_int_param(_query_param(qs, "before"), lo=1, hi=MAX_SEQ, query=True)
             except ValueError:
-                self._send_json(400, {"error": "invalid limit parameter"})
+                self._send_json(400, {"error": "invalid limit or before parameter"})
                 return
             found = self.server.repository.get_thread(tid)
             if found is None:
                 self._send_json(404, {"error": f"thread not found: {tid}"})
                 return
-            body, rev = found
-            messages = self.server.repository.read_thread_messages(tid, limit=limit)
-            self._send_json(200, {
-                "board_id": self.server.board_id,
-                "thread_id": tid,
-                "rev": rev,
-                "thread": body,
-                "messages": messages,
-            }, sign=True)
+            self._send_json(200, self._thread_page(tid, found, limit, before), sign=True)
             return
 
         if path == "/remote/v1/quota":
@@ -508,9 +551,9 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "forbidden"})
                 return
             try:
-                after = int(envelope.get("after") or 0)
-                limit = min(500, max(1, int(envelope.get("limit") or 200)))
-            except (TypeError, ValueError):
+                after = _int_param(envelope.get("after"), default=0, lo=0, hi=MAX_SEQ)
+                limit = _int_param(envelope.get("limit"), default=200, lo=1, hi=MAX_PAGE, clamp=True)
+            except ValueError:
                 self._send_json(400, {"error": "invalid after or limit"})
                 return
             rows, latest, has_more = self.server.repository.read_changes_page(after_seq=after, limit=limit)
@@ -537,9 +580,10 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 return
             tid = str(envelope.get("thread_id") or "")
             try:
-                limit = min(500, max(1, int(envelope.get("limit") or 100)))
-            except (TypeError, ValueError):
-                self._send_json(400, {"error": "invalid limit"})
+                limit = _int_param(envelope.get("limit"), default=100, lo=1, hi=MAX_PAGE, clamp=True)
+                before = _opt_int_param(envelope.get("before"), lo=1, hi=MAX_SEQ)
+            except ValueError:
+                self._send_json(400, {"error": "invalid limit or before"})
                 return
             found = self.server.repository.get_thread(tid)
             if found is None:
@@ -549,15 +593,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                     "receipt": {"error": f"thread not found: {tid}"},
                 })
                 return
-            body, rev = found
-            messages = self.server.repository.read_thread_messages(tid, limit=limit)
-            inner_receipt = self._sign_if_configured({
-                "board_id": self.server.board_id,
-                "thread_id": tid,
-                "rev": rev,
-                "thread": body,
-                "messages": messages,
-            })
+            inner_receipt = self._sign_if_configured(self._thread_page(tid, found, limit, before))
             deliver_result({
                 "status": "delivered",
                 "recipient_http_status": 200,
