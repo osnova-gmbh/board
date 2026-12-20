@@ -39,7 +39,10 @@ class _LiveBoard:
             t.setdefault("cwd", str(self.work))
             t.setdefault("engine", "claude")
         SqliteBoardStore(tmp / "board.db").write_state(seed)
-        (tmp / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+        # Only the HTTP actions under test may start work. The independent routine
+        # sweep can otherwise send a verification prompt before Run All is confirmed.
+        (tmp / "settings.json").write_text(
+            json.dumps({"ci_watch": False, "agents": "claude", "settle_routine": False}), encoding="utf-8")
         (tmp / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
         self.ctl = tmp / "provider.json"
         self.provider_dir = tmp / "provider"
