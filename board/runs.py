@@ -1926,7 +1926,7 @@ def _read_run(
             gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
             continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
             if current and not closed and not moved and not msg.get("review"):
-                quota.red_handover(tid, t, str(msg.get("id") or ""),   # Red: the next turn runs on the next engine
+                quota.finish_turn(tid, t, msg, run_id,
                                    available_cloud=cloud_ready, wip_proof=wip_proof)
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
