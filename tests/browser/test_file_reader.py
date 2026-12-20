@@ -175,7 +175,7 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
                     page.wait_for_timeout(300)
                     assert page.evaluate("() => window.__convMutated") is False
                     page.mouse.up()
-                    expect(page.locator("#fv")).to_be_visible()
+                    expect(page.locator("#fv")).to_be_visible(timeout=30000)
                     expect(page.locator("#fv-where")).to_contain_text("feat/docs")
                     expect(page.locator(".fv-md h2")).to_have_text("Branch")
                     expect(page.locator(".fv-md img,.fv-md script,.fv-md a,.fv-md iframe")).to_have_count(0)

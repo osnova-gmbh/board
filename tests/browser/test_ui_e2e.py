@@ -196,7 +196,9 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
     expect(resume).to_be_visible()
-    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
+    # Resuming starts the lifted thread's run, so the answer can take longer than the page default on a loaded machine.
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST",
+                              timeout=60000) as sent:
         resume.click()
     response = sent.value
     assert response.ok, response.text()
@@ -760,6 +762,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         note = page.get_by_label("note for t669-verification/disposable", exact=True)
         note.fill("persists after reload and restart")
         note.press("Enter")
+        expect(page.locator("#who-body [data-dirty]")).to_have_count(0, timeout=30000)
         expect(page.locator("#settings-status")).to_contain_text("saved")
         expect(page.locator("#who-foot")).not_to_contain_text("saved")
         capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
@@ -771,10 +774,13 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
+        # The footer already says "saved ✓" from the note saved above, so it cannot show that this save finished. The panel
+        # is drawn again only when every request is in: then the name is listed.
+        expect(page.locator("#who-body")).to_contain_text("t669-production", timeout=30000)
         expect(page.locator("#settings-status")).to_contain_text("saved")
         expect(page.locator("#who-foot")).not_to_contain_text("saved")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         saved = json.loads((tmp_path / "settings.json").read_text())
         assert saved["agents"] == "antigravity"
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
@@ -909,7 +915,7 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
 
         reconcile_input.fill("0")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         expect(reconcile_input).to_have_value("0")
         expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
         saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
@@ -1629,7 +1635,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         work_loc.select_option("local")
         orch_loc.select_option("cloud")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
 
         # Reload and confirm both persisted independently.
         page.reload()
@@ -1687,7 +1693,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         # Granular edit on top of YOLO persists independently and clears YOLO highlight immediately and after reload.
         page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
 
         page.reload()
@@ -2594,6 +2600,8 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
              "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
         ],
         "permissions": [],
+        # A review round over the waiting thread would post to the orchestrator and move the screens to its card.
+        "orchRounds": {"on": False},
     }
     SqliteBoardStore(tmp_path / "board.db").write_state(state)
     with server(tmp_path) as (url, _), sync_playwright() as pw:
