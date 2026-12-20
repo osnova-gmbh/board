@@ -346,13 +346,13 @@ _previous: tuple[tuple[str, bool, str], _Snapshot] | None = None
 _pending: tuple[str, _Snapshot] | None = None
 
 
-def _session(t):
+def _session(t: dict[str, Any]) -> tuple[str, bool, str]:
     engine = engines.engine_of(t)
     cloud = bool(t.get("cloud"))
-    return engine, cloud, t.get("cloudSession" if cloud else engines.caps(engine).sid_field)
+    return engine, cloud, str(t.get("cloudSession" if cloud else engines.caps(engine).sid_field) or "")
 
 
-def finish_view(run_id, t, delivered):
+def finish_view(run_id: str, t: dict[str, Any], delivered: bool) -> None:
     """Called under store.lock when the engine has reported its session ID."""
     global _previous, _pending
     if _pending and _pending[0] == run_id:
@@ -361,7 +361,7 @@ def finish_view(run_id, t, delivered):
         _pending = None
 
 
-def reset_view():
+def reset_view() -> None:
     global _previous, _pending
     with store.lock:
         _previous = _pending = None

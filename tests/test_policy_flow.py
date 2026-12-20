@@ -777,6 +777,22 @@ class OrchSeesTheBoardsStates(Base):
         orch.reset_view()
         self.assertIn("- T1:", orch.notes("after-compact"))
 
+    def test_order_changes_do_not_repeat_the_thread_or_leave_a_stale_lease(self):
+        self.addCleanup(orch.reset_view)
+        self.o["codex_sid"] = "resume"
+        self.o["engine"] = "codex"
+        orch.notes("first")
+        orch.finish_view("first", self.o, True)
+        order = {"thread": "T1", "decider": "orchestrator", "state": "queued", "at": stamp(),
+                 "text": "Check the package", "ref": "abcdefgh"}
+        store.state["messages"].append(order)
+        second = orch.notes("order")
+        self.assertIn("T1 has open: order abcdefgh", second)
+        self.assertNotIn("- T1:", second)
+        orch.finish_view("order", self.o, True)
+        order["state"] = "answered"
+        self.assertIn("T1: no open orders", orch.notes("answered"))
+
     def test_an_undelivered_run_cannot_hide_a_new_question(self):
         self.addCleanup(orch.reset_view)
         self.o["ccid"] = "resume"
