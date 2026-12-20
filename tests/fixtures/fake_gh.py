@@ -25,6 +25,9 @@ def reply(data):
 
 
 log(args)
+for canned in state.get("responses") or []:   # tests may script any call: the first substring match of the argv wins
+    if canned["match"] in " ".join(args):
+        reply(canned["data"])
 if args[:2] == ["pr", "view"]:
     hold = state.get("hold")
     if hold:
@@ -52,6 +55,13 @@ if args[:2] == ["pr", "comment"]:
         json.dump(state, handle)
     print(url)
     raise SystemExit(0)
+if args[:2] == ["api", "-i"] and len(args) > 2 and args[2] == "repos/osnova-gmbh/board":
+    # `gh api -i`: the HTTP status line and headers, a blank line, then the body (no ETag: nothing is cached).
+    print("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n" + json.dumps({"default_branch": state["default"]}))
+    raise SystemExit(0)
+if args[:2] == ["api", "rate_limit"]:
+    quota = {"limit": 5000, "remaining": 4999, "reset": 4102444800}
+    reply({"resources": {"core": quota, "graphql": quota}})
 if args[:2] == ["api", "user"]:
     reply({"login": "test-user"})
 if args[:2] == ["api", "repos/osnova-gmbh/board"]:

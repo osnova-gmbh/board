@@ -18,7 +18,9 @@ FAKE_GH = Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
 class CloudMerge(BoardCase):
     def setUp(self):
         super().setUp()
-        from board import cloudmerge, config, ghcalls, ownbranches
+        from board import cloudmerge, config, ghcalls, measurements, ownbranches
+        # Merge telemetry writes to the disposable ledger on a worker thread.
+        self.addCleanup(measurements._pending.join)
         self.cm, self.config, self.ghcalls, self.own = cloudmerge, config, ghcalls, ownbranches
         self.repo = self.data / "repo"
         self.repo.mkdir()
@@ -39,6 +41,8 @@ class CloudMerge(BoardCase):
         self.store.state.update(threads={"T9": {"id": "T9", "title": "work", "engine": "claude", "cloud": True,
                                 "cwd": str(self.repo), "run": "idle", "status": "working", "waitingProbe": "provider-holder"}},
                                 messages=[], permissions=[])
+        self.store.state["threads"]["T9"]["reviewOk"] = {"quality": {"verdict": "approve",
+            "src": [{"kind": "pr", "repo": "osnova-gmbh/board", "pr": 12, "head": self.sha}]}}
         self.own.record("T9", "git switch -c feat/mine")
         self.own.record_pushed("T9", "git push -u origin feat/mine")
         self.assertEqual(self.git(self.remote, "rev-parse", "feat/mine"), self.sha)
@@ -97,6 +101,21 @@ class CloudMerge(BoardCase):
     def request_merge(self, **kwargs):
         self.publish_github_state()
         return self.cm.request(kwargs.get("tid", "T9"), kwargs.get("repo", "osnova-gmbh/board"), 12, kwargs.get("sha", self.sha))
+
+    def test_green_head_needs_its_own_approval_and_resolutions(self):
+        t = self.store.state["threads"]["T9"]
+        quality = t["reviewOk"]["quality"]
+        quality["src"][0]["head"] = self.base
+        self.assertFalse(self.request_merge()["ok"])
+        quality["src"][0]["head"] = self.sha
+        quality["verdict"] = "blocked"
+        self.assertFalse(self.request_merge()["ok"])
+        quality["verdict"] = "approve"
+        t["reviewPending"] = {"T2": ["1"]}
+        self.assertIn("T2.1", self.request_merge()["reason"])
+        self.assertEqual(self.mutations, [])
+        t["reviewPending"].clear()
+        self.assertTrue(self.request_merge()["ok"])
 
     def test_green_owned_head_uses_real_policy_and_pinned_admin_command(self):
         self.assertEqual(self.request_merge(), {"ok": True, "reason": "", "commit": self.sha})
@@ -298,9 +317,69 @@ class CloudMerge(BoardCase):
             self.git(self.repo, "remote", "set-url", "origin", "https://github.com/osnova-gmbh/board.git")
             self.own.record_pushed("T9", "git push origin feat/mine")
             self.pr["headRefOid"] = new_head
+            refused = self.request_merge(sha=new_head)   # the approval was for the old head: a new head needs its own
+            self.assertFalse(refused["ok"], refused)
+            self.assertTrue(refused.get("review"), refused)
+            self.assertEqual(comments(), ["/trunk merge --direct"])
+            self.store.state["threads"]["T9"]["reviewOk"] = {"quality": {"verdict": "approve", "src": [
+                {"kind": "pr", "repo": "osnova-gmbh/board", "pr": 12, "head": new_head}]}}
             third = self.request_merge(sha=new_head)
             self.assertTrue(third["ok"] and third["queued"] and not third.get("already"), third)
             self.assertEqual(comments(), ["/trunk merge --direct", "/trunk merge --direct"])
+
+    def test_pr_sweep_gives_its_real_merge_check_calls_the_extended_memo_budget(self):
+        """The sweep's merge-check reads (branch protection, compare) run as real gh processes under a 30 s memo, not
+        the 8 s default of an ordinary merge check."""
+        from board import pr_sweep
+        (self.data / "settings.json").write_text(json.dumps({"review_gate": False}), encoding="utf-8")
+        self.policy_path.write_text(json.dumps({"preset": "strict", "own_orgs": ["osnova-gmbh"], "repo_rules": [
+            {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "test rule", "added_by": "the user"}]}), encoding="utf-8")
+        self.pr = {**self.pr, "isDraft": False, "autoMergeRequest": None, "reviewDecision": ""}
+        self.publish_github_state()
+        budgets = []
+        real_run = subprocess.run
+
+        def observing_run(command, *args, **kwargs):
+            if command[0] == "gh" and command[1] == "api" and ("/compare/" in command[2] or "/branches/" in command[2]):
+                budgets.append(kwargs.get("timeout"))
+            return real_run(command, *args, **kwargs)
+
+        sweep_pr = {"number": 12, "headRefOid": self.sha, "headRefName": "feat/mine", "baseRefName": "main"}
+        with patch("subprocess.run", observing_run):
+            pr_sweep.queue("osnova-gmbh/board", str(self.repo), sweep_pr, "")
+        self.assertTrue(budgets, "the sweep never ran its merge-check reads through gh")
+        self.assertGreater(budgets[0], 20.0)
+
+    def test_landing_gate_accepts_a_pending_trunk_merge_queue_check_on_a_green_pr(self):
+        info = {**self.pr, "mergeStateStatus": "BLOCKED", "statusCheckRollup": [
+            {"name": "tests", "conclusion": "SUCCESS"}, {"name": "Trunk Merge Queue (main)", "status": "IN_PROGRESS"}]}
+        self.pr = info
+        self.publish_github_state()
+        why, mode = self.cm.landing_gate("osnova-gmbh/board", 12, self.sha, str(self.repo), "main",
+                                         [{"repo": "osnova-gmbh/board", "allow": ["admin-merge"]}], info, "trunk-direct", {})
+        self.assertEqual((why, mode), ("", "trunk-direct"))
+        # The same pull request with a failed check is refused, not queued.
+        self.pr = {**info, "statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"},
+                                                 {"name": "Trunk Merge Queue (main)", "status": "IN_PROGRESS"}]}
+        self.publish_github_state()
+        why, _mode = self.cm.landing_gate("osnova-gmbh/board", 12, self.sha, str(self.repo), "main",
+                                          [{"repo": "osnova-gmbh/board", "allow": ["admin-merge"]}], self.pr, "trunk-direct", {})
+        self.assertTrue(why)
+
+    def test_request_reads_the_pull_request_once_and_pr_check_reuses_given_data(self):
+        from board import policy
+        with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk-direct"):
+            res = self.request_merge()
+        self.assertTrue(res["ok"] and res["queued"], res)
+        views = [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["pr", "view"]]
+        # refusal() reads the pull request once (mergeable, mergeStateStatus) and hands it on, so landing does not read it
+        # again for its check state; only the Trunk dedupe read (comments) is a second, different question.
+        self.assertEqual(len([v for v in views if "isCrossRepository" in v[-1]]), 1, views)
+        self.assertEqual([v for v in views if v[-1] == "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], [], views)
+        before = len(self.gh_calls())
+        state, base = policy.pr_check("12", "osnova-gmbh/board", str(self.repo), self.sha, pr_data=self.pr)
+        self.assertEqual((state, base), ("green", "main"))
+        self.assertEqual([c for c in self.gh_calls()[before:] if isinstance(c, list) and c[:2] == ["pr", "view"]], [])
 
     def test_missing_native_push_binding_gives_actionable_fail_closed_remedy(self):
         self.store.state['threads']['T9'].update(engine='codex', cloudToolEvents=False, cloudSid='remote-session')
