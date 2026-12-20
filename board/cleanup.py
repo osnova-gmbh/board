@@ -660,6 +660,8 @@ def disk_pressure_tick(now: float | None = None) -> dict[str, Any]:
 
 def loop() -> None:
     """The board's own thread for this: a round can take minutes on a full temp folder."""
+    from . import stray_servers
+    stray_servers.scan()
     time.sleep(FIRST_AFTER_S)
     while True:
         try:

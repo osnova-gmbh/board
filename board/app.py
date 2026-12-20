@@ -376,9 +376,7 @@ def main() -> None:
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    if start_cleanup() and sys.platform == "win32":
-        from . import stray_servers
-        threading.Thread(target=stray_servers.scan, daemon=True, name="stray-servers").start()
+    start_cleanup()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
