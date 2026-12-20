@@ -568,6 +568,7 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
     """Server HTTP port responds immediately without waiting on slow deferred startup tasks."""
     port = _free_port()
     marker = tmp_path / "deferred-started"
+    release = tmp_path / "release-deferred"
     script = textwrap.dedent(f"""\
         import pathlib, sys, time
         sys.path.insert(0, '.')
@@ -575,7 +576,11 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
         orig = app.continue_cut_off
         def slow_continue():
             pathlib.Path({str(marker)!r}).write_text("started", encoding="utf-8")
-            time.sleep(5.0)
+            deadline = time.monotonic() + 30
+            while not pathlib.Path({str(release)!r}).exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("HTTP check never released deferred startup")
+                time.sleep(0.05)
             return orig()
         app.continue_cut_off = slow_continue
         app.main()
@@ -585,6 +590,15 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
     proc = subprocess.Popen([sys.executable, "-I", "-c", script], cwd=ROOT, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
+        # Interpreter imports are setup, not the deferred-work responsiveness check.
+        # Holding recovery until the response also catches a synchronous call reliably.
+        setup_deadline = time.monotonic() + 30
+        while not marker.exists() and time.monotonic() < setup_deadline:
+            if proc.poll() is not None:
+                out = proc.stdout.read() if proc.stdout else ""
+                raise AssertionError(f"server exited early ({proc.returncode}): {out}")
+            time.sleep(0.05)
+        assert marker.exists(), "deferred startup thread never started"
         t0 = time.monotonic()
         deadline = t0 + 3.5
         status_code = 0
@@ -607,16 +621,16 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
                 time.sleep(0.05)
         elapsed = time.monotonic() - t0
         assert status_code in (200, 303), f"server did not respond in time (status={status_code}, elapsed={elapsed:.2f}s)"
-        # HTTP must bind and serve well before the 5s slow continue_cut_off completes.
+        # HTTP must serve while recovery is still blocked, within the original deadline.
         assert elapsed < 3.5, f"HTTP blocked on deferred startup ({elapsed:.2f}s)"
-        wait_marker = time.monotonic() + 2.0
-        while not marker.exists() and time.monotonic() < wait_marker:
-            time.sleep(0.05)
-        assert marker.exists(), "deferred startup thread never started"
+        assert not release.exists()
     finally:
+        release.write_text("done", encoding="utf-8")
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+        if proc.stdout:
+            proc.stdout.close()
