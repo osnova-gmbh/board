@@ -848,7 +848,7 @@ def deliver(cfg, sid, text, since):
         at, sent = deliver_whole(cfg, sid, text, with_usage_step("", since))
         return sid, at, sent, since, False
     except SessionArchived as e:
-        if not cfg.get("handover"):
+        if not cfg.get("handover") or resumed_attempts(cfg, "archived"):
             raise
         retry("archived", 1, 0)
         say(f"· the thread's cloud session {sid} is archived and takes no more messages; starting a new session ({str(e)[-120:]})")
@@ -876,7 +876,9 @@ def fetch_full(cfg, sid, shown):
     total = size = 0
     digest, why = "", "the session printed no part of it"
     poll = cfg.get("poll", 45)
-    for round_ in range(FETCH_ROUNDS + 1):
+    for round_ in range(resumed_attempts(cfg, "fetch"), FETCH_ROUNDS + 1):
+        if round_:
+            retry("fetch", round_, 0)
         if round_ and total:                      # no part yet (the first ask never reached the session): ask as at first
             missing = [k for k in range(total) if k not in parts]
             ask = FETCH_MORE.format(ks=", ".join(map(str, missing)), script=script)
@@ -1001,7 +1003,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
     global usage_seen
     seen: set[tuple[str, str]] = set()
-    last, failed = "", 0
+    last, failed = "", resumed_attempts(cfg, "read")
     # the calls still waiting for their result, oldest first: True for this run's own usage command. The log names no
     # call ids, and a turn's results come back in the order its calls were made, so each result belongs to the oldest
     # call still waiting, never simply to the line above it
@@ -1025,6 +1027,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 say("· the account is out, the cloud session can't be read: " + said[:200])
                 finish(said, error=True)
             failed += 1
+            retry("read", min(failed, 100), min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)))
             if failed == QUIET_FAILS:
                 say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
             continue

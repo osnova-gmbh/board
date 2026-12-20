@@ -58,6 +58,23 @@ class EmptyVerdict(unittest.TestCase):
         rows = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if x.strip()]
         return [d for d in rows if d.get("decision") == "review-result"]
 
+    def test_exhausted_reviewer_hands_off_once_without_an_owner_question(self):
+        from board import limits
+        rid = self.review(2, done=False)
+        t = store.state["threads"][rid]
+        t.update(reviewExhausted=True, engineTries=["claude", "codex"])
+        msg = dict(id="broken", thread=rid, state="failed", answer="provider unavailable")
+        store.state["messages"].append(msg)
+        for _ in range(2):
+            with store.lock:
+                reviews.review_handback(rid, t, msg)
+            limits.flush_rest_events()
+        self.assertFalse(t["needs"])
+        self.assertEqual(t["retry"]["attempts"], 2)
+        self.assertEqual(t["retry"]["exhausted"], "review")
+        self.assertEqual(sum(e["decision"] == "handoff" and e["thread"] == rid
+                             for e in events.events_box()["pending"]), 1)
+
     def test_a_reply_cut_before_its_verdict_is_a_failed_attempt(self):
         self.hand_back(self.review(2), CUT)
         (r,) = self.results()

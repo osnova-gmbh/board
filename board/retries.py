@@ -41,7 +41,8 @@ def reset(t: Thread, scope: str) -> None:
 def exhaust(tid, t, msg, scope, failure, attempts, item, reason):
     """Claim the handoff before emitting it, even if a later observer gives a different reason."""
     from . import limits
-    if state(t).get("exhausted") == scope and t.get("handoff"):
+    previous = state(t).get("exhausted")
+    if previous and t.get("handoff") and (t["handoff"].get("msg") == msg.get("id") or previous == scope):
         return
     r = record(t, scope, failure, attempts)
     r["exhausted"] = scope

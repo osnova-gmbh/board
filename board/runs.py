@@ -312,6 +312,7 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
             t["limit"] = {"until": limits._stamp(continuity._secs(back) + limits.MARGIN_SECS), "when": str(acc.get("when") or ""),
                           "msg": msg.get("id"), "what": "run", "at": store.now(), "engine": continuity.account(eng),
                           "prestart": True}
+            retries.record(t, "limit", "prestart", retries.count(t, "limit") + 1, t["limit"]["until"])
             t["run"], t["needs"] = "idle", ""
             t["now"] = (f"waits for {eng}: out until {continuity._when_text(back, store.now())}; the board starts this "
                         "message then")
@@ -1916,7 +1917,7 @@ def _read_run(
         moved = bool(t.get("kind") != "review" and not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
-        if not closed and not moved and current and not unresolved and t.get("cloud"):
+        if not closed and not moved and current and not unresolved and not t.get("handoff") and t.get("cloud"):
             # its cloud refused the launch (Claude full, Codex unreachable or out): the other cloud takes it over
             moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap)
         if not unresolved and not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
@@ -2022,7 +2023,7 @@ def _read_run(
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
-        if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
+        if (current and msg.get("brokeOff") and not t.get("handoff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
                 and not t.get("held") and t.get("status") != "done"):
             n, due = retries.schedule_run(t, msg, "crash", AUTO_BACKOFF)
@@ -2557,14 +2558,9 @@ def sweep_queue() -> list[str]:
                 m.pop("sweepNext", None)
                 m.update(state="failed", sweepTries=tries, answeredAt=store.now(),
                          answer=f"the queued message couldn't start after {tries} tries: {why}")
-                retries.reset(t, "queue")
-                if t and not m.get("deliveryId") and tid != "ORCH":
+                if t:
+                    t["run"], t["updated"] = "idle", store.now()
                     retries.exhaust(tid, t, m, "queue", "launch-refused", tries, m["answer"], "queue retries exhausted")
-                elif t:
-                    # A delivery to a thread no longer in the cloud requires an explicit routing choice.
-                    t.update(run="idle", status="need", updated=store.now(),
-                             needs=f"The queued message couldn't start: {why}. Retry, or move it to done?"[:300],
-                             options=[{"label": "retry", "rec": True, "text": str(m.get("text") or "")}])
             else:
                 m.update(sweepTries=tries, sweepNext=time.time() + SWEEP_AFTER * (2 ** tries))
                 retries.record(t, "queue", "launch-refused", tries, limits._stamp(m["sweepNext"]))

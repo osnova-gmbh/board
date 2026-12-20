@@ -151,6 +151,9 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
         runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
         if runner is None:
             continue
+        with store.lock:
+            thread = store.state["threads"].get(tid, {})
+            retries.record(thread, "fallback", "decision-limit", retries.count(thread, "fallback") + 1, store.now())
         try:
             text2, info2 = runner(prompt, cwd)
         except Exception as e:
@@ -160,6 +163,8 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
         store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
                             "error": why2, "engine_secs": info2.get("secs"), **brakes.cost_fields(info2), "inputs": inputs})
         if not why2:
+            with store.lock:
+                retries.reset(thread, "fallback")
             return text2, dict(info2, cost_logged=True, reply=(text2 or "").strip()[:1500])
         info = dict(info, fallback_error=why2)
     return "", info
