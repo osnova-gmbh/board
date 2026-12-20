@@ -153,7 +153,17 @@ class UpdateBoardTest(unittest.TestCase):
             time.sleep(.2)
         self.fail("test server did not come up")
 
-    def update(self, *args, timeout=300):
+    def make_venv(self):
+        """Windows: start-board.cmd runs `uv` without `call`, so a uv shim (a .cmd) never hands control back. A .venv in the
+        clone is what the scripts use first; it borrows the running interpreter's packages (the board's dependencies)."""
+        if not WINDOWS:
+            return
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(self.clone / ".venv")], check=True, capture_output=True)
+        import site
+        paths = [p for p in sys.path if "site-packages" in p] + site.getsitepackages()
+        (self.clone / ".venv" / "Lib" / "site-packages" / "board_test.pth").write_text("\n".join(dict.fromkeys(paths)), encoding="utf-8")
+
+    def update(self, *args, timeout=600):
         """args: "--check" and ("--wait-timeout", seconds), in the shell script's spelling; mapped for PowerShell."""
         if WINDOWS:
             names = {"--check": "-Check", "--wait-timeout": "-WaitTimeoutSeconds"}
@@ -250,6 +260,7 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertIn("unreadable", done.stderr)
 
     def test_waiting_board_with_no_runs_restarts_and_the_active_thread_resumes(self):
+        self.make_venv()
         # no active thread: the empty list must read as "none", not as "database unreadable"
         self.start_server()
         old = health(self.port)["running"]
@@ -261,7 +272,10 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertNotEqual(old, new[:7])
 
     def test_stopped_board_with_a_recorded_run_is_started_and_the_thread_is_checked(self):
-        self.seed_db("running", pid=os.getpid())
+        self.make_venv()
+        agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"])     # a stand-in agent process the board may act on
+        self.addCleanup(agent.kill)
+        self.seed_db("running", pid=agent.pid)
         new = self.push_commit({"NOTE.txt": "new\n"})
         done = self.update()
         logs = "".join(f"\n--- {f.name}\n{f.read_text(errors='replace')[-3000:]}" for f in sorted((self.data / "logs").glob("*.log")))
@@ -271,6 +285,7 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertEqual(health(self.port)["running"], new[:7])
 
     def test_update_restarts_the_board_on_the_new_commit(self):
+        self.make_venv()
         self.start_server()
         old = health(self.port)["running"]
         new = self.push_commit({"NOTE.txt": "new\n"})
