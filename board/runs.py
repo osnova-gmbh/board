@@ -14,6 +14,7 @@ import time
 import uuid
 from functools import wraps
 from typing import Any
+from . import retries
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import local_worktree, quiet, quota, skills_check, winverify
@@ -844,6 +845,7 @@ class RunActivity:
     the runner said the run is over."""
 
     def __init__(self):
+        self.progress = 0
         self.tools: set[str] = set()
         self.finished_at = 0.0
         self.done = False
@@ -858,7 +860,7 @@ class RunActivity:
         self.slot_token = ""          # ... its claim in the launch file, freed when the board closes the run
         self.slot_file = ""
 
-    def see(self, ev):
+    def see(self, ev, *, replay=False):
         ty = ev.get("type")
         if ty == "board.remote-request":
             self.remote_pending = bool(ev.get("pending"))
@@ -874,7 +876,15 @@ class RunActivity:
             self.slot_token = str(ev.get("slot") or "")[:64]
             self.slot_file = str(ev.get("file") or "")[:500]
             return
-        if self.slot_until and ty not in ("board.run",):
+        if ty == "board.finished":
+            self.finished_at = time.monotonic()
+        # board.alive is bounded by the provider session's idle window. Relay
+        # accounting and polling must neither clear a wait nor buy more time.
+        if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed", "board.alive")):
+            return
+        if not replay:
+            self.progress += 1
+        if self.slot_until:
             self.slot_until, self.slot_token = 0.0, ""   # the runner went on: its slot came and is used
         self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""   # the session was read again
         for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
@@ -888,8 +898,6 @@ class RunActivity:
             elif e.kind == "turn_end":
                 self.tools.clear()                   # a turn that ended has no tool call open
                 self.remote_pending = False
-        if ty == "board.finished":
-            self.finished_at = time.monotonic()
 
     def _limit(self, said, at):
         """The reset of the account's limit when `said` (the relay helper's own answer) is one, counted from `at`,
@@ -946,11 +954,9 @@ def slept_through(last: float, t: float, every: float | None = None) -> tuple[fl
 
 def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep, wall=time.time):
     """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
-    try:
-        size = os.path.getsize(log_path)
-        quiet_from = now() - max(0.0, time.time() - os.path.getmtime(log_path))   # a run re-attached after a restart
-    except OSError:
-        size, quiet_from = -1, now()
+    progress = 0
+    since = store.ts(msg.get("providerAt") or msg.get("startedAt"))
+    quiet_from = now() - (max(0.0, wall() - since) if since else 0.0)
     last = now()
     while not act.done:
         sleep(WATCH_EVERY)
@@ -961,18 +967,14 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
             quiet_from += slept
             if act.finished_at:
                 act.finished_at += slept
-        try:
-            grown = os.path.getsize(log_path)
-        except OSError:
-            grown = size
         with store.lock:
             if msg.get("state") != "running":       # stopped by the user, or already closed: their path ends it
                 return ""
-            if grown != size:
-                size = grown
+            if act.progress != progress:
+                progress = act.progress
                 if not act.unreadable and not act.slot_until:   # a failed read or a wait for a slot is no output
                     quiet_from = now()
-                    store.state["threads"].get(tid, {})["lastOutputAt"] = store.now()
+                    store.state["threads"].get(tid, {})["lastOutputAt"] = msg["providerAt"] = store.now()
             if card_open(tid):
                 quiet_from = now()
                 continue
@@ -1369,7 +1371,7 @@ def _read_run(
                 sandbox_down = True
             if expected:
                 turn.see(ev)
-            act.see(ev)
+            act.see(ev, replay=quiet)
             tokens.see(ev)                               # the tokens it used, for the run ledger
             if not quiet:
                 quota.see(_start_eng, ev)                # the account's usage windows, when the line names them (Yellow/Red)
@@ -1715,7 +1717,7 @@ def _read_run(
         elif expected and final and not all(msg["skillReceipts"].values()):
             missing = ", ".join(name for name in expected if not turn.verified(name))
             msg["state"], msg["answer"] = "failed", f"Missing native skill receipt for {missing}.\n\n{final}"
-        elif cloud_run and eng in (engines.CODEX, engines.ANTIGRAVITY) and errored:
+        elif cloud_run and errored:
             msg["state"], msg["answer"] = "failed", final or "the subscription cloud failed without an answer"
         else:
             msg["state"] = "answered" if final is not None else "failed"
@@ -1879,6 +1881,8 @@ def _read_run(
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
+            if current:
+                retries.reset(t, "run")
             t.pop("chainExhausted", None)    # an engine works for it again: the next failure may fail over again
             t.pop("outageResumes", None)     # (and the next outage gets its own restarts)
             if (t.get("failStreak") or {}).get("run") != msg.get("id"):
@@ -1968,13 +1972,14 @@ def _read_run(
         if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
                 and not t.get("held") and t.get("status") != "done"):
-            n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
+            n = retries.run_count(t, msg) + 1        # a board continue that broke off again counts on
             if n <= len(AUTO_BACKOFF):
                 retry = (AUTO_BACKOFF[n - 1], n)
                 t["status"] = "working"
                 t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
                 # a dated entry in the state, not a timer in this process: a restart in between keeps it (auto_continue_due)
                 t["autoContinue"] = {"due": limits._stamp(time.time() + retry[0]), "msg": msg["id"], "n": n}
+                retries.record(t, "run", "crash", n, t["autoContinue"]["due"])
             else:
                 # its retries are used up: the orchestrator gets it as a board event, never "needs you"
                 limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))

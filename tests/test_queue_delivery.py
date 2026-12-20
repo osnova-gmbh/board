@@ -183,7 +183,9 @@ class Watchdog(Base):
             n[0] += 1
             if n[0] in grow_at:
                 with open(self.log, "a", encoding="utf-8") as f:
-                    f.write("{}\n")
+                    event = {"type": "assistant", "message": {"content": []}}
+                    f.write(json.dumps(event) + "\n")
+                    act.see(event)
             if n[0] > steps:
                 act.done = True
         return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep)
@@ -254,7 +256,9 @@ class SleepingPC(Watchdog):
             n[0] += 1
             if n[0] in grow_at:
                 with open(self.log, "a", encoding="utf-8") as f:
-                    f.write("{}\n")
+                    event = {"type": "assistant", "message": {"content": []}}
+                    f.write(json.dumps(event) + "\n")
+                    act.see(event)
             if n[0] > steps:
                 act.done = True
         return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep)
