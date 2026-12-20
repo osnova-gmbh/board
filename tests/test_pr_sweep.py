@@ -12,7 +12,10 @@ OTHER = "osnova-gmbh/other"
 # Keep the CLI fixture small: each invocation is a real process, so importing a full
 # HTTP client fifty times dominates the sweep. The loopback server closes each HTTP/1.0
 # response; read through EOF to preserve the complete body, including multiline diffs.
-GH = r'''import _socket, json, os, sys
+# The native _socket module avoids the high-level socket import tree.
+# NUL separates argv entries losslessly (OS arguments cannot contain NUL), avoiding
+# a JSON import in every client process. Server responses remain the real CLI text.
+GH = r'''import _socket, os, sys
 args = sys.argv[1:]
 try:
     with open(".git/config", encoding="utf-8") as config:
@@ -21,7 +24,7 @@ try:
 except FileNotFoundError:
     pass
 host, port = os.environ["FIXTURES"].removeprefix("http://").split(":")
-body = json.dumps(args).encode()
+body = "\0".join(args).encode("utf-8")
 conn = _socket.socket()
 try:
     conn.settimeout(5)
@@ -43,13 +46,14 @@ print(body.decode())
 
 def _install_fake_gh(tmp_path):
     """Install a cross-platform fake gh executable (avoids WinError 193 from extensionless `gh` alongside `gh.cmd`)."""
+    # The fixture only uses the standard library; skip site initialization for every CLI call.
     script = tmp_path / "gh_cli.py"
     script.write_text(GH, encoding="utf-8")
     if os.name == "nt":
-        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" -S "{script}" %*\n', encoding="utf-8")
     else:
         gh = tmp_path / "gh"
-        gh.write_text("#!/usr/bin/env python\n" + GH, encoding="utf-8")
+        gh.write_text("#!/usr/bin/env -S python -S\n" + GH, encoding="utf-8")
         gh.chmod(0o755)
 
 
@@ -71,7 +75,7 @@ def test_standing_sweep(tmp_path):
 
     class GitHub(BaseHTTPRequestHandler):
         def do_POST(self):
-            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             calls.append(args)
             data = {}
             other = OTHER in args or "fixture-other" in args
@@ -158,7 +162,7 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
 
     class GitHub(BaseHTTPRequestHandler):
         def do_POST(self):
-            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             calls.append(args)
             repo = args[args.index("-R") + 1] if "-R" in args else (protected_other if "fixture-other" in args else REPO)
             data = {}
@@ -249,7 +253,7 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
 
     class GitHub(BaseHTTPRequestHandler):
         def do_POST(self):
-            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             data = {}
             if args[:2] == ["pr", "list"]:
                 data = pulls

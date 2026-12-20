@@ -1,0 +1,93 @@
+# Sweep test performance
+
+The measured test is
+`tests/test_pr_sweep.py::test_sweep_owned_idle_parked_checks_and_modes`.
+Measurements below are from Linux with CPython 3.11.18. Windows timings require
+separate verification; these numbers do not estimate Windows performance.
+
+## Baseline and cause
+
+The unchanged staging test initially took 2.88 seconds without tracing. Three
+further runs took 3.04, 3.04, and 3.08 seconds (median 3.04 seconds).
+
+A process trace counted 83 subprocesses beneath pytest: one isolated Board
+scenario, 50 executable CLI fixtures, and 32 Git processes. On Windows the CLI
+fixture also passes through its existing command wrapper; that overhead was not
+measured here. No subprocess count or behavior was removed by the change.
+
+A separate cProfile run of the unchanged scenario measured these steps. Profile
+times include instrumentation overhead and nested work; they are not additive:
+
+| Step | Calls | Cumulative seconds |
+| --- | ---: | ---: |
+| Scenario | 1 | 3.721 |
+| Module imports | | 0.943 |
+| Record branch ownership | 10 | 0.012 |
+| Explicit review-gate preconditions | 2 | 0.031 |
+| CI watch, including both repository sweeps | 1 | 2.276 |
+| Final sweep with budget one | 1 | 0.482 |
+| All subprocess calls | 82 | 2.712 |
+
+Subprocess communication spent 2.613 seconds waiting in selector polling. The
+Board waits for serial CLI invocations to import their modules, POST to the
+loopback HTTP fixture, read the response, and exit. Git invocations and the
+parent's bounded child-process wait account for additional waits. There is no
+intentional scenario sleep or remote network delay to remove. The 90-second
+scenario timeout remains unchanged.
+
+## Change
+
+The executable fixture uses a minimal HTTP/1.0 client instead of importing
+`urllib.request` and `pathlib` for every invocation. It uses the native socket
+module, retains five-second socket timeouts, validates the response status, reads
+until EOF, and closes the socket even on failure. NUL-delimited UTF-8 transports
+argv without importing JSON in each client; OS arguments cannot contain NUL.
+Responses retain their original CLI text, JSON, multiline diffs, and optional
+ETag header output. Both launchers skip unnecessary site initialization with
+`-S`; the fixture needs only the standard library.
+
+All 30 original assertion ASTs are unchanged. Board remains isolated in a real
+process, every CLI invocation remains a real executable process, Git remains
+real, and requests still reach the live loopback HTTP server. Production code,
+policy, sweep budgets, and timeouts are unchanged.
+
+## Results
+
+The optimized test took 1.32 seconds alone: **2.30 times faster** than the
+3.04-second baseline median.
+
+Equivalent process traces confirm the source of the improvement. Tracing adds
+substantial overhead, so compare these columns only with each other:
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Test call, traced | 6.69 s | 2.96 s |
+| CLI fixture process count | 50 | 50 |
+| Total CLI fixture process lifetime | 4.769 s | 1.397 s |
+| CLI fixture lifetime range | 0.079–0.129 s | 0.023–0.034 s |
+| Git process count | 32 | 32 |
+| Total Git process lifetime | 0.322 s | 0.373 s |
+
+Five consecutive invocations of
+`uv run pytest tests/test_pr_sweep.py -n 4 -q --durations=0` ran the target alongside
+the other two scenarios. All fifteen test executions passed:
+
+| Run | Target call | Entire pytest run | Result |
+| --- | ---: | ---: | --- |
+| 1 | 1.29 s | 1.73 s | 3 passed |
+| 2 | 1.13 s | 1.55 s | 3 passed |
+| 3 | 1.23 s | 1.67 s | 3 passed |
+| 4 | 1.39 s | 1.88 s | 3 passed |
+| 5 | 1.24 s | 1.68 s | 3 passed |
+
+The parallel target median is 1.24 seconds. Even the slowest parallel target run
+is more than twice as fast as the unchanged standalone median.
+
+Reproduce the verification with the locked environment:
+
+```sh
+uv sync
+uv run pytest tests/test_pr_sweep.py::test_sweep_owned_idle_parked_checks_and_modes -q --durations=0
+uv run pytest tests/test_pr_sweep.py -n 4 -q --durations=0
+uv run python -I scripts/pre_pr_check.py --base origin/staging
+```
