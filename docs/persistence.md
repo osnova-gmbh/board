@@ -236,3 +236,11 @@ export COGIT_GATEWAY_BIN_DIR="$(mktemp -d)"
  go build -o "$COGIT_GATEWAY_BIN_DIR/token-fixture" ./cmd/token-fixture)
 python -m pytest -q tests/test_federation.py
 ```
+
+### Live local trial
+
+`scripts/federation_live_trial/trial.py` runs the whole fleet path locally with real processes: a Master
+`FederationRuntime` (settings plus 0600 runtime credentials, live outbox and mirror loops), two VPS boards
+as separate OS processes with their own disk SQLite, `vps-b` reached through the real `cogit-messaging`
+binary, and real faults (SIGKILL of a VPS, a VPS exiting after commit before the ack, SIGKILL of the
+gateway). It needs `COGIT_GATEWAY_BIN_DIR` as above and exits non-zero unless every check passes.
