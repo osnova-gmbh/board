@@ -526,6 +526,7 @@ class CloudMerge(BoardCase):
                 self.assertFalse(worker.is_alive(), f"cloud worker did not finish: {worker.name}")
 
         self.enterContext(patch.object(threading, "Thread", tracked_thread))
+        self.enterContext(patch.object(self.store, "background", True))
         # LIFO cleanup: drain writers before the telemetry queue, module and
         # environment restoration, and removal of the disposable directory.
         self.addCleanup(join_workers)
@@ -545,8 +546,7 @@ class CloudMerge(BoardCase):
         final_answer = f"Done.\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"
         history = {"session": "s_obs", "history": [{"turn": {"id": "turn_1", "status": "completed"}, "items": [{
             "turnId": "turn_1", "item": {"type": "agentMessage", "phase": "final_answer", "text": final_answer}}]}]}
-        with patch.object(self.store, "background", True):
-            cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
+        cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
         self.assertFalse(cloudturns.has_guard("T9"))
         join_workers()
         self.assertEqual(self.mutations, [["pr", "merge", "12", "-R", "osnova-gmbh/board", "--admin", "--merge",
