@@ -126,6 +126,7 @@ RELAY_ACTIONS: dict[str, dict[str, Any]] = {
     "/api/status": {"status": "done"},                   # close / accept a thread as done (never reopen it)
     "/api/continue": {},                                  # continue an idle thread
     "/api/threads/cloud-request/abandon": {},             # retire a stuck native cloud request
+    "/api/engines/back": {},                              # an engine marked out (usage limit) is back before its reset
 }
 
 
@@ -800,6 +801,10 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+        elif url.path == "/api/quota":
+            # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
+            from . import quota
+            self._json(200, quota.view())
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls
@@ -1496,6 +1501,24 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "supervisor:" + self._relayed,
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path == "/api/engines/back":
+            # the user's (or a verified relay's) word that an engine marked out by a usage limit works again before the
+            # reset its notice named: only a successful run clears the mark, and none starts while it is set (19 Dec:
+            # Codex reset early and stayed blocked for days)
+            from . import continuity
+            if not self._authed and not self._relayed:
+                return self._json(403, {"error": "only the board page or a signed supervisor may do this"})
+            engine = str(body.get("engine") or "").strip().lower()
+            with store.lock:
+                was = (store.state.get("accounts") or {}).get(continuity.account(engine))
+                cleared = continuity.clear(engine) if engine else False
+            if not cleared:
+                return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
+            said_by = ("supervisor:" + self._relayed) if self._relayed else "user"
+            store.log_decision({"thread": "BOARD", "decision": "engine-back", "engine": engine, "by": said_by,
+                                "was": was if isinstance(was, dict) else {}})
+            store.save_and_push()
+            return self._json(200, {"ok": True, "engine": engine, "by": said_by})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
@@ -2621,7 +2644,7 @@ class H(BaseHTTPRequestHandler):
                         t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
-        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume user-held threads
+        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume held threads (user-held and system-held)
             wanted = body.get("threads")
             if wanted is not None and not isinstance(wanted, list):
                 return self._json(400, {"error": "threads must be a list of ids"})
@@ -2655,9 +2678,20 @@ class H(BaseHTTPRequestHandler):
                     if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
                         continue
                     h = holds.hold_of(t)
-                    is_user_hold = bool(h and h.get("by") == "user")
-                    if not is_user_hold:
+                    if not h and not t.get("held"):
                         continue
+                    if wanted_set is None and not (h and h.get("by") == "user"):
+                        continue    # Settings' "Resume all held" (no list) keeps system holds; the Paused tab names its rows
+                    if not h:
+                        # Legacy held proposal (no hold record): release it the way the Waiting tab used to.
+                        kind, item = self._prepare_waiting_held_resume(tid, t)
+                        if kind in ("start_msg", "after_send"):
+                            to_resume.append((tid, "", item))
+                        else:
+                            to_resume.append((tid, str(item), None))
+                        continue
+                    # Any hold on the Paused tab resumes with the same button: the user's own and the system's
+                    # (orchestrator, board). The row says who held it; pressing Resume is the user's override.
                     self._lift_hold(tid, t)
                     queued_msg = next((m for m in store.state["messages"]
                                        if m.get("thread") == tid and m.get("state") == "queued"), None)

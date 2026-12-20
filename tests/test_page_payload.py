@@ -239,11 +239,12 @@ class Server(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
         cls.port = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()
 
     def req(self, method, path, body=None):
         import http.client
@@ -318,6 +319,24 @@ class Server(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertIn("T1", res["resumed"])
             self.assertTrue(any(tid == "T1" for tid, _ in started))
+        finally:
+            runs.start_run = saved_run
+
+    def test_resume_held_also_resumes_system_held_threads(self):
+        saved_run = runs.start_run
+        started = []
+        runs.start_run = lambda tid, m: started.append(tid)
+        try:
+            with store.lock:
+                store.state["threads"]["T1"]["hold"] = {"by": "user", "why": "stopped", "stop": True}
+                store.state["threads"]["T2"]["hold"] = {"by": "orchestrator", "why": "waits for the judge"}
+                store.state["threads"]["T3"]["hold"] = {"by": "board", "why": "paused by the board"}
+            st, res = self.req("POST", "/api/resume-held", {"threads": ["T1", "T2", "T3"]})
+            self.assertEqual(st, 200)
+            self.assertEqual(set(res["resumed"]), {"T1", "T2", "T3"})
+            with store.lock:
+                for tid in ("T1", "T2", "T3"):
+                    self.assertNotIn("hold", store.state["threads"][tid], tid)
         finally:
             runs.start_run = saved_run
 

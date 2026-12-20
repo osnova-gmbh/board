@@ -91,8 +91,19 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
                 or store.ts(t.get("snoozeUntil")) > time.time())
 
 
+# A restart cuts off every running thread at once. They go on a few at a time, not in one round: 19 Dec 21:04, ~40
+# cloud threads went on together and the cloud refused them ("Too many tasks at once"); 18:50, the same herd
+RELAUNCH_PER_ROUND = int(os.environ.get("BOARD_RELAUNCH_PER_ROUND") or 2)
+RELAUNCH_GAP = float(os.environ.get("BOARD_RELAUNCH_GAP_S") or 20)    # seconds at least between two such rounds
+_relaunched_at = 0.0
+
+
 def continue_cut_off() -> list[str]:
-    """Retry temporary refusals each round. Consume the marker with the queued continuation."""
+    """Retry temporary refusals each round. Consume the marker with the queued continuation. At most
+    RELAUNCH_PER_ROUND threads go on per round, RELAUNCH_GAP seconds apart; the rest keep their marker for later."""
+    global _relaunched_at
+    if time.time() - _relaunched_at < RELAUNCH_GAP:
+        return []
     with store.lock:
         candidates = [(tid, t, t["cutOff"], dict(t)) for tid, t in store.state["threads"].items()
                       if t.get("cutOff")]
@@ -100,15 +111,26 @@ def continue_cut_off() -> list[str]:
     unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.reason(tid, t_snap)]
     with store.lock:
         todo = [(tid, t, cut) for tid, t, cut in unblocked if _resume_ready(tid, t, cut, check_cloud=False)]
-    continued = []
+    continued: list[str] = []
+    todo.sort(key=lambda x: x[0] != "ORCH")              # the orchestrator first, then in the board's order
     for tid, t, cut in todo:
-        msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True,
+        if len(continued) >= RELAUNCH_PER_ROUND:
+            break
+        # a cloud thread's session ran on while the board was down: its runner looks at the session first and only
+        # watches it when it still works or finished meanwhile (cloud_runner attach_since); the message goes in only
+        # when the session stands still
+        cut_msg = next((m for m in store.state["messages"] if m.get("id") == cut), None) or {}
+        attach = ({"attachSince": cut_msg.get("startedAt") or cut_msg.get("at")}
+                  if t.get("cloud") and (cut_msg.get("startedAt") or cut_msg.get("at")) else {})
+        msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True, **attach,
                               eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
                               on_admit=partial(t.pop, "cutOff", None))
         if msg is not None:
             continued.append(tid)
             store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
                                 "reason": "its run ended while the board was down: it goes on where it stopped"})
+    if continued:
+        _relaunched_at = time.time()
     return continued
 
 
@@ -336,10 +358,14 @@ def main() -> None:
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
+    from . import comeback
+    orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
+    from . import settle
+    orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
@@ -347,9 +373,10 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import cloudobserve, pr_recovery, watchdog
+    from . import cloudhelper, cloudobserve, pr_recovery, watchdog
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(cloudobserve.tick)
+    orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
     orch.WATCHES.append(watchdog.tick)
     orch.WATCHES.append(cleanup.disk_pressure_tick)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)

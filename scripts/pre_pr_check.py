@@ -80,6 +80,7 @@ GENERIC_FILENAMES = frozenset({
     "package.json",
     "pyproject.toml",
 })
+JS_CHECK_TRIGGER_FILES = frozenset({"static/board.js", "eslint.config.mjs", "package.json", "package-lock.json"})
 GENERIC_SYMBOLS = frozenset({
     "main", "init", "setup", "teardown", "setUp", "tearDown", "setUpClass", "tearDownClass",
     "run", "start", "stop", "open", "close", "load", "save", "read", "write", "send", "post",
@@ -2074,6 +2075,26 @@ def _run_captured_step(label: str, cmd: list[str], cwd: Path, env: dict[str, str
     )
 
 
+def _js_checks_needed(discovery: DiscoveryResult | None, full: bool = False) -> bool:
+    """Whether node --check and ESLint run: always unscoped, else when board.js, the lint config or the npm manifest changed."""
+    if full or discovery is None or not discovery.changed_files:
+        return True
+    return any(p in JS_CHECK_TRIGGER_FILES for p in discovery.changed_files)
+
+
+def eslint_missing_note(root: Path, discovery: DiscoveryResult | None, full: bool = False) -> str | None:
+    """The note printed when the JS checks are selected but local ESLint is not installed, so only node --check runs."""
+    if not (root / "static" / "board.js").is_file() or not _js_checks_needed(discovery, full):
+        return None
+    if _eslint_command(root) is not None or not (root / "eslint.config.mjs").is_file():
+        return None
+    why = ", ".join(p for p in (discovery.changed_files if discovery else []) if p in JS_CHECK_TRIGGER_FILES) or "full run"
+    return (
+        f"[pre-pr-check] Note: ESLint step selected ({why}) but local node_modules/.bin/eslint is not installed; "
+        "run 'npm ci --ignore-scripts && npm run lint' for full ESLint parity."
+    )
+
+
 def _static_check_steps(
     root: Path,
     base_ref: str,
@@ -2093,7 +2114,8 @@ def _static_check_steps(
     need_py = (not scoped) or any(
         p.endswith(".py") or p in {"pyproject.toml", ".github/workflows/checks.yml"} for p in changed
     )
-    need_js = (not scoped) or ("static/board.js" in changed)
+    # The lint config and the npm manifest decide what ESLint checks: an edit to them alone must still lint board.js.
+    need_js = _js_checks_needed(discovery, full)
     need_encoding = (not scoped) or any(p.startswith(ENCODING_CHECK_PREFIXES) for p in changed)
     need_test_quality = (not scoped) or any(
         p.startswith(TEST_QUALITY_PREFIXES) or p == "scripts/check_test_quality.py" for p in changed
@@ -2192,6 +2214,31 @@ def run_static_checks(
     return first_rc
 
 
+def test_workers(root: Path | None = None) -> int:
+    """pytest workers for this check, never -n auto (32 on the owner's PC, ~10 GB a run): BOARD_TEST_WORKERS or
+    PYTEST_XDIST_AUTO_NUM_WORKERS, else board-settings.json "test_workers" (the Board's Settings sheet), else
+    BOARD_TEST_WORKERS in .env, else 6. Always 1..64."""
+    root = root or Path(__file__).resolve().parent.parent
+    raw: Any = os.environ.get("BOARD_TEST_WORKERS") or os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+    if not raw:
+        try:
+            raw = json.loads((root / "board-settings.json").read_text(encoding="utf-8")).get("test_workers")
+        except (OSError, ValueError, AttributeError):
+            raw = None
+    if not raw:
+        try:
+            for line in (root / ".env").read_text(encoding="utf-8").splitlines():
+                key, _, value = line.strip().removeprefix("export ").partition("=")
+                if key.strip() == "BOARD_TEST_WORKERS":
+                    raw = value.split("#", 1)[0].strip().strip("'\"")
+        except OSError:
+            pass
+    try:
+        return max(1, min(64, int(raw or 6)))
+    except (TypeError, ValueError):
+        return 6
+
+
 def run_pytest_batches(
     root: Path,
     test_files: list[str],
@@ -2209,7 +2256,7 @@ def run_pytest_batches(
     for idx in range(total_batches):
         batch = test_files[idx * batch_size : (idx + 1) * batch_size]
         label = f"pytest batch {idx + 1}/{total_batches} ({len(batch)} files)"
-        extra = ["-n", "auto", "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
+        extra = ["-n", str(test_workers()), "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
         cmd = [*base_cmd, *batch, *extra, "-q", "-p", "no:cacheprovider"]
         rc = _run_step(label, cmd, root, env=env)
         if rc != 0:
@@ -2237,7 +2284,7 @@ def run_browser_tests(
         return 1
     want_parallel = len(browser_files) >= 2
     base_cmd, has_xdist = _pytest_command(include_playwright=True, parallel=want_parallel)
-    extra = ["-n", "auto", "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
+    extra = ["-n", str(test_workers()), "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
     cmd = [*base_cmd, *browser_files, *extra, "-q", "-p", "no:cacheprovider"]
     return _run_step(f"browser tests ({len(browser_files)} files)", cmd, root, env=_child_env(root, active_token=active_token))
 
@@ -2378,12 +2425,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
             flush=True,
         )
-    if "static/board.js" in discovery.changed_files and _eslint_command(root) is None:
-        print(
-            "[pre-pr-check] Note: static/board.js changed but local node_modules/.bin/eslint is not installed; "
-            "run 'npm ci --ignore-scripts && npm run lint' for full ESLint parity.",
-            flush=True,
-        )
+    note = eslint_missing_note(root, discovery, full=args.full)
+    if note:
+        print(note, flush=True)
 
     active_token, marker_path = _register_active_run(root)
     ran_browser = False

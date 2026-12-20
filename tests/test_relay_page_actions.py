@@ -20,12 +20,18 @@ CLOUD_CASES = ('test_signed_relay_retires_a_stuck_cloud_request_in_its_own_name'
                'test_unsigned_forged_and_agent_callers_cannot_retire_a_cloud_request')
 
 
+ENGINE_CASES = ('test_signed_relay_says_an_engine_is_back_in_its_own_name',
+                'test_unsigned_forged_and_agent_callers_cannot_say_an_engine_is_back')
+
+
 class RelayPageActions(RelayBoard):
     sign = relay_http.RelayHTTP.sign
     relayed = relay_http.RelayHTTP.relayed
 
     def prepare_seed(self, seed):
         super().prepare_seed(seed)
+        if self._testMethodName in ENGINE_CASES:      # Codex marked out by a usage limit until days from now
+            seed['accounts'] = {'codex': {'kind': 'limit', 'until': '2099-01-01T00:00:00Z', 'at': '2026-12-18T02:44:00Z'}}
         if self._testMethodName in CLOUD_CASES:
             self.native_cloud_request(seed['threads']['T5'], seed['messages'])
 
@@ -154,3 +160,15 @@ class RelayPageActions(RelayBoard):
             with self.subTest(path=path):
                 self.relayed(path, body, expected=403)
         self.assertEqual(self.snapshot(), before)
+
+    def test_signed_relay_says_an_engine_is_back_in_its_own_name(self):
+        result = self.relayed('/api/engines/back', {'engine': 'codex'})
+        self.assertEqual((result['engine'], result['by']), ('codex', BY))
+        self.assertNotIn('codex', self.snapshot().get('accounts') or {})
+        [entry] = [e for e in self.decisions() if e['decision'] == 'engine-back']
+        self.assertEqual((entry['engine'], entry['by']), ('codex', BY))
+        self.relayed('/api/engines/back', {'engine': 'codex'}, expected=404)    # not marked out any more
+
+    def test_unsigned_forged_and_agent_callers_cannot_say_an_engine_is_back(self):
+        self.refused_everywhere('/api/engines/back', {'engine': 'codex'})
+

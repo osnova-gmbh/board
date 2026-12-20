@@ -36,9 +36,27 @@ def health(port):
 
 
 class SyntaxTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("sh"), "sh needed")
+    @staticmethod
+    def working_bash():
+        """A bash that can actually run here. On Windows, PATH often lists the WSL launcher (System32\\bash.exe)
+        before Git's bash; with no distribution installed it exits 1 for every script, so it proves nothing."""
+        candidates = []
+        git = shutil.which("git")
+        if git:
+            root = Path(git).resolve().parent.parent
+            candidates += [root / "usr" / "bin" / "bash.exe", root / "bin" / "bash.exe"]
+        candidates += [Path(found) for found in (shutil.which("bash"),) if found]
+        for candidate in candidates:
+            if candidate.is_file() and subprocess.run([str(candidate), "-c", "exit 0"], capture_output=True).returncode == 0:
+                return str(candidate)
+        return None
+
     def test_script_parses(self):
-        subprocess.run(["sh", "-n", "update-board.sh"], cwd=ROOT, check=True)   # relative: a WSL bash cannot read a C:\\ path
+        bash = self.working_bash()
+        if bash is None:
+            self.skipTest("no working bash on this host")
+        # A relative path from the repository root, so any bash (MSYS, Git, Linux, macOS) resolves it itself.
+        subprocess.run([bash, "-n", "update-board.sh"], check=True, cwd=ROOT)
         self.assertTrue(os.access(ROOT / "update-board.sh", os.X_OK))
 
 

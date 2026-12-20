@@ -14,6 +14,11 @@ What a call does when the account is in:
   --output-format json (the decision engine, summaries): a short fixed answer
   --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call it asks for, against a simulated
       cloud session (create, list_runs, get_run_log)
+  mcp serve (cloud_helper.py's child): an MCP server on stdio that offers RemoteTrigger and answers the same three
+      calls against the same simulated sessions, as Claude Code's own gives them ({"status", "json", "summary"}).
+      It makes no model call, so the usage limit does not stop it. Control "mcp_no_tool": true leaves RemoteTrigger
+      out of its tools, "mcp_hang": "<action>" keeps every such call without an answer, "mcp_slow": N answers every
+      call N seconds late. Each start is recorded ("mcp-serve"), each call ("mcp-call"), and its end ("mcp-exit")
   --cloud <session> (cloud_runner.py's send): the message goes into the simulated session, which works on it as above
 The simulated session's log reads like the real get_run_log: each event on one line (its white space one space each),
 cut with "… [+N chars]" after as many characters as the real one keeps for its kind (LOG_CUTS: assistant text 2,000,
@@ -23,7 +28,8 @@ keeps its answers in a Claude Code transcript of its own (<dir>/home/.claude/pro
 cloud_runner's BOARD_PART command is worked on as a model would: the command runs (this interpreter, that home) once
 per part, or once per k a follow-up names. Control "fetch": "ignore" makes the session answer without running it,
 "drop" leaves the last part out every time, "drop-once" only the first time, "garble" changes a character of the
-first part, "loop" prints every part in one Bash call (one tool output). A message that says it is part k of n of a
+first part, "loop" prints every part in one Bash call (one tool output), "lost-once" lets the first ask go unanswered (no event,
+no result), "lost-always" never answers one, "env-once" answers the first with the cloud's "Too many tasks at once" sandbox error, the later asks as usual. A message that says it is part k of n of a
 longer one is answered "part k kept.". Control "send_fail": N makes the first N sends fail on the way ("read
 ECONNRESET"); with "send_fail_arrives": true the message still goes into the session. Control "arrive_cut": N keeps
 only the first N characters of every message that goes into the session. Every message that went into a session is
@@ -243,6 +249,12 @@ def plan_fetch(c, sid, text, start):
     command = text[text.index("python3 - "):]
     t = start + 1
     mode = c.get("fetch")
+    if mode == "lost-always" or (mode in ("lost-once", "env-once") and not s.get("lost")):
+        s["lost"] = True                            # the first ask never runs: the session says nothing (lost-once),
+        if mode == "env-once":                      # or the cloud refuses the sandbox for it (env-once); no result
+            ev.append([t, "env[error]", "Too many tasks at once. Try again in a few minutes."])
+        save_session(c, sid, s)
+        return
     named = re.search(r"these k values: ([\d, ]+)", text)
     if mode != "ignore":
         if named:
@@ -329,30 +341,96 @@ def condensed(text, kind="assistant"):
     return flat if len(flat) <= cut else flat[:cut] + f"… [+{len(flat) - cut} chars]"
 
 
+def trigger_answer(c, inp, direct=False):
+    """What the simulated cloud answers to one RemoteTrigger call: (HTTP status, the API's JSON, a log's lines or None).
+    direct: asked with no model in between, so also while the account is out; a session shows nothing it did after
+    the account ran out (it can't work either)."""
+    action, now = inp.get("action"), time.time()
+    if direct and limited(c):
+        now = min(now, float(c.get("limit_from") or 0))
+    if action == "create":
+        trig = "trig_" + uuid.uuid4().hex[:10]
+        sid = "session_" + trig.split("_", 1)[1]
+        made = pathlib.Path(c["dir"]) / "creates.txt"       # how many sessions were made so far
+        made.parent.mkdir(parents=True, exist_ok=True)
+        n = int(made.read_text() or 0) + 1 if made.exists() else 1
+        made.write_text(str(n))
+        if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
+            save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
+                                                               [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
+        else:
+            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
+        return 200, json.dumps({"trigger": {"id": trig}}), None
+    if action == "list_runs":
+        rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
+        return 200, json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]}), None
+    if action == "get_run_log":
+        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
+                 if at <= now]
+        return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
+    return 400, json.dumps({"error": f"unknown action {action}"}), None
+
+
+def mcp_serve():
+    """`claude mcp serve`: JSON-RPC on stdio, one message a line, until the input closes. The control file is read at
+    every call, as everywhere here."""
+    record(ctl(), "mcp-serve", "", pid=os.getpid())
+    for raw in sys.stdin:
+        try:
+            m = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(m, dict) or "id" not in m:       # a notification: nothing to answer
+            continue
+        c, method, params = ctl(), m.get("method"), m.get("params") or {}
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion"), "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "claude/tengu", "version": "2.9.0-fake"}}
+        elif method == "tools/list":
+            tools = [{"name": "Read", "inputSchema": {"type": "object"}}]
+            if not c.get("mcp_no_tool"):
+                tools.append({"name": "RemoteTrigger", "inputSchema": {"type": "object"}})
+            result = {"tools": tools}
+        elif method == "tools/call" and params.get("name") == "RemoteTrigger":
+            inp = params.get("arguments") or {}
+            record(c, "mcp-call", json.dumps(inp)[:2000], action=inp.get("action"), pid=os.getpid())
+            if c.get("mcp_hang") == inp.get("action"):
+                continue                                   # the call is kept and never answered
+            time.sleep(float(c.get("mcp_slow") or 0))
+            status, answer, lines = trigger_answer(c, inp, direct=True)
+            result = {"content": [{"type": "text", "text": json.dumps(
+                {"status": status, "json": answer, **({"summary": lines} if lines else {})})}]}
+        else:
+            out({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": f"unknown: {method}"}})
+            continue
+        out({"jsonrpc": "2.0", "id": m["id"], "result": result})
+    record(ctl(), "mcp-exit", "", pid=os.getpid())         # its input closed: it ends by itself
+
+
 def helper_call(c):
     ask = arg("-p") or ""
-    m = re.search(r"field\):\n(.*)\nThen reply", ask, re.S)
+    m = re.search(r"field\):\n(.*?)\n(?:If RemoteTrigger|Then reply)", ask, re.S)
     inp = json.loads(m.group(1)) if m else {}
     record(c, "cloud-helper", json.dumps(inp)[:2000], action=inp.get("action"))
     out({"type": "system", "subtype": "init", "session_id": "fake-helper"})
     if limited(c):
         limit_lines(c, "fake-helper")
         return
-    action, now = inp.get("action"), time.time()
-    if action == "create":
-        trig = "trig_" + uuid.uuid4().hex[:10]
-        sid = "session_" + trig.split("_", 1)[1]
-        save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
-        body = "HTTP 200\n" + json.dumps({"trigger": {"id": trig}})
-    elif action == "list_runs":
-        rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
-        body = "HTTP 200\n" + json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]})
-    elif action == "get_run_log":
-        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
-                 if at <= now]
-        body = "HTTP 200\n" + json.dumps({"next_cursor": None}) + "\n" + "\n".join(lines)
-    else:
-        body = "HTTP 400\n" + json.dumps({"error": f"unknown action {action}"})
+    if c.get("deferred"):
+        # Claude Code with deferred tools: RemoteTrigger has no schema until ToolSearch loads it. Without ToolSearch
+        # allowed the helper only looks it up and ends with "done", no call made (the live failure, 19 Dec 21:0x)
+        out({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_search", "name": "ToolSearch", "input": {"query": "select:RemoteTrigger"}}]}})
+        if "ToolSearch" not in (arg("--allowedTools") or "").replace(",", " ").split():
+            out({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_search", "is_error": True,
+                 "content": [{"type": "text", "text": "Permission to use ToolSearch has been denied."}]}]}})
+            out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.0})
+            return
+        out({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_search", "content": [{"type": "text", "text": "RemoteTrigger loaded"}]}]}})
+    status, answer, lines = trigger_answer(c, inp)
+    body = f"HTTP {status}\n{answer}" + ("" if lines is None else "\n" + lines)
     out({"type": "assistant", "message": {"role": "assistant", "content": [
         {"type": "tool_use", "id": "toolu_fake", "name": "RemoteTrigger", "input": inp}]}})
     out({"type": "user", "message": {"role": "user", "content": [
@@ -366,6 +444,12 @@ def cloud_send(c):
     if limited(c):
         print(json.dumps({"ok": False, "error": c.get("notice") or "limit"}))
         return
+    if load_session(c, sid).get("archived"):              # as `claude --cloud` answers for an archived session
+        print(json.dumps({"ok": False, "session": sid,
+                          "error": f"cloud session {sid} is archived and cannot accept new messages"}))
+        print(f"Error: failed to send message to cloud session {sid}: cloud session {sid} is archived and cannot "
+              "accept new messages", file=sys.stderr)
+        sys.exit(1)
     d = pathlib.Path(c.get("dir") or ".")
     fails = d / "send-fails.txt"
     failed = int(fails.read_text() or 0) if fails.is_file() else 0
@@ -392,9 +476,11 @@ def take(c, sid, text):
 def main():
     c = ctl()
     a = sys.argv[1:]
-    if "--cloud" in a:
+    if a[:2] == ["mcp", "serve"]:
+        mcp_serve()
+    elif "--cloud" in a:
         cloud_send(c)
-    elif "RemoteTrigger" in a:
+    elif any("RemoteTrigger" in x for x in a):
         helper_call(c)
     elif "stream-json" in a:
         stream_run(c)

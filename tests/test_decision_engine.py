@@ -1091,11 +1091,12 @@ class HttpBoundary(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
         cls.port = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()
 
     def req(self, method, path, body=None, host=None, origin=None, token=None):
         """token: the session cookie's value (the signed-in browser), or None."""
@@ -1409,13 +1410,12 @@ class ReviewFindings(Base):
         self.assertLess(m["text"].index("Must fix ("), m["text"].index("Should fix ("))
         self.assertIn("> Name the new flag in the README", m["text"])
 
-    def test_concerns_without_a_must_fix_line_still_send_the_concerns(self):
+    def test_numbered_findings_are_sent_without_verdict(self):
         self.review()
-        answer = ("**Concerns (none blocking)**\n1. Fairness is a start order, not a limit.\n2. A stale worktree is left.\n"
-                  "VERDICT: concerns\nMUST FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing")
+        answer = "VERDICT: changes-needed\n1. [high] queue.py:1 Fix: Enforce the fairness limit"
         reviews.deliver_review("T1", "T9", "quality", textrules.parse_summary(answer), answer, False)
         [m] = self.sent()
-        self.assertIn("Fairness is a start order", m["text"])
+        self.assertIn("Enforce the fairness limit", m["text"])
         self.assertNotIn("VERDICT", m["text"])
         self.assertFalse(store.state["threads"]["T1"].get("deciding"))
 
@@ -1427,8 +1427,8 @@ class ReviewFindings(Base):
 
     def test_a_users_own_question_rides_along_with_the_findings(self):
         self.review()
-        answer = ("Photos went to the model.\nVERDICT: concerns\nMUST FIX: nothing\n"
-                  "NEEDS YOU: Accept or reject that photos were sent despite your stay-local rule")
+        answer = ("NEEDS YOU: Accept or reject that photos were sent despite your stay-local rule\n"
+                  "VERDICT: blocked\n1. [high] data.py:1 Fix: Photos went to the model. Remove the upload.")
         s = textrules.parse_summary(answer)
         reviews.deliver_review("T1", "T9", "security", s, answer, False)
         [m] = self.sent()

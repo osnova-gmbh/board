@@ -478,6 +478,10 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "waiting"
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
         return "waiting"
+    if is_continue_brake(t) and store.ts(t["limit"].get("until")) > now_s:
+        # the brake's rest is still running: the board goes on by itself at its end, nothing is asked of the user (the
+        # owner: "needs you" lists real questions only). A brake past its end with the thread still stopped shows there
+        return "waiting"
     return "need"
 
 

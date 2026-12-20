@@ -665,13 +665,14 @@
       const w=String(lim.why||"").toLowerCase();
       const contBrake=lim.rest==="brake"&&w.includes("continues")&&(w.includes("brake")||w.includes("in a row")||w.includes("without you"));
       if(!contBrake) return "waiting";
+      if(Date.parse(lim.until||"")>Date.now()) return "waiting";   // the brake's rest still runs: the board goes on by itself
     }
     return "need";
   };
   let stopConfirmOpen=false;
   const needAcceptable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
   const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!snoozed(t));
   const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
   function primaryActionSpec(tab){
     if(tab==="need"){
@@ -2037,6 +2038,17 @@
   document.addEventListener("keydown",e=>{ if(e.key!=="Escape") return; closeCtx(); if(snoozeOpen){ snoozeOpen=null; renderTable(); scrRender(true); } });
   // close only on the user's own scrolling (wheel / resize), not on the board's own scrollTop updates
   window.addEventListener("wheel",closeCtx,{passive:true});
+  // The selected button grows. Move only the phone strip, never the page
+  // or a user's in-progress swipe during a background state refresh.
+  function revealPhoneTab(){
+    if(!matchMedia("(max-width:820px)").matches) return;
+    const tab=document.querySelector('.toolbar .tab[aria-selected="true"]');
+    if(!tab) return;
+    const strip=tab.parentElement, box=strip.getBoundingClientRect(), r=tab.getBoundingClientRect();
+    if(r.left<box.left) strip.scrollLeft-=Math.ceil(box.left-r.left);
+    else if(r.right>box.right) strip.scrollLeft+=Math.ceil(r.right-box.right);
+  }
+  window.addEventListener("resize",revealPhoneTab);
   window.addEventListener("resize",closeCtx);
   document.addEventListener("selectionchange",()=>{ if(convPending&&!ctx&&!selInConv()) renderPanel(); });
   function selectThread(tid){ sel=tid;
@@ -2081,7 +2093,7 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
-    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; stopConfirmOpen=false; scrPin=null; scrFresh=true; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
+    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; stopConfirmOpen=false; scrPin=null; scrFresh=true; render(); revealPhoneTab(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
