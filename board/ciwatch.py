@@ -323,6 +323,12 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
                 jobs += [f"{run.get('workflow')}/{x}" if len(failed) > 1 else x for x in j]
                 lines += [e] if e else []
                 parts.append(f"{_q(run.get('workflow') or 'its run', 60)} {run.get('url')} on {_q(run.get('title'))}")
+            with store.lock:
+                if owner and (store.state["threads"].get(owner) or {}).get("status") == "done":
+                    owner = ""
+                if not owner:
+                    owner = next((tid for tid, t in store.state["threads"].items()
+                                  if t.get("mainRepair") == repo and t.get("status") != "done"), "")
             # the failing jobs are part of what makes it the same failure: when gh could not name them, it waits for
             # the next look (sent now without them, it would go out again once they are known)
             found.append({"key": f"{repo} main", "repo": repo, "owner": owner, "send": told,
@@ -491,12 +497,12 @@ def _admit_red(item: dict[str, Any]) -> bool:
                  f"Run tests and open a repair PR into {target}. Never push directly to main.\n"
                  + fence.block("GitHub CI evidence", item["line"], fence.new_marker()))
         tid = threads.new_thread(f"Fix {repo} main", goal, place["cwd"], first,
-                                 eligible=pr_sweep.enabled, on_created=lease.bind,
+                                 eligible=pr_sweep.enabled, on_created=lease.bind, mainRepair=repo,
                                  msg_flags={"auto": True, "by_orch": True, "orch_kind": "ci-watch"}, **placed)
         if not tid:
             return False
         item["owner"] = tid
-        item["line"] = f"{repo} main is red. Fix underway in {tid}. Do not open another thread."
+        item["line"] = f"{repo} main is red. Owner: {tid}. Fix underway. Do not open another thread."
         return True
 
 
@@ -546,6 +552,7 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
         b = box()
         for x in new:
             if x not in admitted:
+                b["sent"].pop(x["key"], None)
                 b["open"].pop(x["key"], None)
         new = admitted
         for x in new:

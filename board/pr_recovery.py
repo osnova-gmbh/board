@@ -190,7 +190,6 @@ def reconcile(row, now):
     def reserve():
         # Persist the budget before launch. A crash may consume an attempt but cannot grant extra attempts.
         SqliteBoardStore.reserve_repair(config.DATA, repo, pr, attempt, now + 600 * 2**(attempt-1), head)
-
         lease.bind(tid)
 
     with claims.claim(repo, pr, tid) as lease:

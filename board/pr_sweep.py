@@ -493,8 +493,11 @@ def sweep(repo, w, prs, now):
             why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason
             owner = repair(repo, w["cwd"], p, why_reason, key, target_tid, exclude_engines={cloud_stuck_eng} if cloud_stuck_eng else None)
             with store.lock:
+                if not owner:
+                    hanging.pop(key, None)  # No lease or admission. Do not ask ORCH to duplicate it in the review round.
+                    continue
                 hanging[key]["owner"] = owner
-                if owner and not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
+                if not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
                     hanging[key]["notified"] = sig
     with store.lock:

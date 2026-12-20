@@ -44,17 +44,19 @@ class Lease:
             if not isinstance(rows, list):
                 raise ValueError("claim list unavailable")
             for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("invalid GitHub record")
                 ident = int(row["id"])
                 if self.sha:
                     prefix = f"board-repair/{self.scope}/"
                     context = row.get("context") or ""
-                    if not context.startswith(prefix):
+                    if not isinstance(context, str) or not context.startswith(prefix):
                         continue
                     token = context[len(prefix):]
                     description = row.get("description") or ""
                 else:
                     body = row.get("body") or ""
-                    if not body.startswith(MARK):
+                    if not isinstance(body, str) or not body.startswith(MARK):
                         continue
                     token, _, description = body[len(MARK):].partition(" -->\n")
                 match = re.fullmatch(r"Board [\w.-]+ until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", description)
@@ -64,6 +66,8 @@ class Lease:
                     until = int(store.ts(match[1])) if match else 0
                 except (ValueError, OverflowError):
                     continue
+                if not self.sha and token in records:
+                    continue  # PR comments are ordered oldest first. A copy cannot retire the original.
                 first, last, expiry = records.get(token, (ident, 0, 0))
                 records[token] = min(first, ident), max(last, ident), until if ident > last else expiry
             if len(rows) < 100:
@@ -145,7 +149,7 @@ def maintain():
         try:
             if done:
                 lease.publish(0)
-            elif lease.until > now and lease.winner() == (lease.ident, lease.token):
+            elif lease.until > now + 30 and lease.winner() == (lease.ident, lease.token) and lease.until > time.time() + 15:
                 lease.publish(int(time.time()) + TTL)
             else:
                 lease.until = 0
