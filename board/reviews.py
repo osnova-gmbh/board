@@ -135,6 +135,8 @@ def review_candidates(
             if not review_ready(e) or (visual and e == engines.PI):
                 continue
         order.append(e)
+    from . import quota
+    order = quota.prefer(order)       # Yellow/Red: the greenest engines only, before the matrix or the hash picks one
     own = continuity.account(reviewed) if reviewed else ""
     return [e for e in order if e != own and e != engines.PI] + [e for e in order if e == own and e != engines.PI] + [e for e in order if e == engines.PI]
 
