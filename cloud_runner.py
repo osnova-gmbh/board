@@ -2,13 +2,16 @@
 
 Started detached by the board:  python -I cloud_runner.py <run.json>
 run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
-           skills_check: null | {skill, expect}, launch_file, end_on_limit, handover}
+           skills_check: null | {skill, expect}, launch_file, helper_file, end_on_limit, handover}
 
 How (the route a board thread proved on 11 Dec 2026):
   start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
           repository as a source and run_once_at a minute ahead), so the session gets all of them cloned and never
-          asks to add one. RemoteTrigger is a tool inside Claude Code, not a command: a short `claude -p` call in auto
-          permission mode makes the call and the runner takes the tool's raw answer from the event stream.
+          asks to add one. RemoteTrigger is a tool inside Claude Code, not a command. The board keeps one process
+          that makes these calls for all its cloud runs (cloud_helper.py: `claude mcp serve`, no model in between);
+          the run finds it through run.json's helper_file. Without it, or when it gives no answer, a short
+          `claude -p` call in auto permission mode makes the call and the runner takes the tool's raw answer from
+          the event stream, as every call was made until 20 Dec 2026.
           The task's own first message only says the task comes next; the board's message then goes in as below,
           unchanged (a model never copies it).
   message `claude -p <text> --cloud <session>` puts a message into the session (it answers on its own).
@@ -21,7 +24,9 @@ How (the route a board thread proved on 11 Dec 2026):
           read while the turn goes on ends with {"type": "board.alive"}: the session still works. A read that fails
           says so: {"type": "board.unread", "at": <epoch>, "said": <the helper's own words>}. When those words are
           the account's usage limit, the board waits for the reset instead of counting the silence; the reads go on,
-          slower, until one gets through.
+          slower, until one gets through. A read through the board's helper costs no model call and still works at
+          the limit, so it no longer tells: a session with nothing new for PROBE_QUIET has the helper ask the account
+          (one small model call for all runs together), and a limit notice there is told the same way.
   launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
           once got 429 for half of them (Dec 2026). A run waiting for its slot says so every WAIT_REPORT seconds
@@ -59,21 +64,6 @@ How (the route a board thread proved on 11 Dec 2026):
           message that arrived shorter than it went is said in the thread and on the result ({"board_incomplete":
           {"brief": {...}}}). A send that fails on the way (19 Dec: "read ECONNRESET") is tried again, unless the log
           shows the message arrived after all: it never goes in twice.
-  reads   every read of a session (get_run_log, list_runs) is a RemoteTrigger call, and RemoteTrigger exists only
-          inside a model turn: one `claude -p` helper per read cost ~60 launches a minute with 47 cloud threads (19 Dec
-          2026: 11k helper runs, 1.2B cache-read tokens a day). So a run with a launch file reads through one shared
-          broker: it drops its request in <launch file's folder>/cloud-reads/ and waits for the answer file. The
-          first run that finds no live broker (broker.lock: pid and heartbeat) starts it detached
-          (`cloud_runner.py --broker <folder>`); it batches up to BATCH_MAX pending requests into ONE helper run that
-          makes one RemoteTrigger call each, maps every answer back by the call's own input, and exits after
-          BROKER_IDLE seconds without requests. A request whose call the helper left out gets an error, and the run's
-          usual retry takes it. Creates and sends stay the run's own. Every run's session is still read every `poll`
-          (never less often while quiet): a session that ended, failed or was archived shows up in the next round's
-          batch, at the price of one more call in a shared helper run, not one more helper run.
-          No model-free route: Claude Code documents no read of a cloud session's log or status outside a model turn
-          (`claude -p --cloud <id>` only queues a message, `--teleport` takes the session over, the routines HTTP API
-          only fires a run, local transcripts under ~/.claude/projects hold no cloud run and their format is internal),
-          so the one shared helper stays the reader.
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
@@ -93,6 +83,9 @@ import sys
 import time
 import uuid
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # started with -I
+import cloud_helper
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 # Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
@@ -148,6 +141,10 @@ ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept
 ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # quiet this long: not working any more
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
+helper_file = ""                          # run.json's helper_file: the board's shared helper; '' = every call the old way
+HELPER_WAIT = float(os.environ.get("BOARD_CLOUD_HELPER_WAIT_S") or 5)    # a run started just before its board's helper
+# a session with nothing new for this long has the helper ask whether the account can still make a model call
+PROBE_QUIET = float(os.environ.get("BOARD_CLOUD_PROBE_QUIET_S") or 300)
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
 usage_nonce = ""                           # this run's own usage command carries it: only its output is read
 MAX_TOKENS = 10 ** 12                       # a count at or above this is not a real one and is dropped
@@ -338,8 +335,23 @@ class NotMade(RuntimeError):
 
 
 def remote(claude, inp, timeout=240):
-    """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
+    """One RemoteTrigger call: through the board's helper where the run has one (no Claude Code start, no model), else
+    made by a short Claude Code run. Returns the API's answer as a model is shown it, or raises."""
     global spent
+    if helper_file:
+        if inp.get("action") == "create":
+            # the helper's create gets through at the usage limit too, and would leave a session that can't work:
+            # as before, no session is made while the account is out (the helper asks it, once for all runs)
+            said = cloud_helper.account(helper_file, claude=claude)[:300]
+            if ACCOUNT_OUT.search(said):
+                raise NotMade("the RemoteTrigger call was not made: " + said, said)
+        try:
+            return cloud_helper.call(helper_file, inp, timeout, claude)
+        except cloud_helper.Unavailable:
+            pass                                 # nothing went out: the call is made the old way
+        except cloud_helper.Lost as e:
+            if inp.get("action") == "create":    # it may have reached the cloud: a second create is a second session
+                raise RuntimeError(f"no answer to the new cloud task, which may exist all the same: {e}") from e
     # Claude Code may defer RemoteTrigger (no schema until ToolSearch loads it): the helper may load it, never anything
     # else. 19 Dec: after a restart, helpers that looked it up first ended with "done" and no call (ToolSearch denied)
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
@@ -392,394 +404,6 @@ def remote(claude, inp, timeout=240):
         raise NotMade("the RemoteTrigger call was not made: " + (said[:300] or p.stdout[-300:] or p.stderr[-300:]).strip(),
                       said)
     return body
-
-
-# ---- the shared read broker (module docstring, "reads") ---------------------------------------------------------------
-READS_DIR = "cloud-reads"                  # next to the launch file: the runners' read requests and their answers
-BROKER_LOCK = "broker.lock"                # {"pid", "beat"}: the one broker serving them
-BROKER_STALE = 60                          # a lock whose heartbeat is older than this was left by a broker that died
-BROKER_BEAT = 5                            # how often the broker renews its heartbeat
-BROKER_IDLE = float(os.environ.get("BOARD_CLOUD_BROKER_IDLE_S") or 120)   # no request this long: the broker exits
-BATCH_WAIT = float(os.environ.get("BOARD_CLOUD_BATCH_WAIT_S") or 2.5)     # a request waits this long for others
-BATCH_MAX = 10                             # reads in one helper run at most
-BATCH_HELPERS = 3                          # helper runs at once at most
-READ_WAIT = float(os.environ.get("BOARD_CLOUD_READ_WAIT_S") or 600)       # a runner's longest wait for its answer
-BROKER_SPAWN_GAP = 10                      # seconds a runner gives a broker it started to take the lock
-OLD_FILES = 900                            # answers nobody took and claims nobody answered are cleared after this
-# Windows process flags: the broker outlives the runner that started it
-# CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, never DETACHED_PROCESS: a process with no console at all gives every
-# console program it starts (each claude helper) a new, visible console window on the owner's desktop; with a hidden
-# console of its own, its helpers share that one and nothing shows (19 Dec: the first broker opened dozens of windows)
-DETACHED = 0x08000000 | 0x00000200
-NO_WINDOW = 0x08000000                     # CREATE_NO_WINDOW, for the broker's helper runs as well
-BREAKAWAY = 0x01000000                     # CREATE_BREAKAWAY_FROM_JOB
-
-
-def pid_alive(pid):
-    """Process `pid` still runs. Never os.kill(pid, 0) on Windows: there it ends the process."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if sys.platform == "win32":
-        import ctypes
-        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        h = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return bool(ctypes.GetLastError() == 5)  # type: ignore[attr-defined]  # access denied: it exists
-        try:
-            code = ctypes.c_ulong()
-            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
-                return True
-            return bool(code.value == 259)                   # STILL_ACTIVE
-        finally:
-            k32.CloseHandle(h)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    try:                                                     # a zombie of our own (a broker this runner started)
-        return os.waitpid(pid, os.WNOHANG)[0] != pid
-    except ChildProcessError:
-        return True
-
-
-def reads_dir(cfg):
-    """The shared folder of read requests, or "" when the run has no launch file (reads then go out one by one)."""
-    path = cfg.get("launch_file")
-    if not path or os.environ.get("BOARD_CLOUD_SHARED_READS", "1") == "0":
-        return ""
-    return os.path.join(os.path.dirname(os.path.abspath(path)), READS_DIR)
-
-
-def _read_json(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            v = json.load(f)
-        return v if isinstance(v, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _write_json(path, value):
-    """Write a file whole or not at all: a temporary file, then os.replace (atomic, also on Windows)."""
-    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(value, f)
-    for _ in range(20):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:                  # Windows: a reader has the target open this instant
-            time.sleep(0.05)
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    raise OSError(f"could not write {path}")
-
-
-def broker_live(folder):
-    """A broker serves `folder`: its lock holds a running pid and a heartbeat newer than BROKER_STALE."""
-    lock = os.path.join(folder, BROKER_LOCK)
-    got = _read_json(lock)
-    if got is None:
-        try:                                     # being written this instant: live while it is fresh
-            return time.time() - os.path.getmtime(lock) < BROKER_STALE
-        except OSError:
-            return False
-    try:
-        beat = float(got.get("beat") or 0)
-    except (TypeError, ValueError):
-        beat = 0.0
-    return time.time() - beat < BROKER_STALE and pid_alive(got.get("pid"))
-
-
-def start_broker(folder):
-    """Start the shared broker, detached: the same interpreter, isolated, this file with --broker <folder>."""
-    os.makedirs(folder, exist_ok=True)
-    # it serves every thread's runs, so it carries no one thread's mark (board/peers.py MARK, BOARD_RUN_THREAD): the
-    # board never takes it for that thread's agent, nor clears it with that thread's leftovers
-    env = {k: v for k, v in os.environ.items() if k not in ("BOARD_AGENT_RUN", "BOARD_RUN_THREAD")}
-    kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-                "close_fds": True, "cwd": os.path.dirname(os.path.abspath(__file__)), "env": env}
-    cmd = [sys.executable, "-I", os.path.abspath(__file__), "--broker", folder]
-    if sys.platform != "win32":
-        subprocess.Popen(cmd, start_new_session=True, **kw)
-        return
-    try:                                         # out of the starting run's job where the job allows it
-        subprocess.Popen(cmd, creationflags=DETACHED | BREAKAWAY, **kw)
-    except OSError:                              # it doesn't (the board's run jobs): inside it, still detached
-        subprocess.Popen(cmd, creationflags=DETACHED, **kw)
-
-
-def broker_read(folder, claude, inp, wait=None):
-    """One read through the shared broker: drop the request, start the broker when none serves, wait for the answer.
-    Returns the broker's answer {"ok", "body" | "error", "said", "ledger"?, "cost"?}; raises RuntimeError when none
-    came within READ_WAIT."""
-    os.makedirs(folder, exist_ok=True)
-    rid = uuid.uuid4().hex
-    req, res, work = (os.path.join(folder, f"{p}-{rid}.json") for p in ("req", "res", "work"))
-    ask = {"id": rid, "claude": claude, "input": inp, "at": time.time(), "pid": os.getpid()}
-    _write_json(req, ask)
-    end = time.time() + (READ_WAIT if wait is None else wait)
-    spawned = -float(BROKER_SPAWN_GAP)
-    checked = 0.0
-    while time.time() < end:
-        got = _read_json(res)
-        if got is not None:
-            try:
-                os.remove(res)
-            except OSError:
-                pass
-            return got
-        if time.time() - checked >= 2:
-            checked = time.time()
-            if not broker_live(folder) and time.time() - spawned >= BROKER_SPAWN_GAP:
-                if not os.path.exists(req) and not os.path.exists(res):
-                    _write_json(req, ask)        # claimed by a broker that died before it answered: asked again
-                    try:
-                        os.remove(work)
-                    except OSError:
-                        pass
-                start_broker(folder)
-                spawned = time.time()
-        time.sleep(0.2)
-    for path in (req, work):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    raise RuntimeError(f"the shared cloud reader gave no answer within {int(end - ask['at'])} s")
-
-
-def read(cfg, inp):
-    """A read of the cloud (get_run_log, list_runs): through the shared broker when the run has a launch file, else
-    one helper run of its own (remote). The run ledger gets the helper run once, from the runner it is counted to."""
-    global spent
-    folder = reads_dir(cfg)
-    if not folder:
-        return remote(cfg["claude"], inp)
-    got = broker_read(folder, cfg["claude"], inp)
-    ledger = got.get("ledger")
-    if isinstance(ledger, dict):
-        call_id = uuid.uuid4().hex
-        emit({"type": "board.call", "kind": "cloud-helper", "callId": call_id,
-              "facts": {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}})
-        if isinstance(ledger.get("modelUsage"), dict):
-            emit({"type": "board.usage", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
-                  "modelUsage": ledger["modelUsage"]})
-        elif isinstance(ledger.get("usage"), dict):
-            emit({"type": "board.usage", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
-                  "model": HELPER_MODEL, "usage": ledger["usage"]})
-        else:
-            emit({"type": "board.call_end", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
-                  "outcome": str(ledger.get("outcome") or "error")})
-    if isinstance(got.get("cost"), (int, float)):
-        spent += got["cost"]
-    if got.get("ok") and isinstance(got.get("body"), str):
-        return got["body"]
-    raise NotMade(str(got.get("error") or "the shared cloud reader gave no answer"), str(got.get("said") or ""))
-
-
-# all calls in ONE assistant message, as parallel tool calls: every further turn re-reads the whole context (cache
-# reads), so a batch costs about as many turns as one read, not one turn per read
-BATCH_ASK = ("Call the RemoteTrigger tool once for each of the {n} inputs below, all of them in one single message as "
-             "parallel tool calls, one JSON object per line, with exactly "
-             "that input each time (skip none, call none twice; copy each unchanged, add or drop no field):\n{lines}\nIf RemoteTrigger is not "
-             "loaded yet, first load it with ToolSearch (query \"select:RemoteTrigger\"). Then reply with the single word done. Do nothing else.")
-
-
-def batch_call(claude, inputs, timeout=None):
-    """One helper run making a RemoteTrigger call for each of `inputs` (distinct). Returns (answers: the API's answer
-    per input index, said: the helper's own words, ledger: its usage for the run ledger, cost)."""
-    ask = BATCH_ASK.format(n=len(inputs), lines="\n".join(json.dumps(i) for i in inputs))
-    ledger: dict = {}
-    try:
-        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger,ToolSearch", "--permission-mode", "auto",
-                            "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout or min(120 + 30 * len(inputs), 540),
-                           creationflags=NO_WINDOW if sys.platform == "win32" else 0)
-    except Exception as exc:
-        return {}, f"the helper run failed: {type(exc).__name__}", {"outcome": "error"}, 0.0
-    calls: dict = {}                              # tool_use id -> the input it was made with
-    answers: dict[int, str] = {}
-    said, cost = "", 0.0
-    for line in p.stdout.splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        if ev.get("type") == "result":
-            if isinstance(ev.get("total_cost_usd"), (int, float)):
-                cost += ev["total_cost_usd"]
-            if isinstance(ev.get("modelUsage"), dict) and ev["modelUsage"]:
-                ledger = {"modelUsage": ev["modelUsage"]}
-            elif isinstance(ev.get("usage"), dict) and ev["usage"]:
-                ledger = {"usage": ev["usage"]}
-            if isinstance(ev.get("result"), str):
-                said = ev["result"]
-        msg: dict = ev["message"] if isinstance(ev.get("message"), dict) else {}
-        for c in msg.get("content") or []:
-            if not isinstance(c, dict):
-                continue
-            if c.get("type") == "tool_use" and c.get("name") == "RemoteTrigger":
-                calls[c.get("id")] = c.get("input")
-            elif c.get("type") == "tool_result" and c.get("tool_use_id") in calls:
-                made = calls[c["tool_use_id"]]
-                # by the call's own input, never by its place: the helper may make the calls in any order
-                at = next((k for k, i in enumerate(inputs) if i == made and k not in answers), None)
-                if at is None:
-                    continue
-                b = c.get("content")
-                answers[at] = "".join(x.get("text", "") for x in b if isinstance(x, dict)) if isinstance(b, list) else str(b)
-    if not said:
-        said = (p.stdout[-300:] or p.stderr[-300:]).strip()
-    if not ledger:
-        ledger = {"outcome": "limit" if ACCOUNT_OUT.search(said or p.stderr[-500:]) else ("error" if not answers else "empty")}
-    return answers, said, ledger, cost
-
-
-def serve_batch(folder, claude, reqs):
-    """Answer the claimed requests `reqs` [(id, input)] with one helper run; identical inputs share one call."""
-    inputs: list = []
-    for _, inp in reqs:
-        if inp not in inputs:
-            inputs.append(inp)
-    try:
-        answers, said, ledger, cost = batch_call(claude, inputs)
-    except Exception as exc:                      # never a request left without an answer
-        answers, said, ledger, cost = {}, f"the helper run failed: {type(exc).__name__}", {"outcome": "error"}, 0.0
-    for n, (rid, inp) in enumerate(reqs):
-        k = inputs.index(inp)
-        out: dict = {"batch": len(inputs)}
-        if k in answers:
-            out.update(ok=True, body=answers[k])
-        elif answers:                             # the helper left this one out: no words of its own about it
-            out.update(ok=False, said="", error=f"the helper left this RemoteTrigger call out (it made {len(answers)} "
-                                                 f"of {len(inputs)})")
-        else:                                     # no call at all: its own words (a usage limit, say) are the reason
-            out.update(ok=False, said=said, error="the RemoteTrigger call was not made: " + (said[:300] or "no call"))
-        if n == 0:                                # the run's tokens and cost, counted once: to the first request's runner
-            out.update(ledger=ledger, cost=cost)
-        try:
-            _write_json(os.path.join(folder, f"res-{rid}.json"), out)
-        except OSError:
-            pass
-        try:
-            os.remove(os.path.join(folder, f"work-{rid}.json"))
-        except OSError:
-            pass
-
-
-def _take_lock(folder):
-    lock = os.path.join(folder, BROKER_LOCK)
-    for _ in range(3):
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"pid": os.getpid(), "beat": time.time()}, f)
-            return True
-        except FileExistsError:
-            if broker_live(folder):
-                return False
-            gone = f"{lock}.stale-{os.getpid()}"   # a broker that died: its lock is taken over
-            try:
-                os.replace(lock, gone)
-                os.remove(gone)
-            except OSError:
-                pass
-        except OSError:
-            return False
-    return False
-
-
-def _own_lock(folder):
-    got = _read_json(os.path.join(folder, BROKER_LOCK))
-    return got is None or str(got.get("pid")) == str(os.getpid())   # unreadable this instant: still ours
-
-
-def broker(folder):
-    """The shared reader: every few seconds the pending requests in `folder` go out in batches of BATCH_MAX, each one
-    helper run, BATCH_HELPERS at once at most. It exits after BROKER_IDLE seconds with no request, or when another
-    broker holds the lock."""
-    import concurrent.futures
-    os.makedirs(folder, exist_ok=True)
-    if not _take_lock(folder):
-        return
-    lock = os.path.join(folder, BROKER_LOCK)
-    pool = concurrent.futures.ThreadPoolExecutor(BATCH_HELPERS)
-    running: set = set()
-    last_req = beat = time.time()
-    try:
-        while os.path.isdir(folder):
-            now = time.time()
-            if now - beat >= BROKER_BEAT:
-                if not _own_lock(folder):
-                    break                         # another broker took over: it serves the requests from now on
-                try:
-                    _write_json(lock, {"pid": os.getpid(), "beat": now})
-                except OSError:
-                    pass
-                beat = now
-                for name in os.listdir(folder):  # answers nobody took, claims nobody answered
-                    if name.startswith(("res-", "work-")):
-                        try:
-                            if now - os.path.getmtime(os.path.join(folder, name)) > OLD_FILES:
-                                os.remove(os.path.join(folder, name))
-                        except OSError:
-                            pass
-            running = {f for f in running if not f.done()}
-            pending = []
-            for name in os.listdir(folder):
-                if name.startswith("req-") and name.endswith(".json"):
-                    try:
-                        pending.append((os.path.getmtime(os.path.join(folder, name)), name))
-                    except OSError:
-                        pass
-            pending.sort()
-            if pending:
-                last_req = now
-            free = BATCH_HELPERS - len(running)
-            if pending and free > 0 and (len(pending) >= BATCH_MAX or now - pending[0][0] >= BATCH_WAIT):
-                by_claude: dict[str, list] = {}
-                for _, name in pending[:free * BATCH_MAX]:
-                    rid = name[4:-5]
-                    work = os.path.join(folder, f"work-{rid}.json")
-                    try:
-                        os.replace(os.path.join(folder, name), work)
-                    except OSError:
-                        continue
-                    got = _read_json(work)
-                    if not got or not isinstance(got.get("input"), dict) or not got.get("claude"):
-                        try:
-                            os.remove(work)
-                        except OSError:
-                            pass
-                        continue
-                    by_claude.setdefault(str(got["claude"]), []).append((rid, got["input"]))
-                for claude, reqs in by_claude.items():
-                    for k in range(0, len(reqs), BATCH_MAX):
-                        running.add(pool.submit(serve_batch, folder, claude, reqs[k:k + BATCH_MAX]))
-            if not running and not pending and now - last_req > BROKER_IDLE:
-                break
-            time.sleep(0.25)
-    finally:
-        pool.shutdown(wait=True)
-        if _own_lock(folder):
-            try:
-                os.remove(lock)
-            except OSError:
-                pass
 
 
 def api_json(body):
@@ -998,7 +622,7 @@ def start(cfg):
         refused, found = "", None
         for _ in range(40):                                   # it fires about 90 s from now
             time.sleep(START_POLL)
-            runs = api_json(read(cfg, {"action": "list_runs", "trigger_id": trig})).get("data") or []
+            runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
             if runs:
                 found = runs[0]
                 break
@@ -1008,7 +632,7 @@ def start(cfg):
         url = found.get("url") or f"https://claude.ai/code/{sid}"
         lines: list[tuple[str, str, str]] = []
         for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
-            lines = log_lines(read(cfg, {"action": "get_run_log", "session_id": sid}))
+            lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
             # a sandbox the cloud refused ("env[error] Too many tasks at once"): the session never runs and is
             # archived, so nothing may go into it
             refused = next((t for _, k, t in lines if k.startswith("env[error]") and BUSY.search(t)), "")
@@ -1047,7 +671,7 @@ def read_since(cfg, sid, since):
         inp = {"action": "get_run_log", "session_id": sid}
         if cursor:
             inp["cursor"] = cursor
-        body = read(cfg, inp)
+        body = remote(cfg["claude"], inp)
         page = log_lines(body)
         lines = page + lines
         try:
@@ -1360,9 +984,9 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     tool_seq = 0
     started, busy = False, 0                     # the task began (the session answered or called a tool); refusals
     checked = not sent                          # the message's own user event: how much of it the session got
+    quiet_from = time.time()                    # when the session last showed something new
     while True:
         poll = cfg.get("poll", 45)
-        # never slower while the session is quiet: an end, a failure or an archived session is seen in the next round
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
@@ -1379,10 +1003,12 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
             continue
         failed = 0
+        fresh = False
         for at, kind, text in lines:
             if at <= since or (at, kind) in seen:
                 continue
             seen.add((at, kind))
+            fresh = True
             if kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result")):
                 started = True
             if kind.startswith("env[error]") and BUSY.search(text) and not started:
@@ -1434,6 +1060,18 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             elif kind == "result":
                 answer, incomplete = complete(cfg, sid, last or text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text, incomplete=incomplete)
+        if fresh:
+            quiet_from = time.time()
+        elif helper_file and time.time() - quiet_from >= PROBE_QUIET:
+            # the helper's reads get through at the usage limit too, so a read that works says nothing about the
+            # account: a session gone quiet has the helper ask it (at most one model call in a while, for all runs)
+            said = cloud_helper.account(helper_file, claude=cfg["claude"])[:300]
+            if ACCOUNT_OUT.search(said):
+                emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": said})
+                if cfg.get("end_on_limit"):
+                    say("· the account is out and the cloud session has gone quiet: " + said[:200])
+                    finish(said, error=True)
+                continue                         # not working while the account is out: no "board.alive"
         if working(since, lines):
             emit({"type": "board.alive", "session": sid})
 
@@ -1463,10 +1101,11 @@ def attach_point(cfg, sid):
 
 
 def main():
-    if len(sys.argv) > 2 and sys.argv[1] == "--broker":
-        broker(sys.argv[2])
-        return
+    global helper_file
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    helper_file = str(cfg.get("helper_file") or "")
+    if helper_file:
+        cloud_helper.await_helper(helper_file, HELPER_WAIT)
     sid = cfg.get("session") or ""
     try:
         if not sid:

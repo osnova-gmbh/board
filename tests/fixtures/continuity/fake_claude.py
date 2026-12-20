@@ -12,11 +12,13 @@ What a call does when the account is in:
       message names engines.txt, says "tick n" every 3 s for N seconds when the message says FAKE-SLOW N, and answers
       with the board's closing lines
   --output-format json (the decision engine, summaries): a short fixed answer
-  --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call(s) it asks for (one JSON input per
-      line: the shared read broker asks for several in one run), against a simulated cloud session (create, list_runs,
-      get_run_log); every call is a "cloud-helper" record, with the helper run's id as "batch". Control "drop_read":
-      {"session", "after", "times"} leaves out `times` get_run_log calls for that session after the first `after`; several calls come as one message of parallel tool_use
-      blocks
+  --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call it asks for, against a simulated
+      cloud session (create, list_runs, get_run_log)
+  mcp serve (cloud_helper.py's child): an MCP server on stdio that offers RemoteTrigger and answers the same three
+      calls against the same simulated sessions, as Claude Code's own gives them ({"status", "json", "summary"}).
+      It makes no model call, so the usage limit does not stop it. Control "mcp_no_tool": true leaves RemoteTrigger
+      out of its tools, "mcp_hang": "<action>" keeps every such call without an answer, "mcp_slow": N answers every
+      call N seconds late. Each start is recorded ("mcp-serve"), each call ("mcp-call"), and its end ("mcp-exit")
   --cloud <session> (cloud_runner.py's send): the message goes into the simulated session, which works on it as above
 The simulated session's log reads like the real get_run_log: each event on one line (its white space one space each),
 cut with "… [+N chars]" after as many characters as the real one keeps for its kind (LOG_CUTS: assistant text 2,000,
@@ -339,40 +341,13 @@ def condensed(text, kind="assistant"):
     return flat if len(flat) <= cut else flat[:cut] + f"… [+{len(flat) - cut} chars]"
 
 
-def helper_inputs(ask):
-    """The RemoteTrigger inputs a helper's prompt asks for: one JSON object per line (cloud_runner.remote asks for one,
-    the shared broker's batch for several)."""
-    m = re.search(r"field\):\n(.*?)\n(?:If RemoteTrigger|Then reply)", ask, re.S)
-    out = []
-    for line in (m.group(1).splitlines() if m else []):
-        try:
-            v = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(v, dict):
-            out.append(v)
-    return out or [{}]
-
-
-def dropped(c, inp):
-    """Control "drop_read": {"session": sid, "after": K, "times": N}: after K get_run_log calls for that session, the
-    helper leaves out the next N of them (a batch helper that skipped one call)."""
-    d = c.get("drop_read") or {}
-    if inp.get("action") != "get_run_log" or not d or inp.get("session_id") != d.get("session"):
-        return False
-    f = pathlib.Path(c.get("dir") or ".") / "drop-count.txt"
-    n = int(f.read_text() or 0) if f.is_file() else 0
-    f.write_text(str(n + 1))
-    after = int(d.get("after") or 0)
-    if after <= n < after + int(d.get("times") or 0):
-        (pathlib.Path(c.get("dir") or ".") / "drops.txt").write_text(str(n - after + 1))
-        return True
-    return False
-
-
-def remote_answer(c, inp):
-    """The API's answer to one RemoteTrigger call against the simulated cloud."""
+def trigger_answer(c, inp, direct=False):
+    """What the simulated cloud answers to one RemoteTrigger call: (HTTP status, the API's JSON, a log's lines or None).
+    direct: asked with no model in between, so also while the account is out; a session shows nothing it did after
+    the account ran out (it can't work either)."""
     action, now = inp.get("action"), time.time()
+    if direct and limited(c):
+        now = min(now, float(c.get("limit_from") or 0))
     if action == "create":
         trig = "trig_" + uuid.uuid4().hex[:10]
         sid = "session_" + trig.split("_", 1)[1]
@@ -385,24 +360,58 @@ def remote_answer(c, inp):
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
             save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
-        return "HTTP 200\n" + json.dumps({"trigger": {"id": trig}})
+        return 200, json.dumps({"trigger": {"id": trig}}), None
     if action == "list_runs":
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
-        return "HTTP 200\n" + json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]})
+        return 200, json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]}), None
     if action == "get_run_log":
         lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
-        return "HTTP 200\n" + json.dumps({"next_cursor": None}) + "\n" + "\n".join(lines)
-    return "HTTP 400\n" + json.dumps({"error": f"unknown action {action}"})
+        return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
+    return 400, json.dumps({"error": f"unknown action {action}"}), None
+
+
+def mcp_serve():
+    """`claude mcp serve`: JSON-RPC on stdio, one message a line, until the input closes. The control file is read at
+    every call, as everywhere here."""
+    record(ctl(), "mcp-serve", "", pid=os.getpid())
+    for raw in sys.stdin:
+        try:
+            m = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(m, dict) or "id" not in m:       # a notification: nothing to answer
+            continue
+        c, method, params = ctl(), m.get("method"), m.get("params") or {}
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion"), "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "claude/tengu", "version": "2.9.0-fake"}}
+        elif method == "tools/list":
+            tools = [{"name": "Read", "inputSchema": {"type": "object"}}]
+            if not c.get("mcp_no_tool"):
+                tools.append({"name": "RemoteTrigger", "inputSchema": {"type": "object"}})
+            result = {"tools": tools}
+        elif method == "tools/call" and params.get("name") == "RemoteTrigger":
+            inp = params.get("arguments") or {}
+            record(c, "mcp-call", json.dumps(inp)[:2000], action=inp.get("action"), pid=os.getpid())
+            if c.get("mcp_hang") == inp.get("action"):
+                continue                                   # the call is kept and never answered
+            time.sleep(float(c.get("mcp_slow") or 0))
+            status, answer, lines = trigger_answer(c, inp, direct=True)
+            result = {"content": [{"type": "text", "text": json.dumps(
+                {"status": status, "json": answer, **({"summary": lines} if lines else {})})}]}
+        else:
+            out({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": f"unknown: {method}"}})
+            continue
+        out({"jsonrpc": "2.0", "id": m["id"], "result": result})
+    record(ctl(), "mcp-exit", "", pid=os.getpid())         # its input closed: it ends by itself
 
 
 def helper_call(c):
-    """A short helper run: the RemoteTrigger call(s) its prompt asks for, made in reverse order when it asks for several
-    (as a model may: the caller has to match each answer by its input, never by its place)."""
-    inputs = helper_inputs(arg("-p") or "")
-    run = uuid.uuid4().hex[:12]
-    for inp in inputs:
-        record(c, "cloud-helper", json.dumps(inp)[:2000], action=inp.get("action"), batch=run, size=len(inputs))
+    ask = arg("-p") or ""
+    m = re.search(r"field\):\n(.*?)\n(?:If RemoteTrigger|Then reply)", ask, re.S)
+    inp = json.loads(m.group(1)) if m else {}
+    record(c, "cloud-helper", json.dumps(inp)[:2000], action=inp.get("action"))
     out({"type": "system", "subtype": "init", "session_id": "fake-helper"})
     if limited(c):
         limit_lines(c, "fake-helper")
@@ -420,18 +429,12 @@ def helper_call(c):
             return
         out({"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "toolu_search", "content": [{"type": "text", "text": "RemoteTrigger loaded"}]}]}})
-    # several calls go out as one assistant message of parallel tool_use blocks, their results in one user message (as
-    # the broker asks for them); one call as before
-    uses, results = [], []
-    for n, inp in enumerate(reversed(inputs) if len(inputs) > 1 else inputs):
-        if dropped(c, inp):
-            continue
-        tid = f"toolu_fake{n}" if len(inputs) > 1 else "toolu_fake"
-        uses.append({"type": "tool_use", "id": tid, "name": "RemoteTrigger", "input": inp})
-        results.append({"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": remote_answer(c, inp)}]})
-    if uses:
-        out({"type": "assistant", "message": {"role": "assistant", "content": uses}})
-        out({"type": "user", "message": {"role": "user", "content": results}})
+    status, answer, lines = trigger_answer(c, inp)
+    body = f"HTTP {status}\n{answer}" + ("" if lines is None else "\n" + lines)
+    out({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_fake", "name": "RemoteTrigger", "input": inp}]}})
+    out({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_fake", "content": [{"type": "text", "text": body}]}]}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.0})
 
 
@@ -473,7 +476,9 @@ def take(c, sid, text):
 def main():
     c = ctl()
     a = sys.argv[1:]
-    if "--cloud" in a:
+    if a[:2] == ["mcp", "serve"]:
+        mcp_serve()
+    elif "--cloud" in a:
         cloud_send(c)
     elif any("RemoteTrigger" in x for x in a):
         helper_call(c)
