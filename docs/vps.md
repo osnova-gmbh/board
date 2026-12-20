@@ -138,6 +138,32 @@ context.
   ssh board@<ip> board-relay post /api/threads/new - < body.json
   ```
 
+## A second board next to Board Main
+
+Two boards that watch the same repositories would both start the same repairs. Until boards claim work on GitHub,
+one board (Board Main) is the watcher, and the server's board watches only what its own threads opened:
+
+- `policy.json` on the server: `"own_orgs": []`. For repositories of an owner in `own_orgs` a board sweeps every
+  open PR (`board/pr_sweep.py`); with none, it follows only the PRs and branches of its own threads. The thread's
+  folder's own remote still counts as the user's for the decision engine.
+- `board-settings.json` on the server: `"nightly_ci_autodispatch": false` (nightly failures are Board Main's).
+- Copy the rest of Board Main's settings (engines, models, continuity, merge queue), not its Windows paths.
+
+## Agents on the PC
+
+Agents send work as the owner's Claude chats do, over SSH through the tailnet (the public address takes SSH from the
+admin address only), signed by the server's relay key:
+
+```sh
+echo "what is running?" | ssh -i ~/.ssh/id_board board@<tailnet IP> board-relay send ORCH -
+ssh -i ~/.ssh/id_board board@<tailnet IP> board-relay post /api/threads/new - < body.json
+```
+
+`body.json`: `title`, `first_message`, `cwd` (a folder on the server, e.g. `/home/board/work/<repo>`), `engine`,
+`cloud`, `size`. Reads: `GET https://<server>.<tailnet>.ts.net/` for the cookie, then `/api/state`. Writes go
+through `board-relay`, not the page cookie: over Tailscale the board cannot tell the owner's browser from another
+program on the owner's device.
+
 ## A phone that also needs another VPN
 
 A phone runs one VPN app at a time, so it cannot keep Tailscale and, say, Surfshark on together. The other VPN runs
