@@ -16,7 +16,7 @@ from functools import wraps
 from typing import Any
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import local_worktree, quiet, skills_check, winverify
+from . import local_worktree, quiet, quota, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -1378,6 +1378,8 @@ def _read_run(
                 turn.see(ev)
             act.see(ev)
             tokens.see(ev)                               # the tokens it used, for the run ledger
+            if not quiet:
+                quota.see(_start_eng, ev)                # the account's usage windows, when the line names them (Yellow/Red)
             classifier.see(ev, refused)
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 if not quiet:
@@ -1748,6 +1750,8 @@ def _read_run(
             msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+            if not cloud_run:      # codex exec writes its usage windows only into its session file (token_count)
+                quota.record(eng, quota.codex_session(agents.codex_session_file(codex_sid)), "codex-session")
             # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.
             title = str(t.get("title") or "").strip() or tid
             if (t.get("runId") == run_id and (msg.get("review") or t.get("codex_sid") == codex_sid)
@@ -1902,6 +1906,8 @@ def _read_run(
                                              # taken as an answer is the one just counted, not a success)
             gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
             continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
+            if current and not closed and not moved and not msg.get("review"):
+                quota.red_handover(tid, t, str(msg.get("id") or ""))   # Red: the next turn runs on the next engine
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
                                continuity.SESSION)
