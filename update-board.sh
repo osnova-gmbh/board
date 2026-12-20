@@ -137,7 +137,9 @@ say "board healthy on port $PORT at $WANT"
 # 7. previously active threads: each must still exist, and one that was running must run again (agent process alive)
 if [ -n "$BEFORE" ]; then
     LIST=$(echo "$BEFORE" | paste -sd, -)
-    for _ in $(seq 1 30); do
+    # the board brings cut-off threads back a few at a time (board/app.py RELAUNCH_PER_ROUND, RELAUNCH_GAP): allow for that
+    N=$(echo "$BEFORE" | wc -l)
+    for _ in $(seq 1 $(( (60 + 10 * N) / 3 ))); do
         STATES=$("$PY" -I scripts/running_threads.py --data "$DATA" --states "$LIST") || fail "board.db unreadable after the restart"
         echo "$STATES" | grep -q '=running-dead$' || break
         sleep 3

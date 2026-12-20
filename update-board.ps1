@@ -127,7 +127,9 @@ Say "board healthy on port $port at $want"
 if ($before.Count) {
   $list = $before -join ","
   $states = @()
-  for ($i = 0; $i -lt 30; $i++) {
+  # the board brings cut-off threads back a few at a time (board/app.py RELAUNCH_PER_ROUND, RELAUNCH_GAP): allow for that
+  $rounds = [int]((60 + 10 * $before.Count) / 3)
+  for ($i = 0; $i -lt $rounds; $i++) {
     $states = @(& $py -I (Join-Path $dir "scripts\running_threads.py") --data $data --states $list 2>$null)
     if ($LASTEXITCODE -ne 0) { Fail "board.db unreadable after the restart" }
     if (-not ($states | Where-Object { $_ -like "*=running-dead" })) { break }
