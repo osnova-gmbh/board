@@ -59,8 +59,8 @@ class Cloud:
         if not known:
             text = start + text
         cfg = cloud.run_config(tid, t, text)
-        if known and ctx.message.get("attachSince"):
-            cfg["attach_since"] = ctx.message["attachSince"]          # after a restart: look before sending
+        if ctx.message.get("attachSince"):
+            cfg["attach_since"] = ctx.message["attachSince"]          # also resumes retries before the first session exists
         if known:
             # the saved session may have been archived since: the runner then starts a new one with this opening
             # (the thread's goal and its last report) in front of the message

@@ -248,7 +248,7 @@ def emit(ev):
 
 
 def resumed_attempts(cfg, kind):
-    """Only a replacement watcher inherits its interrupted operation's budget."""
+    """Only a replacement runner inherits its interrupted operation's budget, even before a session exists."""
     saved = cfg.get("relay_retry") or {}
     if cfg.get("attach_since") and saved.get("failure") == kind:
         cfg.pop("relay_retry", None)

@@ -387,6 +387,8 @@ def trigger_answer(c, inp, direct=False):
         made.parent.mkdir(parents=True, exist_ok=True)
         n = int(made.read_text() or 0) + 1 if made.exists() else 1
         made.write_text(str(n))
+        if n <= int(c.get("rate_limit_creates") or 0):
+            return 429, json.dumps({"error": "Trigger creation rate limit reached. Try again in 1s"}), None
         if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
