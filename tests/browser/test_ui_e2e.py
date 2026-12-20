@@ -2568,6 +2568,8 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
              "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
         ],
         "permissions": [],
+        # A review round over the waiting thread would post to the orchestrator and move the screens to its card.
+        "orchRounds": {"on": False},
     }
     SqliteBoardStore(tmp_path / "board.db").write_state(state)
     with server(tmp_path) as (url, _), sync_playwright() as pw:
