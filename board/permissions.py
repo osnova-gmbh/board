@@ -702,13 +702,29 @@ def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], 
     rule: a second card never overwrites the first. Returns the held step. Under the lock."""
     rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
         ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
-    command = " ".join(step_text(req, 400).split())
+    command = step_text(req)
     card = {"command": command, "rule": rule, "classes": list(dict.fromkeys(classes)), "took": took, "at": store.now(),
             "userAlone": [c for c in classes if c in grants.USER_ALONE]}
+    restore_cards(t)
     old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
     cards = [c for c in held_cards(old) if c.get("command") != command] + [card]
     t["heldAsk"] = held_of(cards, old if old and not old.get("card") else None)
     return t["heldAsk"]
+
+
+def restore_cards(t: dict[str, Any]) -> None:
+    """Return a displayed question to the pending set before another turn replaces it."""
+    asked = t.get("askedStep") or {}
+    cards = held_cards(asked)
+    if not cards:
+        return
+    pending = t.get("heldAsk")
+    new = held_cards(pending)
+    commands = {c["command"] for c in new}
+    t["heldAsk"] = held_of([c for c in cards if c["command"] not in commands] + new,
+                           pending if pending and not pending.get("card") else None)
+    t.pop("askedStep", None)
+    t.pop("askedClasses", None)
 
 
 def held_cards(held: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -729,7 +745,7 @@ def held_of(cards: list[dict[str, Any]], prose: dict[str, Any] | None = None) ->
     if prose:
         return {**{k: v for k, v in prose.items() if k != "cards"}, "cards": cards}
     rules = list(dict.fromkeys(str(c.get("rule") or "") for c in cards))
-    return {"q": "; then ".join(f"run `{textrules.short(str(c['command']), 240)}`" for c in cards),
+    return {"q": "; then ".join(f"run `{c['command']}`" for c in cards),
             "at": min(str(c.get("at") or "") for c in cards) if cards else store.now(),
             "why": " · ".join(f"its card got no answer{' in ' + str(c['took']) if c.get('took') else ''}; "
                               f"rule: {c.get('rule')}" for c in cards),

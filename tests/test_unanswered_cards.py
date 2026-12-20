@@ -17,7 +17,6 @@ import threading
 import time
 import unittest
 from typing import Any
-from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-unanswered-cards-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -466,9 +465,9 @@ class HeldCardsBase(Base):
         self.assertEqual(self.gave_up(rid)[0], 200)
         return rid
 
-    def end_run_and_decide(self) -> str:
+    def end_run_and_decide(self, *, by_orch: bool = False) -> str:
         self.t.update(run="idle", status="need", deciding=True)
-        m = {"id": "m9", "thread": "T1", "text": "go", "at": stamp(600), "state": "answered", "answer": self.REPORT,
+        m = {"id": f"m{len(store.state['messages'])}", "by_orch": by_orch, "thread": "T1", "text": "go", "at": stamp(600), "state": "answered", "answer": self.REPORT,
              "startedAt": stamp(600), "answeredAt": stamp(0), "cost": 0.1}
         store.state["messages"].append(m)
         return decisions.decide_next("T1", m, textrules.parse_summary(m["answer"]))
@@ -592,11 +591,64 @@ class EachCardStandsOnItsOwn(HeldCardsBase):
 
     def test_a_review_turn_keeps_the_held_cards_for_the_next_decision(self) -> None:
         self.two_cards()
-        stalled = mock.patch.object(decisions.brakes, "stalled", return_value="no progress in 3 runs")
-        reviewed = mock.patch.object(decisions, "approach_reviewed", return_value=False)
-        with stalled, reviewed:
-            self.end_run_and_decide()
+        store.state["messages"].append({"id": "previous", "thread": "T1", "state": "answered",
+                                        "answer": "DONE: built\nLEFT: run the checks\nGOAL REACHED: no",
+                                        "text": "check", "at": stamp(900), "answeredAt": stamp(800)})
+        self.assertEqual(self.end_run_and_decide(by_orch=True), "review")
         self.assertEqual([c["command"] for c in self.t["heldAsk"]["cards"]], [KEY, RELEASE])
+
+    def test_a_status_question_after_the_card_is_displayed_preserves_both_steps(self) -> None:
+        cards = self.two_cards()
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        grants.user_spoke(self.t, "How is it going?")
+        self.t.update(options=[], needs="")
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertEqual(self.t["askedStep"]["cards"], cards)
+        for card in cards:
+            self.assertIn(card["command"], self.t["needs"])
+            self.assertIn(card["rule"], self.t["needs"])
+
+    def test_only_the_complete_question_can_be_approved(self) -> None:
+        _, first = self.ask(RELEASE)
+        _, second = self.ask("gh release create v2.0 --notes done")
+        for rid in (first, second):
+            self.assertEqual(self.gave_up(rid)[0], 200)
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertEqual(len(self.t["askedStep"]["cards"]), 2)
+        for text in ("Yes, go ahead (11:00): run `" + RELEASE + "`", "Yes, go ahead (11:00): run",
+                     "Yes, publish another release and push another branch"):
+            self.assertEqual(grants.approve_held(self.t, text, "ORCH"), ([], []))
+        self.assertNotIn("approved", self.t.get("goAheads", {}))
+        self.assertEqual(grants.approve_held(self.t, self.t["options"][0]["text"], "ORCH"), (["publish"], []))
+
+    def test_cloud_audit_checks_the_actual_command_against_the_approval(self) -> None:
+        from board import engines
+
+        self.time_out(RELEASE)
+        self.end_run_and_decide()
+        grants.approve_held(self.t, "Yes", "ORCH")
+        check = engines.get(engines.CLOUD).check_step
+        self.assertIsNone(check("T1", self.t, {}, RELEASE))
+        self.assertIsNotNone(check("T1", self.t, {}, "gh release create v2.0 --notes other"))
+
+    def test_long_commands_and_quoted_whitespace_are_distinct(self) -> None:
+        prefix = 'gh release create v1.0 --notes "' + "x" * 440
+        first, second = prefix + 'a  b"', prefix + 'a b"'
+        self.time_out(first)
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertIn(first, self.t["needs"])
+        self.assertEqual(grants.approve_held(self.t, "Yes", "ORCH"), (["publish"], []))
+        self.assertEqual(grants.current(self.t, command=first).get("publish"), "user")
+        for other in (first[:400], second, first.replace("a  b", "a\nb")):
+            self.assertNotIn("publish", grants.current(self.t, command=other))
+
+    def test_mixed_prose_does_not_widen_a_card_of_the_same_kind(self) -> None:
+        self.time_out(RELEASE)
+        self.t["heldAsk"] = permissions.with_cards({"q": "Publish the change", "classes": ["publish"],
+                                                     "at": stamp()}, self.t["heldAsk"])
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertEqual(grants.approve_held(self.t, "Yes", "ORCH"), (["publish"], []))
+        self.assertNotIn("publish", grants.current(self.t, command=RELEASE + " extra"))
 
     def test_an_approval_quoting_another_step_approves_nothing(self) -> None:
         self.time_out(RELEASE)
