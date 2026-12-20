@@ -82,19 +82,27 @@ everything.
 
 ## Sign-ins (the owner, over SSH)
 
-Nobody else sees these codes or tokens. Each one prints a link and a code to open on the laptop:
+Nobody else sees these codes or tokens. Each one prints a link and a code to open on the laptop, or asks for one:
 
 ```sh
-ssh root@<ip> tailscale up                       # signs the server in to the owner's tailnet
+ssh root@<ip> tailscale up --hostname=board-1    # signs the server in to the owner's tailnet
 ssh root@<ip> bash ~board/board/deploy/linux/enable-tailnet.sh
-ssh -t board@<ip> gh auth login --web            # GitHub: device code
-ssh -t board@<ip> claude                         # Claude Code: /login, then /exit
-ssh -t board@<ip> codex login --device-auth      # Codex: device code
+ssh -t board@<ip> "bash -lc 'gh auth login --web --git-protocol https && gh auth setup-git'"
+ssh -t board@<ip> "bash -lc claude"              # Claude Code: /login, then /exit
+ssh -t board@<ip> "bash -lc 'codex login --device-auth'"
+ssh -t board@<ip> "bash -lc 'agy login --no-browser'"
+ssh -t board@<ip> "bash -lc 'az login --use-device-code'"
+ssh -t board@<ip> "bash -lc 'hcloud context create boards'"   # asks for a Hetzner API token
 ```
 
 `enable-tailnet.sh` writes `/etc/board/board.env` (the tailnet name and the owner's login: no secrets), turns on
-Serve, and restarts the board. The first time, Tailscale may print a link to switch on HTTPS certificates for the
-tailnet. Open it, then run the script again. Its last line is the page's address.
+Serve (tailnet only, Funnel off), and restarts the board. The first time, Tailscale prints a link to switch on Serve
+for the tailnet. Open it, then run the script again. Its last line is the page's address.
+
+Every agent on the server can use what these sign-ins allow, as on the PC. A Hetzner token lets an agent create and
+delete servers in its project: give the server a token from a project that holds only boards. That is what lets a
+board make more servers when it needs them (`deploy/hetzner/create_board_server.py`, run on the board's server with
+`its active hcloud context).
 
 ## Connect
 
