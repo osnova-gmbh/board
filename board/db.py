@@ -1394,7 +1394,7 @@ class SqliteBoardStore:
             if require_pre_receipt and (record.get("turn") or record.get("client_message")):
                 return False
             stamp = utc_stamp()
-            if state == "abandoned":
+            if state == "abandoned" and (audit_extra or {}).get("by") == "observer":
                 # Automatic retirement must fence just this submission in the same
                 # transaction as the version-checked release, leaving later turns eligible.
                 mid = record.get("message")

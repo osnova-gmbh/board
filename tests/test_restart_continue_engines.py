@@ -696,6 +696,6 @@ def test_old_cloud_guard_keeps_session_or_live_watcher(tmp_path: Path) -> None:
             with sqlite3.connect(config.DATA / "board.db") as db:
                 db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
             cloudobserve.observe(tid, "")
-            assert not settle._routine_class(tid, t, [], time.time())
+            assert not settle.due(t, "cloud-request", time.time())
             assert cloudturns.has_guard(tid) and not t.get("hold")
     """)
