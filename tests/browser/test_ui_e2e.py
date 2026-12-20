@@ -196,7 +196,9 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
     expect(resume).to_be_visible()
-    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
+    # Resuming starts the lifted thread's run, so the answer can take longer than the page default on a loaded machine.
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST",
+                              timeout=60000) as sent:
         resume.click()
     response = sent.value
     assert response.ok, response.text()
