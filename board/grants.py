@@ -152,8 +152,11 @@ def _yes_to_asked(text: str, asked: list[str]) -> bool:
     words that name an asked kind as a go-ahead; never a no or a yes that puts the step off."""
     if useronly.REFUSAL.match(text.replace("’", "'")) or _puts_off(text):
         return False
-    plain_yes = FIRM_YES.match(text) or (YES.match(text) and "?" not in text)
-    return bool(plain_yes or set(useronly.go_ahead_classes(text)) & set(asked))
+    # YES also accepts standalone commands such as "push". An instruction must cover
+    # every held class before it can answer the question on the approver's behalf.
+    plain_yes = re.fullmatch(r"(?i)\s*(?:yes|yep|yeah|ok(?:ay)?|approved?|agreed|confirmed?|sure|fine|"
+                             r"go\s+ahead|do\s+(?:it|that|so|both|all)|proceed)(?:,?\s+go\s+ahead)?[.!\s]*", text)
+    return bool(plain_yes or set(asked).issubset(useronly.go_ahead_classes(text)))
 
 
 def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[list[str], list[str]]:

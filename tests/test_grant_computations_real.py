@@ -51,6 +51,13 @@ class GoAheads(GrantCase):
         g.user_spoke(t, 'Summarize the tests.')
         self.assertNotIn('push-feature', g.current(t))
 
+    def test_specific_instruction_cannot_approve_unrelated_or_additional_steps(self):
+        for asked in (['real-people'], ['push-feature', 'real-people']):
+            self.t['askedClasses'] = asked
+            for words in ('Push this branch', 'Yes, push this branch', 'Deploy to staging'):
+                self.assertEqual(self.grants.approve_held(self.t, words, 'ORCH'), ([], []))
+                self.assertEqual(self.t['askedClasses'], asked)
+
     def test_new_supervisor_approval_after_spent_user_grant_lasts_one_run(self):
         g, t = self.grants, self.t
         t['askedClasses'] = ['real-people']
