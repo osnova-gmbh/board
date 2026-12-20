@@ -750,13 +750,19 @@ MERGE_REFUSED = {
 }
 
 
+def repair_status(check: dict[str, Any]) -> bool:
+    """Legacy lease writes are not evidence of a CI job. Never mask failures."""
+    return (str(check.get("state") or "").upper() == "SUCCESS"
+            and str(check.get("context") or "").lower().startswith("board-repair/"))
+
+
 def latest_checks(checks: Any) -> list[dict[str, Any]]:
     """The checks of a head as they stand now: GitHub's statusCheckRollup keeps every attempt of a re-run job, so a job
     that failed and went green when it ran again is there twice. Of each check (its workflow and name, or a status's
     context) only the newest attempt counts, by when it started (gh pr checks does the same)."""
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
     for i, c in enumerate(checks if isinstance(checks, list) else []):
-        if not isinstance(c, dict):
+        if not isinstance(c, dict) or repair_status(c):
             continue
         name = str(c.get("name") or c.get("context") or "") or f"#{i}"      # a check without a name stands alone
         key = (str(c.get("__typename") or ""), str(c.get("workflowName") or ""), name)
@@ -3454,7 +3460,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
+OPEN_ROUTES = (r"(?:send|orch/view|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard))")
 
 

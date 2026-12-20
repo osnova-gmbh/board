@@ -1,0 +1,20 @@
+import pathlib,json,hashlib,subprocess
+d=pathlib.Path('.host683/cloud1')
+lines=[]
+for p in d.rglob('*'):
+ if not p.is_file():continue
+ if p.suffix in ('.png','.webm') or p.name=='timeline.jsonl':
+  lines.append(f'{p.as_posix()} {hashlib.sha256(p.read_bytes()).hexdigest()}')
+ if p.name=='run.json':
+  r=json.loads(p.read_bytes())
+  print('runner',p.relative_to(d),list(r),bool(r.get('environment')))
+ if p.suffix=='.jsonl' and 'ORCH' in p.name:
+  kinds=set()
+  for l in p.read_text(errors='replace').splitlines():
+   try:r=json.loads(l)
+   except ValueError:continue
+   if isinstance(r,dict):
+    kinds.add(str(r.get('type'))[:45])
+  print(p.name,sorted(kinds)[:25])
+print(*lines,sep='\n')
+(d/'manifest.txt').write_text('\n'.join(lines)+'\n')

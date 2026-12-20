@@ -1,0 +1,10 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___ CIWatch.test_transport_real_repository_rotation_and_closed_scope_cleanup ___
+tests/test_ci_watch_real.py:471: in test_transport_real_repository_rotation_and_closed_scope_cleanup
+    self.assertEqual(first | queried(), expected)
+E   AssertionError: Items in the second set but not the first:
+E   'acme/rotation-9'
+=========================== short test summary info ============================
+FAILED tests/test_ci_watch_real.py::CIWatch::test_transport_real_repository_rotation_and_closed_scope_cleanup
+1 failed, 20 deselected in 1.38s

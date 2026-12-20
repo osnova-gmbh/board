@@ -354,15 +354,29 @@ def test_staging_is_only_a_separate_checkout_of_the_same_repository(boards, tmp_
     assert wt.staging_folder() == ""
 
 
-def test_thread_that_has_worked_keeps_the_folder_of_its_conversation(boards):
-    t, msg, main_dir, _, _ = boards
-    t["ccid"] = "a-conversation-kept-under-this-folder"
+@pytest.mark.parametrize("history", ["ccid", "codex_sid", "pi_sid", "agy_sid", "answered", "stopped"])
+@pytest.mark.parametrize("target", ["main", "staging"])
+def test_resumed_work_leaves_live_branch_and_dirty_index_intact(boards, history, target):
+    t, msg, main_dir, staging_dir, _ = boards
+    live = main_dir if target == "main" else staging_dir
+    t["cwd"] = str(live)
+    if history in ("answered", "stopped"):
+        store.state["messages"].insert(0, {"id": "m0", "thread": "T648", "text": "earlier", "state": history})
+    else:
+        t[history] = "existing-conversation"
+    (live / "file").write_text("staged work")
+    git(live, "add", "file")
+    (live / "file").write_text("unstaged work")
     assert wt.prepare("T648", t, msg)
-    assert t["cwd"] == str(main_dir) and not t.get("localWorktree")
-    t.pop("ccid")
-    store.state["messages"].insert(0, {"id": "m0", "thread": "T648", "text": "earlier", "state": "answered"})
+    isolated = pathlib.Path(t["cwd"])
+    assert isolated == staging_dir / ".worktrees" / "T648"
+    assert git(isolated, "branch", "--show-current") == "board/T648"
+    git(isolated, "switch", "-c", "separate-task")
     assert wt.prepare("T648", t, msg)
-    assert t["cwd"] == str(main_dir) and not t.get("localWorktree")
+    assert t["cwd"] == str(isolated)
+    assert git(live, "branch", "--show-current") == target
+    assert git(live, "show", ":file") == "staged work"
+    assert (live / "file").read_text() == "unstaged work"
 
 
 def test_folders_that_are_not_a_boards_checkout_are_left_alone(boards, tmp_path):

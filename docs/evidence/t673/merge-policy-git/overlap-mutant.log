@@ -1,0 +1,11 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ MergePolicyGit.test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed _
+tests/test_merge_policy_git.py:145: in test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed
+    self.assertEqual(self.verdict(suffix).action, "refuse")
+E   AssertionError: 'allow' != 'refuse'
+E   - allow
+E   + refuse
+=========================== short test summary info ============================
+FAILED tests/test_merge_policy_git.py::MergePolicyGit::test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed
+1 failed, 9 deselected in 1.18s

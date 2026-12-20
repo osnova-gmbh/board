@@ -62,7 +62,7 @@ class HeldStepApprovals(RelayBoard):
     def verdict(self, thread: dict[str, Any], command: str) -> list[Any]:
         """The board's command check on the step, with the go-aheads the saved thread holds."""
         return self.evaluate('from board import grants, policy; t=json.loads(sys.argv[2]); '
-                             'v=policy.command_verdict(sys.argv[3], sys.argv[4], grants.current(t), set()); '
+                             'v=policy.command_verdict(sys.argv[3], sys.argv[4], grants.current(t, command=sys.argv[3]), set()); '
                              'print(json.dumps([v.action, list(v.classes)]))', json.dumps(thread), command, str(self.data))
 
     def assert_approved_by(self, by: str) -> dict[str, Any]:
@@ -83,6 +83,7 @@ class HeldStepApprovals(RelayBoard):
         self.assertIn(FEATURE_PUSH, entry['step'])
         # the board's own command check now lets the held push through, on the approver's yes
         self.assertEqual(self.verdict(t, FEATURE_PUSH), ['allow', ['push-feature']])
+        self.assertEqual(self.verdict(t, FEATURE_PUSH + '-other')[0], 'user')
         return t
 
     def assert_still_the_users(self, result: dict[str, Any], cls: str, by: str) -> None:

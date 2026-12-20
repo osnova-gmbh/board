@@ -94,6 +94,17 @@ with app.Server(("127.0.0.1", 0), web.H) as server:
         server.shutdown()
         worker.join(timeout=5)
         server.server_close()
+        # A review hand-back can already be inside unlocked CLI discovery/spawn.
+        # RESTARTING refuses new starts; wait for admitted starts to publish their
+        # real process handles before taking the cleanup snapshot.
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            with store.lock:
+                starting = dict(runs._starting)
+            if not starting:
+                break
+            time.sleep(.02)
+        assert not starting, f"fixture starts failed to settle: {starting}"
         from board import intake
         intake_proc = intake._proc.get("p")
         intake.stop("test fixture shutdown")
@@ -106,6 +117,8 @@ with app.Server(("127.0.0.1", 0), web.H) as server:
         diagnostics.set()
         watchdog.join(timeout=5)
         assert not watchdog.is_alive(), "fixture diagnostic thread leaked"
+        if sys.platform.startswith("linux"):
+            reap_fixture_children()
 '''
 CALLER = r'''
 import http.client, json, subprocess, sys
@@ -164,6 +177,8 @@ class HTTPBoard(unittest.TestCase):
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / "settings.json"),
                         BOARD_AUTHORITY=str(self.data / "authority.md"), BOARD_POLICY="strict", BOARD_PORT="0",
                         BOARD_MOBILE_BEARER_TOKEN=self.bearer)
+        from provider_environment import isolate_provider_discovery
+        isolate_provider_discovery(self.env, self.data)
         self.prepare_environment(self.env)
         self.log = self.enterContext((self.data / "server.log").open("w+", encoding="utf-8"))
         seed = {"threads": {tid: {"id": tid, "title": title, "goal": "g", "status": "need", "run": "idle",
@@ -189,12 +204,27 @@ class HTTPBoard(unittest.TestCase):
     def prepare_seed(self, seed):
         """Subclasses provide initial persisted scenario state before the server starts."""
 
-    def process(self, code, *args, control=None):
+    def process(self, code, *args, control=None, cleanup=None):
         # Contain the whole fixture tree before it can create children. In particular,
         # killing a timed-out Windows server must also release provider executables.
         from browser_fixture import _WindowsBrowserJob
         job = _WindowsBrowserJob() if os.name == "nt" else None
         proc = None
+        if sys.platform.startswith("linux"):
+            # A killed pytest owner cannot run addCleanup. Request a real kernel
+            # parent-death signal; raising exits through the server's finally block.
+            code = ("import atexit,ctypes,os,signal,sys\n"
+                    f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+                    "from process_security import reap_fixture_children\n"
+                    "if ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0): raise OSError(ctypes.get_errno())\n"
+                    "atexit.register(reap_fixture_children)\n"
+                    "def _owner_gone(*args):\n"
+                    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                    "    reap_fixture_children()\n"
+                    "    raise SystemExit(0)\n"
+                    "signal.signal(signal.SIGTERM, _owner_gone)\n"
+                    "if ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGTERM,0,0,0): raise OSError(ctypes.get_errno())\n"
+                    f"if os.getppid() != {os.getpid()}: raise SystemExit(0)\n" + code)
         try:
             proc = subprocess.Popen([sys.executable, "-B", "-I", "-u", "-c", code, *args], env=self.env,
                                     stdin=subprocess.DEVNULL if control else subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
@@ -268,7 +298,7 @@ class HTTPBoard(unittest.TestCase):
             output = self.log.read()
             self.assertFalse(timed_out, "fixture process failed to stop: " + output)
             self.assertEqual(proc.returncode, 0, output)
-        self.addCleanup(close)
+        (self.addCleanup if cleanup is None else cleanup)(close)
         return proc
 
     def line(self, proc):
@@ -316,6 +346,12 @@ class HTTPBoard(unittest.TestCase):
             headers["Authorization"] = f"Bearer {self.bearer}"
         elif auth:
             headers["Cookie"] = self.cookie
+            if path in ("/api/send", "/api/threads/new", "/api/edit"):
+                # A Python API client is not a browser. Use explicitly configured
+                # native credentials, never spoof browser process/Fetch metadata.
+                headers["Authorization"] = "Bearer " + self.env["BOARD_MOBILE_BEARER_TOKEN"]
+                if isinstance(body, dict):
+                    body = {"via": "typed", **body}
         try:
             client.request("GET" if body is None else "POST", path, body if isinstance(body, bytes) else None if body is None else json.dumps(body), headers)
             response = client.getresponse()

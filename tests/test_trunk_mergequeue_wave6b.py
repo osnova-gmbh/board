@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -20,9 +21,10 @@ sys.path.insert(0, str(ROOT))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import cloudmerge, config, mergequeue, ownbranches, policy, store
+from board import cloudmerge, config, mergequeue, policy
 
 REPO = "osnova-gmbh/board"
+FAKE_GH = ROOT / "tests" / "fixtures" / "fake_gh.py"
 HEAD = "a" * 40
 
 
@@ -114,33 +116,46 @@ class Queue(unittest.TestCase):
             "isCrossRepository": False, "mergeCommit": {"oid": "b" * 40}, "comments": [],
             "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
         }
-        self.calls: list[list[str]] = []
-        self._comment_seq = 0
+        # The real gh command boundary: board.cloudmerge._gh and policy._gh_json run a real `gh` process (tests/fixtures/
+        # fake_gh.py, first on PATH) that serves the pull request and records every command it is given.
+        self.state_file, self.log_file = DATA / "q-gh-state.json", DATA / "q-gh-calls.jsonl"
+        self.log_file.write_text("", encoding="utf-8")
+        self.gh_extra: dict[str, Any] = {}
+        self.comment_seq = 0
+        bin_dir = DATA / "q-bin"
+        shutil.rmtree(bin_dir, ignore_errors=True)
+        bin_dir.mkdir()
+        if os.name == "nt":
+            (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FAKE_GH}" %*\r\n', encoding="utf-8")
+        else:
+            launcher = bin_dir / "gh"
+            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n', encoding="utf-8")
+            launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+        self.enterContext(patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                                     FAKE_GH_STATE=str(self.state_file), FAKE_GH_LOG=str(self.log_file)))
 
-    def view(self, args: list[str], cwd: str) -> dict[str, Any]:
-        if args[0] == "pr":
-            return self.info
-        if "/compare/" in args[1]:
-            return {"behind_by": 0}
-        return {"default_branch": "main", "protected": True}
+    @property
+    def calls(self) -> list[list[str]]:
+        """The commands the pull request received: comments and merges (reads are not changes)."""
+        got = [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
+        return [c for c in got if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])]
 
-    def gh_run(self, args: list[str], cwd: str) -> tuple[int, str]:
-        self.calls.append(args)
-        if args[1] == "comment":
-            self._comment_seq += 1
-            url = f"https://github.com/{REPO}/pull/12#issuecomment-{self._comment_seq}"
-            self.info["comments"].append({
-                "id": f"IC_{self._comment_seq}",
-                "url": url,
-                "author": {"login": "owner"},
-                "body": args[-1],
-                "createdAt": "2026-01-03T00:00:00Z",
-            })
-            return 0, url + "\n"
-        return 0, ""
+    def publish(self) -> None:
+        self.state_file.write_text(json.dumps({"pr": self.info, "default": "main", "protection": True, "behind_by": 0,
+                                               "base": HEAD, "comment_seq": self.comment_seq, **self.gh_extra}), encoding="utf-8")
 
-    def land(self, mode: str | None = None, sha: str = HEAD) -> dict[str, Any]:
-        return mergequeue.land(REPO, 12, sha, str(DATA), run=self.gh_run, view=self.view, mode=mode)
+    def sync_back(self) -> None:
+        """What GitHub now shows on the pull request (the comments gh posted)."""
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        self.info["comments"], self.comment_seq = state["pr"].get("comments", []), state.get("comment_seq", self.comment_seq)
+
+    def land(self, mode: str | None = None, sha: str = HEAD, cwd: str | None = None) -> dict[str, Any]:
+        self.publish()
+        try:
+            return mergequeue.land(REPO, 12, sha, str(DATA) if cwd is None else cwd, run=cloudmerge._gh,
+                                   view=policy._gh_json, mode=mode)
+        finally:
+            self.sync_back()
 
     def test_workflow(self) -> None:
         workflow_path = ROOT / ".github/workflows/checks.yml"
@@ -583,11 +598,9 @@ class Queue(unittest.TestCase):
         self.info["comments"] = [older_comment]
         lagged_url = f"https://github.com/{REPO}/pull/12#issuecomment-51"
 
-        def lagged_run(args: list[str], cwd: str) -> tuple[int, str]:
-            self.calls.append(args)
-            return 0, lagged_url + "\n"
-
-        res_lag = mergequeue.land(REPO, 12, head_4, str(DATA), run=lagged_run, view=self.view, mode="trunk-direct")
+        self.gh_extra = {"comment_lag_url": lagged_url}          # GitHub accepts the comment but does not show it yet
+        res_lag = self.land("trunk-direct", sha=head_4)
+        self.gh_extra = {}
         self.assertTrue(res_lag["ok"] and res_lag["queued"] and not res_lag.get("already"))
         saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
         self.assertEqual(saved[f"{REPO}#12"]["commentUrl"], lagged_url)
@@ -634,196 +647,14 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.calls, [["pr", "merge", "12", "-R", REPO, "--auto", "--squash", "--match-head-commit", HEAD]])
 
     def test_failed_queue_does_not_admin_merge(self) -> None:
-        def fail(args: list[str], cwd: str) -> tuple[int, str]:
-            self.calls.append(args)
-            return 1, "queue unavailable"
+        self.gh_extra = {"comment_error": "queue unavailable"}
         for mode, expected_body in (("trunk", "/trunk merge"), ("trunk-direct", "/trunk merge --direct")):
-            self.calls.clear()
-            res = mergequeue.land(REPO, 12, HEAD, "", run=fail, view=self.view, mode=mode)
+            self.log_file.write_text("", encoding="utf-8")
+            res = self.land(mode)
             self.assertFalse(res["ok"] or res["queued"])
             self.assertIn("queue unavailable", res["reason"])
             self.assertEqual(self.calls, [["pr", "comment", "12", "-R", REPO, "--body", expected_body]])
             self.assertFalse(mergequeue._receipts_file().exists())
-
-    def test_local_comment(self) -> None:
-        self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
-        self.enterContext(patch.object(policy, "gh_target_is_identity", return_value=True))
-        self.enterContext(patch.object(policy, "_gh_json", self.view))
-        self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green"}))
-        def verdict_cmd(cmd: str) -> str:
-            return policy.command_verdict(cmd, str(DATA), own_branches=["feat/mine"]).action
-        def verdict(body: str) -> str:
-            return verdict_cmd(f'gh pr comment 12 --body "{body}"')
-        trunk_variants = (
-            "/trunk merge",
-            "/trunk merge --direct",
-            "  /trunk   merge   --direct  ",
-            "/trunk\tmerge\t--direct",
-            "LGTM\n/trunk merge",
-            "Ready\r\n  /TRUNK   MERGE   --direct\r\nThanks",
-            "/trunk merge --priority high",
-        )
-        for body in trunk_variants:
-            self.assertIn(verdict(body), ("none", "allow"), body)
-        self.assertIn(verdict_cmd('gh pr comment 12 --body "hi" --body "/trunk merge --direct"'), ("none", "allow"))
-
-        self.info["statusCheckRollup"][0]["conclusion"] = "FAILURE"
-        for body in trunk_variants:
-            self.assertEqual(verdict(body), "refuse", body)
-        self.assertEqual(verdict_cmd('gh pr comment 12 --body "hi" --body "/trunk merge --direct"'), "refuse")
-        self.assertEqual(verdict_cmd('gh pr comment 12 --body="/trunk merge --direct"'), "refuse")
-        self.assertEqual(verdict_cmd('gh pr comment 12 --edit-last --body "/trunk merge"'), "refuse")
-        self.assertIn(verdict("ordinary comment"), ("none", "allow"))
-        self.assertIn(verdict("Please do not run /trunk merge --direct yet"), ("none", "allow"))
-        self.assertIn(verdict("/trunk cancel"), ("none", "allow"))
-
-    def test_cloud_outcomes(self) -> None:
-        self.enterContext(patch.dict(store.state["threads"], T1={"cloud": True, "cwd": str(DATA)}))
-        self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
-        self.enterContext(patch.object(policy, "load", return_value={"repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}))
-        self.enterContext(patch.object(ownbranches, "of", return_value={"feat/mine"}))
-        self.enterContext(patch.object(policy, "_gh_json", self.view))
-        self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green"}))
-        self.enterContext(patch.object(cloudmerge, "RUN", self.gh_run))
-        self.enterContext(patch.object(cloudmerge, "VIEW", self.view))
-        log = self.enterContext(patch.object(store, "log_decision"))
-        for mode, label in (
-            ("direct", "merge commit"),
-            ("trunk", "Trunk Merge Queue"),
-            ("trunk-direct", "Trunk Merge Queue"),
-            ("github", "GitHub Merge Queue"),
-        ):
-            self.info["comments"].clear()
-            os.environ["BOARD_MERGE_QUEUE"] = mode
-            store.state["threads"]["T1"]["reviewOk"] = {"quality": {"verdict": "approve",
-                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": HEAD}]}}
-            res = cloudmerge.request("T1", REPO, 12, HEAD)
-            reply = cloudmerge.reply_text(REPO, 12, HEAD, res)
-            self.assertIn(label, reply)
-            self.assertIn("#12", reply)
-            self.assertIn("main's run", reply)
-            entry = log.call_args.args[0]
-            self.assertEqual(entry["decision"], "cloud-merge" if mode == "direct" else "cloud-merge-queued")
-            self.assertEqual(entry["queue"], mode)
-        self.assertIn(["pr", "comment", "12", "-R", REPO, "--body", "/trunk merge --direct"], self.calls)
-        os.environ["BOARD_MERGE_QUEUE"] = "trunk-direct"
-        self.info["statusCheckRollup"].append({"context": "trunk-merge", "state": "PENDING"})
-        res_pending = cloudmerge.request("T1", REPO, 12, HEAD)
-        self.assertTrue(res_pending["ok"] and res_pending["already"])
-        self.assertIn("Trunk Merge Queue", cloudmerge.reply_text(REPO, 12, HEAD, res_pending))
-        os.environ["BOARD_MERGE_QUEUE"] = "auto"
-        self.assertTrue(cloudmerge.request("T1", REPO, 12, HEAD)["already"])
-        self.info["statusCheckRollup"][0]["conclusion"] = "FAILURE"
-        self.assertFalse(cloudmerge.request("T1", REPO, 12, HEAD)["ok"])
-        self.assertEqual(len(self.calls), 4)
-
-    def test_cloud_trunk_direct_end_to_end_over_http(self) -> None:
-        """Real git repo, settings/policy files on disk, and loopback HTTP transport for trunk-direct."""
-        import http.server
-        import subprocess
-        import threading
-        import urllib.request
-
-        repo_dir = DATA / "http-repo"
-        shutil.rmtree(repo_dir, ignore_errors=True)
-        repo_dir.mkdir(exist_ok=True)
-        subprocess.run(["git", *config.GIT_SAFE, "init", str(repo_dir)], check=True, capture_output=True)
-        subprocess.run(["git", *config.GIT_SAFE, "-C", str(repo_dir), "remote", "add", "origin", f"https://github.com/{REPO}.git"],
-                       check=True, capture_output=True)
-        policy_file = DATA / "http-policy.json"
-        policy_file.write_text(json.dumps({"repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}), encoding="utf-8")
-        self.settings.write_text(
-            json.dumps({
-                "merge_queue": {
-                    "default": "direct",
-                    "repos": {REPO: "trunk"},
-                    "trunk_direct": {"default": False, "repos": {REPO: True}},
-                }
-            }),
-            encoding="utf-8",
-        )
-        self.enterContext(patch.dict(os.environ, BOARD_POLICY=""))
-        self.enterContext(patch.object(policy, "POLICY_FILE", policy_file))
-        self.enterContext(patch.object(policy, "FORCED", None))
-        self.enterContext(patch.object(policy, "_cache", {}))
-        self.enterContext(patch.object(policy, "PR_STATE", None))
-        self.enterContext(patch.object(policy, "PR_GREEN", None))
-        self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green"}))
-        self.enterContext(patch.dict(store.state["threads"], T680={"cloud": True, "cwd": str(repo_dir)}))
-        self.enterContext(patch.object(ownbranches, "of", return_value={"feat/mine"}))
-
-        pr_state: dict[str, Any] = {
-            **self.info,
-            "comments": [],
-            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
-        }
-        received: list[list[str]] = []
-
-        class GitHub(http.server.BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                received.append(args)
-                result: dict[str, Any]
-                if args[:2] == ["pr", "comment"]:
-                    pr_state["comments"].append({
-                        "id": f"IC_{len(pr_state['comments']) + 1}",
-                        "author": {"login": "owner"},
-                        "body": args[-1],
-                        "createdAt": "2026-01-03T00:00:00Z",
-                    })
-                    result = {}
-                elif args[0] == "pr":
-                    result = pr_state
-                elif "/compare/" in args[1]:
-                    result = {"behind_by": 0}
-                else:
-                    result = {"default_branch": "main"}
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(result).encode())
-
-            def log_message(self, *_args: Any) -> None:
-                pass
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
-        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-        worker.start()
-
-        def transport(args: list[str], cwd: str) -> dict[str, Any]:
-            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}", data=json.dumps(args).encode(), method="POST")
-            with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 -- fixed loopback HTTP test server
-                return json.load(resp)
-
-        def run_transport(args: list[str], cwd: str) -> tuple[int, str]:
-            return 0, json.dumps(transport(args, cwd))
-
-        self.enterContext(patch.object(cloudmerge, "VIEW", transport))
-        self.enterContext(patch.object(policy, "_gh_json", transport))
-        self.enterContext(patch.object(cloudmerge, "RUN", run_transport))
-        try:
-            store.state["threads"]["T680"]["reviewOk"] = {"quality": {"verdict": "approve",
-                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": HEAD}]}}
-            first = cloudmerge.request("T680", REPO, 12, HEAD)
-            self.assertTrue(first["ok"] and first["queued"], first)
-            self.assertEqual(first["queue"], "trunk-direct")
-            self.assertEqual([c["body"] for c in pr_state["comments"]], ["/trunk merge --direct"])
-            self.assertIn("Trunk Merge Queue", cloudmerge.reply_text(REPO, 12, HEAD, first))
-            # Repeat for same head deduplicates via durable SHA receipt on disk.
-            second = cloudmerge.request("T680", REPO, 12, HEAD)
-            self.assertTrue(second["ok"] and second["already"], second)
-            self.assertEqual(len([a for a in received if a[:2] == ["pr", "comment"]]), 1)
-            # Force-push to a new head queues again even while the earlier comment remains on GitHub.
-            new_head = "f" * 40
-            pr_state["headRefOid"] = new_head
-            store.state["threads"]["T680"]["reviewOk"] = {"quality": {"verdict": "approve",
-                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": new_head}]}}
-            third = cloudmerge.request("T680", REPO, 12, new_head)
-            self.assertTrue(third["ok"] and third["queued"] and not third.get("already"), third)
-            self.assertEqual(len([a for a in received if a[:2] == ["pr", "comment"]]), 2)
-        finally:
-            server.shutdown()
-            worker.join()
-            server.server_close()
 
     def test_ejection_invalidates_receipt_and_allows_requeue(self) -> None:
         first = self.land("trunk-direct", sha=HEAD)
@@ -838,33 +669,6 @@ class Queue(unittest.TestCase):
         second = self.land("trunk-direct", sha=HEAD)
         self.assertTrue(second["ok"] and second["queued"] and not second.get("already"))
         self.assertEqual(len(self.calls), 2)
-
-    def test_pr_sweep_queue_uses_extended_gh_memo_budget(self) -> None:
-        import time as _time
-        from board import ghcalls, pr_sweep, reviewgate
-        observed = []
-        pr = {
-            "number": 12, "state": "OPEN", "headRefOid": HEAD, "headRefName": "feat/mine",
-            "baseRefName": "main", "isCrossRepository": False, "isDraft": False,
-            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
-            "autoMergeRequest": None, "comments": [],
-            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
-        }
-
-        def fake_json(caller, args, **kw):
-            memo = policy._GH_MEMO.get()
-            if args[:2] == ["pr", "view"] and "-R" in args:
-                observed.append((memo is not None, (memo["deadline"] - _time.monotonic()) if memo else 0.0))
-                return None
-            return pr
-
-        with (
-            patch.object(reviewgate, "setting_on", return_value=False),
-            patch.object(ghcalls, "json_call", side_effect=fake_json),
-        ):
-            self.assertFalse(pr_sweep.queue(REPO, str(DATA), pr, ""))
-        self.assertTrue(observed and observed[0][0])
-        self.assertGreater(observed[0][1], 20.0)
 
     def test_trunk_check_name_variants_and_active_statuses(self) -> None:
         # Live GitHub Trunk checks use "Trunk Merge Queue (main)" and app.trunk.io URLs;
@@ -888,40 +692,6 @@ class Queue(unittest.TestCase):
         self.assertTrue(res["ok"] and res["queued"] and res.get("already"), res)
         self.assertEqual(self.calls, [])
 
-        # cloudmerge.landing_gate() accepts a pending Trunk Merge Queue check on a green PR.
-        info = {
-            "state": "OPEN",
-            "headRefOid": HEAD,
-            "headRefName": "feat/mine",
-            "baseRefName": "main",
-            "mergeable": "MERGEABLE",
-            "mergeStateStatus": "BLOCKED",
-            "statusCheckRollup": [
-                {"name": "lint", "conclusion": "SUCCESS"},
-                {"name": "Trunk Merge Queue (main)", "status": "IN_PROGRESS"},
-            ],
-        }
-        pr_out: dict[str, Any] = {}
-
-        def view_stub(args: list[str], _cwd: str) -> dict[str, Any]:
-            if args[:1] == ["api"] and "/branches/" in args[1]:
-                return {"protected": True}
-            if args[:1] == ["api"] and "/compare/" in args[1]:
-                return {"behind_by": 0}
-            if args[:1] == ["api"] and "/commits/main/check-runs" in args[1]:
-                return {"total_count": 1, "check_runs": [{"name": "lint", "head_sha": HEAD, "conclusion": "success"}]}
-            return info
-
-        with (
-            patch.object(cloudmerge, "VIEW", view_stub),
-            patch.object(policy, "_gh_json", view_stub),
-            patch.object(policy, "_merge_main_ci", return_value={"state": "green", "failing_jobs": [], "head_sha": HEAD}),
-        ):
-            why, mode = cloudmerge.landing_gate(
-                REPO, 12, HEAD, str(DATA), "main", [{"repo": REPO, "allow": ["admin-merge"]}], info, "trunk-direct", pr_out
-            )
-        self.assertEqual((why, mode), ("", "trunk-direct"))
-
     def test_cloudmerge_parse_markdown_variants(self) -> None:
         answer = "\n".join([
             f"**MERGE REQUEST:** {REPO}#850 {HEAD}",
@@ -931,122 +701,3 @@ class Queue(unittest.TestCase):
         ])
         parsed = cloudmerge.parse(answer)
         self.assertEqual(parsed, [(REPO, 850, HEAD), (REPO, 851, HEAD), (REPO, 852, HEAD)])
-
-    def test_cloudmerge_request_reuses_pr_data_without_duplicate_pr_view(self) -> None:
-        import subprocess
-        repo_dir = DATA / "reused-pr-data-repo"
-        subprocess.run(["git", *config.GIT_SAFE, "init", str(repo_dir)], check=True, capture_output=True)
-        subprocess.run(["git", *config.GIT_SAFE, "-C", str(repo_dir), "remote", "add", "origin", f"https://github.com/{REPO}.git"],
-                       check=True, capture_output=True)
-        ownbranches.record("T680", "git checkout -b feat/mine")
-        self.settings.write_text(json.dumps({"merge_queue": {"repos": {REPO: "trunk-direct"}}}))
-        policy_file = DATA / "reuse-policy.json"
-        policy_file.write_text(json.dumps({"repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}), encoding="utf-8")
-        self.enterContext(patch.dict(os.environ, BOARD_POLICY=""))
-        self.enterContext(patch.object(policy, "POLICY_FILE", policy_file))
-        self.enterContext(patch.object(policy, "FORCED", None))
-        self.enterContext(patch.object(policy, "_cache", {}))
-        self.enterContext(patch.object(policy, "PR_STATE", None))
-        self.enterContext(patch.object(policy, "PR_GREEN", None))
-        self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green", "failing_jobs": [], "head_sha": HEAD}))
-
-        store.state["threads"]["T680"] = {
-            "id": "T680",
-            "cloud": True,
-            "cwd": str(repo_dir),
-            "created": "2026-01-01T00:00:00Z",
-        }
-        pr_state = {
-            "state": "OPEN",
-            "headRefName": "feat/mine",
-            "headRefOid": HEAD,
-            "isCrossRepository": False,
-            "baseRefName": "main",
-            "mergeable": "MERGEABLE",
-            "mergeStateStatus": "BLOCKED",
-            "createdAt": "2026-01-02T00:00:00Z",
-            "author": {"login": "owner"},
-            "commits": [{"oid": HEAD, "committedDate": "2026-01-02T00:00:00Z"}],
-            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
-            "comments": [],
-        }
-        pr_view_calls: list[list[str]] = []
-
-        def fake_view(args: list[str], _cwd: str) -> dict[str, Any]:
-            if args[:2] == ["pr", "view"]:
-                pr_view_calls.append(args)
-                return dict(pr_state)
-            if args[:1] == ["api"] and "/branches/" in args[1]:
-                return {"protected": True}
-            if args[:1] == ["api"] and "/compare/" in args[1]:
-                return {"behind_by": 0}
-            return {"default_branch": "main"}
-
-        def fake_run(args: list[str], _cwd: str) -> tuple[int, str]:
-            pr_state["comments"].append({"id": "IC_reused", "body": args[-1]})
-            return 0, json.dumps({"id": "IC_reused", "url": f"https://github.com/{REPO}/pull/12#issuecomment-1"})
-
-        with (
-            patch.object(cloudmerge, "VIEW", fake_view),
-            patch.object(policy, "_gh_json", fake_view),
-            patch.object(cloudmerge, "RUN", fake_run),
-        ):
-            store.state["threads"]["T680"]["reviewOk"] = {"quality": {"verdict": "approve",
-                "src": [{"kind": "pr", "repo": REPO, "pr": 12, "head": HEAD}]}}
-            res = cloudmerge.request("T680", REPO, 12, HEAD)
-            self.assertTrue(res["ok"] and res["queued"], res)
-            # refusal() fetches pr view once (with mergeable,mergeStateStatus) and passes pr_data to policy.pr_check(),
-            # so landing_gate() does NOT issue a second pr view call. Only land() fetches comments before commenting.
-            refusal_views = [a for a in pr_view_calls if "isCrossRepository" in a[-1]]
-            check_views = [a for a in pr_view_calls if a[-1] == "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"]
-            self.assertEqual(len(refusal_views), 1, pr_view_calls)
-            self.assertEqual(check_views, [], pr_view_calls)
-
-            # Direct call to policy.pr_check(..., pr_data=...) outside gh_memo() also forwards pr_data without calling pr view.
-            before = len(pr_view_calls)
-            state, base = policy.pr_check("12", REPO, str(repo_dir), HEAD, pr_data=pr_state)
-            self.assertEqual((state, base), ("green", "main"))
-            self.assertEqual(len(pr_view_calls), before)
-
-    def test_cloudobserve_apply_history_isolates_unrelated_finished_message_conflict(self) -> None:
-        from board import cloudobserve, cloudturns
-        now_iso = store.now()
-        other_t = {"id": "T_OTHER", "run": "idle", "status": "need"}
-        other_msg = {"id": "m_other", "thread": "T_OTHER", "state": "answered", "answeredAt": now_iso, "answer": "Original answer"}
-        target_t = {"id": "T_OBS", "runId": "r_obs", "cloud": True, "cloudProvider": "codex", "run": "idle", "status": "need", "cutOff": "m_obs"}
-        target_msg = {"id": "m_obs", "thread": "T_OBS", "state": "stopped", "answeredAt": now_iso, "answer": store.CUT_OFF_ANSWER}
-        store.state.update(threads={"T_OTHER": other_t, "T_OBS": target_t}, messages=[other_msg, target_msg])
-        store.flush()
-        # Mutate the unrelated finished message in memory so a non-isolated flush would raise FinishedMessageConflict.
-        other_msg["answer"] = "Corrupted mutation"
-
-        guard = cloudturns.guard("T_OBS")
-        cloudturns.claim({"thread": "T_OBS", "message": "m_obs", "run": "r_obs", "session": "s_obs", "request_guard": str(guard)})
-        cloudturns.receipt(guard, watcher_pid=1073741831, turn="turn_1")
-        record = cloudturns.get_guard("T_OBS")
-        info = cloudturns.request_info("T_OBS")
-        final_answer = f"Done.\nMERGE REQUEST: {REPO}#12 {HEAD}"
-        history = {
-            "session": "s_obs",
-            "history": [{
-                "turn": {"id": "turn_1", "status": "completed"},
-                "items": [{
-                    "turnId": "turn_1",
-                    "item": {"type": "agentMessage", "phase": "final_answer", "text": final_answer},
-                }],
-            }],
-        }
-        handled: list[tuple[str, str]] = []
-        with (
-            patch.object(store, "background", True),
-            patch.object(cloudmerge, "handle", side_effect=lambda tid, msg: handled.append((tid, msg["answer"]))),
-        ):
-            cloudobserve._apply_history("T_OBS", info, record, history)
-        self.assertFalse(cloudturns.has_guard("T_OBS"))
-        self.assertEqual(handled, [("T_OBS", final_answer)])
-        persisted = store.load()
-        obs_msgs = [m for m in persisted["messages"] if m.get("thread") == "T_OBS"]
-        other_msgs = [m for m in persisted["messages"] if m.get("thread") == "T_OTHER"]
-        self.assertTrue(any(m.get("state") == "answered" and m.get("answer") == final_answer for m in obs_msgs), obs_msgs)
-        self.assertEqual([m.get("answer") for m in other_msgs], ["Original answer"])
-

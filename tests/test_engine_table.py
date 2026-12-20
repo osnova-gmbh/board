@@ -405,7 +405,7 @@ class CommandLines(unittest.TestCase):
             self.assertLess(len(src.splitlines()), 8, name)
 
     def test_a_claude_review_is_a_full_agent_with_a_fresh_saved_conversation(self):
-        args = engines.get("claude").review_args("claude-opus-5-5", "high")
+        args = engines.get("claude").review_args("claude-opus-5-5", "high", "review-rules.md")
         self.assertEqual(args[:2], [config.CLAUDE, "-p"])
         self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
         self.assertNotIn("--no-session-persistence", args)                     # saved: the orchestrator may ask it more

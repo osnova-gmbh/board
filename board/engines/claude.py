@@ -214,13 +214,12 @@ class Claude:
         args += ["--disallowedTools", ",".join(no_tools)]
         return args
 
-    def review_args(self, model: str, effort: str) -> list[str]:
+    def review_args(self, model: str, effort: str, system_prompt_file: str) -> list[str]:
         """An independent review: a full Claude agent with a fresh conversation (saved: the orchestrator may ask it more),
         in the reviewed thread's folder. The review text goes on stdin."""
-        from .. import prompts
         return [config.CLAUDE, "-p", "--settings", self.settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",
-                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents,Edit,MultiEdit,Write,NotebookEdit",
+                "--append-system-prompt-file", system_prompt_file, "--disallowedTools", "SendMessage,ListAgents,Edit,MultiEdit,Write,NotebookEdit",
                 "--model", model, "--effort", agents.claude_effort(effort)]
 
     def summary_args(self, model: str, effort: str) -> list[str]:

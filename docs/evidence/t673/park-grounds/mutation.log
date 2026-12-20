@@ -1,0 +1,21 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ ParkGrounds.test_user_action_cannot_be_disguised_as_an_outside_dependency ___
+
+self = <test_park_grounds_http.ParkGrounds testMethod=test_user_action_cannot_be_disguised_as_an_outside_dependency>
+
+    def test_user_action_cannot_be_disguised_as_an_outside_dependency(self):
+        reply = PARK.format(waits='Your merge of PR #12.') + 'PUT OFF: outside'
+>       thread, messages = self.decide([reply, CONTINUE])
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_park_grounds_http.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_policy_decisions_real.py:32: in decide
+    self.assertEqual(result, expected)
+E   AssertionError: 'park' != 'continue'
+E   - park
+E   + continue
+=========================== short test summary info ============================
+FAILED tests/test_park_grounds_http.py::ParkGrounds::test_user_action_cannot_be_disguised_as_an_outside_dependency
+1 failed in 1.35s

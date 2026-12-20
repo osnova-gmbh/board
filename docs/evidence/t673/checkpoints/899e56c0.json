@@ -1,0 +1,65 @@
+{
+  "head": "899e56c0280b345ff2fb97f39cac77693786de31",
+  "gate_cache": {
+    "tree_sha": "50b850e44e27eebfb46c817d58b63128d823cabd",
+    "head_sha": "899e56c0280b345ff2fb97f39cac77693786de31",
+    "base_sha": "6c4f1cf1f38a7031599b1dd84fd88623583f367c",
+    "mypy_version": "2.5.0",
+    "tests": [
+      "tests/test_concurrency_steering_and_trust.py",
+      "tests/test_decision_admission_real.py",
+      "tests/test_decision_engine.py",
+      "tests/test_decision_failure_http.py",
+      "tests/test_decision_notifications_http.py",
+      "tests/test_decision_races_http.py",
+      "tests/test_decision_reasons_http.py",
+      "tests/test_engine_per_thread.py",
+      "tests/test_grant_computations_real.py",
+      "tests/test_one_run_per_thread.py",
+      "tests/test_park_grounds_http.py",
+      "tests/test_park_handoff_http.py",
+      "tests/test_permission_refusals_http.py",
+      "tests/test_policy_decisions_real.py",
+      "tests/test_policy_flow.py",
+      "tests/test_pre_pr_check.py",
+      "tests/test_probe_dispatch_http.py",
+      "tests/test_reason_limit_http.py",
+      "tests/test_recent_folders_http.py",
+      "tests/test_refusal_decisions_http.py",
+      "tests/test_relay_http.py",
+      "tests/test_relay_live.py",
+      "tests/test_review_assessment_real.py",
+      "tests/test_review_gate.py",
+      "tests/test_review_rounds_real.py",
+      "tests/test_reviewer_launch_http.py",
+      "tests/test_security_http.py",
+      "tests/test_server_restart_http.py",
+      "tests/test_strict_decisions_http.py",
+      "tests/test_thread_creation_policy_http.py",
+      "tests/test_command_kinds.py",
+      "tests/test_readable_tool_boundary.py",
+      "tests/test_visual_review_wave6a.py"
+    ],
+    "browser": true,
+    "passed_at": "2026-12-16T19:54:10.551122+00:00"
+  },
+  "full_core": {
+    "command": "BOARD_POLICY=strict .venv/bin/python -B -m pytest tests --ignore=tests/browser -n 2 --dist loadfile -q -p no:cacheprovider",
+    "observed_summary": "4085 passed, 20 skipped, 6 xfailed, 5006 subtests passed in 1253.18s (0:20:53)"
+  },
+  "browser": {
+    "observed_summary": "64 passed in 807.45s (0:13:27)",
+    "workers": 2,
+    "scheduler": "worksteal"
+  },
+  "affected_core": {
+    "observed_summary": "464 passed, 565 subtests passed in 281.44s (0:04:41)"
+  },
+  "native_windows": {
+    "run_id": 49890577443,
+    "url": "https://github.com/osnova-gmbh/board/actions/runs/49890577443",
+    "head": "899e56c0280b345ff2fb97f39cac77693786de31",
+    "state_at_recording": "in_progress"
+  },
+  "scope": "Partial T673 checkpoint; complete T672 replacement inventory remains pending."
+}

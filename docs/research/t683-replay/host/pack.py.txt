@@ -1,0 +1,37 @@
+from pathlib import Path
+import hashlib,json,shutil,subprocess
+root=Path('.host683')
+out=Path('docs/research/t683-replay/host')
+out.mkdir(exist_ok=True)
+for name in ['interrupt','host683','evidence','local_trial','pack']:
+ shutil.copyfile(root/f'{name}.py',out/f'{name}.py.txt')
+for name in ['claude','codex','cloud1','occupied2']:
+ src=root/name
+ target=out/name
+ target.mkdir(exist_ok=True)
+ for p in [*src.glob('*.png'),*src.glob('*/*.webm'),*src.glob('timeline.jsonl'),*src.glob('click.json')]:
+  dest=target/(p.parent.name+'.webm' if p.suffix=='.webm' else p.name)
+  shutil.copyfile(p,dest)
+  if dest.suffix=='.webm':
+   subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(dest),'-f','null','-'],check=True)
+   if name=='occupied2':
+    subprocess.run(['ffmpeg','-y','-loglevel','error','-i',str(dest),'-vf','fps=1/5,scale=-2:180,tile=5x10','-frames:v','1',str(root/(dest.stem+'.jpg'))],check=True)
+ rows=[]
+ for f in (src/'logs').glob('ORCH*.jsonl'):
+  events=[]
+  for l in f.read_text(encoding='utf8').splitlines():
+   try:e=json.loads(l)
+   except ValueError:continue
+   typ=e.get('type','')
+   if typ in ['board.cloud','board.remote-request','board.finished','turn.started','turn.completed','thread.started','board.run','result']:
+    events.append({k:e[k] for k in ('type','provider','engine','pending','is_error') if k in e and (isinstance(e[k],bool) or k=='type' or e[k] in ('codex','claude'))})
+  rows.append([f.name,events])
+ for l in ((src/'decisions.jsonl').read_text(encoding='utf8').splitlines() if (src/'decisions.jsonl').exists() else []):
+  r=json.loads(l)
+  if r.get('decision','').startswith('intake'):
+   rows.append({k:r[k] for k in ['decision','fork'] if k in r})
+ (target/'events.json').write_text(json.dumps(rows,indent=2)+'\n')
+ print(name,str(rows)[:1300])
+manifest=[dict(path=p.relative_to(out).as_posix(),bytes=p.stat().st_size,sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(out.rglob('*')) if p.is_file() and p.name!='manifest.json']
+(out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+print(len(manifest),sum(r['bytes'] for r in manifest))

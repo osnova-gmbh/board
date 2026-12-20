@@ -1,7 +1,6 @@
 """Threads that run in the cloud: the user's setting, how a run starts (cloud_runner.py), and the runner against a
 cloud that answers like the real one. No model and no cloud are called. Run:  python -I tests\\test_cloud_threads.py
 """
-import io
 import json
 import os
 import pathlib
@@ -222,6 +221,12 @@ class NativeCloudOutcomes(unittest.TestCase):
             runs.read_run("T5", msg, 0, TMP / "T5-native-result.jsonl")
         return t, msg
 
+    def test_claude_cloud_error_with_answer_is_failed_and_retried(self):
+        t, msg = self.read([{"type": "result", "is_error": True, "result": "remote task failed"}], engine="claude")
+        self.assertEqual(msg["state"], "failed")
+        self.assertEqual(t["retry"]["lastFailure"], "cloud")
+        self.assertEqual(t["retry"]["nextTry"], t["limit"]["until"])
+
     def test_native_cloud_errors_are_failed_messages_with_their_provider_preserved(self):
         for engine in ("codex", "antigravity"):
             with self.subTest(engine=engine):
@@ -291,6 +296,25 @@ class BrokeOff(unittest.TestCase):
         self.assertIn("stopped retrying", t["handoff"]["item"])
         self.assertEqual(t["needs"], "")
 
+    def test_crash_and_silence_share_the_budget_and_only_hand_off_once(self):
+        t = thread(run="running")
+        msg = {"id": "mixed", "thread": "T5", "text": "work", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        self.end(t, msg)
+        self.assertEqual(t["retry"]["attempts"], 1)
+        t.pop("autoContinue")
+        for i in range(2, 6):
+            failed = dict(msg, id=f"silent{i}", stalled=10)
+            store.state["messages"].append(failed)
+            with store.lock:
+                runs.limits.retry_run("T5", t, failed, f"silent for {i} minutes")
+            if i <= 3:
+                self.assertEqual(t.pop("limit")["until"], t["retry"]["nextTry"])
+                self.assertEqual(t["retry"]["attempts"], i)
+        self.assertFalse(t["needs"])
+        self.assertEqual(t["handoff"]["msg"], "silent4")
+        self.assertEqual(sum(e.get("kind") == "handoff" for e in store.state["restEvents"] if e["thread"] == "T5"), 1)
+
     def test_a_newer_message_wins(self):
         thread()
         store.state["messages"] += [{"id": "b1", "thread": "T5", "text": "go", "state": "failed", "at": store.now()},
@@ -300,32 +324,22 @@ class BrokeOff(unittest.TestCase):
         enq.assert_not_called()
 
 
-class FakeRequest(web.H):
-    """A POST as the board sees it: from the signed-in page (signed), or a program without the session whose
-    agent run the board names (agent: a thread id, "ORCH", or "" for none)."""
-    def __init__(self, path, body, signed=False, agent=""):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile, self.who = path, io.BytesIO(raw), agent
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if signed:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return self.who
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
-
-    def _refuse(self, code, why):
-        self.out = (code, {"error": why})
+_post = real_post.poster(web)
 
 
-def post(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, signed=False, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def post(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = body
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 class WhoMovesAThread(unittest.TestCase):

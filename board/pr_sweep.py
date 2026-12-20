@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from . import agents, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
+from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
@@ -214,12 +214,14 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
             return enabled() and idle(tid, pr_key=key) and cur.get("sweepRepairHead") != head
 
         def mark_owned():
-            cur = store.state["threads"].get(tid)
-            if isinstance(cur, dict):
-                cur["sweepRepairHead"] = head
+            lease.bind(tid)
+            store.state["threads"][tid]["sweepRepairHead"] = head
 
-        threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
-                        repairPr=number, repairRepo=repo)
+        with claims.claim(repo, number, tid) as lease:
+            if not lease:
+                return ""
+            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
+                            repairPr=number, repairRepo=repo)
         return tid
 
     text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
@@ -229,16 +231,57 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
 
     def eligible():
         return enabled() and idle(tid) and (bool(tid) or not any(
-            t.get("adoptedPr") == key for t in store.state["threads"].values()))
+            t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()))
 
-    if tid:
-        threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible,
-                        on_admit=lambda: t.update(adoptedHead=head))
-        return tid
-    eng, prov = _repair_engine(exclude=exclude_engines)
-    return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
-                              engine=eng, cloud=True, cloudProvider=prov, adoptedPr=key, adoptedHead=head,
-                              eligible=eligible, msg_flags={"auto": True, "by_orch": True})
+    with claims.claim(repo, number, tid) as lease:
+        if not lease:
+            return ""
+        if tid:
+            def adopted():
+                lease.bind(tid)
+                t["adoptedHead"] = head
+
+            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=adopted)
+            return tid
+        eng, prov = _repair_engine(exclude=exclude_engines)
+        return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
+                                  engine=eng, cloud=True, cloudProvider=prov, adoptedPr=key, adoptedHead=head,
+                                  on_created=lease.bind, eligible=eligible, msg_flags={"auto": True, "by_orch": True})
+
+
+def _queue_review(tid, repo, number, head, kind, level="deep"):
+    """Return whether a saved verdict prevented admission, so merge requests can flag stale approvals."""
+    existing_verdict = False
+
+    def matches(seen):
+        return any(str(src.get("repo")).lower() == repo.lower() and str(src.get("pr")) == str(number)
+                   and src.get("head") == head for src in [seen, *seen.get("src", [])])
+
+    def eligible():
+        nonlocal existing_verdict
+        # Admission runs under store.lock. A failed launch or empty verdict can still be retried.
+        t = store.state["threads"].get(tid)
+        if not t or reviewgate.empty_exhausted(t, kind, head):
+            return False
+        if any(m.get("recoveryHead") == head and m.get("recoveryPr") == number
+               and m.get("recoveryRepo") == repo and m.get("review") == kind
+               and m.get("state") in ("queued", "running") for m in store.state["messages"]):
+            return False
+        verdict = matches(t.get("reviewOk", {}).get(kind, {})) or matches(t.get("reviewFix", {}).get(kind, {}).get("seen", {}))
+        for child in store.state["threads"].values():
+            if child.get("reviewKind") != kind or not matches(child.get("reviewSeen") or {}):
+                continue
+            if child.get("reviewVerdict"):
+                verdict = True
+            elif not child.get("reviewDone") and child.get("status") != "done":
+                return False
+        existing_verdict = verdict
+        return not verdict
+
+    threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
+                    auto=True, review=kind, reviewLevel=level, recoveryHead=head, recoveryPr=number,
+                    recoveryRepo=repo, eligible=eligible)
+    return existing_verdict
 
 
 def queue(repo, cwd, p, tid, *, default_branch=""):
@@ -260,19 +303,11 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         if reviewgate.empty_exhausted(t, "quality", head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
             return False
         if t.get("adoptedPr") and t.get("sweepReview") != head:
-            msg = threads.enqueue(tid, f"Independently review https://github.com/{repo}/pull/{number} at {head}.",
-                                  auto=True, review="quality", reviewLevel="deep", recoveryHead=head, recoveryPr=number,
-                                  recoveryRepo=repo)
-            if msg and msg.get("reviewThread"):
-                with store.lock:
-                    store.state["threads"][tid]["sweepReview"] = head
+            _queue_review(tid, repo, number, head, "quality")
         return False
     gate = reviewgate.gate(tid, t) if tid else {}
-    if gate.get("review") and reviewgate.empty_exhausted(t, gate["review"], head):
-        return False
     if gate.get("review"):
-        threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
-                        auto=True, review=gate["review"], reviewLevel=gate.get("level") or "deep", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+        _queue_review(tid, repo, number, head, gate["review"], gate.get("level") or "deep")
         return False
     if gate.get("stop"):
         return False
@@ -447,7 +482,7 @@ def sweep(repo, w, prs, now):
             if not owner_idle:
                 owner_t = store.state["threads"].get(tid) or {} if tid else {}
                 if reason in ("merge conflict", "failed CI", "Trunk ejection", "stale") and status.cloud_blocked(owner_t):
-                    if budget and not any(t.get("adoptedPr") == key for t in store.state["threads"].values()):
+                    if budget and not any(t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()):
                         cloud_stuck_eng = str(cloud.provider(owner_t) or owner_t.get("engine") or "")
                     if notified != sig and enabled():
                         events.record_event(tid, "pr-recovery", f"{key} {reason}: {tid} is blocked on unresolved cloud request", "now")
@@ -485,6 +520,9 @@ def sweep(repo, w, prs, now):
             why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason
             owner = repair(repo, w["cwd"], p, why_reason, key, target_tid, exclude_engines={cloud_stuck_eng} if cloud_stuck_eng else None)
             with store.lock:
+                if not owner:
+                    hanging.pop(key, None)  # No lease or admission. Do not ask ORCH to duplicate it in the review round.
+                    continue
                 hanging[key]["owner"] = owner
                 if not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")

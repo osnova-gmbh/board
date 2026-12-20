@@ -1,0 +1,50 @@
+[
+  [
+    "ORCH-821311c0.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "codex"
+      },
+      {
+        "type": "board.cloud",
+        "provider": "codex"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "board.remote-request",
+        "pending": true
+      }
+    ]
+  ],
+  [
+    "ORCH_intake-e638b34b.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "codex"
+      },
+      {
+        "type": "thread.started"
+      },
+      {
+        "type": "turn.started"
+      },
+      {
+        "type": "turn.completed"
+      }
+    ]
+  ],
+  {
+    "decision": "intake"
+  },
+  {
+    "decision": "intake-fork-fallback"
+  },
+  {
+    "decision": "intake-answered",
+    "fork": false
+  }
+]

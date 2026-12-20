@@ -34,7 +34,7 @@ class OneRun(HTTPBoard):
                 if json.loads(line)["kind"] == "run"] if self.calls.exists() else []
 
     def send(self, key):
-        _, raw = self.request("/api/send", {"thread": "T5", "text": f"Inspect this FAKE-SLOW 120. {key}", "request_id": key})
+        _, raw = self.request("/api/send", {"thread": "T5", "text": f"Inspect this FAKE-SLOW 120. {key}", "via": "typed", "request_id": key}, bearer=True)
         return json.loads(raw)
 
     def test_concurrent_requests_start_one_real_process_and_queue_the_other(self):

@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import tempfile
 import time
+import uuid
 
 from fixtures.continuity.stand_in import FAKE, make_python_cli
 from http_board import HTTPBoard, ROOT
@@ -22,7 +23,9 @@ root=subprocess.Popen([sys.executable,'-B','-I',str(pathlib.Path(sys.argv[1])/'s
 print(root.pid,flush=True)
 try:
     while not (control/'stop').exists():
-        root.poll()
+        status = root.poll()
+        if status is not None:
+            (control/"root-exit").write_text(str(status), encoding="utf-8")
         time.sleep(.02)
 finally:
     if sys.platform.startswith('linux'):
@@ -58,6 +61,8 @@ class FullBoard(HTTPBoard):
     def setUp(self):
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='board-restart-http-')))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('BOARD_')}
+        from provider_environment import isolate_provider_discovery
+        isolate_provider_discovery(self.env, self.data)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
@@ -74,10 +79,11 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         cli = make_python_cli(self.data / 'bin', provider, name='claude')
         control = self.data / 'provider.json'
         control.write_text(json.dumps({'dir': str(self.data / 'provider')}), encoding='utf-8')
+        self.bearer = uuid.uuid4().hex
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / 'settings.json'),
                         BOARD_AUTHORITY=str(self.data / 'authority.md'), BOARD_PORT=str(self.port),
-                        BOARD_POLICY='strict', BOARD_NO_BROWSER='1', BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0',
-                        BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control))
+                        BOARD_POLICY='strict', BOARD_PAGE_FROM_DISK='1', BOARD_NO_BROWSER='1', BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0',
+                        BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control), BOARD_MOBILE_BEARER_TOKEN=self.bearer)
         (self.data / 'settings.json').write_text(json.dumps({'ci_watch': False, 'agents': 'claude'}), encoding='utf-8')
         (self.data / 'state.json').write_text(json.dumps({
             'threads': {tid: {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data),
@@ -105,7 +111,9 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
             time.sleep(.05)
         self.log.flush()
         self.log.seek(0)
-        self.fail(f'whole Board did not recover: {last!r}\n{self.log.read()}')
+        exit_file = self.control / 'root-exit'
+        status = exit_file.read_text(encoding='utf-8') if exit_file.exists() else 'still running'
+        self.fail(f'whole Board did not recover: {last!r}; root PID {self.initial_pid}: {status}\n{self.log.read()}')
 
     def server_pid(self):
         with socket.create_connection(('127.0.0.1', self.port), timeout=5) as conn:
@@ -141,7 +149,7 @@ class ServerRestart(FullBoard):
         self.request('/api/threads/release', {'thread': 'T5'})
         self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
         self.request('/api/send', {'thread': 'T5', 'text': 'Actual post-restart work FAKE-SLOW 120',
-                                   'request_id': 'post-restart-work'})
+                                   'via': 'typed', 'request_id': 'post-restart-work'}, bearer=True)
         records = self.until(lambda: [json.loads(line) for line in self.provider_env.read_text(encoding='utf-8').splitlines()]
                              if self.provider_env.exists() else [], bool)
         self.assertTrue(all(record == {'has_session': False, 'has_session_file': False} for record in records), records)

@@ -158,9 +158,15 @@ class RealBoardHTTPBase(unittest.TestCase):
         sys.modules.update(self._saved_modules)  # type: ignore[arg-type]
 
     def _cleanup_procs(self) -> None:
-        for p in self._procs:
+        # Intake and dispatched workers are real children too; their executable
+        # must be released before TemporaryDirectory removes the provider CLI.
+        owned = list(self._procs) + list(self.store.procs.values())
+        intake = self.intake._proc.get("p")
+        if intake is not None:
+            owned.append(intake)
+        for p in dict.fromkeys(owned):
             if p.poll() is None:
-                p.terminate()
+                self.runs.kill_tree(p)
                 try:
                     p.wait(timeout=3)
                 except subprocess.TimeoutExpired:
@@ -222,6 +228,9 @@ class RealBoardHTTPBase(unittest.TestCase):
                     "stopFile": str(steer_dir / "stop")} if runner else {"runner": False}),
             }
             self.store.procs["ORCH"] = proc
+        if engine == "claude":
+            # A real main run performs this capability probe before becoming busy.
+            self.assertEqual(self.agents.engines.get("claude").version(), (2, 1, 300))
         return steer_dir
 
 

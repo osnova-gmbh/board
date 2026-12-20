@@ -1,0 +1,26 @@
+[
+  {
+    "mode": "baseline",
+    "exit": 0
+  },
+  {
+    "mode": "review-inline",
+    "exit": 1
+  },
+  {
+    "mode": "retry-without-waits",
+    "exit": 1
+  },
+  {
+    "mode": "session-auth",
+    "exit": 1
+  },
+  {
+    "mode": "prebody-read",
+    "exit": 1
+  },
+  {
+    "mode": "fixture-owner-death",
+    "exit": 1
+  }
+]

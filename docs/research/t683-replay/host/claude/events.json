@@ -1,0 +1,104 @@
+[
+  [
+    "ORCH-0648dee9.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "claude"
+      },
+      {
+        "type": "result",
+        "is_error": true
+      },
+      {
+        "type": "board.finished"
+      }
+    ]
+  ],
+  [
+    "ORCH-0f7c1536.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "claude"
+      },
+      {
+        "type": "result",
+        "is_error": true
+      },
+      {
+        "type": "board.finished"
+      }
+    ]
+  ],
+  [
+    "ORCH-14d2d39f.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "claude"
+      },
+      {
+        "type": "result",
+        "is_error": true
+      },
+      {
+        "type": "board.finished"
+      }
+    ]
+  ],
+  [
+    "ORCH-7c8801bf.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "claude"
+      },
+      {
+        "type": "result",
+        "is_error": true
+      },
+      {
+        "type": "board.finished"
+      }
+    ]
+  ],
+  [
+    "ORCH_intake-25569328.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "claude"
+      },
+      {
+        "type": "result",
+        "is_error": true
+      }
+    ]
+  ],
+  [
+    "ORCH_intake-98b3c023.jsonl",
+    [
+      {
+        "type": "board.run",
+        "engine": "claude"
+      },
+      {
+        "type": "result",
+        "is_error": true
+      }
+    ]
+  ],
+  {
+    "decision": "intake"
+  },
+  {
+    "decision": "intake-fork"
+  },
+  {
+    "decision": "intake-fork-fallback"
+  },
+  {
+    "decision": "intake-failed"
+  }
+]

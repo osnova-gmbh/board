@@ -1,0 +1,434 @@
+{
+ "settings": {
+  "agents": "claude",
+  "orch_intake": false
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:51237",
+ "idle": {
+  "time": 8.95,
+  "png": "idle.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "81545e8b77",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "M1 idle request"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M1 idle request",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "busy": {
+  "time": 11.71,
+  "png": "busy.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "81545e8b77",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "M1 idle request"
+   },
+   {
+    "id": "d7778bb35f",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "M2 queued followup alpha with a longer e"
+   },
+   {
+    "id": "932a86b80a",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "M3 next request"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M1 idle request",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M2 queued followup alpha with a longer ending",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M3 next request",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "screen": {
+  "time": 12.23,
+  "png": "screen.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "81545e8b77",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "M1 idle request"
+   },
+   {
+    "id": "d7778bb35f",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "M2 queued followup alpha with a longer e"
+   },
+   {
+    "id": "932a86b80a",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "M3 next request"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M1 idle request",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M2 queued followup alpha with a longer ending",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M3 next request",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "merged": {
+  "time": 17.47,
+  "png": "merged.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "81545e8b77",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "M1 idle request"
+   },
+   {
+    "id": "d7778bb35f",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "M2 queued followup alpha with a longer e"
+   },
+   {
+    "id": "932a86b80a",
+    "principal": null,
+    "state": "merged",
+    "mergedInto": "d7778bb35f",
+    "now": null,
+    "text": "M3 next request"
+   }
+  ],
+  "p_sub": "New: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "M1 idle request",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M2 queued followup alpha with a longer ending",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "merged",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M3 next request",
+    "mergedInto": "d7778bb35f",
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "back": {
+  "time": 18.46,
+  "png": "back.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "81545e8b77",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "M1 idle request"
+   },
+   {
+    "id": "d7778bb35f",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "M2 queued followup alpha with a longer e"
+   },
+   {
+    "id": "932a86b80a",
+    "principal": null,
+    "state": "merged",
+    "mergedInto": "d7778bb35f",
+    "now": null,
+    "text": "M3 next request"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "M1 idle request",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M2 queued followup alpha with a longer ending",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "merged",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M3 next request",
+    "mergedInto": "d7778bb35f",
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "settled": {
+  "time": 28.68,
+  "png": "settled.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "81545e8b77",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "M1 idle request"
+   },
+   {
+    "id": "d7778bb35f",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "M2 queued followup alpha with a longer e"
+   },
+   {
+    "id": "932a86b80a",
+    "principal": null,
+    "state": "merged",
+    "mergedInto": "d7778bb35f",
+    "now": null,
+    "text": "M3 next request"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "M1 idle request",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "M2 queued followup alpha with a longer ending",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "merged",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "M3 next request",
+    "mergedInto": "d7778bb35f",
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "81545e8b77",
+   "state": "answered",
+   "text": "M1 idle request",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "d7778bb35f",
+   "state": "answered",
+   "text": "M2 queued followup alpha with a longer ending",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "932a86b80a",
+   "state": "merged",
+   "text": "M3 next request",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": "d7778bb35f"
+  }
+ ],
+ "intake_decisions": []
+}

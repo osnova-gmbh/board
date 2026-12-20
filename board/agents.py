@@ -572,15 +572,15 @@ def codex_exec_args(t, model: str, text: str, gate: list[str] | None = None) -> 
     return engines.get(engines.CODEX).exec_args(t, model, text, gate)
 
 
-def system_file(tid, t, run_id) -> str:
+def system_file(tid, t, run_id, *, rules_only: bool = False) -> str:
     """The board's rules and the thread's own prompt, written to a file of the run's: Claude reads it with
     --append-system-prompt-file. On the command line they ended every orchestrator run at its start on 9 Dec (28,000
     characters of prompt, 33,400 in all: Windows takes 32,767, "The filename or extension is too long")."""
-    extra = prompts.prompt_for(tid, t)
+    extra = "" if rules_only else prompts.prompt_for(tid, t)
     folder = config.DATA / "runs" / f"{tid}-{run_id}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "system-prompt.md"
-    if plan_switch(tid, t):
+    if not rules_only and plan_switch(tid, t):
         extra = (extra + "\n\n" if extra else "") + CLAUDE_PLAN_NOTE
     path.write_text(prompts.rules() + ("\n\n" + extra if extra else ""), encoding="utf-8")
     return str(path)

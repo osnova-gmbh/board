@@ -12,14 +12,17 @@ import queue
 import re
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
 from board.engines.base import json_line, kill_child_tree
-from board import cloudturns, delivery
+# Importing delivery loads the server store and takes a SQLite write lock before submission.
+from board import cloudturns
 
 PROVIDER = "codex"
 
@@ -189,7 +192,7 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
 
 
 def _is_active_turn_refusal(text: str) -> bool:
-    return bool(text) and (delivery.REFUSAL in text or "remote thread already has an active turn" in text.lower())
+    return bool(text) and ("remote thread already has an active turn" in text.lower())
 
 
 def run(cfg: dict[str, Any]) -> int:
@@ -197,7 +200,21 @@ def run(cfg: dict[str, Any]) -> int:
         emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
         return 0
     try:
-        request = cloudturns.claim(cfg)
+        # Only retry the atomic reservation. Never retry a spawned cloud command.
+        for attempt in range(4):
+            try:
+                request = cloudturns.claim(cfg)
+                break
+            except OSError as exc:
+                cause = exc.__cause__
+                if (attempt == 3 or not isinstance(cause, sqlite3.OperationalError)
+                        or getattr(cause, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                    raise
+                emit({"type": "board.claim-wait", "attempt": attempt + 1})
+                time.sleep(0.25 * (attempt + 1))
+                if pathlib.Path(cfg["stop_file"]).exists():
+                    emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
+                    return 0
     except FileExistsError:
         path = pathlib.Path(cfg["request_guard"])
         note = ("Cloud request already collected or retired: repeated execution of the same Board message is blocked."

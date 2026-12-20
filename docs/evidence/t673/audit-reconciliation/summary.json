@@ -1,0 +1,1615 @@
+{
+  "audit_revision": "4d399242c9fa84ef244cbc2398fee03617738b35",
+  "comparison_basis": "working tree at captured HEAD; changed paths are included",
+  "working_tree_tests": [
+    " D tests/test_ci_watch.py",
+    " M tests/test_ci_watch_real.py",
+    " M tests/test_merge_permissions_http.py",
+    " M tests/test_merge_policy_git.py",
+    "?? tests/lint/"
+  ],
+  "branch_head": "0c46ecc03377f50aabeced36222bc0b5f1a44860",
+  "main": "3fb433fa23362d29f72a94554e0e0f8b1faa6177",
+  "audit_modules": 170,
+  "audit_functions": 3336,
+  "flagged_comparison_counts": {
+    "changed_body_behavior_review_required": 80,
+    "body_unchanged_fixture_review_required": 1238,
+    "removed_or_renamed_requires_replacement_mapping": 384,
+    "unchanged_module": 305
+  },
+  "qualification": "Structural comparison is a work queue, not proof of replacement or safe deletion. Retired/renamed and fixture-changed scenarios still need explicit behavioral mapping. New tests/main additions are separate from the frozen audit.",
+  "files": [
+    {
+      "file": "tests/browser/test_local_worktree.py",
+      "audit_category": "E",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/browser/test_ui_e2e.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 1,
+      "comparison": {
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_agent_boundaries.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 26,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 11,
+        "removed_or_renamed_requires_replacement_mapping": 15
+      }
+    },
+    {
+      "file": "tests/test_answer_button_row.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 3,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 3
+      }
+    },
+    {
+      "file": "tests/test_antigravity_cloud.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 12,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 10,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_antigravity_engine.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 12,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 11,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_batches.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 42,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 42
+      }
+    },
+    {
+      "file": "tests/test_board_db.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 1,
+      "comparison": {
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_board_menu.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 7,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 7
+      }
+    },
+    {
+      "file": "tests/test_board_own_routes.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_board_skills_marketplace.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 8,
+      "comparison": {
+        "changed_body_behavior_review_required": 7,
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_bridge_restart.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 18,
+      "comparison": {
+        "unchanged_module": 18
+      }
+    },
+    {
+      "file": "tests/test_button_grants.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 7,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 5,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_caller_check.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 9,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 9
+      }
+    },
+    {
+      "file": "tests/test_cards_answer.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 12,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 12
+      }
+    },
+    {
+      "file": "tests/test_cards_say_something.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_ci_watch.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 46,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 46
+      }
+    },
+    {
+      "file": "tests/test_claude_routing.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "unchanged_module": 6
+      }
+    },
+    {
+      "file": "tests/test_clear_questions.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 3,
+      "comparison": {
+        "unchanged_module": 3
+      }
+    },
+    {
+      "file": "tests/test_click_during_update.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_close_in_words.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 1,
+        "body_unchanged_fixture_review_required": 5
+      }
+    },
+    {
+      "file": "tests/test_closing_lines_forms.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_cloud_default.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 18,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 16,
+        "changed_body_behavior_review_required": 1,
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_cloud_merge.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 21,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 21
+      }
+    },
+    {
+      "file": "tests/test_cloud_reviews_t625.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 4,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_cloud_skills.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 23,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 23
+      }
+    },
+    {
+      "file": "tests/test_cloud_threads.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 34,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 33,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_cloud_transport_encoding.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "unchanged_module": 1
+      }
+    },
+    {
+      "file": "tests/test_cloud_usage.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 9,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 8,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_codex_by_size.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 5,
+      "comparison": {
+        "unchanged_module": 5
+      }
+    },
+    {
+      "file": "tests/test_codex_cloud.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 8,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 7,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_codex_cloud_build.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_codex_gate.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 10,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 10
+      }
+    },
+    {
+      "file": "tests/test_command_kinds.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_continue_after_restart.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 3,
+      "comparison": {
+        "unchanged_module": 3
+      }
+    },
+    {
+      "file": "tests/test_continuity.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 49,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 39,
+        "removed_or_renamed_requires_replacement_mapping": 1,
+        "changed_body_behavior_review_required": 9
+      }
+    },
+    {
+      "file": "tests/test_continuity_runner_process.py",
+      "audit_category": "E",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_cost_per_run.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_decide_and_ask.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 19,
+      "comparison": {
+        "changed_body_behavior_review_required": 1,
+        "body_unchanged_fixture_review_required": 18
+      }
+    },
+    {
+      "file": "tests/test_decision_bench.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "unchanged_module": 1
+      }
+    },
+    {
+      "file": "tests/test_decision_buttons.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 11,
+      "comparison": {
+        "unchanged_module": 11
+      }
+    },
+    {
+      "file": "tests/test_decision_engine.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 165,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 109,
+        "removed_or_renamed_requires_replacement_mapping": 55,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_decisions_index.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_drivers.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_durability_wave3a.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 8,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 8
+      }
+    },
+    {
+      "file": "tests/test_engine_events.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_engine_gate.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 5,
+      "comparison": {
+        "unchanged_module": 5
+      }
+    },
+    {
+      "file": "tests/test_engine_per_thread.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 27,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 26,
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_engine_table.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 17,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 17
+      }
+    },
+    {
+      "file": "tests/test_extend_yes.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_feature_branch_and_cleanup.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_fence.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 5,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 5
+      }
+    },
+    {
+      "file": "tests/test_fewer_questions.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 43,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 41,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_first_sight_notes.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 2,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_followups.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 20,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 20
+      }
+    },
+    {
+      "file": "tests/test_followups_http.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_followups_page.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_frontend_wave5a.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 6,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 1,
+        "body_unchanged_fixture_review_required": 5
+      }
+    },
+    {
+      "file": "tests/test_fuzz_invariants.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 4,
+      "comparison": {
+        "unchanged_module": 4
+      }
+    },
+    {
+      "file": "tests/test_gh_calls.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 20,
+      "comparison": {
+        "unchanged_module": 20
+      }
+    },
+    {
+      "file": "tests/test_guard_reads_prohibitions.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_hold.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 21,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 15,
+        "changed_body_behavior_review_required": 6
+      }
+    },
+    {
+      "file": "tests/test_hook_allows_go_aheads.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "unchanged_module": 6
+      }
+    },
+    {
+      "file": "tests/test_hook_on_failure.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 5,
+      "comparison": {
+        "unchanged_module": 5
+      }
+    },
+    {
+      "file": "tests/test_hook_runtime_imports.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 4,
+      "comparison": {
+        "unchanged_module": 4
+      }
+    },
+    {
+      "file": "tests/test_idle_working_rows.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "unchanged_module": 1
+      }
+    },
+    {
+      "file": "tests/test_index_ui.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 47,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 37,
+        "changed_body_behavior_review_required": 6,
+        "removed_or_renamed_requires_replacement_mapping": 4
+      }
+    },
+    {
+      "file": "tests/test_intake_failover.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_layers.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 5,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 5
+      }
+    },
+    {
+      "file": "tests/test_limits.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 14,
+      "comparison": {
+        "unchanged_module": 14
+      }
+    },
+    {
+      "file": "tests/test_list_bottom_space.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 1,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_live_saves_coalesce.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_local_slots.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 9,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 9
+      }
+    },
+    {
+      "file": "tests/test_local_worktree.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 6,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 5,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_merge_guards_wave4b.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 5,
+      "comparison": {
+        "unchanged_module": 5
+      }
+    },
+    {
+      "file": "tests/test_merge_question_lock.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 7,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 7
+      }
+    },
+    {
+      "file": "tests/test_never_touch.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 7,
+      "comparison": {
+        "unchanged_module": 7
+      }
+    },
+    {
+      "file": "tests/test_no_waiting_state.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_one_run_per_thread.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 5,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 5
+      }
+    },
+    {
+      "file": "tests/test_open_in_prose.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 22,
+      "comparison": {
+        "unchanged_module": 22
+      }
+    },
+    {
+      "file": "tests/test_open_questions.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_orch_discard.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 26,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 26
+      }
+    },
+    {
+      "file": "tests/test_orch_intake.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 49,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 48,
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_orch_lands_at_bottom.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_orch_waiting_buttons.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 1,
+      "comparison": {
+        "unchanged_module": 1
+      }
+    },
+    {
+      "file": "tests/test_order_ids.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 23,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 21,
+        "removed_or_renamed_requires_replacement_mapping": 1,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_page_from_commit.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_page_payload.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 3,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 3
+      }
+    },
+    {
+      "file": "tests/test_periods.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_pi_engine.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 14,
+      "comparison": {
+        "unchanged_module": 14
+      }
+    },
+    {
+      "file": "tests/test_policy.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 7,
+      "comparison": {
+        "unchanged_module": 7
+      }
+    },
+    {
+      "file": "tests/test_policy_flow.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 132,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 44,
+        "removed_or_renamed_requires_replacement_mapping": 86,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_policy_hook.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 17,
+      "comparison": {
+        "unchanged_module": 17
+      }
+    },
+    {
+      "file": "tests/test_policy_quoted_words.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_policy_words.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_processes_skills_wave3b.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 15,
+      "comparison": {
+        "unchanged_module": 15
+      }
+    },
+    {
+      "file": "tests/test_queue_delivery.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 44,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 44
+      }
+    },
+    {
+      "file": "tests/test_queued_compact.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 16,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 15,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_queued_message_and_card.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 13,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 10,
+        "removed_or_renamed_requires_replacement_mapping": 1,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_real_http_lifecycle.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 1,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_real_state_persistence.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_reattach_offset.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 6
+      }
+    },
+    {
+      "file": "tests/test_relay.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 26,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 26
+      }
+    },
+    {
+      "file": "tests/test_relay_live.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 7,
+      "comparison": {
+        "changed_body_behavior_review_required": 6,
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_remembered_yes.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 11,
+      "comparison": {
+        "unchanged_module": 11
+      }
+    },
+    {
+      "file": "tests/test_repo_rules.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 22,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 22
+      }
+    },
+    {
+      "file": "tests/test_restart_jobs.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_restart_keeps_timers.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 10,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 10
+      }
+    },
+    {
+      "file": "tests/test_review_conversation.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 4,
+      "comparison": {
+        "unchanged_module": 4
+      }
+    },
+    {
+      "file": "tests/test_review_engine_fallback.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 15,
+      "comparison": {
+        "unchanged_module": 15
+      }
+    },
+    {
+      "file": "tests/test_review_fixed.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 3,
+      "comparison": {
+        "unchanged_module": 3
+      }
+    },
+    {
+      "file": "tests/test_review_gate.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 72,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 38,
+        "body_unchanged_fixture_review_required": 34
+      }
+    },
+    {
+      "file": "tests/test_review_limit.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 14,
+      "comparison": {
+        "unchanged_module": 14
+      }
+    },
+    {
+      "file": "tests/test_review_rechecks.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_review_rounds.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 36,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 36
+      }
+    },
+    {
+      "file": "tests/test_review_wait.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_rights_files_misreads.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_rights_shell_wrappers.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_run_model_effort.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 8,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 8
+      }
+    },
+    {
+      "file": "tests/test_save_when_state_is_held.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 2,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 2
+      }
+    },
+    {
+      "file": "tests/test_scenarios.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 5,
+      "comparison": {
+        "unchanged_module": 5
+      }
+    },
+    {
+      "file": "tests/test_screen_card_fits.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_screen_snap.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 1,
+      "comparison": {
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_screen_switch.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 8,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 6,
+        "removed_or_renamed_requires_replacement_mapping": 1,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_screens_end.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 1,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 1
+      }
+    },
+    {
+      "file": "tests/test_script_step_go_ahead.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_second_look.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 17,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 16,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_security.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 31,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 10,
+        "body_unchanged_fixture_review_required": 18,
+        "changed_body_behavior_review_required": 3
+      }
+    },
+    {
+      "file": "tests/test_security_wave2a.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 9,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 8,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_security_wave2b.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 9,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 5,
+        "changed_body_behavior_review_required": 1,
+        "body_unchanged_fixture_review_required": 3
+      }
+    },
+    {
+      "file": "tests/test_self_cleanup.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 7,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 7
+      }
+    },
+    {
+      "file": "tests/test_self_update.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 20,
+      "comparison": {
+        "changed_body_behavior_review_required": 1,
+        "body_unchanged_fixture_review_required": 19
+      }
+    },
+    {
+      "file": "tests/test_selfupdate_canary_wave4a.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 10,
+      "comparison": {
+        "unchanged_module": 10
+      }
+    },
+    {
+      "file": "tests/test_send_never_hangs.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 7,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 7
+      }
+    },
+    {
+      "file": "tests/test_settings.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 6
+      }
+    },
+    {
+      "file": "tests/test_settings_sheet.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_signals_telemetry_review_wave5b.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 6,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 6
+      }
+    },
+    {
+      "file": "tests/test_skill_loading.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_start_when.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 67,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 65,
+        "changed_body_behavior_review_required": 2
+      }
+    },
+    {
+      "file": "tests/test_startup_reconcile.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_state_size.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_stats.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 4,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 4
+      }
+    },
+    {
+      "file": "tests/test_status_and_routing.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 37,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 37
+      }
+    },
+    {
+      "file": "tests/test_steering.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 26,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 25,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_step_failover.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 13,
+      "comparison": {
+        "unchanged_module": 13
+      }
+    },
+    {
+      "file": "tests/test_stop_projection.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_suite_runs_to_its_summary.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_summaries_failover.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_t649_admission.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_t649_gate.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_t649_grants.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_t649_parse.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_t649_reviews.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_t667_cloud_verification.py",
+      "audit_category": "E",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_thread_rename.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 10,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 10
+      }
+    },
+    {
+      "file": "tests/test_truncated_titles.py",
+      "audit_category": "F",
+      "priority": "P2",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_trunk_mergequeue_wave6b.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 7,
+      "comparison": {
+        "changed_body_behavior_review_required": 7
+      }
+    },
+    {
+      "file": "tests/test_trunk_webhooks.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 4,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 4
+      }
+    },
+    {
+      "file": "tests/test_unanswered_cards.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 22,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 21,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_undecided_answers.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 16,
+      "comparison": {
+        "unchanged_module": 16
+      }
+    },
+    {
+      "file": "tests/test_unnamed_callers.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 9,
+      "comparison": {
+        "removed_or_renamed_requires_replacement_mapping": 9
+      }
+    },
+    {
+      "file": "tests/test_usage.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 4,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 3,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_user_only_gates.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_user_question_stays.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 11,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 10,
+        "changed_body_behavior_review_required": 1
+      }
+    },
+    {
+      "file": "tests/test_visual_review_wave6a.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 1,
+      "comparison": {
+        "unchanged_module": 1
+      }
+    },
+    {
+      "file": "tests/test_wait_and_prose_close.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 2,
+      "comparison": {
+        "unchanged_module": 2
+      }
+    },
+    {
+      "file": "tests/test_waiting_cards_and_always.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 22,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 22
+      }
+    },
+    {
+      "file": "tests/test_waiting_rounds_http.py",
+      "audit_category": "R",
+      "priority": "KEEP",
+      "audit_F": 0,
+      "comparison": {}
+    },
+    {
+      "file": "tests/test_waits.py",
+      "audit_category": "F",
+      "priority": "P1",
+      "audit_F": 36,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 36
+      }
+    },
+    {
+      "file": "tests/test_yes_from_words.py",
+      "audit_category": "F",
+      "priority": "P0",
+      "audit_F": 39,
+      "comparison": {
+        "body_unchanged_fixture_review_required": 39
+      }
+    }
+  ],
+  "verified_inputs": {
+    "functions-current.csv": "1d4b35fb76d962ea4fcc691ee9ce04197ee0fae83e0d36a643640472dfa7cb20",
+    "files-current.csv": "1999ba526e7e59d76213cfbeb899f762ec2cde7aee97abdaae3c503c0f98a2f4",
+    "REPORT.md": "8d4837723e7069d7ac4c5e27f0148ef2d5b0b91cad7b6f150f9bde9b15748d48",
+    "PLAN-current.md": "1d91b727344a386e35f18f2f3e2cc85284eb5c8a30586416d20c4feb4f365e24"
+  },
+  "added_test_modules_outside_frozen_inventory": [
+    "tests/browser/test_answer_controls.py",
+    "tests/browser/test_concurrency_steering_ui.py",
+    "tests/browser/test_file_reader.py",
+    "tests/browser/test_markdown.py",
+    "tests/browser/test_relay_provenance.py",
+    "tests/browser/test_rename.py",
+    "tests/browser/test_senders.py",
+    "tests/test_antigravity_approval_boundary.py",
+    "tests/test_approval_metadata_boundary.py",
+    "tests/test_approval_shape_boundary.py",
+    "tests/test_brakes_behavior.py",
+    "tests/test_browser_fixture_cleanup.py",
+    "tests/test_ci_watch_real.py",
+    "tests/test_cloud_branch_evidence.py",
+    "tests/test_cloud_turn_reconnect.py",
+    "tests/test_codex_local_work.py",
+    "tests/test_concurrency_steering_and_trust.py",
+    "tests/test_decision_admission_real.py",
+    "tests/test_decision_failure_http.py",
+    "tests/test_decision_notifications_http.py",
+    "tests/test_decision_races_http.py",
+    "tests/test_decision_reasons_http.py",
+    "tests/test_decision_retry_http.py",
+    "tests/test_decision_routing_real.py",
+    "tests/test_decisions_presets_and_env.py",
+    "tests/test_dual_environment_workflow.py",
+    "tests/test_file_links.py",
+    "tests/test_fixture_process_lifetime.py",
+    "tests/test_full_history.py",
+    "tests/test_git_config_hooks_policy.py",
+    "tests/test_grant_computations_real.py",
+    "tests/test_guard_computations_real.py",
+    "tests/test_hetzner_runner_scripts.py",
+    "tests/test_markdown_rendering.py",
+    "tests/test_merge_permissions_http.py",
+    "tests/test_merge_policy_git.py",
+    "tests/test_message_via.py",
+    "tests/test_mobile_auth.py",
+    "tests/test_park_grounds_http.py",
+    "tests/test_park_handoff_http.py",
+    "tests/test_permission_policy_http.py",
+    "tests/test_permission_refusals_http.py",
+    "tests/test_policy_decisions_real.py",
+    "tests/test_pr_recovery.py",
+    "tests/test_pr_sweep.py",
+    "tests/test_pre_pr_check.py",
+    "tests/test_probe_dispatch_http.py",
+    "tests/test_proposal_buttons.py",
+    "tests/test_provider_stdin_security.py",
+    "tests/test_readable_tool_boundary.py",
+    "tests/test_reason_limit_http.py",
+    "tests/test_recent_folders_http.py",
+    "tests/test_refusal_decisions_http.py",
+    "tests/test_relay_http.py",
+    "tests/test_remote_delivery.py",
+    "tests/test_restart_continue_engines.py",
+    "tests/test_restart_runner_cleanup.py",
+    "tests/test_review_assessment_real.py",
+    "tests/test_review_delivery_http.py",
+    "tests/test_review_rounds_real.py",
+    "tests/test_reviewer_launch_http.py",
+    "tests/test_reviewer_routing_http.py",
+    "tests/test_saved_branch_evidence.py",
+    "tests/test_scorecard.py",
+    "tests/test_security_http.py",
+    "tests/test_send_capacity_http.py",
+    "tests/test_server_restart_http.py",
+    "tests/test_session_security_http.py",
+    "tests/test_sqlite_runs_persistence.py",
+    "tests/test_sqlite_save_perf_and_wal_concurrency.py",
+    "tests/test_stagnant_waiting_surface.py",
+    "tests/test_storage_cleanup.py",
+    "tests/test_strict_decisions_http.py",
+    "tests/test_structural_watchdog.py",
+    "tests/test_t903.py",
+    "tests/test_t905_auto_resume_cloud_recovery.py",
+    "tests/test_t908_orch_autosteer_and_closing_format.py",
+    "tests/test_thread_creation_policy_http.py",
+    "tests/test_token_counts.py",
+    "tests/test_verification_scope_packet_http.py",
+    "tests/test_windows_browser_profile_lifecycle.py",
+    "tests/test_windows_codex_restart.py",
+    "tests/test_writer_lock_health.py"
+  ]
+}

@@ -7,7 +7,7 @@ import threading
 import time
 from .db import SqliteBoardStore
 
-from . import config, events, ghcalls, ownbranches, policy, reviewgate, status, store, threads
+from . import claims, config, events, ghcalls, ownbranches, policy, reviewgate, status, store, threads
 
 BATCH = 16
 LIMIT = 3
@@ -66,10 +66,12 @@ def due(now):
 
 
 def reconcile(row, now):
+    from . import limits, retries
     repo, pr, tid = row["repo"], row["pr"], row["tid"]
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
     from . import pr_sweep
+    scope = f"repair:{repo}#{pr}"
     if not pr_sweep.enabled() or pr_sweep.excluded(repo) or t.get("adoptedPr"):
         return
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
@@ -103,6 +105,7 @@ def reconcile(row, now):
                     branch=row["branch"], head=head_sha, state=pr_state,
                     merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True,
                 )
+                retries.reset(live, scope)
                 tq = live.get("trunkQueue")
                 if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo.lower() and int(tq.get("pr") or 0) == int(pr):
                     tq.update(state=pr_state.lower(), updatedAt=now_iso)
@@ -175,13 +178,18 @@ def reconcile(row, now):
         if msg and msg.get("recoveryHead") == head and msg.get("reviewThread"):
             SqliteBoardStore.reviewed_pr(config.DATA, repo, pr, head)
         return
-    if row["attempts"] >= LIMIT:
+    spent = retries.count(t, scope, row["attempts"])
+    if spent >= LIMIT:
         if not SqliteBoardStore.escalate_pr(config.DATA, repo, pr, tid):
             return
+        with store.lock:
+            live = store.state["threads"].get(tid)
+            if live:
+                retries.record(live, scope, "merge-repair", spent)["exhausted"] = scope
         events.record_event(tid, "pr-recovery", f"{ref} still has {reason} after {LIMIT} repairs", "now")
         store.save_and_push()
         return
-    attempt = row["attempts"] + 1
+    attempt = spent + 1
     text = (f"Repair {ref} ({reason}, attempt {attempt}/{LIMIT}). Confirm ownership, open state and exact head first. "
             "Stop if stale. Inspect failed checks, update from the base, rebase only if safe, preserve concurrent edits, "
             "run regression tests, push safely and verify CI. Never bypass checks or merge. Report the PR URL and new SHA. "
@@ -189,10 +197,15 @@ def reconcile(row, now):
 
     def reserve():
         # Persist the budget before launch. A crash may consume an attempt but cannot grant extra attempts.
-        SqliteBoardStore.reserve_repair(config.DATA, repo, pr, attempt, now + 600 * 2**(attempt-1), head)
+        due_at = now + 600 * 2**(attempt-1)
+        SqliteBoardStore.reserve_repair(config.DATA, repo, pr, attempt, due_at, head)
+        lease.bind(tid)
+        retries.record(store.state["threads"][tid], scope, "merge-repair", attempt, limits._stamp(due_at))
 
-    threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=reserve,
-                    repairPr=pr, repairRepo=repo, repairAttempt=attempt)
+    with claims.claim(repo, pr, tid) as lease:
+        if lease:
+            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=reserve,
+                            repairPr=pr, repairRepo=repo, repairAttempt=attempt)
 
 
 def judgement(tid, msg):

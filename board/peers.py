@@ -19,6 +19,7 @@ Known limits: a process that something already running starts for an agent (the 
 scheduled task, a service, WMI, a tmux server) carries no mark; a Linux process can start a program with an empty
 environment. A crash closes Windows jobs and ends their runs; graceful restart clears kill-on-close so runs can be adopted. The command hook cards the usual ways
 to do this (board/policy.py), as a speed bump, not a wall."""
+import functools
 import os
 import pathlib
 import secrets
@@ -37,6 +38,23 @@ _jobs_lock = threading.Lock()
 _mark: dict[str, str] = {}           # data folder -> this board's part of the mark
 
 
+@functools.cache
+def _held_dll(name: str) -> Any:
+    """A Windows DLL whose calls keep the GIL (stdcall like ctypes.WinDLL, the Python API flag like ctypes.PyDLL).
+
+    Every request from the page asks who is calling (board/web.py _agent): a TCP table, a toolhelp walk of every
+    process (hundreds on a busy PC: 137 python.exe alone on 19 Dec), the start times of the caller's parents and each
+    run's job. These calls take microseconds, but through WinDLL each one let go of the GIL and had to win it back from
+    whatever Python work ran meanwhile (building the page state, the review round, the stats): a thousand hand-overs
+    made the cookie handoff take seconds. Only for such short calls, never for one that may block."""
+    import ctypes
+
+    class _Held(ctypes.CDLL):
+        _func_flags_ = ctypes._FUNCFLAG_STDCALL | ctypes._FUNCFLAG_PYTHONAPI  # type: ignore[attr-defined]
+
+    return _Held(name, use_last_error=True)
+
+
 def _win_tcp_owner(client_port: int, server_port: int) -> int | None:
     """The process that owns the client's end of a 127.0.0.1 connection to server_port (Windows)."""
     if sys.platform != "win32":
@@ -49,7 +67,7 @@ def _win_tcp_owner(client_port: int, server_port: int) -> int | None:
         _fields_ = [("state", wintypes.DWORD), ("local_addr", wintypes.DWORD), ("local_port", wintypes.DWORD),
                     ("remote_addr", wintypes.DWORD), ("remote_port", wintypes.DWORD), ("pid", wintypes.DWORD)]
 
-    get = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    get = _held_dll("iphlpapi").GetExtendedTcpTable
     size = wintypes.DWORD(0)
     for _try in range(4):
         buf = ctypes.create_string_buffer(max(size.value, 4))
@@ -83,7 +101,7 @@ def _win_processes() -> dict[int, tuple[int, int | None]]:
                     ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
                     ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
 
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32 = _held_dll("kernel32")
     k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k32.OpenProcess.restype = wintypes.HANDLE
     snap = k32.CreateToolhelp32Snapshot(0x2, 0)                              # TH32CS_SNAPPROCESS
@@ -107,7 +125,7 @@ def _win_started(pid: int) -> int | None:
         return None
     import ctypes
     from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32 = _held_dll("kernel32")
     k32.OpenProcess.restype = wintypes.HANDLE
     h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
@@ -121,6 +139,11 @@ def _win_started(pid: int) -> int | None:
         return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     finally:
         k32.CloseHandle(h)
+
+
+RECENT_OWNERS = 8
+_recent_owners: list[int] = []       # Linux: the processes that held the last connections, most recent first
+_recent_lock = threading.Lock()
 
 
 def _linux_tcp_owner(client_port: int, server_port: int) -> int | None:
@@ -140,22 +163,32 @@ def _linux_tcp_owner(client_port: int, server_port: int) -> int | None:
     if not inode or inode == "0":
         return None
     want = f"socket:[{inode}]"
-    for d in pathlib.Path("/proc").iterdir():
-        if not d.name.isdigit():
-            continue
+    with _recent_lock:
+        recent = list(_recent_owners)
+    # the processes that held the last connections first (the browser's network process makes all of the page's
+    # requests): every descriptor read lets go of the GIL and waits to get it back while Python work runs, so a scan
+    # of every process took seconds under load. The order only changes how soon the owner is found.
+    names = [str(p) for p in recent] + [n for n in os.listdir("/proc") if n.isdigit() and int(n) not in recent]
+    for name in names:
         try:
-            fds = list((d / "fd").iterdir())
+            fds = os.listdir(f"/proc/{name}/fd")
         except OSError:
             continue                                  # another user's process, or one that just ended
         for fd in fds:
             # a descriptor closed since the listing is no reason to pass over the rest of this process: the caller's
             # own threads open and close connections all the time (a bridge polling for another card's answer)
             try:
-                link = os.readlink(fd)
+                link = os.readlink(f"/proc/{name}/fd/{fd}")
             except OSError:
                 continue
             if link == want:
-                return int(d.name)
+                pid = int(name)
+                with _recent_lock:
+                    if pid in _recent_owners:
+                        _recent_owners.remove(pid)
+                    _recent_owners.insert(0, pid)
+                    del _recent_owners[RECENT_OWNERS:]
+                return pid
     return HIDDEN
 
 
@@ -380,7 +413,7 @@ def _win_job_of(pid: int) -> str | None:
         return None
     import ctypes
     from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32 = _held_dll("kernel32")
     k32.OpenProcess.restype = wintypes.HANDLE
     h = k32.OpenProcess(0x1000, False, pid)                                  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
@@ -455,7 +488,7 @@ def browser_peer(client_port: int, server_port: int) -> bool:
         if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel = _held_dll("kernel32")
             kernel.OpenProcess.restype = wintypes.HANDLE
             handle = kernel.OpenProcess(0x1000, False, pid)
             if not handle:

@@ -23,7 +23,7 @@ import json
 import queue
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import fields
 from typing import Any
 
 from . import stops
@@ -105,6 +105,45 @@ def _recent_from_db(state: dict[str, Any], raw_threads: dict[str, dict[str, Any]
     return repo.read_recent_messages(limits, active_states=ACTIVE)
 
 
+def _last_stamp(ms: Any) -> str:
+    """The latest of the messages' at / startedAt / answeredAt stamps ("" for none). A plain loop: page_state calls it
+    for every done thread over all of its messages (50k on a big board), where the nested generator cost ~50 ms."""
+    best = ""
+    for m in ms:
+        for k in ("at", "startedAt", "answeredAt"):
+            v = m.get(k)
+            if v:
+                v = v if isinstance(v, str) else str(v)
+                if v > best:
+                    best = v
+    return best
+
+
+def _done_scan(ms: list[dict[str, Any]]) -> tuple[list[int], str]:
+    """(indexes of the active messages, latest stamp when none is active) of a done thread's messages."""
+    idx: list[int] = []
+    best = ""
+    for i, m in enumerate(ms):
+        if m.get("state") in _ACTIVE_SET:
+            idx.append(i)
+        elif not idx:
+            for k in ("at", "startedAt", "answeredAt"):
+                v = m.get(k)
+                if v:
+                    v = v if isinstance(v, str) else str(v)
+                    if v > best:
+                        best = v
+    return idx, ("" if idx else best)
+
+
+_EFFECTIVE_FIELDS = tuple(f.name for f in fields(stops.Effective))
+
+
+def _effective_dict(e: stops.Effective) -> dict[str, Any]:
+    """asdict() of the flat Effective without its recursive deep copy (all fields are str)."""
+    return {name: getattr(e, name) for name in _EFFECTIVE_FIELDS}
+
+
 def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | None = None,
                only_tid: str | None = None, use_db: bool = False) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
@@ -173,9 +212,9 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         total_ms = counts.get(tid, len(ms))
         is_done = t.get("status") == "done" and tid != "ORCH"
         if is_done:
-            idx = [i for i, m in enumerate(ms) if m.get("state") in _ACTIVE_SET] if ms else []
+            # one pass over a done thread's messages: the active ones it still shows, and its latest stamp
+            idx, done_last = _done_scan(ms)
             visible = [ms[i] for i in idx] if idx else []
-            done_last = ""
         else:
             idx = kept(ms, tid, limit=2 if (lazy or only_tid is not None) else None)
             visible = [ms[i] for i in idx]
@@ -194,13 +233,13 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
                 continue
             if tab == "waiting":
                 visible = []
-        if is_done and not idx:
-            src_ms = ms if ms else (
+        if is_done and not idx and not ms:
+            src_ms = (
                 [m for m in messages if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"]
                 if total_ms > 0 else ()
             )
             if src_ms:
-                done_last = max((str(m.get(k) or "") for m in src_ms for k in ("at", "startedAt", "answeredAt")), default="")
+                done_last = _last_stamp(src_ms)
         older_count = max(0, total_ms - len(visible))
         if visible:
             m0 = visible[0]
@@ -212,7 +251,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
                             queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
-        nt["effective"] = asdict(stops.effective_state(t, now, facts))
+        nt["effective"] = _effective_dict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older_count
         nt["autoAllowed"] = auto.get(tid, 0)
         parent_tid = str(t.get("reviewOf") or t.get("parent") or "")

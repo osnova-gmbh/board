@@ -1,0 +1,14 @@
+[
+  {
+    "mode": "session-baseline",
+    "exit": 0
+  },
+  {
+    "mode": "session-auth-mutant",
+    "exit": 1
+  },
+  {
+    "mode": "session-prebody-mutant",
+    "exit": 1
+  }
+]

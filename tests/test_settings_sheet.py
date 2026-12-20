@@ -499,6 +499,18 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
         assert runs_items["pr_stale_hours"]["value"] == 24
         assert "env_override" not in runs_items["trunk_reconcile_minutes"]
 
+        limits = {it["key"]: it["value"] for g in desc["groups"] if g["name"] == "Limits & Safety" for it in g["items"]}
+        assert limits["continuity.quota"] and limits["continuity.quota_probes"]
+        assert limits["continuity.probe_minutes"] == 45
+        assert req("POST", endpoint, {"key": "continuity.probe_minutes", "value": 20})[0] == 400
+        assert req("POST", endpoint, {"key": "continuity.probe_minutes", "value": 0})[0] == 200
+        assert req("POST", endpoint, {"key": "continuity.yellow", "value": 72})[0] == 200
+        assert req("POST", endpoint, {"key": "continuity.red", "value": 72})[0] == 400
+        assert req("POST", endpoint, {"key": "continuity.red", "value": 77})[0] == 200
+        assert req("POST", endpoint, {"key": "continuity.yellow", "reset": True})[0] == 400
+        assert req("GET", "/api/quota")[1]["yellow"] == 72
+        assert req("GET", "/api/quota")[1]["red"] == 77
+
         # Unauthenticated POST must still be rejected.
         st_unauth, _ = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 20}, authed=False)
         assert st_unauth == 403
@@ -552,3 +564,17 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=3)
+
+
+def test_repair_board_name_defaults_and_persistence(tmp_path, monkeypatch):
+    import socket
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    spec = runsettings.by_key("board_name")
+    assert spec["default"] == config.repair_name(socket.gethostname())
+    assert config.board_name() == spec["default"]
+    assert runsettings.save("board_name", "board-1") == ""
+    assert runsettings.current(config.settings(), spec) == ("board-1", True)
+    assert config.board_name() == "board-1"
+    assert runsettings.save("board_name", "invalid name")
+    assert runsettings.save("board_name", reset=True) == ""
+    assert config.board_name() == spec["default"]

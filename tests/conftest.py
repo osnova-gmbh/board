@@ -77,7 +77,8 @@ os.environ.setdefault("BOARD_CLOUD_LAUNCH_GAP", "0.25")
 # tests of other things see the relaunch unpaced: no 20 s between rounds (the pacing test sets app.RELAUNCH_*)
 os.environ.setdefault("BOARD_RELAUNCH_GAP_S", "0")
 os.environ.setdefault("BOARD_RELAUNCH_PER_ROUND", "1000")   # (and every cut-off thread in one round)
-_NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
+_SETTINGS_TEMP = tempfile.TemporaryDirectory(prefix="board-test-settings-")
+_NONE = pathlib.Path(_SETTINGS_TEMP.name)   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
@@ -246,6 +247,7 @@ def _never_ends_the_run():
 
 
 def pytest_sessionfinish(session, exitstatus):
+    _SETTINGS_TEMP.cleanup()
     os._exit, os.kill, os.abort, signal.raise_signal = (_REAL[k] for k in ("os._exit", "os.kill", "os.abort",
                                                                            "signal.raise_signal"))
     subprocess.Popen.__init__ = _REAL["Popen.__init__"]

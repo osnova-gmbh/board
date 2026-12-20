@@ -1,0 +1,91 @@
+"""The live request path of a real board server on a 1,200-thread / 50,000-message board with a 40 MB decisions log.
+
+Starts ``server.py`` (scripts/bench_live_board.py) on a seeded copy in the temp folder, with the zero-cost fixture
+engine and no mocks of board code, and times what the page and probes ask for. On POSIX every git process the server
+starts first waits 0.4 s and is logged (a `git` ahead of the real one on PATH): what a process start costs on a busy
+Windows PC, where GET /api/health took 0.8-1.9 s because each probe ran `git status` and `git rev-parse @{u}`.
+
+Budgets: /api/health under 50 ms (also past its 5 s snapshot age, and with the page's heavy reads running in
+parallel), /api/state, the first live-update frame (first paint), the page and a send under 500 ms.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import bench_live_board as bench
+
+HEALTH_MS = 50.0
+PAGE_MS = 500.0
+GIT_START_S = 0.4
+
+
+class LiveRequestPathAtScale(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-live-scale-"))
+        data = cls.tmp / "data"
+        cls.seeded = bench.seed(data, 1200, 50000, 40.0)
+        cls.shim = os.name != "nt" and bool(shutil.which("git"))
+        bench.SPAWN_DELAY = GIT_START_S if cls.shim else 0.0
+        cls.board = bench.Board(data)
+        try:
+            cls.calls_at_ready = cls._git_calls()
+            cls.result = bench.measure(cls.board, rounds=5)
+            cls.calls_after = cls._git_calls()
+        finally:
+            cls.board.stop()
+            bench.SPAWN_DELAY = 0.0
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def _git_calls(cls) -> list[str]:
+        log = cls.tmp / "data" / "git-shim" / "calls.log"
+        try:
+            return log.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+
+    def test_seeded_board_has_the_live_size(self) -> None:
+        self.assertEqual(self.seeded["threads"], 1201)
+        self.assertEqual(self.seeded["messages"], 50000)
+        self.assertGreaterEqual(self.seeded["decisions_mb"], 40.0)
+        self.assertGreater(self.seeded["db_mb"], 60.0)
+
+    def test_health_answers_from_its_snapshot_without_waiting_for_git(self) -> None:
+        r = self.result
+        self.assertLess(r["health_idle"]["p95"], HEALTH_MS, r["health_idle"])
+        # past the 5 s snapshot age: answered at once, the git status is read again in the background
+        self.assertLess(r["health_spaced"]["max"], HEALTH_MS, r["health_spaced"])
+        if self.shim:
+            status_reads = [c for c in self.calls_after[len(self.calls_at_ready):] if " status " in f" {c} "]
+            # 30 idle probes and 3 spaced ones: only the background refreshes of stale snapshots run git
+            self.assertLessEqual(len(status_reads), 4, status_reads)
+
+    def test_health_stays_fast_while_the_page_state_is_built_in_parallel(self) -> None:
+        r = self.result["health_under_load"]
+        self.assertLess(r["median"], HEALTH_MS, r)
+        self.assertLess(r["p95"], HEALTH_MS, r)
+
+    def test_page_state_first_paint_page_and_send_stay_under_budget(self) -> None:
+        r = self.result
+        for key in ("state", "state_lazy", "first_event", "page", "board.js", "board.css", "login", "send"):
+            with self.subTest(key=key):
+                self.assertLess(r[key]["median"], PAGE_MS, (key, r[key]))
+                self.assertLess(r[key]["max"], 2 * PAGE_MS, (key, r[key]))
+        # the first page load after a start reads its files from git: warmed during the startup, never in the request
+        self.assertLess(r["page"]["max"], PAGE_MS, r["page"])
+
+
+if __name__ == "__main__":
+    unittest.main()

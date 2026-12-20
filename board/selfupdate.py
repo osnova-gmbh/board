@@ -65,26 +65,29 @@ def _upstream_branch() -> str:
     return _valid_branch(upstream.split("/", 1)[1])
 
 
-def target_branch() -> str:
-    """Resolve the branch this checkout tracks: explicit env/settings, checkout upstream, or BRANCH."""
+def target_branch(upstream: str | None = None, cfg: dict[str, Any] | None = None) -> str:
+    """Resolve the branch this checkout tracks: explicit env/settings, checkout upstream, or BRANCH. ``upstream``: the
+    checkout's upstream as already read (GET /api/health's snapshot); None reads it now (one git process). ``cfg``: the
+    board settings as already read; None reads them now."""
     env_branch = _valid_branch(os.environ.get("BOARD_SELF_UPDATE_BRANCH"))
     if env_branch:
         return env_branch
-    settings = config.setting("self_update", {})
+    settings = (config.settings() if cfg is None else cfg).get("self_update") or {}
     if isinstance(settings, dict):
         cfg_branch = _valid_branch(settings.get("branch"))
         if cfg_branch:
             return cfg_branch
-    upstream = _upstream_branch()
+    if upstream is None:
+        upstream = _upstream_branch()
     if upstream:
         return upstream
     return BRANCH
 
 
-def mode() -> str:
-    """Effective mode, including the legacy environment opt-in/disable."""
+def mode(cfg: dict[str, Any] | None = None) -> str:
+    """Effective mode, including the legacy environment opt-in/disable. ``cfg``: the board settings as already read."""
     override = os.environ.get("BOARD_SELF_UPDATE")
-    settings = config.setting("self_update", {})
+    settings = (config.settings() if cfg is None else cfg).get("self_update") or {}
     mode = settings.get("mode") if isinstance(settings, dict) else None
     if mode in ("off", "manual", "auto"):
         return "off" if mode == "auto" and override == "0" else mode
@@ -786,42 +789,13 @@ def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
 
 
 _health_git_lock = threading.Lock()
-_health_git_cache: tuple[str, tuple[int, int], float, tuple[str, str, bool]] | None = None
+# (repo, monotonic time, (folder, branch, dirty), upstream branch): what GET /api/health shows of the checkout
+_health_git_cache: tuple[str, float, tuple[str, str, bool], str] | None = None
+_health_refreshing = threading.Event()     # one background refresh at a time
 
 
-def _git_stat_sig(repo: pathlib.Path) -> tuple[int, int]:
-    git_dir = repo / ".git"
-    if git_dir.is_file():
-        # Linked worktree: .git is a file pointing to the gitdir; use its mtime and repo dir mtime.
-        try:
-            st = git_dir.stat()
-            return (int(st.st_mtime_ns), int(st.st_size))
-        except OSError:
-            return (0, 0)
-    sig0 = sig1 = 0
-    try:
-        sig0 = int((git_dir / "HEAD").stat().st_mtime_ns)
-    except OSError:
-        pass
-    try:
-        sig1 = int((git_dir / "index").stat().st_mtime_ns)
-    except OSError:
-        pass
-    return (sig0, sig1)
-
-
-def _health_git_status(*, max_age: float = 0.0) -> tuple[str, str, bool]:
-    global _health_git_cache
-    if not (REPO / ".git").exists():
-        return "", "", False
-    repo_key = str(REPO)
-    sig = _git_stat_sig(REPO) if max_age > 0 else (0, 0)
-    now = time.monotonic()
-    if max_age > 0:
-        with _health_git_lock:
-            cached = _health_git_cache
-            if cached is not None and cached[0] == repo_key and cached[1] == sig and now - cached[2] < max_age:
-                return cached[3]
+def _read_git_status() -> tuple[str, str, bool]:
+    """(HEAD commit, branch, dirty) of the checkout: one `git status` process."""
     rc, out = _git_safe("status", "--porcelain=v2", "--branch", "--untracked-files=no")
     folder = ""
     branch = ""
@@ -842,18 +816,87 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[str, str, bool]:
                 dirty = True
         if branch == "HEAD" and not folder:
             branch = ""
-    result = (folder, branch, dirty)
-    if max_age > 0:
-        with _health_git_lock:
-            _health_git_cache = (repo_key, sig, time.monotonic(), result)
-    return result
+    return folder, branch, dirty
+
+
+def _refresh_health_git() -> tuple[tuple[str, str, bool], str]:
+    """Read the checkout's status and upstream (two git processes) and keep them for GET /api/health."""
+    global _health_git_cache
+    status = _read_git_status()
+    upstream = _upstream_branch()
+    with _health_git_lock:
+        _health_git_cache = (str(REPO), time.monotonic(), status, upstream)
+    return status, upstream
+
+
+def _refresh_health_git_bg() -> None:
+    try:
+        _refresh_health_git()
+    except Exception as e:                    # never takes the board down; the last snapshot stays
+        print("health git status:", type(e).__name__, e, flush=True)
+    finally:
+        _health_refreshing.clear()
+
+
+def warm_health() -> None:
+    """At startup, off the request path: the first GET /api/health finds the checkout's status ready."""
+    if (REPO / ".git").exists() and not _health_refreshing.is_set():
+        _health_refreshing.set()
+        threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
+
+
+def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], str | None]:
+    """The checkout's (folder, branch, dirty) and its upstream branch for GET /api/health.
+
+    max_age 0 reads them now. With max_age > 0 (the HTTP path) no git process runs in the request once a snapshot
+    exists: a snapshot older than max_age is answered as it is and read again in the background. On Windows one
+    process start costs 0.5-1 s on a busy PC; the old cache also compared .git/index's time, which `git status`
+    itself rewrites, so every probe ran git again. The upstream is None when it was not read."""
+    if max_age <= 0:
+        if not (REPO / ".git").exists():
+            return ("", "", False), None
+        return _read_git_status(), None
+    with _health_git_lock:
+        cached = _health_git_cache
+    if cached is None and not (REPO / ".git").exists():
+        return ("", "", False), None
+    if cached is None or cached[0] != str(REPO):
+        if _health_refreshing.is_set():          # the startup read is under way: wait for it (once, at startup)
+            for _ in range(200):
+                time.sleep(0.05)
+                with _health_git_lock:
+                    cached = _health_git_cache
+                if cached is not None and cached[0] == str(REPO):
+                    break
+        if cached is None or cached[0] != str(REPO):
+            return _refresh_health_git()
+    # by age only: no file is looked at in the request (each stat hands the GIL over, and waits for it back behind
+    # whatever Python work runs)
+    if time.monotonic() - cached[1] >= max_age and not _health_refreshing.is_set():
+        _health_refreshing.set()
+        threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
+    return cached[2], cached[3]
+
+
+# Coalesce filesystem reads during bursts of probes. Save faults stay live.
+_health_disk: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
 
 
 def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
-    folder, branch, dirty = _health_git_status(max_age=max_age)
+    (folder, branch, dirty), upstream = _health_git_status(max_age=max_age)
     from . import storage
-    effective_mode = mode()
+    global _health_disk
+    cached = _health_disk
+    now = time.monotonic()
+    key = str(config.DATA)
+    if cached and cached[1] == key and now - cached[0] < min(max_age, 1.0):
+        cfg, pressure = cached[2:]
+    else:
+        cfg, pressure = config.settings(), storage.health_summary()
+        if max_age > 0:
+            _health_disk = (now, key, cfg, pressure)
+    effective_mode = mode(cfg)
     return {
         "ok": True,
         "port": config.PORT,
@@ -863,12 +906,12 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "branch": branch,
         "dirty": dirty,
         "selfUpdateMode": effective_mode,
-        "selfUpdateBranch": target_branch(),
+        "selfUpdateBranch": target_branch(upstream, cfg),
         "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
         "saveProblem": store.has_save_problem(),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
-        "storage": storage.health_summary(),
+        "storage": dict(pressure),
     }
 
 

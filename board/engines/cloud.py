@@ -79,7 +79,7 @@ class Cloud:
         message, said in its live text and handed to the orchestrator as an open item. Under no lock."""
         from .. import events, grants, ownbranches, policy, store, textrules
         with store.lock:
-            granted = grants.current(t)
+            granted = grants.current(t, command=command)
         try:
             v = policy.command_verdict(command, cwd or str(t.get("cwd") or ""), granted, ownbranches.of(tid))
         except Exception:

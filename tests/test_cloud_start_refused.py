@@ -33,6 +33,8 @@ class RefusedSandbox(unittest.TestCase):
         out = p.stdout
         events = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
         self.assertEqual((run / "fake" / "creates.txt").read_text(), "2", out[-2000:] + p.stderr[-2000:])
+        retries = [e for e in events if e["type"] == "board.retry"]
+        self.assertEqual([(e["failure"], e["attempt"]) for e in retries], [("session-refused", 1)])
         self.assertNotIn("is archived", out)
         started = [e["session"] for e in events if e.get("type") == "board.cloud"]
         self.assertEqual(len(started), 1, out[-2000:])
@@ -43,6 +45,21 @@ class RefusedSandbox(unittest.TestCase):
         self.assertTrue(any(e.get("type") == "board.waiting" and e.get("why") == "too many tasks" for e in events))
         # the wait was this run's own: the board's other runs may still create sessions at once
         self.assertEqual(json.loads(launch.read_text(encoding="utf-8")).get("limited", 0), 0)
+
+    def test_replacement_runner_does_not_repeat_spent_session_attempts(self):
+        run = pathlib.Path(tempfile.mkdtemp(prefix="resume-", dir=TMP))
+        claude = stand_in.make_claude(run / "bin")
+        ctl = run / "ctl.json"
+        ctl.write_text(json.dumps({"dir": str(run / "fake"), "busy_creates": 1}), encoding="utf-8")
+        cfg = {"claude": str(claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "continue", "poll": 1, "attach_since": "2026-01-01T00:00:00Z",
+               "relay_retry": {"failure": "session-refused", "attempt": 11}}
+        (run / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(run / "run.json")],
+                           capture_output=True, text=True, encoding="utf-8", timeout=60,
+                           env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
+        self.assertEqual((run / "fake" / "creates.txt").read_text(), "1")
+        self.assertTrue(json.loads(p.stdout.splitlines()[-1])["is_error"])
 
     def test_new_sessions_are_created_at_once_not_queued_board_wide(self):
         env = {k: v for k, v in os.environ.items() if k != "BOARD_CLOUD_LAUNCH_GAP"}

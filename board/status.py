@@ -420,7 +420,7 @@ def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
     return cast(list[Option], out)
 
 
-CLOUD_BLOCKED_PREFIXES = ("Cloud request unresolved:", "Cloud request already collected/retired")
+CLOUD_BLOCKED_PREFIXES = ("Cloud launch interrupted: no session ID", "Cloud request unresolved:", "Cloud request already collected/retired")
 
 
 def cloud_blocked(t: dict[str, Any]) -> bool:

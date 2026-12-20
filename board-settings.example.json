@@ -1,4 +1,6 @@
 {
+ "board_name": "",
+ "_board_name": "Public GitHub repair lease name. Empty uses the hostname. Choose a unique name per Board.",
   "local_worktree": false,
  "cloud_runs_max": {},
  "_cloud_runs_max": "Positive per-provider slot limits, e.g. {codex: 4, antigravity: 2, claude: 4}. Omitted providers have no cap.",

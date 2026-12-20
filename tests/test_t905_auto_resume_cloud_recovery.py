@@ -77,6 +77,8 @@ def test_reconcile_rearms_orphaned_cut_off_and_skips_superseded_or_held(tmp_path
             assert app.continue_cut_off() == ["T_ORPHAN"]
             assert "cutOff" not in ts["T_ORPHAN"]
             assert ts["T_ORPHAN"].get("slotWait")
+            assert ts["T_ORPHAN"]["retry"]["lastFailure"] == "cloud-restart"
+            assert ts["T_ORPHAN"]["retry"]["attempts"] == 1
     """, settings={"cloud_runs_max": {"antigravity": 1}})
 
 
@@ -184,3 +186,29 @@ def test_acl_grants_access_recognizes_modify_equivalent_rights(tmp_path: pathlib
             sid, "alice",
         )
     """)
+
+
+def test_exhausted_cloud_restart_is_not_rearmed_on_next_boot(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    _run_in_board(data, """
+        from board import limits, retries, store
+        t = dict(id="T1", cloud=True, cloudProvider="claude", engine="claude", cwd=".",
+                 status="need", run="idle", driver="board", title="restart")
+        retries.record(t, "run", "silence", len(limits.RETRY_SECS_RUN))
+        m = dict(id="m", thread="T1", text="work", state="stopped", answer=store.CUT_OFF_ANSWER)
+        store.state.update(threads={"T1": t}, messages=[m], permissions=[])
+        store.flush()
+    """)
+    for _ in range(2):
+        _run_in_board(data, """
+            from board import app, store
+            app.reconcile_startup_state(store.state, set())
+            assert not app.continue_cut_off()
+            t = store.state["threads"]["T1"]
+            assert not t.get("cutOff") and not t["needs"] and t["handoff"]["msg"] == "m"
+            assert t["retry"]["lastFailure"] == "cloud-restart" and not t["retry"]["nextTry"]
+            assert len(store.state["messages"]) == 1
+            assert sum(e["decision"] == "handoff" for e in store.state["orchEvents"]["pending"]) == 1
+            store.flush()
+        """)

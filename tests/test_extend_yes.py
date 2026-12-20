@@ -31,6 +31,23 @@ class ExtendYes(unittest.TestCase):
         return decisions.ask_not_users(self.t, {"decision": "ask-user", "classes": cls,
                                               "ask_user": "May I take this step?"}, again=again)
 
+    def test_held_approval_keeps_the_supervisor_in_the_reason_and_retry(self):
+        self.t["askedClasses"] = ["publish"]
+        by = "supervisor:remote-agent"
+        self.assertEqual(grants.approve_held(self.t, "Yes", by), (["publish"], []))
+        for again in (False, True):
+            why = self.ask("publish", again=again)
+            self.assertIn(by, why)
+            note = decisions.returned_note({}, why)
+            self.assertIn(by, note)
+            self.assertNotIn("the user already said yes", note)
+            self.assertNotIn("the user's yes", note)
+
+    def test_held_cleanup_cannot_grant_owner_level_deletion(self):
+        self.t["askedClasses"] = ["own-cleanup"]
+        self.assertEqual(grants.approve_held(self.t, "Yes", "ORCH"), ([], ["own-cleanup"]))
+        self.assertNotIn("own-cleanup", grants.current(self.t))
+
     def test_user_message_and_card_each_extend_to_further_steps_and_runs(self):
         for source in ("message", "card"):
             with self.subTest(source=source):

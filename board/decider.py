@@ -1,8 +1,10 @@
 """Calling the decision engine: one read-only Codex or Claude run, with retries and the Claude fallback."""
 import os
+import time
 import subprocess
 from typing import Any
 from collections.abc import Callable
+from . import retries
 from . import agents, brakes, config, continuity, engines, limits, store, textrules
 from .engines import antigravity, claude, codex, fixture_agent, oneshot, pi
 from .shapes import Message, Decision
@@ -149,6 +151,9 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
         runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
         if runner is None:
             continue
+        with store.lock:
+            thread = store.state["threads"].get(tid, {})
+            retries.record(thread, "fallback", "decision-limit", retries.count(thread, "fallback") + 1, store.now())
         try:
             text2, info2 = runner(prompt, cwd)
         except Exception as e:
@@ -158,6 +163,8 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
         store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
                             "error": why2, "engine_secs": info2.get("secs"), **brakes.cost_fields(info2), "inputs": inputs})
         if not why2:
+            with store.lock:
+                retries.reset(thread, "fallback")
             return text2, dict(info2, cost_logged=True, reply=(text2 or "").strip()[:1500])
         info = dict(info, fallback_error=why2)
     return "", info
@@ -194,9 +201,20 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
     Returns (decision, info, failure, attempts): failure is '' on success, 'superseded' when the user or a run took
     over during a wait, else the last error. The usage limit is not retried: asking again can't help until it resets."""
     info: dict[str, Any] = {}
-    why, attempt = "", 0
-    for attempt in range(1, len(config.ENGINE_RETRY_WAITS) + 2):
-        if attempt > 1 and wait_unless_superseded(tid, msg, req_at, config.ENGINE_RETRY_WAITS[attempt - 2]):
+    why, attempt, delay = "", 0, 0.0
+    with store.lock:
+        thread = store.state["threads"].get(tid, {})
+        pending = thread.get("retry", {})
+        if pending.get("scope") == "decision" and pending.get("message") == msg.get("id"):
+            attempt = retries.count(thread, "decision")
+            delay = max(0.0, store.ts(pending.get("nextTry")) - time.time())
+        else:
+            retries.reset(thread, "decision")
+    while True:
+        attempt += 1
+        if attempt > 1 and wait_unless_superseded(tid, msg, req_at, delay):
+            with store.lock:
+                retries.reset(thread, "decision")
             return textrules.parse_decision(""), info, "superseded", attempt - 1
         try:
             text, info = ENGINE(prompt, cwd)
@@ -208,8 +226,13 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
         info = info or {}
         why = engine_failure(text, info)
         if not why:
+            with store.lock:
+                retries.reset(thread, "decision")
             # (the reply as written is kept beside the decision: the log shows it when the board gives it back)
             return textrules.parse_decision(text), dict(info, reply=(text or "").strip()[:1500]), "", attempt
+        if why == "usage limit":
+            with store.lock:
+                retries.reset(thread, "decision")
         if why == "usage limit" and info.get("skipped"):
             # the engine was not called (known_limit: its account is out until its reset): no try to log, the user's
             # decider order goes on at once. 19 Dec: ~70 engine-retry lines an hour for an engine out for 4 days
@@ -225,4 +248,12 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
             if text2:
                 return textrules.parse_decision(text2), info, "", attempt + 1
             break
+        with store.lock:
+            n = retries.count(thread, "decision")
+            if n >= len(config.ENGINE_RETRY_WAITS) or n != attempt - 1:
+                break
+            delay = config.ENGINE_RETRY_WAITS[n]
+            r = retries.record(thread, "decision", "decision-engine", n + 1, limits._stamp(time.time() + delay))
+            r["message"] = msg.get("id")
+        store.save_and_push()
     return textrules.parse_decision(""), info, why, attempt

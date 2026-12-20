@@ -23,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import comeback, config, continuity, store
+from board import comeback, config, continuity, quota, store
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 ENGINE = "fixture-agent"
@@ -49,6 +49,7 @@ class Probe(unittest.TestCase):
         comeback._booted.clear()
         with store.lock:
             store.state.setdefault("accounts", {}).clear()
+            store.state["quota"] = {}
             continuity.mark_out({"engine": ENGINE, "kind": "limit", "until": stamp(3 * 86400), "when": "22 Dec"})
         self.started = comeback.STARTED
         comeback.STARTED = time.time() + 1          # the board started after the engine went out
@@ -82,6 +83,27 @@ class Probe(unittest.TestCase):
         [entry] = [d for d in decisions() if d.get("decision") == "engine-back" and d.get("by") == "probe"][-1:]
         self.assertEqual(entry["engine"], ENGINE)
         self.assertIn("a probe call worked", entry["reason"])
+
+    def test_comeback_retires_old_red_but_keeps_concurrent_samples(self):
+        sample = {"window": "weekly", "used": 99, "resets": time.time() + 3600}
+        with store.lock:
+            quota.record(ENGINE, [sample, dict(sample, window="short")])
+        self.assertFalse(comeback.probe(ENGINE))
+        self.assertEqual(quota.level(ENGINE), "red")
+        os.environ["BOARD_FIXTURE_AGENT"] = "1"
+        ask = comeback.ASK
+        self.addCleanup(setattr, comeback, "ASK", ask)
+
+        def refresh(engine):
+            reply = ask(engine)
+            with store.lock:
+                quota.record(engine, [dict(sample, used=22)])
+            return reply
+
+        comeback.ASK = refresh
+        self.assertTrue(comeback.probe(ENGINE))
+        self.assertEqual(quota.rank(ENGINE), 0)
+        self.assertEqual(quota.windows(ENGINE)["weekly"]["used"], 22)
 
     def test_an_outage_recorded_while_the_probe_ran_is_kept(self):
         os.environ["BOARD_FIXTURE_AGENT"] = "1"

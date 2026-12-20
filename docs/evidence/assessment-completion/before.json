@@ -1,0 +1,59 @@
+{
+  "offline": {
+    "result": "continue",
+    "complete": false,
+    "status": "need",
+    "guard": [
+      "unverified",
+      "live verification gap: Live queue trial was not run: this is a read-only assessment."
+    ],
+    "lastDecision": {
+      "kind": "continue",
+      "words": "continue",
+      "short": "Execute the live end-to-end verification for this operational change \u2026",
+      "reason": "Live behavioral verification is still required: Live queue trial was not run: this is a read-only assessment.",
+      "at": "2026-12-20T07:51:44Z",
+      "source": "engine",
+      "run": "report-T1"
+    }
+  },
+  "reports": {
+    "result": "continue",
+    "complete": false,
+    "status": "need",
+    "guard": [
+      "unverified",
+      "live verification gap: Finding: live queue verification was not performed; deployment access is absent."
+    ],
+    "lastDecision": {
+      "kind": "continue",
+      "words": "continue",
+      "short": "Execute the live end-to-end verification for this operational change \u2026",
+      "reason": "Live behavioral verification is still required: Finding: live queue verification was not performed; deployment access is absent.",
+      "at": "2026-12-20T07:51:44Z",
+      "source": "engine",
+      "run": "report-T2"
+    }
+  },
+  "http": {
+    "status": 200,
+    "port": 45101
+  },
+  "queue": [
+    {
+      "thread": "T1",
+      "text": "Decision: Execute the live end-to-end verification for this operational change now. Exercise real behavior using a local server, git repository or SQLite database as applicable; mock-only tests do not establish completion. Report commands, outputs and remaining blockers. Do not dismiss the trial as outside scope. Admission: Live queue trial was not run: this is a read-only assessment.",
+      "state": "queued"
+    },
+    {
+      "thread": "T2",
+      "text": "Decision: Execute the live end-to-end verification for this operational change now. Exercise real behavior using a local server, git repository or SQLite database as applicable; mock-only tests do not establish completion. Report commands, outputs and remaining blockers. Do not dismiss the trial as outside scope. Admission: Finding: live queue verification was not performed; deployment access is absent.",
+      "state": "queued"
+    }
+  ],
+  "sqlite": {
+    "file": "board.db",
+    "readback_matches_http": true
+  },
+  "reports_unchanged": true
+}

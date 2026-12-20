@@ -5,8 +5,6 @@ orchestrator had no way to move them to done. Now POST /api/threads/discard clos
 quoted; the board checks that they stand in one of the user's own messages, ask to drop, and name each thread.
 Run:  python -I tests\\test_orch_discard.py
 """
-import io
-import json
 import os
 import pathlib
 import sys
@@ -25,27 +23,14 @@ assert config.DATA == TMP, "tests must never touch the real data folder"
 WHO = {"agent": "ORCH"}
 
 
-class FakeRequest(web.H):
-    def __init__(self, path, body, user=False):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if user:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return WHO["agent"]
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(body, user=False):
-    r = FakeRequest("/api/threads/discard", body, user)
-    r.do_POST()
-    return r.out
+    return _post("/api/threads/discard", body, cookie=bool(user), agent=WHO["agent"] or "")
 
 
 def decisions_of(tid):

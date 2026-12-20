@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import agents, buttons, continuity, engines, events, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, continuity, engines, events, fence, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -71,11 +71,19 @@ def summarize(msg):
     if asked.lower().startswith(("keep going toward the goal", "continue")):
         asked = ""                                   # an automatic nudge: there's no question to answer
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
-    task = textrules.short(" ".join(status.first_task(str(msg.get("thread") or "")).split()), 600)
+    tid = str(msg.get("thread") or "")
+    assessment_scope = assessments.permitted(tid, msg.get("answer") or "")
+    task = status.first_task(tid, whole=assessment_scope)
+    if not assessment_scope:
+        task = textrules.short(" ".join(task.split()), 600)
+    marker = fence.new_marker()
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
-              + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
+              + (assessments.CONTEXT + "\nKeep adverse results visible as Finding: lines in summary; open is for missing delivery.\n"
+                 if assessment_scope else "")
+              + (fence.block("The thread's task (first message)", task, marker) + "\n\n"
                  if task and task != asked else "")
-              + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
+              + (fence.block("The owner's message", asked, marker) + "\n\n" if asked else "")
+              + fence.block("Report", text if assessment_scope else text[:14000], marker))
     try:
         note = summary_note(prompt, str(msg.get("thread") or ""))
         with store.lock:
@@ -180,7 +188,7 @@ def uncomplete_if_open(msg, at_start=False):
             # the same check as the decision's: the agent's own lines (goal reached, nothing left, nothing asked), then
             # open work in its text and in its note. Nothing the engine wrote switches it off. Only what the agent
             # itself asks becomes a question; a note that says "your call" by itself never does.
-            found = textrules.not_finished(answer, note)
+            found = assessments.not_finished(tid, answer, note)
             ask = textrules.asks_user(answer) if found else ""
         if not found:
             return
@@ -191,7 +199,7 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+        gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
         if gap:
             t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
                                  "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
@@ -266,7 +274,7 @@ def recheck_made_up_questions() -> None:
                            and m.get("state") in status.LATER_TURN for m in msgs[msgs.index(last) + 1:]):
                 continue                              # a newer turn is waiting or has run: its own result decides
             answer = last.get("answer") or ""
-            found = textrules.not_finished(answer, textrules.note_of(last))
+            found = assessments.not_finished(tid, answer, textrules.note_of(last))
             if not found:
                 continue
             t["options"] = [o for o in (t.get("options") or []) if (o.get("label") or "").strip().lower() != "move to done"]

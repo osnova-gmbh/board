@@ -1,0 +1,15 @@
+{
+  "source_revision": "ab76a5a1b225085aee39af5c5b224e8c889074bc",
+  "directly_inspected": true,
+  "scope": "Real native-outage browser UI; desktop retained outbox and phone upload-timeout note/composer. No product UI edits.",
+  "screenshots": [
+    {
+      "file": "send-timeout-970.png",
+      "sha256": "afdd92974a2022711f2011cc84e6c9cf26f8cd780ed203aa5cfd212ebb290112"
+    },
+    {
+      "file": "upload-timeout-390.png",
+      "sha256": "7229abcb77af2ec4a40ab51723ada4f4dcc650a40ed3a4641819c9a341100638"
+    }
+  ]
+}

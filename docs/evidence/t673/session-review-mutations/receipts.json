@@ -1,0 +1,10 @@
+[
+  {
+    "mode": "baseline",
+    "exit": 0
+  },
+  {
+    "mode": "inline-mutant",
+    "exit": 1
+  }
+]

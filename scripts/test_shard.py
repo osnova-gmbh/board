@@ -33,6 +33,21 @@ WEIGHTS: dict[str, int] = {
 # Ordered heaviest-first so xdist workers start process-heavy files at t=0 (~1m on windows-latest).
 # Full 3,300+ test Windows coverage runs in `.github/workflows/nightly-windows.yml`.
 WINDOWS_SMOKE_FILES: tuple[str, ...] = (
+    "tests/test_retry_restart.py",
+    "tests/test_cloud_overflow.py",
+    "tests/test_review_empty_verdict.py",
+    "tests/test_continuity.py",
+    "tests/test_structural_watchdog.py",
+    "tests/test_queue_sweep_retries.py",
+    "tests/test_cloud_threads.py",
+    "tests/test_cloud_merge.py",
+    "tests/test_cloud_start_refused.py",
+    "tests/test_fewer_questions.py",
+    "tests/test_hook_allows_go_aheads.py",
+    "tests/test_layers.py",
+    "tests/test_pr_recovery.py",
+    "tests/test_queue_delivery.py",
+    "tests/test_t905_auto_resume_cloud_recovery.py",
     "tests/test_windows_staging_verify.py",
     "tests/test_codex_gate.py",
     "tests/test_continuity_runner_process.py",
@@ -112,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.run:
         if extra and extra[0] == "--":
             extra = extra[1:]
+        if args.windows_smoke:
+            # Preserve per-test outcomes in CI, including skip reasons, even with -q.
+            extra.append("-rap")
         return subprocess.run([sys.executable, "-m", "pytest", *files, *extra], cwd=ROOT).returncode
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")

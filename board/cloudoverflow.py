@@ -133,6 +133,8 @@ def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | 
     t.pop("slotWait", None)
     t.pop("failStreak", None)            # a fresh start on the other cloud: no failures in a row carried over
     if msg is not None and requeue:
+        from . import retries
+        retries.record(t, "failover", "cloud-overflow", retries.count(t, "failover") + 1, store.now())
         store.preserve_finished(msg, carry_authority=True)
         refused = next((m for m in store.state["messages"] if m.get("id") == msg.get("supersedes")), None)
         if refused is not None:

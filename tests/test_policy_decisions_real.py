@@ -9,7 +9,7 @@ RAISED = ('Fixed the parser; PR #12 is green.\nDONE: fixed the parser bug\nLEFT:
           'NEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none\nOPTION: merge | Merge PR #12 into main')
 
 
-class PolicyDecisions(DecisionAdmission):
+class PolicyDecisionBoard(DecisionAdmission):
     ratio = 0
 
     def prepare_environment(self, env):
@@ -27,6 +27,7 @@ class PolicyDecisions(DecisionAdmission):
 
     def decide(self, replies, expected='continue'):
         self.reply_file.write_text(json.dumps(replies), encoding='utf-8')
+        before = {m['id'] for m in self.snapshot()['messages']}
         result = self.command(op='decide', thread='T5', message='previous-answer')['decision']
         self.assertEqual(result, expected)
         if expected == 'continue':
@@ -35,7 +36,7 @@ class PolicyDecisions(DecisionAdmission):
         else:
             self.assertFalse(self.records(self.calls), 'a held policy decision launched a provider')
         saved = self.snapshot()
-        messages = [m for m in saved['messages'] if m['thread'] == 'T5' and m['id'] != 'previous-answer']
+        messages = [m for m in saved['messages'] if m['thread'] == 'T5' and m['id'] not in before]
         if expected == 'continue':
             self.assertEqual(len(messages), 1)
             self.assertEqual(messages[0]['state'], 'running')
@@ -49,6 +50,9 @@ class PolicyDecisions(DecisionAdmission):
         # External provider stays busy so dispatch is observed before normal completion.
         return reply + ' FAKE-SLOW 120'
 
+
+
+class PolicyDecisions(PolicyDecisionBoard):
     def test_explicit_merge_class_is_granted_and_dispatched_once(self):
         reply = MERGE_ORDER.replace('REASON: checks are green\n', 'REASON: checks are green\nCLASS: merge-pr\n')
         thread, messages = self.decide([self.slow(reply)])

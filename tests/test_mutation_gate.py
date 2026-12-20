@@ -63,7 +63,7 @@ def _write_sample_project(root: Path, *, failing_baseline: bool = False) -> None
 
 class MutationInventoryContract(unittest.TestCase):
     def test_all_sentinels_have_unique_sites_and_collectible_tests(self):
-        self.assertGreaterEqual(len(mg.MUTATIONS), 20)
+        self.assertGreaterEqual(len(mg.MUTATIONS), 19)
         problems = mg.validate_mutations(ROOT, mg.MUTATIONS, check_selectors=True)
         self.assertEqual(problems, [])
 

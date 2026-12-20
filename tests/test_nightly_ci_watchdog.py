@@ -412,6 +412,9 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
     code = f"""
 import json, os, pathlib, sys, threading, time
 sys.path.insert(0, {str(ROOT)!r})
+from tests.claim_github import install
+install()
+
 from board import ciwatch, ghcalls, runs, store, watchdog
 
 repo = "osnova-gmbh/nightly-demo"
@@ -756,6 +759,8 @@ def test_nightly_fix_thread_runs_in_the_cloud_on_the_target_branch_with_proof_an
     code = f"""
 import json, os, pathlib, sys, time
 sys.path.insert(0, {str(ROOT)!r})
+from tests.claim_github import install
+install()
 from board import config, ghcalls, pr_sweep, runs, store, watchdog
 
 repo = "osnova-gmbh/nightly-demo"

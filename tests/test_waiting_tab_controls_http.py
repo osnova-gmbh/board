@@ -316,5 +316,63 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                 self.assertFalse(saved["threads"]["T_REVIEW"].get("runId"))
 
 
+    def test_run_all_keeps_a_cloud_thread_queued_while_the_provider_cap_is_full(self):
+        """cloud_runs_max is full (one real cloud run holds the claude slot): confirmed Run All lifts the thread's
+        dependency wait, but the cap still holds it back: it waits in slotWait with its message queued, and no second
+        cloud run starts."""
+        now = _stamp()
+        base = {"status": "need", "driver": "board", "run": "idle", "updated": now, "needs": "", "options": [],
+                "cloud": True, "cloudProvider": "claude", "engine": "claude"}
+        with tempfile.TemporaryDirectory(prefix="board-waiting-slot-cap-", ignore_cleanup_errors=True) as td:
+            tmp = pathlib.Path(td)
+            repo = tmp / "work"
+            repo.mkdir()
+            for cmd in (["git", "init", "-q"], ["git", "remote", "add", "origin", "https://github.com/example/repo.git"]):
+                subprocess.run(cmd, cwd=repo, check=True)       # a cloud session needs a GitHub remote to start
+            seed = {
+                "threads": {
+                    "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle",
+                             "updated": now, "cwd": str(repo), "engine": "claude"},
+                    "T_UP": {**base, "id": "T_UP", "title": "upstream task", "cloud": False, "cwd": str(repo)},
+                    "C_HOLD": {**base, "id": "C_HOLD", "title": "cloud run holding the only slot", "cwd": str(repo)},
+                    "C_WAIT": {**base, "id": "C_WAIT", "title": "cloud thread waiting on a dependency", "cwd": str(repo),
+                               "waitFor": {"conds": [{"thread": "T_UP", "is": "done"}], "text": "T_UP is done",
+                                           "then": "Continue after T_UP finishes.", "by": "user", "set": now}},
+                },
+                "messages": [],
+                "permissions": [],
+            }
+            board = _LiveBoard(tmp, seed)
+            (tmp / "settings.json").write_text(
+                json.dumps({"ci_watch": False, "agents": "claude", "cloud_runs_max": {"claude": 1}}), encoding="utf-8")
+            with board:
+                # Fill the cap with a genuine cloud run (the stand-in simulates the cloud session).
+                code, res = board.post("/api/send", {"thread": "C_HOLD", "text": "Hold the only cloud slot."})
+                self.assertEqual(code, 200, res)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and board.get_state()["threads"]["C_HOLD"].get("run") != "running":
+                    time.sleep(0.05)
+                self.assertEqual(board.get_state()["threads"]["C_HOLD"]["run"], "running")
+                self.assertEqual(board.get_state()["threads"]["C_WAIT"]["tab"], "waiting")
+
+                code, res = board.post("/api/waiting/run-all", {"confirm": True})
+                self.assertEqual(code, 200, res)
+                self.assertEqual(res["errors"], [])
+                time.sleep(1.0)                                    # let any (wrongly) started run show itself
+
+                state = board.get_state()
+                after = state["threads"]["C_WAIT"]
+                self.assertNotIn("waitFor", after)                 # Run All did lift the dependency wait ...
+                self.assertIn("slotWait", after)                   # ... but the full cap keeps it waiting for a slot
+                self.assertEqual(after["run"], "idle")
+                self.assertEqual(after["tab"], "waiting")
+                self.assertEqual([m["state"] for m in state["messages"] if m["thread"] == "C_WAIT"], ["queued"])
+                self.assertEqual(state["threads"]["C_HOLD"]["run"], "running")   # the holder is undisturbed
+                saved = SqliteBoardStore(tmp / "board.db").read_state()
+                self.assertFalse(saved["threads"]["C_WAIT"].get("runId"))        # no second cloud run was started
+                running_cloud = [tid for tid, t in state["threads"].items() if t.get("cloud") and t.get("run") == "running"]
+                self.assertEqual(running_cloud, ["C_HOLD"])
+
+
 if __name__ == "__main__":
     unittest.main()
