@@ -30,8 +30,23 @@ user-only mutation still required a decision. Controlled engine responses captur
 prompts and enforce synthetic denials; these results do not prove a live model's
 semantic classification. No proposed task or command was executed by those gates.
 
-Supplementary existing approval/receipt regressions are in progress. This report
-will record their result and the required pre-PR check before completion.
+The supplementary existing approval/receipt run used the same tested revision
+and isolation variables:
+
+```sh
+BOARD_DATA="$PWD/.scratch/readable-verification/data" TMPDIR="$PWD/.scratch/readable-verification/tmp" uv run pytest tests/test_codex_gate.py tests/test_caller_check.py tests/test_user_only_gates.py tests/test_hook_allows_go_aheads.py tests/test_script_step_go_ahead.py tests/test_remembered_yes.py -q -p no:cacheprovider 2>&1 | tee .scratch/readable-verification/regressions.log
+```
+
+Result: **85 passed, 73 subtests passed in 24.33s**, exit 0. No failures or skips.
+This includes the existing exact worktree receipt/cwd and one-use receipt cases;
+no receipt generation or matching code was changed.
+
+`uv run python -I scripts/pre_pr_check.py --base origin/staging` passed, as did
+the enabled `.githooks/pre-push` check. For this documentation-only delta, the
+checker selected zero affected test files and zero static checks; the explicit
+behavioral runs above supply the verification evidence. Raw console logs remain
+under the ignored `.scratch/readable-verification/` directory, with no host or
+captured review evidence uploaded. No fixes were needed.
 
 This verification changes documentation only: no application code, generated
 prompt or static prompt changes. No regression has been confirmed. T619 receipt
