@@ -472,7 +472,10 @@ def verdict_block(answer: str) -> dict[str, str]:
 def record_resolutions(t: Thread, answer: str | None) -> None:
     """Keep obligations across retries and new commits until the author accounts for each item."""
     pending = t.get("reviewPending") or {}
-    for line in textrules._strip_quoted_blocks(answer or "").splitlines():
+    text = textrules._strip_quoted_blocks(answer or "")
+    if t.get("cloud") and "\n" not in text and text.startswith("RESOLUTION "):
+        text = re.sub(r" +(?=RESOLUTION |MERGE REQUEST:|DONE:)", "\n", text)
+    for line in text.splitlines():
         m = re.fullmatch(r"RESOLUTION (\S+)\.(\d+): (fixed [0-9a-f]{7,40}|unfixed \S.+)", line)
         if m and m[1] in pending and m[2] in pending[m[1]]:
             pending[m[1]].remove(m[2])
@@ -485,7 +488,7 @@ def review_handback(rtid, t, msg):
     s = textrules.parse_summary(msg.get("answer") or "")
     for key in ("verdict", "must_fix", "should_fix"):
         s.pop(key, None)
-    if msg.get("state") == "answered":
+    if msg.get("state") == "answered" and not msg.get("incomplete"):
         s.update(verdict_block(msg.get("answer") or ""))
     s["answer_id"] = msg.get("id")
     if msg.get("state") in ("answered", "stopped"):
@@ -699,7 +702,7 @@ def findings_message(rtid, kind, must, should="", ask=""):
             "already be fixed (by a change made elsewhere): check that it really is, and say so. Anything in them that only "
             "the user may do (merge, push to the default, staging or production branch, deploy, credentials, live systems, "
             "spending) stays deferred: note it and do the rest."
-            + (f"\nAnswer each numbered must-fix on its own line. Replace N with its number and placeholders with "
+            + (f"\nStart your answer with one line per numbered must-fix. Replace N with its number and placeholders with "
                f"the commit or a concrete reason: RESOLUTION {rtid}.N: fixed <sha> or RESOLUTION {rtid}.N: unfixed <why>."
                if must else "")
             + (f"\nThe reviewer also asks the user: {ask}. If only the user can decide it, keep it in your NEEDS YOU "
@@ -839,7 +842,7 @@ def review_prompt(tid, msg, kind):
         *(fence.lines("Its earlier history (Claude, JSONL)", [str(hist)], mk) if hist else []),
         "Judge what is actually there (code, diffs, tests, configs, evidence), not the claims.",
         "The board sends findings automatically. Never send them yourself, never offer a button to send the findings.",
-        *(["The cloud cuts replies at 2000 characters. Keep the whole reply under 1500 characters."] if rt.get("cloud") else []),
+        *(["The cloud cuts replies at 2000 characters. Keep the whole reply under 1500 characters. Return only the final block."] if rt.get("cloud") else []),
         "Put any explanation and NEEDS YOU before the final block. End with exactly one plain line:",
         "VERDICT: approve | changes-needed | blocked (choose one value only).",
         "For approve, stop there. For changes-needed or blocked, append one or more numbered must-fixes,",

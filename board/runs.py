@@ -1629,6 +1629,9 @@ def _read_run(
             and not (expected and not all(turn.verified(name) for name in expected))
         )
         need_cloud_probe = not clean_answer
+    # The condensed cloud log flattens line breaks. Restore only numbered review rows.
+    if is_cloud_thread and msg.get("review") and final and "\n" not in final and final.startswith("VERDICT: "):
+        final = re.sub(r" +(?=\d+\. \[)", "\n", final)
     review_error = bool(msg.get("review") and not reviews.verdict_block(final or "") and
                         (errored or re.search(r"(?i)running-environment limit|\[WinError 5\] Access is denied|hit your usage limit", final or "")))
     if is_cloud_thread and msg.get("review") and (review_error or msg.get("stalled")):
