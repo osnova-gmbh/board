@@ -600,7 +600,15 @@ def probe_codex() -> list[dict[str, Any]]:
                             break
         finally:
             timer.cancel()
-            proc.kill()
+            # Let the server exit on EOF before killing its Windows launcher.
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     return []
 
 

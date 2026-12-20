@@ -2133,7 +2133,7 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         assert response.ok
         mid = response.json()["id"]
         answer = conv.locator(f'[data-mid="{mid}"]')
-        expect(answer).to_contain_text("The agent finished its step.", timeout=15000)
+        expect(answer).to_contain_text("The controlled provider completed its step.", timeout=15000)
         assert any(mid in frame and "Check the latest invoice" in frame for frame in frames)
         bottom()
         expect(answer).to_be_in_viewport(ratio=1)

@@ -199,6 +199,7 @@ class CloudMerge(BoardCase):
 
     def test_same_refusal_survives_rounds_and_hands_off_once(self):
         self.pr["headRefOid"] = "b" * 40
+        self.publish_github_state()
         t = self.store.state["threads"]["T9"]
         for i in range(5):
             msg = {"id": str(i), "thread": "T9", "state": "answered", "at": self.store.now(), "text": "merge"}
@@ -270,6 +271,7 @@ class CloudMerge(BoardCase):
         for change in ({}, {"headRefOid": self.base}, {"state": "MERGED"},
                        {"state": "OPEN", "headRefName": "feat/other"}, {"headRefName": "feat/mine"}):
             self.pr.update(change)
+            self.publish_github_state()
             if change.get("headRefName") == "feat/mine":
                 self.write_policy(admin=False)
             reqs = [(repo, 12, self.pr["headRefOid"])]
@@ -286,12 +288,14 @@ class CloudMerge(BoardCase):
     def test_failed_checks_prompt_once_and_green_can_still_land(self):
         reqs = [("osnova-gmbh/board", 12, self.sha)]
         self.pr["statusCheckRollup"][0]["conclusion"] = "FAILURE"
+        self.publish_github_state()
         self.cm._work("T9", reqs)
         self.cm._work("T9", reqs)
         messages = self.store.state["messages"]
         self.assertEqual(len(messages), 1)
         self.assertIn("Fix that", messages[0]["text"])
         self.pr["statusCheckRollup"][0]["conclusion"] = "SUCCESS"
+        self.publish_github_state()
         self.cm._work("T9", reqs)
         self.assertEqual(len(self.mutations), 1)
         self.assertIn("board merged", messages[-1]["text"])
@@ -439,7 +443,8 @@ class CloudMerge(BoardCase):
         real_run = subprocess.run
 
         def observing_run(command, *args, **kwargs):
-            if command[0] == "gh" and command[1] == "api" and ("/compare/" in command[2] or "/branches/" in command[2]):
+            if (Path(command[0]).stem.lower() == "gh" and command[1] == "api"
+                    and ("/compare/" in command[2] or "/branches/" in command[2])):
                 budgets.append(kwargs.get("timeout"))
             return real_run(command, *args, **kwargs)
 

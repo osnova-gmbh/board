@@ -878,11 +878,24 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], 
     return cached[2], cached[3]
 
 
+# Coalesce filesystem reads during bursts of probes. Save faults stay live.
+_health_disk: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
+
+
 def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
     (folder, branch, dirty), upstream = _health_git_status(max_age=max_age)
     from . import storage
-    cfg = config.settings()                       # read once: the mode and the branch both come from it
+    global _health_disk
+    cached = _health_disk
+    now = time.monotonic()
+    key = str(config.DATA)
+    if cached and cached[1] == key and now - cached[0] < min(max_age, 1.0):
+        cfg, pressure = cached[2:]
+    else:
+        cfg, pressure = config.settings(), storage.health_summary()
+        if max_age > 0:
+            _health_disk = (now, key, cfg, pressure)
     effective_mode = mode(cfg)
     return {
         "ok": True,
@@ -898,7 +911,7 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "saveProblem": store.has_save_problem(),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
-        "storage": storage.health_summary(),
+        "storage": dict(pressure),
     }
 
 

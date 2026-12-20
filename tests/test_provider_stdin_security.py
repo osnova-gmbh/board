@@ -10,6 +10,7 @@ class ProviderStdin(HTTPBoard):
         self.receipt = self.data / 'provider-input.jsonl'
         source = self.data / 'provider.py'
         source.write_text(f'''import json,sys
+sys.stdin.reconfigure(encoding="utf-8")
 text=sys.stdin.read()
 with open({str(self.receipt)!r},'a',encoding='utf-8') as out:
     out.write(json.dumps({{'argv':sys.argv[1:],'stdin':text}})+'\\n')

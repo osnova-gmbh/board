@@ -23,6 +23,7 @@ class DecisionAdmission(HTTPBoard):
         (self.data / 'settings.json').write_text(json.dumps({'agents': 'claude', 'continuity': {}}), encoding='utf-8')
         script = self.data / 'provider.py'
         script.write_text(f'''import importlib.util,json,pathlib,sys,time
+sys.stdin.reconfigure(encoding="utf-8")
 if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+1]=='json':
     text=sys.stdin.read()
     if all(field in text for field in ('"title"','"subtitle"','"summary"','"buttons"')):

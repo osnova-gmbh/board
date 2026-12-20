@@ -5,7 +5,6 @@ import hmac
 import json
 import os
 import pathlib
-import stat
 import subprocess
 import sys
 import tempfile
@@ -52,12 +51,9 @@ class Recovery(unittest.TestCase):
         bin_dir = pathlib.Path(TEMP.name) / "bin"
         bin_dir.mkdir(exist_ok=True)
         self.state_file, self.log_file = pathlib.Path(TEMP.name) / "gh-state.json", pathlib.Path(TEMP.name) / "gh-calls.jsonl"
-        if os.name == "nt":
-            (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FAKE_GH}" %*\r\n', encoding="utf-8")
-        else:
-            launcher = bin_dir / "gh"
-            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n', encoding="utf-8")
-            launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+        # Pass query strings literally, including ampersands on Windows.
+        from fixtures.continuity.stand_in import make_python_cli
+        make_python_cli(bin_dir, FAKE_GH, name="gh")
         self.enterContext(patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
                                      FAKE_GH_STATE=str(self.state_file), FAKE_GH_LOG=str(self.log_file)))
         self.publish()

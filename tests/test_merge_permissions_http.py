@@ -7,6 +7,7 @@ import os
 import threading
 import subprocess
 import sys
+from unittest.mock import patch
 from pathlib import Path
 
 from fixtures.continuity.stand_in import make_python_cli
@@ -22,6 +23,9 @@ class MergePermissionsHTTP(MergeGitCase):
         self.t = self.store.state["threads"]["T1"]
         self.t.update(cwd=str(self.repo), run="running", runId="run-one", pid=os.getpid(), allowed=[], goAheads={})
         self.store.flush()
+        # A refused GitHub lookup can ask the decider in a background thread.
+        self.enterContext(patch.dict(os.environ, BOARD_FIXTURE_AGENT="1", BOARD_DECIDER_MODE="stub",
+                                     BOARD_FIXTURE_DECIDER_MODE="stub"))
         self.unavailable = False
         self.lock_free = []
         self.hold = threading.Event()
