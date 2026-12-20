@@ -90,3 +90,6 @@ jobs:
       - name: Live trial (Master + 2 VPS processes + real gateway, real faults)
         if: env.HAS_TOKEN == 'true'
         run: uv run --python 3.11 python -I scripts/federation_live_trial/trial.py
+      - name: Five-VPS fleet trial (2 boards behind their own real gateways)
+        if: env.HAS_TOKEN == 'true'
+        run: uv run --python 3.11 python -I scripts/federation_live_trial/fleet5.py
