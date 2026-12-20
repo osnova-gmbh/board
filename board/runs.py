@@ -1643,8 +1643,9 @@ def _read_run(
     # The condensed cloud log flattens line breaks. Restore only numbered review rows.
     if is_cloud_thread and msg.get("review") and final and "\n" not in final and final.startswith("VERDICT: "):
         final = re.sub(r" +(?=\d+\. \[)", "\n", final)
-    review_error = bool(msg.get("review") and not reviews.verdict_block(final or "") and
-                        (errored or re.search(r"(?i)running-environment limit|\[WinError 5\] Access is denied|hit your usage limit", final or "")))
+    review_error = bool(msg.get("review") and (errored or (
+        re.search(r"(?i)running-environment limit|\[WinError 5\] Access is denied|hit your usage limit", final or "")
+        and not reviews.verdict_block(final or ""))))
     if is_cloud_thread and msg.get("review") and (review_error or msg.get("stalled")):
         need_cloud_probe = True
     # Probe subscription cloud availability and cloud guard/request files outside store.lock.

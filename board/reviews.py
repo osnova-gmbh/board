@@ -483,13 +483,19 @@ def record_resolutions(t: Thread, answer: str | None) -> None:
                 del pending[m[1]]
 
 
+def review_summary(answer: str, incomplete: bool = False) -> dict[str, Any]:
+    """Ordinary closing fields may provide context, but cannot supply a review verdict."""
+    summary = textrules.parse_summary(answer)
+    for key in ("verdict", "must_fix", "should_fix"):
+        summary.pop(key, None)
+    if not incomplete:
+        summary.update(verdict_block(answer))
+    return summary
+
+
 def review_handback(rtid, t, msg):
     """The review thread's run ended: close it (it was temporary) and say what goes back. Called under the lock."""
-    s = textrules.parse_summary(msg.get("answer") or "")
-    for key in ("verdict", "must_fix", "should_fix"):
-        s.pop(key, None)
-    if msg.get("state") == "answered" and not msg.get("incomplete"):
-        s.update(verdict_block(msg.get("answer") or ""))
+    s = review_summary(msg.get("answer") or "", bool(msg.get("incomplete") or msg.get("state") != "answered"))
     s["answer_id"] = msg.get("id")
     if msg.get("state") in ("answered", "stopped"):
         t.pop("reviewExhausted", None)
@@ -528,6 +534,13 @@ def no_verdict_cause(answer):
 def deliver_review(parent, rtid, kind, s, answer, failed):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
+    if not failed and "answer_id" not in s and ("options" in s or s.get("verdict") in ("approve", "changes-needed", "blocked")):
+        s = review_summary(answer)
+    _deliver_summary(parent, rtid, kind, s, answer, failed)
+
+
+def _deliver_summary(parent, rtid, kind, s, answer, failed):
+    """Apply a validated verdict or forward a later probe's advisory findings."""
     with store.lock:
         rt = store.state["threads"].get(rtid)
         seen = (rt or {}).get("reviewSeen")
@@ -537,11 +550,6 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
-        if verdict in ("approve", "changes-needed", "blocked") or "options" in s:
-            # Raw summaries must never treat the legacy free-form verdict fields as approval.
-            parsed = verdict_block(answer)
-            verdict, must = parsed.get("verdict", ""), parsed.get("must_fix", "")
-            s = {**s, **parsed}
         cause = ""
         if not failed and rt is not None and not VERDICTS.match(verdict):
             # an answer with no VERDICT line (a reply the cloud log cut short, or one that left the lines out) is no
@@ -801,7 +809,9 @@ def forward_findings(rtid, text, source=""):
         s = {**s, "verdict": "concerns" if found else "ok", "must_fix": found or "nothing", "needs": ""}
     store.log_decision({"thread": rtid, "decision": "review-forwarded", "to": parent, "from": source or rtid,
                         "message": textrules.short(text, 300)})
-    deliver_review(parent, rtid, kind, s, text or "", False)
+    if s.get("verdict") in ("approve", "changes-needed", "blocked"):
+        s = review_summary(text or "")
+    _deliver_summary(parent, rtid, kind, s, text or "", False)
     return parent
 
 
