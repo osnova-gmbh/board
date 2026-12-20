@@ -67,12 +67,31 @@ python -I deploy/hetzner/create_board_server.py --name board-1 --type cx23 --loc
 
 This creates the SSH key in Hetzner (by fingerprint, once), the firewall `board-1-fw` and the server (Ubuntu 24.04).
 Running it again changes nothing that is already there, except the firewall's rules (a new admin address).
+The script checks the server’s attached firewall ID and requires status `applied`. If it fails, inspect the server’s
+firewalls in Hetzner and correct the attachment before continuing. The script never detaches other firewalls.
 
 ## Set it up
 
+For initial setup and every update, use Bash on the administrator’s trusted machine. Confirm the full commit SHA
+against the reviewed release before exporting it. The checksum verifies the transfer. Keep the scripts, service
+unit and helpers under `/root` on the server. Agents can change the `board` checkout at any time, so never run
+its scripts as root or install system files from it.
+
 ```sh
-scp deploy/linux/setup-server.sh root@<ip>:
-ssh root@<ip> BOARD_BRANCH=main bash setup-server.sh
+set -euo pipefail
+server='root@<ip>'
+revision='<reviewed full commit SHA>'
+bundle=$(mktemp)
+trap 'rm -f "$bundle"' EXIT
+git archive --format=tar "$revision:deploy/linux" setup-server.sh enable-tailnet.sh board.service board-relay hcloud-use-token > "$bundle"
+digest=$(sha256sum "$bundle" | cut -d' ' -f1)
+scp "$bundle" "$server:/root/board-deploy.tar"
+ssh "$server" "set -eu
+cd /root
+echo '$digest  board-deploy.tar' | sha256sum -c -
+install -d -m 0700 board-deploy
+tar --no-same-owner --no-same-permissions -xf board-deploy.tar -C board-deploy
+BOARD_BRANCH=main bash /root/board-deploy/setup-server.sh"
 ```
 
 The script installs git, gh, Node 22, Tailscale, uv, Claude Code and Codex. It creates the `board` user (no sudo)
@@ -96,7 +115,7 @@ signed in to the account above:
 
 ```sh
 ssh root@<ip> tailscale up --hostname=board-1    # signs the server in to the owner's tailnet
-ssh root@<ip> bash ~board/board/deploy/linux/enable-tailnet.sh
+ssh root@<ip> bash /root/board-deploy/enable-tailnet.sh
 ssh -t board@<ip> "bash -lc 'gh auth login --web --git-protocol https && gh auth setup-git'"
 ssh -t board@<ip> "bash -lc claude"              # Claude Code: /login, then /exit
 ssh -t board@<ip> "bash -lc 'codex login --device-auth'"
@@ -183,10 +202,11 @@ Then, in the Tailscale admin console, allow `surfshark` as an exit node (Machine
 
 ## Look after it
 
+To update, repeat [Set it up](#set-it-up) with the new reviewed commit.
+
 ```sh
 ssh root@<ip> systemctl status board             # running? since when?
 ssh root@<ip> journalctl -u board -n 100         # its output
-ssh root@<ip> BOARD_BRANCH=main bash ~board/board/deploy/linux/setup-server.sh   # update everything
 ssh root@<ip> reboot                             # the board comes back by itself (enabled unit, Restart=always)
 ```
 

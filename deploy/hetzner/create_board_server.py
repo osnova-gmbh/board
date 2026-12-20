@@ -91,7 +91,7 @@ def main(argv: list[str]) -> int:
             hc("firewall", "create", "--name", fw, "--rules-file", f.name)
     finally:
         pathlib.Path(f.name).unlink(missing_ok=True)
-    print(f"firewall: {fw} (SSH from {a.admin_ip} only)")
+    firewall_id = hc("firewall", "describe", fw, want_json=True)["id"]
 
     servers = {s["name"]: s for s in hc("server", "list", want_json=True) or []}
     if a.name not in servers:
@@ -106,9 +106,16 @@ def main(argv: list[str]) -> int:
         else:
             print(f"could not create {a.name} as {a.type} in {a.location}", file=sys.stderr)
             return 1
+    server = hc("server", "describe", a.name, want_json=True)
+    attached = (server.get("public_net") or {}).get("firewalls") or []
+    if not any(item.get("id") == firewall_id and item.get("status") == "applied" for item in attached):
+        print(f"{a.name}: expected firewall {fw} (ID {firewall_id}) is not applied. Check the attachment in Hetzner.",
+              file=sys.stderr)
+        return 1
+    print(f"firewall: {fw} applied")
     addr = hc("server", "ip", a.name)
     print(f"server: {a.name} at {addr}")
-    print(f"next: scp deploy/linux/setup-server.sh root@{addr}: && ssh root@{addr} bash setup-server.sh   (docs/vps.md)")
+    print("next: follow 'Set it up' in docs/vps.md to transfer and verify the deployment bundle")
     return 0
 
 
