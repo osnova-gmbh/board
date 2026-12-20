@@ -277,7 +277,9 @@ class PermissionCards(unittest.TestCase):
         threads, perms = {}, []
         for i, (tid, (tool, inp, classes, _, _)) in enumerate(cases.items()):
             cwd = self.repo(tid)
-            if "file_path" in inp and not inp["file_path"].startswith("/"):
+            # (a relative path is made absolute in the thread's folder; a drive path such as the home folder's is
+            # already absolute on Windows, where it does not start with "/")
+            if "file_path" in inp and not inp["file_path"].startswith("/") and not os.path.isabs(inp["file_path"]):
                 inp = {"file_path": cwd + "/" + inp["file_path"]}
             threads[tid] = {"id": tid, "title": tid, "status": "need", "run": "running", "runId": f"r{i}",
                             "driver": "board", "engine": "claude", "cwd": cwd, "needs": "", "updated": stamp(-60)}

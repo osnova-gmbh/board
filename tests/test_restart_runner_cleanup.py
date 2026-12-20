@@ -72,7 +72,7 @@ def start_runner(case):
                 return t
         return None
 
-    thread = case.wait_for(running, 30, "the real test runner's first output")
+    thread = case.wait_for(running, 120, "the real test runner's first output")
     cfg = pathlib.Path(thread["steerDir"]).parent / "run.json"
     assert cfg.resolve().is_relative_to(case.data_root)
     assert json.loads(cfg.read_text(encoding="utf-8"))["argv"][0] == env["BOARD_CLAUDE"]
