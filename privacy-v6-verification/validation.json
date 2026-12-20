@@ -1,0 +1,92 @@
+{
+  "package": {
+    "path": "privacy-v6",
+    "manifest": "manifest.privacy-v6.json",
+    "manifest_sha256": "2df19114686bc52486a2fee88f811bfcd28c8c5f3697ee1c4674ecb1464dbae2",
+    "payload_files": 10,
+    "complete_privacy_scan": "PASS; zero classifications (package self-scan run by the harness)"
+  },
+  "external_indexes": {
+    "privacy-bootstrap-v6": "e76d8f86541f9d15a14bd8ed5dd8c2b2e2a1e484537b65954f3456dbaa29406b",
+    "privacy-v6-tests": "f1d7d6af54eb24473946a1e33483c0e1c5e2d2f91aa30118588ec376065df1e3"
+  },
+  "results": {
+    "path": "privacy-v6-tests/results.json",
+    "sha256": "74397ebfc04f9086237d4bdd7d409665c0bcdab1d3a6e8943dc37cf5b83654c2",
+    "normal_and_optimized": "PASS"
+  },
+  "checks": [
+    {
+      "command": "python -B -I privacy-v6-tests/verify_v6.py --output privacy-v6-tests/results.json (on a disposable copy of the retained inputs)",
+      "exit_code": 0,
+      "result": "normal and optimized child processes both reported"
+    },
+    {
+      "command": "ruff check privacy-v6 privacy-bootstrap-v6 privacy-v6-tests",
+      "exit_code": 0,
+      "stdout": "All checks passed!"
+    },
+    {
+      "command": "mypy --no-incremental --follow-imports=silent privacy-v6/privacy_paths.py privacy-v6/protocol_trial.py privacy-v6/finalize_evidence.py privacy-v6/manifest_checks.py privacy-v6/validate_evidence.py privacy-bootstrap-v6/run.py privacy-v6-tests/verify_v6.py",
+      "exit_code": 0,
+      "stdout": "Success: no issues found in 7 source files"
+    },
+    {
+      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 2df19114686bc52486a2fee88f811bfcd28c8c5f3697ee1c4674ecb1464dbae2",
+      "exit_code": 0,
+      "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
+    },
+    {
+      "command": "python -B -I -O privacy-bootstrap-v6/run.py --expected-sha256 2df19114686bc52486a2fee88f811bfcd28c8c5f3697ee1c4674ecb1464dbae2",
+      "exit_code": 0,
+      "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
+    }
+  ],
+  "second_pass_frozen_inputs": {
+    "count": 168,
+    "all_bytes_and_hashes_match": true
+  },
+  "invariance": {
+    "original_manifest": "b8031fcc496a98bf880c2a5aa599ab0c554051bd8194e0979851e0ea23de9214",
+    "v2_manifest": "ba5e3a45a5da998b64bb9e8d1046290b1e9c5173fc55fac25b59a9674fef7efb",
+    "runtime_manifest": "bc18919aff15323bb794db607ab0042ce048a52ed4cee8ae8f4ca0bf7c53f18f",
+    "original_review_record_manifest": "81f99f9f7779738536fa216909fd9991638baf1b83c07c28a0ddaa34da95550b",
+    "sanitized_review_record_manifest": "b946ca8a9aad2b4da11296ebaa85aa4a5e27ead5e028cf623b0505a86e840b5b",
+    "v3_manifest": "b5736341b362c7968e856b97f07fee8d932c9ec20e279ebd0d955f921e1c2328",
+    "v4_manifest": "973c92909fd532c1bc8b09e4623a0a06a1bb6679101ad7074eecfaa69377c79f",
+    "v5_package_manifest": "dc188504f02206f61874596fc423681ea9f0957e287ff054743d105844e30da2"
+  },
+  "code_changes_only": true,
+  "prompts_or_native_launch_request_changes": false,
+  "review_status": "v5 independent review: PASS WITH FINDINGS (two in-scope findings corrected here); independent review of v6: PENDING; no native reviewer launch; prior verdicts unchanged",
+  "limitations": [
+    "Actual Windows symbolic links unsupported (error 1314); mandatory capability test fails as expected",
+    "Windows os.O_NOFOLLOW unavailable; no atomic flag guarantee claimed",
+    "WSL enumeration returned E_ACCESSDENIED; no alternate privileged environment or settings change",
+    "CI-ready symlink definition retained but not installed, uploaded or run",
+    "Native invocation-bound readable reviewer instructions remain unavailable",
+    "Original task review file could not be re-hashed: its source worktree no longer exists; no claim rests on it",
+    "Documented non-goals: word-glued roots, dot-segment and other path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, tool_call_update content"
+  ],
+  "transfer": "Pull request branch only; identifying originals withheld; source and sibling checkouts unchanged",
+  "external_synthetic_controls": {
+    "index": "privacy-v6-verification/synthetic-control-index.json",
+    "file_sha256": "eabaf16e1ad0fbd37012d398207fc759515c2b20ee09c320e26f4e37bf19e9c4",
+    "line_count": 11,
+    "meaning": "Only invented test values; inspected exact line controls, never historical identifying values"
+  },
+  "complete_external_scan": {
+    "files": 13,
+    "synthetic_source_line_classifications": 11,
+    "hash_and_privacy_result": "PASS"
+  },
+  "new_behavior": {
+    "chunk_kinds": 3,
+    "distinct_annotation_digests": true,
+    "kind_split_boundaries": 198,
+    "message_only_metadata_scope_preserved": true,
+    "old_non_message_chunk_misses": 54,
+    "old_typed_annotation_collisions": 4,
+    "typed_accepts": 5
+  }
+}

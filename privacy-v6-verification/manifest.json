@@ -1,0 +1,22 @@
+[
+  {
+    "path": ".gitattributes",
+    "bytes": 8,
+    "sha256": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da"
+  },
+  {
+    "path": "HANDOFF.md",
+    "bytes": 2491,
+    "sha256": "6e8d39bd8b32938193a3c26811355436bf16e44f1f5f38ba405047e9ae38adb0"
+  },
+  {
+    "path": "synthetic-control-index.json",
+    "bytes": 2752,
+    "sha256": "c48046b3ca7b7dc503d0f2b91f67a8943a04ffd837f7482337a3011411fd3947"
+  },
+  {
+    "path": "validation.json",
+    "bytes": 4765,
+    "sha256": "fd23cd4b33f26cd90e43f0fcce9bb7cf2d5e7cdedcf00da02306881eb0391d01"
+  }
+]

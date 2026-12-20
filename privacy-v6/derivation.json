@@ -1,0 +1,320 @@
+{
+  "version": "privacy-v6",
+  "kind": "additive passive source correction of privacy-v5; not a new native reviewer assignment, attempt or verdict",
+  "predecessor_commit": "bfdcc8ffef1df980c43bdf3c98a70870556bc137",
+  "predecessor_manifest_sha256": "dc188504f02206f61874596fc423681ea9f0957e287ff054743d105844e30da2",
+  "frozen_input_count": 168,
+  "changes": [
+    {
+      "source": "privacy-v5/privacy_paths.py",
+      "source_sha256": "3bd94b77812203c4bd0a6559ab4e6fc2452f7d224e874cbbe678a19d0182c20a",
+      "source_bytes": 4954,
+      "replacement": "privacy-v6/privacy_paths.py",
+      "replacement_sha256": "c1ba26e78f988f9b1b3b443aa4e7cc50740e174f3be40ded96fdcd3e12b0ea00",
+      "replacement_bytes": 5621,
+      "edits": [
+        {
+          "operation": "insert",
+          "source_lines": [
+            25,
+            24
+          ],
+          "replacement_lines": [
+            25,
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v5/protocol_trial.py",
+      "source_sha256": "952e97de6c91f990a0786588a46776037dc310dfa086476e3d6256e34fd4c867",
+      "source_bytes": 6222,
+      "replacement": "privacy-v6/protocol_trial.py",
+      "replacement_sha256": "b1120b6a033284c611012f4c92b2aba9fc5bd269d9bd058525e74c83c27a96a3",
+      "replacement_bytes": 6222,
+      "edits": [
+        {
+          "operation": "replace",
+          "source_lines": [
+            8,
+            8
+          ],
+          "replacement_lines": [
+            8,
+            8
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v5/manifest_checks.py",
+      "source_sha256": "8b25831f0710f7783afa376b35e84eec7c11945414521b2f383b770b4958871d",
+      "source_bytes": 6390,
+      "replacement": "privacy-v6/manifest_checks.py",
+      "replacement_sha256": "8b25831f0710f7783afa376b35e84eec7c11945414521b2f383b770b4958871d",
+      "replacement_bytes": 6390,
+      "edits": []
+    },
+    {
+      "source": "privacy-v5/finalize_evidence.py",
+      "source_sha256": "c74d2eeef1fe250f9c46f9a23ebbcb114cd7474ac5ab6024e38b8edd3fe4c034",
+      "source_bytes": 11216,
+      "replacement": "privacy-v6/finalize_evidence.py",
+      "replacement_sha256": "6c371afbf515424fad2e9276f3c113cd8e9e133a23e575c36501398c2e3b1d36",
+      "replacement_bytes": 11524,
+      "edits": [
+        {
+          "operation": "replace",
+          "source_lines": [
+            10,
+            10
+          ],
+          "replacement_lines": [
+            10,
+            10
+          ]
+        },
+        {
+          "operation": "insert",
+          "source_lines": [
+            17,
+            16
+          ],
+          "replacement_lines": [
+            17,
+            19
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            45,
+            45
+          ],
+          "replacement_lines": [
+            48,
+            48
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            79,
+            80
+          ],
+          "replacement_lines": [
+            82,
+            83
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            91,
+            91
+          ],
+          "replacement_lines": [
+            94,
+            94
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            96,
+            96
+          ],
+          "replacement_lines": [
+            99,
+            99
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            205,
+            205
+          ],
+          "replacement_lines": [
+            208,
+            208
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v5/validate_evidence.py",
+      "source_sha256": "9aaeec04f3a5c134a178dfb9f49a2847f7f571190adfe35e759ccde6d3aaa66f",
+      "source_bytes": 14665,
+      "replacement": "privacy-v6/validate_evidence.py",
+      "replacement_sha256": "f7438a95ff8c6bcaf1d657e2555471b6f97df999f8d0307fa7ac719190b7781c",
+      "replacement_bytes": 14665,
+      "edits": [
+        {
+          "operation": "replace",
+          "source_lines": [
+            13,
+            13
+          ],
+          "replacement_lines": [
+            13,
+            13
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            22,
+            22
+          ],
+          "replacement_lines": [
+            22,
+            22
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            98,
+            98
+          ],
+          "replacement_lines": [
+            98,
+            98
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            104,
+            104
+          ],
+          "replacement_lines": [
+            104,
+            104
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v5/text-controls.json",
+      "source_sha256": "b2c2028ab13836492eab2775b5cbd3c4d9f42eb7234a844412d58bde5cbe9e9a",
+      "source_bytes": 1491,
+      "replacement": "privacy-v6/text-controls.json",
+      "replacement_sha256": "b2c2028ab13836492eab2775b5cbd3c4d9f42eb7234a844412d58bde5cbe9e9a",
+      "replacement_bytes": 1491,
+      "edits": []
+    }
+  ],
+  "bootstrap": {
+    "source": "privacy-bootstrap-v5/run.py",
+    "source_sha256": "09b3bf45114e54a42eafee238583b0362d217f5e02b6d21d4e632880f25f3e76",
+    "source_bytes": 9656,
+    "replacement": "privacy-bootstrap-v6/run.py",
+    "replacement_sha256": "ce5a093d0af3e8795b203095060f94a000c8e03831c8a1bd4856379a72ce869b",
+    "replacement_bytes": 9656,
+    "edits": [
+      {
+        "operation": "replace",
+        "source_lines": [
+          170,
+          170
+        ],
+        "replacement_lines": [
+          170,
+          170
+        ]
+      },
+      {
+        "operation": "replace",
+        "source_lines": [
+          178,
+          178
+        ],
+        "replacement_lines": [
+          178,
+          178
+        ]
+      },
+      {
+        "operation": "replace",
+        "source_lines": [
+          201,
+          201
+        ],
+        "replacement_lines": [
+          201,
+          201
+        ]
+      },
+      {
+        "operation": "replace",
+        "source_lines": [
+          209,
+          209
+        ],
+        "replacement_lines": [
+          209,
+          209
+        ]
+      },
+      {
+        "operation": "replace",
+        "source_lines": [
+          214,
+          214
+        ],
+        "replacement_lines": [
+          214,
+          214
+        ]
+      }
+    ]
+  },
+  "findings_addressed": [
+    {
+      "id": "typed-path-annotation-collision",
+      "location": "privacy-v6/privacy_paths.py",
+      "change": "typed path values holding an inline annotation without a path suffix, exact known home or compact name now raise instead of collapsing to one marker"
+    },
+    {
+      "id": "split-root-other-chunk-kinds",
+      "location": "privacy-v6/finalize_evidence.py",
+      "change": "joined-root scanning and correction cover agent_message_chunk, agent_thought_chunk and user_message_chunk; groups are keyed by kind; metadata digests keep their historical message-only scope"
+    }
+  ],
+  "findings_not_addressed": [
+    "roots glued to a word character",
+    "path-equivalent spellings such as dot segments",
+    "Git Bash, WSL, percent-encoded, UNC and volume spellings",
+    "tool_call_update content is not a chunk stream",
+    "mypy and encoding checks do not cover these folders"
+  ],
+  "review_source": {
+    "v5_review": "independent read-only review of the pull request head; verdict PASS WITH FINDINGS; no high-severity finding",
+    "earlier_chain": {
+      "reference": "data/logs/T835-578c3823.jsonl",
+      "sha256": "96a2aaa0a0a9fa0eb83e42b6c439333593189c7cbb682a6efe130e7ba47a13d7",
+      "reviewed_package": "privacy-v4",
+      "retained_verdict": "stop",
+      "new_package_independent_review": "INCOMPLETE"
+    },
+    "original_review_evidence": "the first independent review file named in the task could not be re-hashed: its source worktree no longer exists; the baseline manifest beginning b8031fcc and all prior packages remain unchanged",
+    "new_package_independent_review": "PENDING"
+  },
+  "sibling_read_only_comparison": {
+    "reference": "sanitized-protocol-evidence-transfer/SECURITY_REVIEW_FIXES.md",
+    "lines": [
+      58,
+      75
+    ],
+    "sha256": "25065083115f42b664bd423897a401a930b49e296334b9c4705b5135772d4ae9",
+    "finding_record_sha256": "3d66516238e1449d74e984adc583aef56e056ca414e121444ccbab0d2a2dd5ee",
+    "compatibility": "frozen inputs and preservation helper ownership unchanged; no cross-checkout edits"
+  },
+  "prompt_changes": false,
+  "native_source_changes": false,
+  "review_retry": false,
+  "transfer_status": "published only as new files in a pull request branch; historical identifying originals remain withheld"
+}
