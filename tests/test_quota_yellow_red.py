@@ -157,6 +157,8 @@ class Red(Base):
         d = pathlib.Path(tempfile.mkdtemp(dir=TMP, prefix="repo-"))
         g = ["git", *config.GIT_SAFE, "-C", str(d)]
         subprocess.run([*g, "init", "-q", "-b", "work"], check=True)
+        subprocess.run([*g, "config", "user.name", "t"], check=True)        # (CI has no global identity)
+        subprocess.run([*g, "config", "user.email", "t@t"], check=True)
         subprocess.run([*g, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
         (d / "half.txt").write_text("half done\n", encoding="utf-8")
         return d
