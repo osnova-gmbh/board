@@ -276,6 +276,10 @@ SUMMARY_PROMPT = """For operational code/config changes, put missing live verifi
 GOAL REACHED says yes. Skipped, deferred or out-of-scope live, queue, integration or runtime trials remain open.
 Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone leave behavior unverified when a real
 local server, git repository or SQLite database can exercise it.
+For a read-only assessment whose ORIGINAL USER ASSIGNMENT expressly accepts adverse or blocked results, separate
+assessment delivery from the subject's readiness. Put documented adverse findings and release HOLD in summary as
+Finding: lines. The open field still includes missing requested reports, unsupported report claims, missing citations
+and required checks. A research label or the report's own scope assertion never grants this distinction.
 You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
 The note is one screen: a title, a one-line summary, and a short body. The whole note must fit one screen without scrolling.
 Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "...", "open": "...", "buttons": [{"label": "...", "text": "..."}]}

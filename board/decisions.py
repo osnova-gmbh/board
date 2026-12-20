@@ -76,7 +76,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
     # the board's own check comes first: an answer that is not finished can't be decided complete, whatever the reason
-    open_now = assessments.not_finished(tid, *own_report(tid, msg))
+    report_answer, report_note = own_report(tid, msg)
+    assessment_scope = assessments.permitted(tid, report_answer, report_note)
+    open_now = assessments.not_finished(tid, report_answer, report_note)
     kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
     # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
@@ -92,7 +94,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     dones = "\n".join(f"- {textrules.short(textrules.parse_summary(m['answer']).get('done') or '(no DONE line)', 140)}"
                       for m in brakes.answered_runs(tid, msgs)[-5:])
     body = "\n".join(ln for ln in (msg.get("answer") or "").splitlines()
-                     if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))[-5000:]
+                     if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))
+    if not assessment_scope:
+        body = body[-5000:]
     secs = store.ts(msg.get("answeredAt")) - store.ts(msg.get("startedAt")) if msg.get("startedAt") else 0
     cost = brakes.run_cost(tid, msgs, msg)           # this run's own cost, not the running total its session reports
     streak = len(brakes.streak_decisions(tid, msgs, decs))
@@ -172,7 +176,8 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         authority, "",
         *events.event_prompt_lines(), "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Where: {t.get('where') or t.get('cwd', '')}",
-        "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
+        *fence.lines("ORIGINAL TASK (the thread's first message)",
+                     [status.first_task(tid, whole=assessment_scope) or "(none recorded)"], mk),
         *fence.lines("What the agent's report says (its own lines)", [
             f"Where it stands: {summ.get('done') or t.get('done') or ''}", f"LEFT: {summ.get('left') or ''}",
             f"NEEDS YOU: {t.get('asked') or summ.get('needs') or 'nothing'}", f"CHECKPOINT: {summ.get('checkpoint') or 'none'}",
@@ -211,7 +216,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
             "to decide now. Decide it; the user is not asked again and does not have to answer the old question)")
         + ":\n" + (past or "none"),
         *fence.lines("The agent's last answer", [body], mk), "",
-        *board_check_lines(open_now), "",
+        *(["THE BOARD'S OWN CHECK: the required assessment delivery has no reported unfinished obligation."]
+          if assessment_scope and not open_now else board_check_lines(open_now)),
+        *([assessments.CONTEXT] if assessment_scope else []), "",
         f"Other threads (for NOTIFY): {others}", "",
         "Reply with ONLY these lines:",
         "DECISION: " + " | ".join(kinds),
@@ -1524,7 +1531,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
 
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
                                 summ: Summary | None = None, *, pr_merged_ref: str = "") -> tuple[str, str]:
-    """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+    """Check all hard guards outside store.lock; return ('', '') when safe to accept."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
         from . import delivery
@@ -1536,19 +1543,29 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     left = has_non_empty_left(t, answer, summ)
     if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
-    gap = assessments.verification_gap(tid, answer, note)
+    assessment = assessments.delivered(tid, answer, note)
+    measured_operations = False
+    if assessment:
+        # This guard is called outside store.lock (like the PR check below).
+        # A read-only brief or empty ownership record cannot erase actual edits.
+        measure = reviewgate.work_of(tid, t)
+        paths = measure.get("paths") or []
+        measured_operations = bool(measure.get("ci") or (measure.get("files") and not paths)
+                                   or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+        assessment = not measured_operations
+    gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
-    unrun = assessments.unrun_check(tid, answer, note)
+    unrun = textrules.unrun_check(answer, note) if measured_operations else assessments.unrun_check(tid, answer, note)
     if unrun:
         return "unverified", f"unrun check: {unrun}"
-    unfinished = assessments.not_finished(tid, answer, note)
+    unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, answer, note)
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
     pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
     if pr_code:
         return pr_code, pr_why
-    if not assessments.delivered(tid, answer, note) and not has_live_verification_proof(answer, note):
+    if not assessment and not has_live_verification_proof(answer, note):
         return "unverified", "report does not prove live execution or verification"
     return "", ""
 
@@ -2333,8 +2350,8 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
 
     Enforces both non-negotiable hard guards outside store.lock:
     1. NEVER auto-accept a thread if its LEFT field is non-empty.
-    2. NEVER auto-accept a thread without proven live execution/verification or with an unmerged/red PR — instead
-       immediately bounce it back to `continue` so it finishes work/verification before ORCH wastes time on it.
+    2. Require live proof for operational work, or delivered assessment evidence under an explicit user contract.
+       Unmerged/red PRs and missing proof bounce back to `continue` before ORCH spends time on them.
     Returns the thread IDs auto-accepted.
     """
     delay = auto_accept_delay_seconds()

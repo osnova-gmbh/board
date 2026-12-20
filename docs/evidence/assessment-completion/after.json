@@ -1,0 +1,48 @@
+{
+  "offline": {
+    "result": "complete",
+    "complete": true,
+    "status": "need",
+    "guard": [
+      "",
+      ""
+    ],
+    "lastDecision": {
+      "kind": "complete",
+      "words": "complete",
+      "short": "assessment evidence and requested reports delivered",
+      "reason": "assessment evidence and requested reports delivered",
+      "at": "2026-12-20T08:10:58Z",
+      "source": "engine",
+      "run": "report-T1"
+    }
+  },
+  "reports": {
+    "result": "complete",
+    "complete": true,
+    "status": "need",
+    "guard": [
+      "",
+      ""
+    ],
+    "lastDecision": {
+      "kind": "complete",
+      "words": "complete",
+      "short": "assessment evidence and requested reports delivered",
+      "reason": "assessment evidence and requested reports delivered",
+      "at": "2026-12-20T08:10:59Z",
+      "source": "engine",
+      "run": "report-T2"
+    }
+  },
+  "http": {
+    "status": 200,
+    "port": 34423
+  },
+  "queue": [],
+  "sqlite": {
+    "file": "board.db",
+    "readback_matches_http": true
+  },
+  "reports_unchanged": true
+}

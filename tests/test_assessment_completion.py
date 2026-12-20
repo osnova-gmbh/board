@@ -5,6 +5,8 @@ queue, storage, network or provider function is replaced. A real Windows-helper
 dependency keeps negative-case continuations queued without launching providers.
 """
 import importlib
+import json
+import subprocess
 
 from test_brakes_behavior import StateCase
 
@@ -56,7 +58,10 @@ class AssessmentCompletion(StateCase):
             self.textrules.parse_decision('DECISION: complete\nREASON: requested assessment and evidence delivered'), self.store.now())
         self.assertEqual(result, 'complete', t.get('lastDecision'))
         for _ in range(8):
-            msg['summary'] = 'Finding: live queue verification was not performed.\nRelease: HOLD.'
+            msg['summary'] = self.summaries.note_from_reply(json.dumps({
+                'summary': 'Finding: evidence identifier mismatch keeps release on HOLD.',
+                'open': 'live queue verification was not performed',
+            }))['summary']
             self.summaries.uncomplete_if_open(msg)
         live, saved = self.readback()
         self.assertTrue(live['complete'])
@@ -75,11 +80,21 @@ class AssessmentCompletion(StateCase):
         self.assertTrue(live['complete'])
         self.assertEqual(len(saved['messages']), 1)
 
+    def test_documented_subject_evidence_gap_and_failed_scan_are_valid_adverse_results(self):
+        answer = ('**Evidence:** executed inventory scan; returned exit 1, access denied.\n'
+                  '**Finding:** missing evidence identifier; installed-stack readiness remains unresolved.\n'
+                  '**Release:** HOLD.' + CLOSING)
+        t, msg = self.report(answer, complete=True)
+        self.assertFalse(self.engine_decisions.has_live_verification_proof(answer))
+        self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, answer), ('', ''))
+        self.summaries.uncomplete_if_open(msg, at_start=True)
+        self.assertTrue(t['complete'])
+
     def test_missing_report_and_unsupported_evidence_remain_blocked_even_inside_findings(self):
         cases = [
             REPORTS.replace('Delivered five reports', 'Delivered four reports'),
             REPORTS.replace('Finding:', 'Finding: Missing required report. '),
-            REPORTS.replace('Finding:', 'Finding: Evidence is unsupported. '),
+            REPORTS.replace('Finding:', 'Finding: Report evidence is unsupported. '),
             REPORTS.replace('LEFT: nothing', 'LEFT: write readiness.md'),
             REPORTS.replace('GOAL REACHED: yes', 'GOAL REACHED: no'),
             REPORTS.replace('NEEDS YOU: nothing', 'NEEDS YOU: approve paid access'),
@@ -92,11 +107,23 @@ class AssessmentCompletion(StateCase):
                 self.assertTrue(self.assessments.not_finished('T1', answer))
                 self.assertTrue(self.engine_decisions.auto_accept_guard_violation('T1', t, answer)[0])
 
+    def test_stale_note_with_missing_required_report_cannot_be_scoped_away(self):
+        t, msg = self.report(REPORTS, TASK + ' Deliver five reports.', complete=True)
+        msg['summary'] = 'Still open: live verification was not performed and required report is missing.'
+        self.assertTrue(self.assessments.not_finished('T1', REPORTS, msg['summary']))
+        self.summaries.uncomplete_if_open(msg, at_start=True)
+        self.assertFalse(t['complete'])
+
     def test_operational_scopes_and_agent_claims_never_waive_trials(self):
         tasks = [
             'Implement the skill installer and run live verification.',
             TASK + ' Then fix the installer.',
             TASK + ' Run a live queue trial before completion.',
+            TASK + ' Run a `live queue trial` before completion.',
+            TASK + ' The live queue trial is mandatory.',
+            TASK + ' Do not modify code, but run a live queue trial.',
+            TASK + ' Document the findings and then deploy the system.',
+            TASK + (' additional context' * 400) + '. Then fix the installer.',
             TASK.replace('read-only assessment', 'research'),
             TASK.replace('Blocked findings are acceptable.', ''),
             'Implement the installer.\n> ' + TASK,
@@ -127,6 +154,27 @@ class AssessmentCompletion(StateCase):
         self.assertFalse(self.assessments.permitted('T1', OFFLINE))
         self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, OFFLINE)[0], 'unverified')
 
+    def test_measured_runtime_and_settings_edits_require_operational_proof_without_branch_record(self):
+        t, _msg = self.report()
+        repo = self.data / 'assessed-repo'
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(['git', *self.config.GIT_SAFE, '-C', str(repo), *args],
+                                           text=True, stderr=subprocess.DEVNULL).strip()
+        git('init', '-b', 'main')
+        (repo / 'runtime.py').write_text('COUNT = 1\n')
+        (repo / 'board-settings.json').write_text('{"enabled": false}\n')
+        git('add', '.')
+        git('-c', 'user.name=Board Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'baseline')
+        git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
+        t.update(cwd=str(repo), worktreePath=str(repo))
+        for path, changed in [('runtime.py', 'COUNT = 2\n'), ('board-settings.json', '{"enabled": true}\n')]:
+            with self.subTest(path=path):
+                (repo / path).write_text(changed)
+                self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, OFFLINE)[0], 'unverified')
+                git('restore', path)
+        self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, OFFLINE), ('', ''))
+
     def test_late_missing_trial_on_operational_change_still_queues_real_continuation(self):
         _t, msg = self.report('Evidence: executed pytest; observed 76 passed.' + CLOSING,
                              'Implement the skill installer and run live verification.',
@@ -149,3 +197,21 @@ class AssessmentCompletion(StateCase):
         self.store.state['threads'].pop('P1')
         self.store.state['messages'].append(dict(id='new-user', thread='T1', text='continue', principal='user', state='queued'))
         self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, OFFLINE)[0], 'user_pending')
+
+    def test_auto_accept_requires_enabled_policy_and_waits_for_permission_and_hold(self):
+        t, msg = self.report(complete=True, completedAt=self.store.now(), updated=self.store.now())
+        self.assertEqual(self.engine_decisions.auto_accept_due(), [])
+        self.assertNotEqual(t['status'], 'done')
+        self.config.SETTINGS_FILE.write_text(json.dumps({'auto_accept_complete': True}))
+        self.store.state['permissions'].append(dict(id='approval', thread='T1', state='waiting'))
+        self.assertEqual(self.engine_decisions.auto_accept_due(), [])
+        self.store.state['permissions'].clear()
+        t['hold'] = dict(by='user', why='wait for owner', stop=True)
+        self.assertEqual(self.engine_decisions.auto_accept_due(), [])
+        t.pop('hold')
+        self.assertEqual(self.engine_decisions.auto_accept_due(), ['T1'])
+        self.assertEqual(t['status'], 'done')
+        self.assertTrue(t['autoAccepted'])
+        self.assertIn('Release: HOLD', msg['answer'])
+        self.summaries.uncomplete_if_open(msg, at_start=True)
+        self.assertEqual(t['status'], 'done')

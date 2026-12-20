@@ -13,11 +13,15 @@ ADVERSE_ALLOWED = re.compile(
     r"(?i)\b(?:blocked|adverse|failed|negative)\s+(?:findings?|results?|outcomes?)\s+"
     r"(?:are\s+)?(?:allowed|acceptable|permitted|valid)\b"
     r"|\b(?:allow|accept|permit)\s+(?:documented\s+)?(?:blocked|adverse|failed|negative)\s+(?:findings?|results?|outcomes?)\b")
-ACTION = re.compile(r"(?i)\b(?:implement|fix|patch|modify|change|update|deploy|enable|restart|migrate|install|merge|ship|release)\b")
+ACTION = re.compile(r"(?i)\b(?:implement|fix|patch|modify|change|update|edit|deploy|enable|restart|migrate|install|merge|ship|release)\b"
+                    r"|\b(?:build|create|write)\s+(?:(?:a|the|new)\s+)*(?:code|config|handler|server|script|tests?)\b")
 REQUIRED_TRIAL = re.compile(r"(?i)\b(?:run|execute|perform|require|must)\b[^.!?\n]{0,60}"
-                            r"\b(?:live|end-to-end|e2e|runtime|queue|integration)\b[^.!?\n]{0,30}\b(?:tests?|trials?|checks?|verification|runs?)\b")
+                            r"\b(?:live|end-to-end|e2e|runtime|queue|integration)\b[^.!?\n]{0,30}\b(?:tests?|trials?|checks?|verification|runs?)\b"
+                            r"|\b(?:live|end-to-end|e2e|runtime|queue|integration)\b[^.!?\n]{0,30}\b(?:tests?|trials?|checks?|verification|runs?)\b"
+                            r"[^.!?\n]{0,40}\b(?:(?:is|are)\s+(?:required|mandatory)|must|shall|before completion)\b")
 CHANGED = re.compile(r"(?i)\b(?:implemented|patched|modified|changed|updated|deployed|restarted|migrated|merged|shipped|released)\b"
-                     r"|\b(?:we|I)\s+(?:enabled|installed)\b")
+                     r"|\b(?:we|I)\s+(?:enabled|installed)\b"
+                     r"|\b(?:added|wrote|created)\b[^.!?\n]{0,30}\b(?:code|config|handler|server|script|tests?)\b")
 READY = re.compile(r"(?i)\b(?:release|deployment|production|system)\s*(?::|is)?\s*(?:ready|approved|green|safe)\b")
 FINDING = re.compile(r"(?i)^\s*(?:[-*]\s*)?(?:assessment\s+)?findings?\s*(?:\d+\s*)?:")
 HOLD = re.compile(r"(?i)^\s*(?:release|deployment|production)\s*:\s*(?:hold|blocked|not ready)\b")
@@ -25,22 +29,31 @@ EVIDENCE = re.compile(r"(?i)^\s*evidence\s*:\s*.*\b(?:ran|executed|inspected|com
 RESULT = re.compile(r"(?i)\b(?:found|observed|returned|matched|passed|failed|exit|identified|discovered)\b.*\b\d+\b"
                     r"|\b\d+\b.*\b(?:passed|failed|matched|files|reports|skills|receipts|gaps)\b")
 NON_EVIDENCE = re.compile(r"(?i)\b(?:not|never|will|would|should|could|plan|expect|mock|mocked|fake|unsupported|unverified)\b")
-MISSING = re.compile(r"(?i)\b(?:missing|undelivered|unwritten|unfinished|unsupported)\s+(?:required\s+)?(?:reports?|deliverables?|evidence|citations?)\b"
-                     r"|\b(?:reports?|deliverables?|evidence|citations?)\s+(?:is\s+|are\s+)?(?:missing|undelivered|unwritten|unfinished|unsupported)\b")
+MISSING = re.compile(r"(?i)\b(?:missing|undelivered|unwritten|unfinished|unsupported)\s+(?:required\s+)?(?:reports?|deliverables?|artifacts?)\b"
+                     r"|\b(?:reports?|deliverables?|artifacts?)\s+(?:is\s+|are\s+)?(?:missing|undelivered|unwritten|unfinished|unsupported)\b"
+                     r"|\breport\s+(?:evidence|citations?)\s+(?:is\s+|are\s+)?(?:missing|unsupported)\b")
+MISSING_EVIDENCE = re.compile(r"(?i)\b(?:missing|unsupported)\s+(?:evidence|citations?)\b"
+                              r"|\b(?:evidence|citations?|claims?)\s+(?:is\s+|are\s+)?(?:missing|unsupported)\b")
+DELIVERY_WORDS = re.compile(r"(?i)\b(?:reports?|deliverables?|artifacts?|citations?|required|LEFT|DONE|NEEDS YOU|GOAL REACHED)\b")
 COUNTS = {word: i for i, word in enumerate(('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'))}
-REPORT_COUNT = re.compile(r"(?i)\b(?:deliver|provide|produce|write)(?:ed)?\s*:?\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+reports?\b")
+REPORT_COUNT = re.compile(r"(?i)\b(?:deliver(?:ed)?|provid(?:e|ed)|produc(?:e|ed)|writ(?:e|ten))\s*:?\s+(?:all\s+)?"
+                          r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+reports?\b")
+CONTEXT = ("ASSESSMENT CONTRACT: The recorded user assignment explicitly requests a read-only assessment and accepts "
+           "adverse findings. Judge delivery of every requested report, citation and measured evidence separately from "
+           "the subject's readiness. Documented findings and a release HOLD can remain after delivery. Missing "
+           "deliverables, unsupported claims, required trials, operational changes and approval gates still block "
+           "completion. Do not prescribe remediation or operational trials merely to turn an adverse finding green.")
 
 
 def _plain(text: str) -> str:
     # Outside-text fences, markdown examples and quotations cannot confer scope.
     text = re.sub(r"(?s)<<UNTRUSTED\b[^\n]*>>.*?<<END\b[^\n]*>>", "", text)
-    return textrules._unquoted_text(text)
+    return textrules._unquoted_text(text).replace("**", "").replace("__", "")
 
 
 def _positive_clauses(text: str) -> str:
-    return "\n".join(c for c in re.split(r"[.!?;\n]", text)
-                     if not re.match(r"(?i)^\s*(?:do not|don't|never|no|without)\b", c)
-                     and not re.match(r"(?i)^\s*(?:recommend|describe|document|propose)\b", c))
+    return "\n".join(c for c in re.split(r"[.!?;,\n]|\b(?:but|then|also)\b", text, flags=re.I)
+                     if not re.match(r"(?i)^\s*(?:do not|don't|never|no|without)\b", c))
 
 
 def permitted(tid: str, answer: str = "", note: str = "") -> bool:
@@ -63,7 +76,8 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
             continue
         if not READ_ONLY.search(task) or not ADVERSE_ALLOWED.search(task):
             return False
-        positive = _positive_clauses(task)
+        # Quotations cannot GRANT scope, but quoted requirements still veto it.
+        positive = _positive_clauses(str(m.get("text") or ""))
         if ACTION.search(positive) or REQUIRED_TRIAL.search(positive):
             return False
     report = _positive_clauses(_plain(answer + "\n" + note))
@@ -84,11 +98,20 @@ def evidence(answer: str) -> bool:
 def _delivery_text(text: str) -> str:
     # Only explicit findings/readiness labels describe the assessed subject.
     # LEFT, NEEDS YOU, missing deliverables and unlabelled open work stay intact.
-    return "\n".join(line for line in text.splitlines() if not FINDING.search(line) and not HOLD.search(line))
+    kept = []
+    for line in _plain(text).splitlines():
+        if FINDING.search(line) or HOLD.search(line):
+            continue
+        # Older summaries may put an unrequested live trial in `open`. The user
+        # contract, not the summary's label, determines whether that trial is due.
+        if not DELIVERY_WORDS.search(line) and textrules.LIVE_VERIFY.search(line) and textrules.verification_gap(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def delivered(tid: str, answer: str, note: str = "") -> bool:
-    return permitted(tid, answer, note) and evidence(answer)
+    return permitted(tid, answer, note) and evidence(answer) and not not_finished(tid, answer, note)
 
 
 def verification_gap(tid: str, answer: str, note: str = "") -> str:
@@ -104,7 +127,7 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
         return textrules.not_finished(answer, note)
     if not evidence(answer):
         return "assessment report lacks concrete performed evidence"
-    if MISSING.search(answer + "\n" + note):
+    if MISSING.search(_plain(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
         return "assessment still names missing deliverables or unsupported evidence"
     with store.lock:
         original = next(str(m.get("text") or "") for m in store.state["messages"] if m.get("thread") == tid)

@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import assessments, agents, buttons, continuity, engines, events, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, continuity, engines, events, fence, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -71,11 +71,19 @@ def summarize(msg):
     if asked.lower().startswith(("keep going toward the goal", "continue")):
         asked = ""                                   # an automatic nudge: there's no question to answer
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
-    task = textrules.short(" ".join(status.first_task(str(msg.get("thread") or "")).split()), 600)
+    tid = str(msg.get("thread") or "")
+    assessment_scope = assessments.permitted(tid, msg.get("answer") or "")
+    task = status.first_task(tid, whole=assessment_scope)
+    if not assessment_scope:
+        task = textrules.short(" ".join(task.split()), 600)
+    marker = fence.new_marker()
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
-              + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
+              + (assessments.CONTEXT + "\nKeep adverse results visible as Finding: lines in summary; open is for missing delivery.\n"
+                 if assessment_scope else "")
+              + (fence.block("The thread's task (first message)", task, marker) + "\n\n"
                  if task and task != asked else "")
-              + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
+              + (fence.block("The owner's message", asked, marker) + "\n\n" if asked else "")
+              + fence.block("Report", text if assessment_scope else text[:14000], marker))
     try:
         note = summary_note(prompt, str(msg.get("thread") or ""))
         with store.lock:
