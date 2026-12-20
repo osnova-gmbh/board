@@ -1,0 +1,67 @@
+"""A real `gh` executable for tests: the external GitHub service as a process.
+
+It answers from the JSON state file named by FAKE_GH_STATE, appends every call's argv to the JSONL file named by
+FAKE_GH_LOG, and can hold a `pr view` until a release file appears (state["hold"] = {"entered": path, "release": path}).
+Production code runs it through its ordinary subprocess path, so argument quoting, exit codes and timeouts are real.
+"""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_STATE"], encoding="utf-8") as handle:
+    state = json.load(handle)
+
+
+def log(entry):
+    with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def reply(data):
+    print(json.dumps(data))
+    raise SystemExit(0)
+
+
+log(args)
+if args[:2] == ["pr", "view"]:
+    hold = state.get("hold")
+    if hold:
+        open(hold["entered"], "w").close()
+        deadline = time.monotonic() + 5
+        while not os.path.exists(hold["release"]):
+            if time.monotonic() > deadline:
+                print("GitHub response was never released", file=sys.stderr)
+                raise SystemExit(3)
+            time.sleep(0.02)
+    reply(state["pr"])
+if args[:2] == ["pr", "merge"]:
+    if state.get("remote_error"):
+        print(state["remote_error"])
+        raise SystemExit(1)
+    print("merged")
+    raise SystemExit(0)
+if args[:2] == ["pr", "comment"]:
+    comments = state["pr"].setdefault("comments", [])
+    number = len(comments) + 1
+    url = f"https://github.com/osnova-gmbh/board/pull/{args[2]}#issuecomment-{number}"
+    comments.append({"id": f"IC_{number}", "url": url, "author": {"login": "owner"}, "body": args[-1],
+                     "createdAt": "2026-01-03T00:00:00Z"})
+    with open(os.environ["FAKE_GH_STATE"], "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    print(url)
+    raise SystemExit(0)
+if args[:2] == ["api", "user"]:
+    reply({"login": "test-user"})
+if args[:2] == ["api", "repos/osnova-gmbh/board"]:
+    reply({"default_branch": state["default"]})
+if args[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]:
+    reply({} if state["protection"] is None else {"protected": state["protection"]})
+if args and args[0] == "api" and len(args) > 1 and "/compare/" in args[1]:
+    reply({"behind_by": state["behind_by"]})
+if args and args[0] == "api" and len(args) > 1 and "/check-runs" in args[1]:
+    reply({"check_runs": [{"name": "tests", "head_sha": state["base"], "conclusion": "success"}]})
+log({"unexpected": args})
+print("unexpected gh request: " + " ".join(args), file=sys.stderr)
+raise SystemExit(2)

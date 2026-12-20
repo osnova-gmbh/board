@@ -677,44 +677,6 @@ class Queue(unittest.TestCase):
         self.assertIn(verdict("Please do not run /trunk merge --direct yet"), ("none", "allow"))
         self.assertIn(verdict("/trunk cancel"), ("none", "allow"))
 
-    def test_cloud_outcomes(self) -> None:
-        self.enterContext(patch.dict(store.state["threads"], T1={"cloud": True, "cwd": str(DATA)}))
-        self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
-        self.enterContext(patch.object(policy, "load", return_value={"repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}))
-        self.enterContext(patch.object(ownbranches, "of", return_value={"feat/mine"}))
-        self.enterContext(patch.object(policy, "_gh_json", self.view))
-        self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green"}))
-        self.enterContext(patch.object(cloudmerge, "RUN", self.gh_run))
-        self.enterContext(patch.object(cloudmerge, "VIEW", self.view))
-        log = self.enterContext(patch.object(store, "log_decision"))
-        for mode, label in (
-            ("direct", "merge commit"),
-            ("trunk", "Trunk Merge Queue"),
-            ("trunk-direct", "Trunk Merge Queue"),
-            ("github", "GitHub Merge Queue"),
-        ):
-            self.info["comments"].clear()
-            os.environ["BOARD_MERGE_QUEUE"] = mode
-            res = cloudmerge.request("T1", REPO, 12, HEAD)
-            reply = cloudmerge.reply_text(REPO, 12, HEAD, res)
-            self.assertIn(label, reply)
-            self.assertIn("#12", reply)
-            self.assertIn("main's run", reply)
-            entry = log.call_args.args[0]
-            self.assertEqual(entry["decision"], "cloud-merge" if mode == "direct" else "cloud-merge-queued")
-            self.assertEqual(entry["queue"], mode)
-        self.assertIn(["pr", "comment", "12", "-R", REPO, "--body", "/trunk merge --direct"], self.calls)
-        os.environ["BOARD_MERGE_QUEUE"] = "trunk-direct"
-        self.info["statusCheckRollup"].append({"context": "trunk-merge", "state": "PENDING"})
-        res_pending = cloudmerge.request("T1", REPO, 12, HEAD)
-        self.assertTrue(res_pending["ok"] and res_pending["already"])
-        self.assertIn("Trunk Merge Queue", cloudmerge.reply_text(REPO, 12, HEAD, res_pending))
-        os.environ["BOARD_MERGE_QUEUE"] = "auto"
-        self.assertTrue(cloudmerge.request("T1", REPO, 12, HEAD)["already"])
-        self.info["statusCheckRollup"][0]["conclusion"] = "FAILURE"
-        self.assertFalse(cloudmerge.request("T1", REPO, 12, HEAD)["ok"])
-        self.assertEqual(len(self.calls), 4)
-
     def test_cloud_trunk_direct_end_to_end_over_http(self) -> None:
         """Real git repo, settings/policy files on disk, and loopback HTTP transport for trunk-direct."""
         import http.server

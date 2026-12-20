@@ -1,14 +1,18 @@
-"""Merge authorization with real Git, ownership, policy and persistence; only GitHub transport is doubled."""
+"""Merge authorization with real Git, ownership, policy, persistence and processes; only the GitHub service is a fake `gh` executable."""
 import json
 import os
 import subprocess
-import threading
+import stat
+import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 
 from test_real_http_lifecycle import BoardCase
+
+FAKE_GH = Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
 
 
 class CloudMerge(BoardCase):
@@ -43,16 +47,43 @@ class CloudMerge(BoardCase):
         self.write_policy(admin=True)
         self.pr = {"state": "OPEN", "headRefName": "feat/mine", "headRefOid": self.sha, "isCrossRepository": False,
                    "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-                   "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}], "mergeCommit": {"oid": self.sha}}
+                   "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}], "mergeCommit": {"oid": self.sha}, "comments": []}
         self.protection = True
         self.default = "main"
-        self.mutations = []
-        self.remote_budgets = []
         self.remote_error = ""
-        self.read_entered = self.read_release = None
-        self.enterContext(patch.object(ghcalls, "RUNNER", self.github))
-        self.enterContext(patch.object(cloudmerge, "RUN", self.github_mutation))
+        self.state_file, self.log_file = self.data / "gh-state.json", self.data / "gh-calls.jsonl"
+        self.log_file.write_text("", encoding="utf-8")
+        self.hold = None
+        self.install_gh()
+        self.publish_github_state()
+        self.addCleanup(lambda: self.assertEqual([c for c in self.gh_calls() if isinstance(c, dict)], []))
         self.store.flush()
+
+    def install_gh(self):
+        """Put a real `gh` executable first on PATH; production runs it through its normal subprocess path."""
+        bin_dir = self.data / "bin"
+        bin_dir.mkdir()
+        if os.name == "nt":
+            (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FAKE_GH}" %*\r\n', encoding="utf-8")
+        else:
+            launcher = bin_dir / "gh"
+            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n', encoding="utf-8")
+            launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+        self.enterContext(patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                                     FAKE_GH_STATE=str(self.state_file), FAKE_GH_LOG=str(self.log_file)))
+
+    def publish_github_state(self):
+        self.state_file.write_text(json.dumps({
+            "pr": self.pr, "protection": self.protection, "default": self.default, "base": self.base,
+            "behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main")),
+            "remote_error": self.remote_error, "hold": self.hold}), encoding="utf-8")
+
+    def gh_calls(self):
+        return [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
+
+    @property
+    def mutations(self):
+        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["pr", "merge"]]
 
     def git(self, cwd, *args):
         return subprocess.check_output(["git", *self.config.GIT_SAFE, "-c", "user.name=test",
@@ -63,35 +94,8 @@ class CloudMerge(BoardCase):
             {"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "test rule", "added_by": "the user"}
         ] if admin else []}), encoding="utf-8")
 
-    def github(self, args, cwd, timeout):
-        self.remote_budgets.append((args, timeout))
-        # External GitHub response transport only. Production policy, Git discovery,
-        # ownership, head/check evaluation and all persistence remain real.
-        if self.read_entered and args[:2] == ["pr", "view"]:
-            self.read_entered.set()
-            if not self.read_release.wait(5):
-                raise AssertionError("GitHub response was never released")
-        if args[:2] == ["pr", "view"]:
-            data = self.pr
-        elif args[:2] == ["api", "user"]:
-            data = {"login": "test-user"}
-        elif args[:2] == ["api", "repos/osnova-gmbh/board"]:
-            data = {"default_branch": self.default}
-        elif args[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]:
-            data = {} if self.protection is None else {"protected": self.protection}
-        elif args[0] == "api" and "/compare/" in args[1]:
-            data = {"behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main"))}
-        elif args[0] == "api" and "/check-runs" in args[1]:
-            data = {"check_runs": [{"name": "tests", "head_sha": self.base, "conclusion": "success"}]}
-        else:
-            raise AssertionError(f"unexpected remote GitHub request: {args}")
-        return 0, json.dumps(data), ""
-
-    def github_mutation(self, args, cwd):
-        self.mutations.append(args)
-        return (1, self.remote_error) if self.remote_error else (0, "merged")
-
     def request_merge(self, **kwargs):
+        self.publish_github_state()
         return self.cm.request(kwargs.get("tid", "T9"), kwargs.get("repo", "osnova-gmbh/board"), 12, kwargs.get("sha", self.sha))
 
     def test_green_owned_head_uses_real_policy_and_pinned_admin_command(self):
@@ -104,9 +108,18 @@ class CloudMerge(BoardCase):
         self.assertTrue(any(e["decision"] == "cloud-merge" and e["head"] == self.sha
                             for e in self.store.recent_decisions("T9")))
 
-    def test_request_passes_extended_budget_to_real_github_transport_boundary(self):
-        self.assertTrue(self.request_merge()["ok"])
-        budgets = [timeout for args, timeout in self.remote_budgets if args[:2] == ["pr", "view"]]
+    def test_request_passes_extended_budget_to_the_real_gh_process(self):
+        # Observe the timeout the production code hands to its real subprocess call, then run the real call.
+        budgets = []
+        real_run = subprocess.run
+
+        def observing_run(command, *args, **kwargs):
+            if command[:3][-2:] == ["pr", "view"]:
+                budgets.append(kwargs.get("timeout"))
+            return real_run(command, *args, **kwargs)
+
+        with patch("subprocess.run", observing_run):
+            self.assertTrue(self.request_merge()["ok"])
         self.assertTrue(budgets)
         self.assertGreater(budgets[0], 20)
 
@@ -189,16 +202,49 @@ class CloudMerge(BoardCase):
 
     def test_blocked_remote_read_releases_store_lock_for_real_http(self):
         self.start_server()
-        self.read_entered, self.read_release = threading.Event(), threading.Event()
+        entered, release = self.data / "gh-entered", self.data / "gh-release"
+        self.hold = {"entered": str(entered), "release": str(release)}
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(self.request_merge)
             try:
-                self.assertTrue(self.read_entered.wait(3))
+                deadline = time.monotonic() + 5
+                while not entered.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(entered.exists(), "the real gh process never started its read")
                 self.assertIn("T9", self.api("state")["threads"])
             finally:
-                self.read_release.set()
-            self.assertTrue(future.result(timeout=5)["ok"])
+                release.touch()
+            self.assertTrue(future.result(timeout=10)["ok"])
 
+
+    def test_every_merge_queue_mode_posts_its_real_command_and_records_its_decision(self):
+        modes = (("direct", "merge commit", "cloud-merge"), ("trunk", "Trunk Merge Queue", "cloud-merge-queued"),
+                 ("trunk-direct", "Trunk Merge Queue", "cloud-merge-queued"), ("github", "GitHub Merge Queue", "cloud-merge-queued"))
+        for mode, label, decision in modes:
+            with self.subTest(mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
+                result = self.request_merge()
+                self.assertTrue(result["ok"], result)
+                reply = self.cm.reply_text("osnova-gmbh/board", 12, self.sha, result)
+                self.assertIn(label, reply)
+                self.assertIn("#12", reply)
+                self.assertIn("main's run", reply)
+                entry = [e for e in self.store.recent_decisions("T9") if e["decision"].startswith("cloud-merge")][-1]
+                self.assertEqual((entry["decision"], entry["queue"]), (decision, mode))
+        calls = self.gh_calls()
+        self.assertIn(["pr", "comment", "12", "-R", "osnova-gmbh/board", "--body", "/trunk merge --direct"], calls)
+        self.assertTrue(any(c[:2] == ["pr", "merge"] and "--auto" in c for c in calls if isinstance(c, list)))
+
+    def test_a_running_trunk_merge_is_not_queued_twice_and_a_failed_check_refuses(self):
+        original = dict(self.pr)
+        with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk-direct"):
+            self.pr = {**original, "statusCheckRollup": original["statusCheckRollup"] + [{"context": "trunk-merge", "state": "PENDING"}]}
+            result = self.request_merge()
+            self.assertTrue(result["ok"] and result["already"], result)
+            self.assertIn("Trunk Merge Queue", self.cm.reply_text("osnova-gmbh/board", 12, self.sha, result))
+            self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])], [])
+            self.pr = {**original, "statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]}
+            self.assertFalse(self.request_merge()["ok"])
+            self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])], [])
 
     def test_missing_native_push_binding_gives_actionable_fail_closed_remedy(self):
         self.store.state['threads']['T9'].update(engine='codex', cloudToolEvents=False, cloudSid='remote-session')
