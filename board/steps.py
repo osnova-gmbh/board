@@ -404,7 +404,9 @@ def _decide(rid: str) -> None:
                                     f"the decision engine gave no answer ({info.get('error') or 'no STEP line'})")
         elif d["step"] == "allow" and t is not None:
             req.update(state="allowed", auto=True, by="orchestrator")
-            if classes != ["flagged-step"]:
+            if classes == ["flagged-step"]:
+                permissions.remember_step(t, req)
+            else:
                 grants.step_allowed(t, run or grants.run_now(t), classes)
             permissions.engine_step_ran(req)         # a step on the shared engines: other threads wait for it
             permissions.went_through(t, req)         # what in it stood on the user's own yes is this run's now
