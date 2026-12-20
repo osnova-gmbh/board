@@ -2074,3 +2074,15 @@ def test_direct_changes_pull_rejects_out_of_range_after_with_400_and_keeps_servi
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.skipif(not os.getenv("COGIT_GATEWAY_BIN_DIR"), reason="requires cogit-messaging and token-fixture")
+@pytest.mark.parametrize("script", ["trial.py", "fleet5.py"])
+def test_live_federation_trials_with_real_processes_and_gateway(script):
+    # Master runtime plus separate VPS processes (disk SQLite), real cogit gateway(s) and real faults:
+    # SIGKILL disconnect isolation, commit-before-ack receipt replay, ordering, stale revisions, mirror recovery.
+    path = Path(__file__).resolve().parents[1] / "scripts" / "federation_live_trial" / script
+    proc = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=240, check=False)
+    lines = [line for line in proc.stdout.splitlines() if line.startswith(("[PASS]", "[FAIL]"))]
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-2000:]
+    assert lines and all(line.startswith("[PASS]") for line in lines), "\n".join(lines)
