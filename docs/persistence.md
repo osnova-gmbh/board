@@ -244,3 +244,10 @@ python -m pytest -q tests/test_federation.py
 as separate OS processes with their own disk SQLite, `vps-b` reached through the real `cogit-messaging`
 binary, and real faults (SIGKILL of a VPS, a VPS exiting after commit before the ack, SIGKILL of the
 gateway). It needs `COGIT_GATEWAY_BIN_DIR` as above and exits non-zero unless every check passes.
+
+### CI against the real gateway
+
+`.github/workflows/gateway-interop.yml` builds `cogit-messaging` and `token-fixture` from a pinned
+cogit-core commit, runs `tests/test_federation.py` (failing if the real-gateway test is skipped) and the
+live trial. cogit-core is private, so the job needs a read-only token in the `COGIT_CORE_READ_TOKEN`
+repository secret; without it, or on fork pull requests, the job reports a warning that it did not run.
