@@ -25,7 +25,8 @@ from .engines.caps import CLAUDE, CODEX
 AT = 25                         # Claude cloud runs going at once from which a new session starts on Codex instead
 HOLD_SECS = 6 * 3600            # after a fall-back: no overflow for the thread, no Codex for the repository
 BUSY = re.compile(r"(?i)too many tasks")
-OTHER = {CLAUDE: CODEX, CODEX: CLAUDE}
+BUSY_KIND = "busy"              # msg["account"] of a run Claude's cloud refused as full: no failure of the engine
+OTHER = {CLAUDE: CODEX, CODEX: CLAUDE}      # only the two subscription clouds: never Pi, never this PC
 CODEX_OUT = ("limit", "quota", "auth", "capacity")
 
 
@@ -66,6 +67,11 @@ def repo_blocked(repo: str, now: float | None = None) -> bool:
 
 def held(t: dict[str, Any], now: float | None = None) -> bool:
     return store.ts(str(t.get("overflowHold") or "")) > (time.time() if now is None else now)
+
+
+def busy_refusal(t: dict[str, Any], final: str | None) -> bool:
+    """The Claude cloud run ended because the cloud refused it as full ("Too many tasks at once")."""
+    return bool(t.get("cloud")) and cloud.provider(t) == CLAUDE and bool(BUSY.search(" ".join(str(final or "").split())))
 
 
 def eligible(tid: str, t: dict[str, Any]) -> bool:
@@ -125,6 +131,7 @@ def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | 
            **({"branch": branch} if branch else {})}
     t["overflows"] = [*(t.get("overflows") or [])[-9:], rec]
     t.pop("slotWait", None)
+    t.pop("failStreak", None)            # a fresh start on the other cloud: no failures in a row carried over
     if msg is not None and requeue:
         store.preserve_finished(msg, carry_authority=True)
         refused = next((m for m in store.state["messages"] if m.get("id") == msg.get("supersedes")), None)
@@ -198,7 +205,7 @@ def after_run(tid: str, t: dict[str, Any], msg: dict[str, Any], final: str | Non
         return False
     text = " ".join(str(final or "").split())
     if frm == CLAUDE:
-        if not BUSY.search(text) or repo_blocked(repo):
+        if not busy_refusal(t, text) or repo_blocked(repo):
             return False
         _move(tid, t, CODEX, "Claude's cloud refused it: too many tasks at once", msg, requeue=True, before=before)
         return True

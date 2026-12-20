@@ -1687,6 +1687,10 @@ def _read_run(
             # on "Session not found: ab3ac6ad-…"); the next engine of the user's order starts it fresh with a hand-over
             lost = continuity.session_lost(final)
             account = {"engine": eng, **lost} if lost else {}
+        if not account and errored and not unresolved and cloudoverflow.busy_refusal(t, final):
+            # Claude's cloud is full: no failure of the engine (never counted toward its failures in a row, never marks
+            # the account out); the other cloud takes it over (cloudoverflow.after_run, below) or the run is retried
+            account = {"engine": eng, "kind": cloudoverflow.BUSY_KIND}
         if not account and errored and not unresolved and msg.get("state") != "stopped" and not msg.get("stalled") \
                 and not msg.get("review"):
             # an error ending no signature knows is still a failure of this engine: the second in a row hands the

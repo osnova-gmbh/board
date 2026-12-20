@@ -212,6 +212,30 @@ class Overflow(unittest.TestCase):
         self.assertNotIn("codex", runner)
         self.assertEqual(store.state["threads"]["T26"]["cloudProvider"], "claude")
 
+    def test_busy_refusals_with_no_other_cloud_are_no_engine_failures(self):
+        """Without Codex cloud the refused run waits for its retry; refusals in a row never count as Claude failing
+        (continuity's two-failures rule would mark the whole Claude account out, local threads too)."""
+        lines = self.busy_claude_run()
+        t = thread("T29")
+        with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": str(TMP / "no-such-codex")}):
+            for n in range(3):
+                msg = message("T29", f"m{n}")
+                self.read("T29", msg, lines)
+                self.assertEqual((msg["state"], msg.get("account")), ("failed", "busy"))
+                self.assertEqual((t["engine"], t["cloudProvider"]), ("claude", "claude"))
+                self.assertNotIn("failStreak", t)
+                self.assertFalse(runs.continuity.is_out("claude"))
+                self.assertFalse(runs.continuity.is_out("cloud"))
+                store.state["messages"].remove(msg)
+                t.pop("limit", None)
+        self.assertNotIn("overflows", t)
+
+    def test_only_the_two_subscription_clouds_take_overflow(self):
+        self.assertEqual(set(cloudoverflow.OTHER), {"claude", "codex"})
+        self.assertEqual(set(cloudoverflow.OTHER.values()), {"claude", "codex"})
+        t = thread("T30", engine="pi", cloudProvider="pi")
+        self.assertFalse(cloudoverflow.eligible("T30", t))
+
     def test_a_claude_cloud_thread_that_answers_is_never_moved(self):
         t = thread("T27", cloudSid="session_ok", cloudModel="claude-opus-5-5")
         msg = message("T27", "m1")
