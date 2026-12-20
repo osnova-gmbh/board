@@ -76,12 +76,12 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
            "The step was not run. Name it under NEEDS YOU in your report.")
 
 
-def send_request(req, error_messages=None):
-    """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
+def send_request(req, error_messages=None, *, peek=False):
+    """True for an accepted question or a booked guard, False for a refusal, None if unreachable."""
     c = None
     try:
         c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=SEND_TIMEOUT)
-        c.request("POST", "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
+        c.request("POST", "/api/perm/peek" if peek else "/api/perm/ask", body=json.dumps(req).encode("utf-8"),
                   headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
                            "Content-Type": "application/json"})
         r = c.getresponse()
@@ -92,6 +92,12 @@ def send_request(req, error_messages=None):
         if c is not None:
             c.close()
     if r.status == 200:
+        if peek:
+            try:
+                result = json.loads(body)
+            except ValueError:
+                return False
+            return isinstance(result, dict) and result.get("allow") is True and result.get("guarded") is True
         return True
     if r.status == 413 and error_messages is not None:
         try:
@@ -184,6 +190,7 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     # Ask about exactly what Claude will execute via updatedInput. Keep the
     # standalone bridge independent of imports from the writable checkout.
     inp = args.get("input")
+    candidate = None
     guard = os.environ.get("BOARD_GIT_SAFE")
     if args.get("tool_name") == "Bash" and isinstance(inp, dict) and isinstance(command := inp.get("command"), str):
         log = r"git log(?: (?:--oneline|--decorate|--all|--graph|-n?[0-9]+|-n [0-9]+|HEAD))*"
@@ -198,7 +205,7 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
         elif guard and re.fullmatch(log, command):
             guarded = f"git {guard} log --no-ext-diff --no-textconv --no-show-signature" + command[len("git log"):]
         if guarded != command:
-            args = {**args, "input": {**inp, "command": guarded}}
+            candidate = {**inp, "command": guarded}
     rid = uuid.uuid4().hex[:12]
     proof = secrets.token_urlsafe(32)
     req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": permission_input(args.get("tool_name"), args.get("input", {})),
@@ -206,6 +213,10 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
     if isinstance(args.get("cwd"), str) and args["cwd"].strip():
         req["cwd"] = args["cwd"]
+    # Only use a rewrite if the Board booked that exact command by rule.
+    # All other decisions, including engine approvals, concern the original.
+    if candidate is not None and send_request({**req, "input": candidate, "guardOriginal": command}, peek=True):
+        return {"behavior": "allow", "updatedInput": candidate}
     limit = CARD_WAIT if limit is None else limit
     clock = AwakeClock(wait)
     errors: list[str] = []
