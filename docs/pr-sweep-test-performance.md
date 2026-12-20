@@ -13,7 +13,8 @@ further runs took 3.04, 3.04, and 3.08 seconds (median 3.04 seconds).
 A process trace counted 83 subprocesses beneath pytest: one isolated Board
 scenario, 50 executable CLI fixtures, and 32 Git processes. On Windows the CLI
 fixture also passes through its existing command wrapper; that overhead was not
-measured here. No subprocess count or behavior was removed by the change.
+measured here. The Linux subprocess counts remain unchanged. The final Windows
+fixture avoids the command shell and virtual-environment interpreter redirector.
 
 A separate cProfile run of the unchanged scenario measured these steps. Profile
 times include instrumentation overhead and nested work; they are not additive:
@@ -44,7 +45,10 @@ until EOF, and closes the socket even on failure. NUL-delimited UTF-8 transports
 argv without importing JSON in each client; OS arguments cannot contain NUL.
 Responses retain their original CLI text, JSON, multiline diffs, and optional
 ETag header output. Both launchers skip unnecessary site initialization with
-`-S`; the fixture needs only the standard library.
+`-S`; the fixture needs only the standard library. On Windows, a native console
+launcher uses the base interpreter directly, avoiding `cmd.exe` and the virtual
+environment redirector for every CLI call. The launcher comes from the existing
+`distlib` development dependency and embeds the same fixture code.
 
 All 30 original assertion ASTs are unchanged. Board remains isolated in a real
 process, every CLI invocation remains a real executable process, Git remains
@@ -122,3 +126,11 @@ helper. It does not enable that helper or manufacture a local verification
 receipt. The helper's effective enablement is the conjunction of its enabled
 flag and a nonempty staging directory; a generic disabled receipt cannot identify
 which underlying setting or environment override caused it.
+
+
+The first hosted Windows comparison verified all 30 unchanged assertions and all
+five parallel runs, but measured only a 1.68-fold standalone improvement (median
+9.317 seconds before and 5.546 seconds after). This exposed additional Windows
+launch overhead that Linux measurements did not cover. The native launcher and
+base-interpreter change addresses that remaining overhead; it requires another
+hosted measurement before the Windows performance goal can be considered met.
