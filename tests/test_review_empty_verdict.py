@@ -22,7 +22,8 @@ assert config.DATA == TMP, "tests must never touch the real data folder"
 
 CUT = "PR #1005 does what it claims. " + "It adds one test and changes no production code. " * 50
 CUT = CUT[:2000] + "\u2026 [+564 chars]"            # the cloud log's cut: the closing VERDICT lines are gone
-GOOD = "Looks right.\nVERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing"
+LEGACY = "Looks right.\nVERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing"
+GOOD = "Looks right.\nVERDICT: approve"
 SEEN = {"work": "m1", "pr": "1005", "sig": "pr:abc", "head": "a" * 40, "recoveryHead": "a" * 40, "snapshot_digest": "d1"}
 
 
@@ -100,7 +101,7 @@ class EmptyVerdict(unittest.TestCase):
         self.assertEqual(t["gateStarts"], 2)                     # refunded as before
 
     def test_reject_incomplete_or_quoted_blocks(self):
-        for text in (GOOD, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
+        for text in (LEGACY, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
                      "VERDICT: approve\nVERDICT: approve", "```\nVERDICT: approve",
                      "VERDICT: changes-needed\n1. [high] a.py:0 Fix: Guard access",
                      "VERDICT: changes-needed\n2. [high] a.py:1 Fix: Guard access"):
@@ -127,7 +128,7 @@ class EmptyVerdict(unittest.TestCase):
         self.hand_back(self.review(2), GOOD)
         (r,) = self.results()
         self.assertFalse(r["failed"])
-        self.assertEqual(r["verdict"], "ok")
+        self.assertEqual(r["verdict"], "approve")
         self.assertNotIn("reviewEmpty", store.state["threads"]["T1"])
 
     def test_two_retries_then_one_event_with_the_cause(self):
@@ -188,6 +189,16 @@ class SpawnGuards(unittest.TestCase):
         (self.repo / "a.py").write_text("x = 2\n" * 30, encoding="utf-8")
         store.state["threads"]["T1"] = {"id": "T1", "title": "x", "status": "need", "run": "idle", "cwd": str(self.repo),
                                         "options": [], "needs": "", "engine": "claude"}
+
+    def test_exhausted_review_is_reused_for_same_snapshot(self):
+        parent = store.state["threads"]["T1"]
+        seen = reviewgate.snapshot("T1", parent)
+        store.state["threads"]["T2"] = dict(kind="review", reviewOf="T1", reviewKind="quality",
+                                              status="need", reviewExhausted=True, reviewSeen=seen)
+        msg = dict(id="m2", thread="T1", review="quality", state="running", text="review", at=store.now())
+        store.state["messages"].append(msg)
+        self.assertEqual(reviews.spawn_review("T1", msg, "quality"), "T2")
+        self.assertEqual(set(store.state["threads"]), {"T1", "T2"})
 
     def test_no_review_starts_once_the_empty_answers_are_used_up(self):
         t = store.state["threads"]["T1"]

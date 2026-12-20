@@ -216,10 +216,15 @@ def engine_fallback(
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
     visual = bool(rt.get("visionReview")) or (rt.get("reviewKind") == "quality" and bool((rt.get("reviewSeen") or {}).get("uiFiles")))
-    new = next(iter(review_candidates(
+    candidates = review_candidates(
         work_engine(parent), skip=tried, tid=str(rt.get("reviewOf") or ""),
         visual=visual, cloud_only=from_cloud, available_cloud=available_cloud,
-    )), "")
+    )
+    order = _strict_review_order()
+    if old in order:
+        index = order.index(old)
+        candidates = [e for e in order[index + 1:] + order[:index] if e in candidates]
+    new = next(iter(candidates), "")
     rt["engineTries"] = tried
     if not new or (from_cloud and (new not in cloud.PROVIDERS or new == src_cloud)):
         if msg.get("account") or msg.get("limit") or msg.get("stalled") or (msg.get("answer") and not msg.get("brokeOff")):
@@ -336,7 +341,9 @@ def spawn_review(tid, msg, kind):
             # never two reviews of one kind running for one thread: a second request joins the one that runs
             child = running_review(tid, kind)
             rt = store.state["threads"].get(child) if child else None
-        if rt and local and (rt.get("cloud") or rt.get("cwd", local) != local):
+        if rt and rt.get("reviewExhausted") and reviewgate.empty_key(kind, rt.get("reviewSeen")) != empty:
+            rt = None
+        if rt and not rt.get("reviewExhausted") and local and (rt.get("cloud") or rt.get("cwd", local) != local):
             rt = None
         if rt and rt.get("reviewExhausted"):
             msg.update(state="answered", reviewThread=child, answeredAt=store.now(),
@@ -443,12 +450,13 @@ FINDING = re.compile(r"(\d+)\. \[(critical|high|medium|low)\] [^\s:]+:[1-9]\d* F
 
 def verdict_block(answer: str) -> dict[str, str]:
     """Only the final unquoted block can authorize a pass. Every change is mandatory."""
-    lines = answer.rstrip().splitlines()
+    answer = answer.rstrip()
+    lines = answer.splitlines()
     starts = [i for i, line in enumerate(lines) if line.startswith("VERDICT:")]
     if len(starts) != 1:
         return {}
     block = lines[starts[0]:]
-    if not textrules._strip_quoted_blocks(answer).rstrip().endswith("\n".join(block)):
+    if textrules._strip_quoted_blocks(answer).splitlines()[starts[0]:len(lines)] != block:
         return {}
     if block == ["VERDICT: approve"]:
         return {"verdict": "approve", "must_fix": "", "should_fix": ""}
@@ -461,7 +469,7 @@ def verdict_block(answer: str) -> dict[str, str]:
     return {"verdict": block[0].split()[1], "must_fix": "\n".join(block[1:]), "should_fix": ""}
 
 
-def record_resolutions(t, answer):
+def record_resolutions(t: Thread, answer: str | None) -> None:
     """Keep obligations across retries and new commits until the author accounts for each item."""
     pending = t.get("reviewPending") or {}
     for line in textrules._strip_quoted_blocks(answer or "").splitlines():
@@ -480,6 +488,8 @@ def review_handback(rtid, t, msg):
     if msg.get("state") == "answered":
         s.update(verdict_block(msg.get("answer") or ""))
     s["answer_id"] = msg.get("id")
+    if msg.get("state") in ("answered", "stopped"):
+        t.pop("reviewExhausted", None)
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
     if t.get("reviewExhausted"):
@@ -509,7 +519,7 @@ def no_verdict_cause(answer):
     m = CUT_REPLY.search(text)
     if m:
         return f"its reply was cut at {len(text) - len(m.group(0))} characters by the cloud log, so its VERDICT lines were lost"
-    return "its reply has no VERDICT line" if text else "its reply was empty"
+    return "its reply has no valid final VERDICT block" if text else "its reply was empty"
 
 
 def deliver_review(parent, rtid, kind, s, answer, failed):
@@ -524,7 +534,8 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
-        if verdict in ("approve", "changes-needed", "blocked"):
+        if verdict in ("approve", "changes-needed", "blocked") or "options" in s:
+            # Raw summaries must never treat the legacy free-form verdict fields as approval.
             parsed = verdict_block(answer)
             verdict, must = parsed.get("verdict", ""), parsed.get("must_fix", "")
             s = {**s, **parsed}
@@ -567,7 +578,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         if not failed and verdict in ("changes-needed", "blocked"):
             pt.setdefault("reviewPending", {})[rtid] = [str(n) for n in range(1, len(must.splitlines()) + 1)]
         # a review that ran and answered without a verdict did start: it stays counted (only an engine break-off is refunded)
-        if failed and not cause and last.get("state") != "stopped" and not (last.get("limit") or last.get("account")):
+        if failed and not cause and last.get("state") != "stopped" and not (last.get("limit") or last.get("account") or (rt or {}).get("reviewExhausted")):
             # the run ended with no answer at all and no engine reason (no limit, no sign-in notice, not the user's stop;
             # another engine was tried already): the same as an answer without a verdict, a failed attempt for this
             # commit. Refunding it let such reviews start again until MAX_BROKEN and the review limit were both spent,

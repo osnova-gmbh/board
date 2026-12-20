@@ -128,6 +128,14 @@ class OtherEnding(Base):
         self.assertNotIn("stalled", self.msg)
         self.assertEqual(self.handed, [])
 
+    def test_retry_rotates_from_failed_engine_in_owner_order(self):
+        self.missing.remove("antigravity")
+        self.work["engine"] = "antigravity"
+        self.cfg["continuity"] = {"enabled": True, "order": {"review": ["claude", "codex", "antigravity"]}}
+        self.ends_in_codex_limit()
+        self.assertEqual(self.review["engine"], "antigravity")
+        self.assertEqual(self.started, [("T2", self.msg)])
+
     def test_silence_does_not_poison_next_engine(self):
         self.msg["stalled"] = 30
         self.ends_after_a_crash()
@@ -195,6 +203,8 @@ class NoEngineLeft(Base):
         self.missing.add("claude")
         self.ends_in_codex_limit()
         self.assertEqual((len(self.handed), self.started), (1, []))
+        self.assertEqual(self.review["status"], "need")
+        self.assertFalse(self.review["reviewDone"])
 
     def test_one_engine_is_not_tried_twice_for_one_review(self):
         self.ends_after_a_crash()                               # codex -> claude
