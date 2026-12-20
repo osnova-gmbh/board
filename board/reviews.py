@@ -222,7 +222,7 @@ def engine_fallback(
     )), "")
     rt["engineTries"] = tried
     if not new or (from_cloud and (new not in cloud.PROVIDERS or new == src_cloud)):
-        if msg.get("account") or msg.get("limit") or msg.get("stalled") or msg.get("answer") and not msg.get("brokeOff"):
+        if msg.get("account") or msg.get("limit") or msg.get("stalled") or (msg.get("answer") and not msg.get("brokeOff")):
             rt["reviewExhausted"] = True
         return False
     rt.pop("reviewExhausted", None)

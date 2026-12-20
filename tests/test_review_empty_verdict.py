@@ -99,6 +99,30 @@ class EmptyVerdict(unittest.TestCase):
         self.assertNotIn("reviewEmpty", t)
         self.assertEqual(t["gateStarts"], 2)                     # refunded as before
 
+    def test_reject_incomplete_or_quoted_blocks(self):
+        for text in (GOOD, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
+                     "VERDICT: approve\nVERDICT: approve", "```\nVERDICT: approve",
+                     "VERDICT: changes-needed\n1. [high] a.py:0 Fix: Guard access",
+                     "VERDICT: changes-needed\n2. [high] a.py:1 Fix: Guard access"):
+            _, summary = reviews.review_handback("T2", {}, {"answer": text, "state": "answered"})
+            self.assertFalse(summary.get("verdict"), text)
+
+    def test_numbered_must_fixes_require_individual_replies(self):
+        rid = self.review(2)
+        answer = ("VERDICT: changes-needed\n1. [high] a.py:1 Fix: Reject empty inputs\n"
+                  "2. [medium] a.py:2 Fix: Catch invalid indexes")
+        parent = store.state["threads"]["T1"]
+        parent["waitingProbe"] = "T3"
+        _, summary = reviews.review_handback(rid, store.state["threads"][rid], {"answer": answer, "state": "answered"})
+        reviews.deliver_review("T1", rid, "quality", summary, answer, False)
+        fix = next(m for m in store.state["messages"] if m.get("reviewFix") == rid)
+        self.assertIn("> 2. [medium] a.py:2", fix["text"])
+        self.assertIn("RESOLUTION T2.N", fix["text"])
+        reviews.record_resolutions(parent, "RESOLUTION T2.1: fixed abcdef1\nRESOLUTION T2.2: fixed tomorrow")
+        self.assertEqual(parent["reviewPending"], {"T2": ["2"]})
+        reviews.record_resolutions(parent, "RESOLUTION T2.2: unfixed indexes already validated upstream")
+        self.assertFalse(parent["reviewPending"])
+
     def test_a_real_verdict_is_no_failure(self):
         self.hand_back(self.review(2), GOOD)
         (r,) = self.results()
