@@ -664,6 +664,8 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertTrue(pass_rec["ok"])
         self.wv.record_receipt("T9", pass_rec)
 
+        self.store.state["threads"]["T9"]["reviewOk"] = {"quality": {"verdict": "approve",
+            "src": [{"kind": "pr", "repo": "osnova-gmbh/board", "pr": 77, "head": good_sha}]}}
         merged = self.cm.request("T9", "osnova-gmbh/board", 77, good_sha)
         self.assertTrue(merged["ok"], merged)
         self.assertEqual(len(mutations), 1)

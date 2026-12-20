@@ -61,7 +61,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in mine)
     running = next((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") == "running"
                     and not m.get("review")), None)
-    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you'})" for g in grants.describe(t))
+    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you' if g['by'] == 'orchestrator' else grants.by_words(g['by'])})" for g in grants.describe(t))
     flagged = classes == ["flagged-step"]
     about = [f"- {c}: {policy.what(policy.BY_ID[c])}" for c in classes if c in policy.BY_ID]
     if (req.get("policy") or {}).get("check"):

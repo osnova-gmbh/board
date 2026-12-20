@@ -1,0 +1,95 @@
+name: gateway-interop
+
+# Runs Board federation against the real cogit.core Go Messaging Gateway.
+# cogit-core is private, so the job needs a read-only token in the
+# COGIT_CORE_READ_TOKEN repository secret (contents: read on osnova-gmbh/cogit-core).
+# Without it (or on fork PRs, which get no secrets) the job reports that it did
+# not run instead of passing silently.
+
+on:
+  pull_request:
+    branches: [main, staging]
+    paths:
+      - "board/federation*.py"
+      - "board/db.py"
+      - "tests/test_federation.py"
+      - "scripts/federation_live_trial/**"
+      - ".github/workflows/gateway-interop.yml"
+  push:
+    branches: [main, staging]
+    paths:
+      - "board/federation*.py"
+      - "board/db.py"
+      - "tests/test_federation.py"
+      - "scripts/federation_live_trial/**"
+      - ".github/workflows/gateway-interop.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: gateway-interop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  COGIT_CORE_REF: c8cb9071dbecd56468def01821ef7afc4b964389
+  GO_VERSION: "1.27.5"
+
+jobs:
+  gateway-interop:
+    name: gateway-interop (real cogit-messaging)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HAS_TOKEN: ${{ secrets.COGIT_CORE_READ_TOKEN != '' }}
+    steps:
+      - name: Report missing cogit-core token
+        if: env.HAS_TOKEN != 'true'
+        run: |
+          msg="Real-gateway interop NOT run: COGIT_CORE_READ_TOKEN is not available to this run (unset, or a fork PR)."
+          echo "::warning::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+      - name: Check out cogit-core (pinned)
+        if: env.HAS_TOKEN == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: osnova-gmbh/cogit-core
+          ref: ${{ env.COGIT_CORE_REF }}
+          token: ${{ secrets.COGIT_CORE_READ_TOKEN }}
+          path: cogit-core
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        if: env.HAS_TOKEN == 'true'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: cogit-core/packages/agent-messaging/go/go.sum
+      - name: Build cogit-messaging and token-fixture
+        if: env.HAS_TOKEN == 'true'
+        working-directory: cogit-core/packages/agent-messaging/go
+        run: |
+          mkdir -p "$RUNNER_TEMP/gw"
+          go build -trimpath -o "$RUNNER_TEMP/gw/cogit-messaging" ./cmd/cogit-messaging
+          go build -o "$RUNNER_TEMP/gw/token-fixture" ./cmd/token-fixture
+          echo "COGIT_GATEWAY_BIN_DIR=$RUNNER_TEMP/gw" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v6
+        if: env.HAS_TOKEN == 'true'
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: gateway-interop
+      - name: Federation tests against the real gateway (must not skip)
+        if: env.HAS_TOKEN == 'true'
+        run: |
+          uv run --python 3.11 --with pytest pytest tests/test_federation.py -q -rs -p no:cacheprovider | tee pytest.log
+          if grep -q "SKIPPED.*requires cogit-messaging" pytest.log; then
+            echo "::error::the real-gateway test was skipped although the binaries were built"; exit 1
+          fi
+      - name: Live trial (Master + 2 VPS processes + real gateway, real faults)
+        if: env.HAS_TOKEN == 'true'
+        run: uv run --python 3.11 python -I scripts/federation_live_trial/trial.py
+      - name: Five-VPS fleet trial (2 boards behind their own real gateways)
+        if: env.HAS_TOKEN == 'true'
+        run: uv run --python 3.11 python -I scripts/federation_live_trial/fleet5.py

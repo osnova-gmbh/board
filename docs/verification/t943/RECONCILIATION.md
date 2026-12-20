@@ -1,3 +1,5 @@
+> Decision b5yo4uje: the earlier sections are historical run snapshots. [LIMITATIONS-AUDIT.md](LIMITATIONS-AUDIT.md) maps every documented limitation to the supplied original task and retained sources. Late-layout/grouped-order cases are now verified by E4; “genuine backend 4xx not obtained” was already superseded by the live reopen evidence. The owner-instance trial is an explicitly permitted unproven outcome, not unfinished T943 work.
+
 # T943 evidence audit and requirement reconciliation
 
 Latest retained run: `artifacts-staging-f3f2814e/` (revision `f3f2814e148bc367673a2a678b08c3e0101f8cc0` = origin/staging at run time; Python 3.13, Chromium 1243 headless, Playwright 1.63.0, Linux cloud container). Earlier run on origin/main `2cbdad1a`: `artifacts/` (same driver, same results).
@@ -74,6 +76,11 @@ Revision of the run: `e1c07d09` (staging `f3f2814e` plus docs only), Python 3.13
 Not available / not done: the original T896 task text and retained reports (inaccessible); the owner-instance visual/behavioural trial (unproven, finding for T896); late-layout-change and grouped-table-order cases; genuine 4xx on accept/done.
 
 ---
+# Addendum 2: re-run on newer staging `c90406cf` (2026-12-20)
+Commands: worktree of `origin/staging` (`c90406cf`), `python3 acceptance.py 390 dark` and `python3 acceptance_live.py 390 dark`; result files `artifacts-staging-c90406cf/acceptance-390-dark-results.json` (and the live phase output below). The shared Board on 7820/7821 is still unreachable from the cloud (connection refused); no owner-instance evidence was added.
+* `acceptance_live.py` (appended-message SSE, keyboard switching, genuine 409s): **13/13 pass** on `c90406cf`.
+* `acceptance.py`: chat phase passes; the **Screens phase fails 9 checks (20/29)** because its fixture no longer survives startup on this revision. Cause found: newer staging code (`board/decisions.py` guarded auto-accept / done-check, `auto_accept_guard_violation` → "report does not prove live execution or verification") re-evaluates the fixture's "complete" threads within ~1 s of startup: with a plain "Verified" report they are sent back to verify (tab `waiting`, `complete` cleared, run fails with "no working folder"); with a report containing a test result they are auto-accepted to `done`. The repository's own `test_screens_table_order_actions_and_errors` still passes (2 passed) on `c90406cf`, because it asserts before that reaction happens; my recording context renders slower and sees the changed state.
+* This is a fixture/harness incompatibility with intentionally new product behaviour, not evidence of a T896 regression, but it means the Screens-order/advance/accept checks are **not re-proven on `c90406cf`**; they remain proven on `2cbdad1a` and `f3f2814e` (artifacts above). Re-proving needs a fixture that keeps goal-reached threads in "needs you" under the new done-check (not found within this pass: adding a `needs` question, a hold, a working folder or a verification line each changed the outcome differently).
 # Addendum 3: Screens checks re-proven on current staging `c7087122` with a fixture that survives the done-check
 
 ## Fixture change (acceptance harness only, no product code)
@@ -92,3 +99,21 @@ Retrieved (permitted, read-only): PR bodies of #794, #833, #1063; their comments
 
 ## Owner instance (restrictions unchanged)
 Not run: the shared Board on 7820/7821 is unreachable from the cloud (connection refused) and its pages/routes may not be called. Running-revision statement (main `2cbdad1a` containing #794/#833) is ORCH-supplied and unverified here. **The owner-instance trial remains unproven.** The evidence above is from isolated cloud test servers with seeded data and is not evidence about the owner's instance.
+
+---
+# Addendum 4: each limitation reconciled to the supplied original task
+
+The full audit is [LIMITATIONS-AUDIT.md](LIMITATIONS-AUDIT.md); exact supplied T943 wording and the cloud PC-path restriction are in [ORIGINAL-TASK.md](ORIGINAL-TASK.md), with read-only snapshots of PR #794 and #833. The unknown historical T896 task/report files remain inaccessible: that source-reading deviation is disclosed, and no unknown requirements are inferred or claimed accepted.
+
+The two missing local cases from the source PR descriptions—late layout and grouped/filtered order—now pass at **1440/390 × light/dark**, revision `a3f5b614540abe144ab1450cb509d890bfab85a5`, product baseline `1da43b13`, Python 3.11.18, Chromium 156.0.8078.79, Playwright 1.66.1. Command: `BOARD_CHROMIUM=/usr/bin/chromium BOARD_UAT_OUT="$PWD/docs/verification/t943/artifacts-layout-groups-a3f5b614" uv run --no-sync pytest -xq docs/verification/t943/layout_and_groups.py --basetemp=uat-artifacts/layout-groups-runtime -s` → **4 passed in 71.37 s**; 12 recorded passing rows per combo (6 behavior, 2 order observations, 4 hygiene). [Results/media/hashes](artifacts-layout-groups-a3f5b614/MANIFEST.json). Full numeric reading-anchor measurements, actual grouped pre-action orders, screenshot inventory and video time references are in the audit. All 32 new screenshots were individually opened; all 8 complete recordings were viewed as 2 fps timestamped frame sequences, with that sampling limit retained. No product/shared-Board changes, restricted owner calls, merges, synthetic receipts or inter-thread messages.
+
+Other limitations are classified, not left as a blanket outstanding list: real row/card reopen 409s already satisfy rejected-action behavior, while extra accept/done 4xx, touch emulation, other browsers and Windows execution are not explicit T943 gates. The Windows worktree-path deviation follows the cloud continuation instruction. Earlier fixture and status-only SSE gaps were superseded by E3.
+
+**LEFT within required local T943 scope: nothing.** Historical T896 source access remains unavailable. **Owner-instance trial: unproven (the explicitly permitted T896 acceptance gap).** The original says “If the owner-instance trial remains inaccessible under those restrictions, say that criterion remains unproven; do not claim T896 fully accepted.” The permitted source evidence proves repository ancestry only; the owner-running revision is ORCH-supplied and owner behavior was not measured. That is a documented outcome, not an instruction to break the restrictions or obtain PC browser evidence. **GOAL REACHED: yes for T943 local scope; T896 is not claimed fully accepted.**
+
+---
+# Addendum 5: historical-source recovery (decision y7yupjdh)
+
+See [HISTORICAL-SOURCES.md](HISTORICAL-SOURCES.md) and its machine-readable command/output archive. All 727 advertised repository heads / 714 distinct tips and reachable history were searched read-only. The T896 primary task, Screens addition and own reports were not recovered. Secondary PRs #794/#833/#1063, exact original test spans at 2f39bea8/7631e349/c106082f, and retained T943 report versions were recovered and compared individually with A5–A16 and E3/E4. No additional missing local acceptance check was identified; no completed live test was repeated for this source-only audit.
+
+The requested conditional outcome is therefore an exact documented source-access limit: the missing artifact is a provenance-bearing read-only export of the original T896 user task, later Screens-order/error request and T896 reports (not another PR summary). Unknown source-only requirements cannot be assessed or claimed accepted. This source limitation is distinct from the expressly permitted **unproven T896 owner-instance acceptance criterion**. No owner routes, state, processes or permissions were accessed or changed; no owner trial is left as pending T943 work. The supplied-scope local acceptance is complete; T896 is not claimed fully accepted.

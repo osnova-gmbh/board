@@ -101,7 +101,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
                      [m for m in msgs if m["thread"] == tid and m.get("principal") == "user" and not m.get("auto")
                       and not m.get("from_agent") and not m.get("review") and m.get("state") != "deleted"][-8:])
     # what holds for the run the engine's instruction would start, and what the user's yes no longer covers
-    have = "; ".join(f"{g['class']} (by {'the user' if g['by'] == 'user' else 'the orchestrator'}"
+    have = "; ".join(f"{g['class']} (by {grants.by_words(g['by'])}"
                      + (f": {g['why']}" if g.get("why") else "") + ")" for g in grants.describe(t, onward=True))
     gone = "; ".join(f"{g['class']}" + (f" ({g['why']})" if g.get("why") else "") for g in grants.used_up(t))
     cap, in_a_row = policy.limit("agent_cost_per_hour"), int(policy.limit("continues_without_you"))
@@ -1178,11 +1178,15 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
     stamp = time.strftime("%H:%M")
     own = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("label") and o.get("text")
            and not o.get("review")][:1]
+    # a step whose permission card nobody answered in time (permissions.hold_unanswered): the exact command and the rule
+    ask = (f"The agent's step got no answer on its card ({textrules.short(held.get('rule'), 160)}): "
+           f"{textrules.short(step, 300)} Go ahead?" if held.get("card") else
+           f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?")
     return cast(Decision, {
         "decision": "ask-user", "notify": [],
         "reason": "the board held this step back: only you may approve it" + (f" ({textrules.short(held.get('why'), 120)})"
                                                                               if held.get("why") else ""),
-        "ask_user": f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?",
+        "ask_user": ask,
         "asked": [c for c in held.get("classes") or [] if c in policy.BY_ID],
         "options": [{"label": "yes, go ahead", "text": f"Yes, go ahead ({stamp}): {step}"},
                     {"label": "not now", "text": f"Not now ({stamp}): leave this step for later and don't do it: {step}"},
@@ -2415,7 +2419,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         store.save_and_push()
     for tid in accepted:
         from . import orch
-        orch.user_answered(tid, "auto-accepted as done")
+        orch.user_answered(tid, "auto-accepted as done", by_board=True)
     for tid, guard_code, guard_why, head in bounced:
         threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp),
                         by_orch=True, orch_kind="continue", continueHead=head,
@@ -2639,7 +2643,7 @@ def mark_complete_if_ready(
         store.save_and_push()
     if auto_accepted:
         from . import orch
-        orch.user_answered(tid, "auto-accepted as done")
+        orch.user_answered(tid, "auto-accepted as done", by_board=True)
     return {"changed": changed, "complete": not auto_accepted, "auto_accepted": auto_accepted}
 
 
