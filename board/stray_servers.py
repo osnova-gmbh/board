@@ -19,11 +19,12 @@ _SCAN = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $all = Get-CimInstance Win32_Process -ErrorAction Stop
 $rows = foreach ($p in $all) {
+    $born = if ($p.CreationDate) { $p.CreationDate.ToFileTimeUtc() }
     if ($p.CommandLine -like '*server.py*' -and $p.CreationDate) {
         [pscustomobject]@{pid=$p.ProcessId; parent=$p.ParentProcessId; name=$p.Name;
-            cmd=$p.CommandLine; born=$p.CreationDate.ToFileTimeUtc()}
+            cmd=$p.CommandLine; born=$born}
     } else {
-        [pscustomobject]@{pid=$p.ProcessId}
+        [pscustomobject]@{pid=$p.ProcessId; born=$born}
     }
 }
 ConvertTo-Json -InputObject @($rows) -Compress
@@ -41,11 +42,16 @@ def _snapshot() -> list[dict[str, Any]]:
 
 
 def candidates(rows: list[dict[str, Any]]) -> dict[int, int]:
-    live = {row["pid"] for row in rows}
+    starts = {row["pid"]: row.get("born") for row in rows}
     found = {}
     for row in rows:
         pid, parent, born = row["pid"], row.get("parent"), row.get("born")
-        if not parent or parent in live or pid == os.getpid() or not isinstance(born, int) or born <= 0:
+        if not parent or pid == os.getpid() or not isinstance(born, int) or born <= 0:
+            continue
+        # Windows can recycle the launcher PID before the snapshot. Only an
+        # older process (or one of unknown age) can still be the parent.
+        parent_start = starts.get(parent)
+        if parent in starts and (not parent_start or parent_start <= born):
             continue
         if not re.fullmatch(r"(?:pythonw?(?:3(?:\.\d+)?)?|node)\.exe", row["name"], re.I):
             continue
