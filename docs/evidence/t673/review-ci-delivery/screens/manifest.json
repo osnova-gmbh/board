@@ -1,0 +1,10 @@
+{
+  "base_revision": "d119c24f3537e07df0a5be95c7c7ea15bf478af6",
+  "browser_test_sha256": "a6aa646fa72da369d63cc5ae16ee772a0eb1f8f63ea29c56bd729a2f30575b48",
+  "direct_vision_inspected": true,
+  "views": [
+    "restart draft at 970 and 390",
+    "answer while actual receipt is held at 1440 and 390"
+  ],
+  "provider": "controlled external CLI; no native paid-model capability claimed"
+}

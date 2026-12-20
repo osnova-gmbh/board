@@ -973,7 +973,8 @@ def start_review(tid, msg, kind):
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
             model = agents.CLAUDE_OPUS
-        args = engines.get(engines.CLAUDE).review_args(model, effort)      # board/engines/claude.py
+        system_prompt = agents.system_file(tid, rt, rt.get("runId") or msg["id"], rules_only=True)
+        args = engines.get(engines.CLAUDE).review_args(model, effort, system_prompt)      # board/engines/claude.py
     else:
         args = engines.get(engines.CODEX).review_args(rt, t, model, effort, "-")       # board/engines/codex.py
     runs.launch(tid, msg, args, t["cwd"], prompt)

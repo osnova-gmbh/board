@@ -5,8 +5,6 @@ report after an orchestrator message. Replays 12 Dec: the orchestrator answered 
 /api/send, the thread reported LEFT: nothing, and the board handed it over again after every report.
 Run:  python -I tests\\test_review_limit.py
 """
-import io
-import json
 import os
 import pathlib
 import sys
@@ -35,31 +33,22 @@ def stamp(ago_s=0):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
 
 
-class FakeRequest(web.H):
-    def __init__(self, path, body, cookie=True, agent=""):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return self._who
-
-    def _agent_refused(self, who, what):
-        pass
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def call(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, cookie=True, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def call(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = body
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 def orch_call(path, body):

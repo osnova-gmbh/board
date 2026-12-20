@@ -162,14 +162,11 @@ def json_call(c):
         out({"type": "result", "subtype": "success", "is_error": True, "result": c.get("notice") or "limit",
              "api_error": "usage_limit_reached", "total_cost_usd": 0.0})
         return
-    if "DECISION" in text:
-        answer = "DECISION: park\nREASON: the end-to-end check decides nothing more\nWAITS FOR: your inspection of the result"
-    elif "Reply with JSON only" in text:
-        answer = json.dumps({"title": "Done", "subtitle": "The agent finished its step.",
-                             "summary": "Task: complete the test request.\nThe agent finished its step.",
-                             "open": "", "buttons": []})
-    else:
-        answer = "the agent finished its step."
+    answer = ("DECISION: park\nREASON: the end-to-end check decides nothing more\nWAITS FOR: your inspection of the result" if "DECISION" in text
+              else "the agent finished its step.")
+    if all(field in text for field in ('"title"', '"subtitle"', '"summary"', '"buttons"')):
+        answer = json.dumps({"title": "Checked the result", "subtitle": "The controlled provider completed its step.",
+                             "summary": "Task: check the result.\nDone.", "open": "", "buttons": []})
     out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "total_cost_usd": 0.0,
          "session_id": "fake-json"})
 

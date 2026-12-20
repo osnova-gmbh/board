@@ -1,0 +1,16 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ MergePermissionsHTTP.test_http_merge_admission_uses_each_remote_answer_once_and_persists _
+tests/test_merge_permissions_http.py:72: in test_http_merge_admission_uses_each_remote_answer_once_and_persists
+    self.assertEqual([(r["state"], r.get("by")) for r in records], [("allowed", "policy")])
+E   AssertionError: Lists differ: [] != [('allowed', 'policy')]
+E   
+E   Second list contains 1 additional elements.
+E   First extra element 0:
+E   ('allowed', 'policy')
+E   
+E   - []
+E   + [('allowed', 'policy')]
+=========================== short test summary info ============================
+FAILED tests/test_merge_permissions_http.py::MergePermissionsHTTP::test_http_merge_admission_uses_each_remote_answer_once_and_persists
+1 failed, 6 deselected in 1.34s

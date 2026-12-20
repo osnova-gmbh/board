@@ -1,9 +1,12 @@
-"""Disk-backed reconciliation with real Board admission and isolated transport boundaries."""
+"""Disk-backed reconciliation with real Board admission, a real Git repository and a real gh process; only the paid
+provider launch (runs.start_run) is captured."""
 import hashlib
 import hmac
 import json
 import os
 import pathlib
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,8 +18,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import config, events, ghcalls, ownbranches, policy, pr_recovery as recovery, runs, store
+from board import config, events, ownbranches, pr_recovery as recovery, runs, store
 
+FAKE_GH = pathlib.Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
 REPO = "org/project"
 HEAD = "a" * 40
 
@@ -27,17 +31,44 @@ class Recovery(unittest.TestCase):
             db.execute("DELETE FROM prs")
         from tests.claim_github import install
         install()
-        self.thread = {"id": "T1", "cwd": TEMP.name, "cloud": True, "run": "idle", "status": "working"}
+        self.repo = pathlib.Path(TEMP.name) / "repo"
+        if not self.repo.exists():
+            self.repo.mkdir()
+            git = ["git", *config.GIT_SAFE, "-C", str(self.repo)]
+            subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+            subprocess.run([*git, "remote", "add", "origin", f"https://github.com/{REPO}.git"], check=True, capture_output=True)
+        self.thread = {"id": "T1", "cwd": str(self.repo), "cloud": True, "run": "idle", "status": "working"}
         store.state.update(threads={"T1": self.thread}, messages=[])
         self.pr = {"headRefOid": HEAD, "headRefName": "feat/t1", "baseRefName": "main", "isCrossRepository": False,
                    "state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}
+        self.listing = None
         ownbranches.record("T1", "git switch -c feat/t1")
         recovery.track(REPO, 1, "T1", "feat/t1", "main")
-        self.enterContext(patch.object(ghcalls, "json_call", return_value=self.pr))
-        self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
+        self.install_gh()
         self.launch = self.enterContext(patch.object(runs, "start_run"))
 
+    def install_gh(self):
+        """A real gh executable first on PATH serves the pull request (self.pr) and the open-PR listing."""
+        bin_dir = pathlib.Path(TEMP.name) / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        self.state_file, self.log_file = pathlib.Path(TEMP.name) / "gh-state.json", pathlib.Path(TEMP.name) / "gh-calls.jsonl"
+        if os.name == "nt":
+            (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FAKE_GH}" %*\r\n', encoding="utf-8")
+        else:
+            launcher = bin_dir / "gh"
+            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n', encoding="utf-8")
+            launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+        self.enterContext(patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                                     FAKE_GH_STATE=str(self.state_file), FAKE_GH_LOG=str(self.log_file)))
+        self.publish()
+
+    def publish(self):
+        responses = [{"match": "pulls?", "data": self.listing}] if self.listing is not None else []
+        responses.append({"match": "pr view", "data": self.pr})
+        self.state_file.write_text(json.dumps({"responses": responses, "default": "main"}), encoding="utf-8")
+
     def step(self, now):
+        self.publish()
         for row in recovery.due(now):
             recovery.reconcile(row, now)
 
@@ -97,8 +128,11 @@ class Recovery(unittest.TestCase):
         item = {"number": 7, "head": {"repo": {"full_name": REPO}, "ref": "feat/t1"},
                 "base": {"ref": "main", "repo": {"default_branch": "main"}}}
         fork = {**item, "number": 9, "head": {"repo": {"full_name": "someone/fork"}, "ref": "feat/t1"}}
-        with patch.object(ghcalls, "json_call", return_value=[item, fork]):
-            next(recovery.discover())
+        self.listing = [item, fork]
+        self.publish()
+        next(recovery.discover())
+        self.listing = None
+        self.publish()
         rows = recovery.due(1)
         self.assertEqual({r["pr"] for r in rows}, {1, 7})
         recovery.reconcile(rows[0], 1)

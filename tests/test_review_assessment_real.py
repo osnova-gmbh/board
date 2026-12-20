@@ -8,7 +8,7 @@ from test_brakes_behavior import StateCase
 DONE = 'Wired it in, all 12 tests pass.\nDONE: parser fixed\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes'
 
 
-class Assessment(StateCase):
+class AssessmentBoard(StateCase):
     def setUp(self):
         super().setUp()
         self.reviewgate = importlib.import_module('board.reviewgate')
@@ -49,6 +49,8 @@ class Assessment(StateCase):
         self.assertEqual(saved['threads']['T1']['worktreePath'], str(self.worktree))
         return self.reviewgate.assess('T1', {**self.t, **kw})
 
+
+class Assessment(AssessmentBoard):
     def test_small_green_change_needs_no_review(self):
         self.report()
         self.change({'board/parse.py': 20, 'tests/test_parse.py': 20})

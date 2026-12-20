@@ -26,7 +26,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
 from board import cloud, cloudturns, config, delivery, intake, runs, skills_check, store
-from board.engines import antigravity, codex_cloud
+from board.engines import antigravity
 import antigravity_cloud_runner as agy_cloud_runner
 import cloud_runner
 import codex_cloud_runner
@@ -450,11 +450,29 @@ class CodexCloudClientProvisioningTests(unittest.TestCase):
     def test_codex_cloud_provision_client_and_auto_provision_on_isolated_dir(self) -> None:
         with tempfile.TemporaryDirectory(prefix="board-cc-auto-") as root_str:
             root = pathlib.Path(root_str)
-            with mock.patch("shutil.which", return_value=None):
-                res = codex_cloud.provision_client(root, allow_missing_rust=True)
-            self.assertEqual(res["status"], "rust-missing")
-            # Under test DATA, auto_provision skips cleanly without launching background builds.
-            self.assertEqual(codex_cloud.auto_provision()["status"], "skipped")
+            # Discover actual tool absence through PATH in a fresh interpreter.
+            # Other modules' legacy patch state cannot change this Board's policy.
+            env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_") and k != "PATH"}
+            env.update(PATH="", TMPDIR=str(root.parent), TEMP=str(root.parent), TMP=str(root.parent),
+                       BOARD_DATA=str(root / "data"), BOARD_SETTINGS=str(root / "settings.json"),
+                       BOARD_AUTHORITY=str(root / "authority.md"), BOARD_POLICY="strict",
+                       BOARD_AUTO_PROVISION_CODEX_CLOUD="1", BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0")
+            code = (
+                "import json,pathlib,sys;sys.path.insert(0,sys.argv[1]);"
+                "from board.engines import codex_cloud;"
+                "print(json.dumps({'provision':codex_cloud.provision_client(pathlib.Path(sys.argv[2]),"
+                "allow_missing_rust=True),'auto':codex_cloud.auto_provision()}))"
+            )
+            result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(HERE), str(root)],
+                                    env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual = json.loads(result.stdout)
+            self.assertFalse(actual["provision"]["ok"])
+            self.assertEqual(actual["provision"]["status"], "rust-missing")
+            self.assertIn("Rust toolchain", actual["provision"]["reason"])
+            self.assertEqual(actual["auto"]["status"], "skipped")
+            self.assertEqual(actual["auto"]["reason"], "test data directory")
+            self.assertFalse((root / ".cloud-clients").exists())
 
 
 class CodexCloudRefusedActiveTests(unittest.TestCase):

@@ -1,42 +1,39 @@
 # Guardrails and policy engines for agent harnesses
 
-*Research from 13 December 2026. Prices checked on 15 December. Implementation checked against [main on 16 December](https://github.com/osnova-gmbh/board/tree/6c4f1cf1). Section 8 distinguishes shipped controls from proposals.*
+*Research of 13 Dec 2026, on main at the time of the branch. Goal: decide what the board can borrow instead of build.*
 
 The question: how do other agent harnesses and guardrail tools decide what an agent may do, and where should each
 of the board's guardrails sit? The board has three needs:
 
 1. **Deterministic guardrails the user sets.** For example, files that may never be touched are always refused.
 2. **Model-based checks for meaning.**
-3. **Two original findings** from the [architecture review](../architecture-review.md):
-   - **P1:** a failed command check could let a command through. Section 1 separates the fix from remaining coverage gaps.
+3. **Two review findings** from `docs/architecture-review.md`:
+   - **P1:** a check that errors lets the command through.
    - **I1:** text an agent read, from PRs or CI logs, can steer the decision engine into a go-ahead.
 
-**How the sources were read.** The initial review could not fetch several official documentation hosts.
+**How the sources were read.** Several official documentation hosts could not be fetched from the research session.
 These were docs.nvidia.com, guardrailsai.com, docs.lakera.ai, cursor.com, openpolicyagent.org, docs.cedarpolicy.com,
-console.groq.com, developers.cloudflare.com and developers.openai.com. The December 15 update checked vendor pages
-where available, including Cloudflare pricing and gateway behavior. Where possible, the same documents were read
+console.groq.com, developers.cloudflare.com and developers.openai.com. Where possible, the same documents were read
 from the projects' own GitHub repositories. Claims that rest only on search snippets or third-party pages are marked
 *(unverified)*. Versions, prices and model lists change quickly, so re-check any number before relying on it.
 
 ---
 
-## 1. Board safeguards on 16 December 2026
+## 1. Where the board stands today
 
-The findings above describe the original review. These are the controls in the reviewed revision.
+| layer | file | what it decides | on error |
+|---|---|---|---|
+| Claude command hook | `policy_hook.py` | Sorts every `Bash`/`PowerShell` command into policy classes (`board/policy.py` `command_verdict`) and answers `allow`, `ask` or nothing. | **Fails open.** `policy_hook.py:110` prints nothing, so Claude's own mode decides (P1). A command it doesn't recognise gets `none` (`policy.py:3028`), with the same result. |
+| Claude's own rules | `board/agents.py` `claude_settings`, `edit_rules` | `ask` on secret files and on the board's rights files; `deny` on the board's live data. Claude Code itself enforces these. | Enforced by the CLI, so a hook failure doesn't affect them. |
+| Permission bridge | `perm_mcp.py` | Takes every question Claude Code puts to the board in a headless run. | **Fails closed** (`perm_mcp.py:200`). |
+| Pi / agy gate | `pi_gate.py`, `pi_gate.ts` | Bash goes through the same policy. Reads of secrets and writes to rights files get a question; live data is never written; an unknown agy tool is denied. | **Fails closed** (`pi_gate.py:254`, `pi_gate.ts`). |
+| Codex threads | `board/agents.py` | No hook. Only Codex's own sandbox applies (P2). | – |
+| Decision engine | `board/decider.py`, `board/decisions.py` | A model reads the thread and decides one next step. Its `continue` message is the orchestrator's go-ahead. | Read-only tools (`decider.py:14`). The agent's answer is placed **unfenced** in the prompt (`decisions.py:187`). Go-ahead classes are also read from the engine's prose (`decisions.py:1278`) (I1). |
 
-| Layer | What runs | Limits and failure handling |
-|---|---|---|
-| Claude commands and writes | [Policy hook](../../policy_hook.py) checks Bash, PowerShell, Write, Edit, MultiEdit and NotebookEdit. | Errors return `ask`. [Claude settings](../../board/engines/claude.py) set `onFailure: block` from version 2.1.295. Older or unidentified versions lack that fallback. |
-| File access | [Permission rules](../../board/agents.py) translate [user-protected paths](../never-touch.md) into Claude deny rules, Pi restrictions and read-only Codex sessions for affected folders. | Shell matching adds protection for visible paths. It cannot resolve every path constructed at runtime. |
-| Headless approvals | [Permission bridge](../../perm_mcp.py) routes questions to the board. | Failure to reach the board blocks the action. |
-| Pi and agy | [Tool checks](../../pi_gate.py) apply command and file rules. | Check failures block execution. Unknown agy tools are denied. |
-| Codex | [Codex runner](../../board/engines/codex.py) registers a per-run shell hook using `pi_gate.py --codex`. | Registration and trust do not guarantee that the host blocks a hook that never starts. |
-| Decisions | [Decision code](../../board/decisions.py) marks outside text with [per-prompt delimiters](../../board/fence.py). | Declared classes count. A class inferred from prose must also appear in the report. Section 7 proposes a stricter test. |
-
-**P1 and coverage.** [#259](https://github.com/osnova-gmbh/board/pull/259) already returned `ask` on exceptions
-when the research merged. A `none` result is a separate case. The [Claude hook](../../policy_hook.py) now
-asks if it detects a sensitive command that it cannot classify fully. Other silent results leave the decision
-to Claude's own permissions. The remaining risk is an operation the detector fails to recognize.
+**What is missing for need 1.** `policy.json` has no user-set list of paths that may never be touched. The only
+fixed path rules are the board's own: rights files and live data (`agents.edit_rules`, `pi_gate.py`). On Claude, the
+hook sees only shell commands, so `Write`, `Edit`, `WebFetch` and MCP tools never reach the board's own check
+(`agents.py:301`).
 
 ---
 
@@ -72,7 +69,9 @@ Proprietary ([license](https://raw.githubusercontent.com/anthropics/claude-code/
 - **Sandbox.** Opt-in: Seatbelt on macOS, bubblewrap on Linux ([docs](https://code.claude.com/docs/en/sandboxing);
   runtime under Apache-2.0: [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime)).
 - **For the board:**
-  - Keep the existing error response and enforce protected paths through Claude's own deny rules.
+  - Its hook already uses this interface. Change the error path from "say nothing" to a blocking answer.
+  - Put the user's never-touch paths into Claude's own `deny` rules. The CLI then enforces them even when the hook
+    fails.
 
 ### OpenAI Codex CLI
 
@@ -99,23 +98,9 @@ Apache-2.0 ([license](https://github.com/openai/codex/blob/main/LICENSE)).
   open** unless set to `block` (config schema).
 - **Injection:** no dedicated scanner for tool output is documented *(unverified)*.
 - **For the board:**
-  - The board already uses a shell hook. Test whether a missing or timed-out hook blocks the action on each client.
+  - Codex now has PreToolUse hooks. The board could register `policy_hook.py` there with `onFailure: block`, which
+    closes P2 without new code.
   - The board could also borrow execpolicy's self-testing examples for its own command rules.
-
-#### How the board handles Codex sandbox approvals
-
-The [command check](../../pi_gate.py) records a permitted script and its working directory for the run.
-When Codex asks to go beyond the sandbox, [`board_approved`](../../codex_runner.py) requires a matching
-directory and a record no more than 600 seconds old. It compares the complete trimmed command or the complete
-script decoded from a recognized shell wrapper. Each matching record can be used once. Missing or unmatched
-records cause a refusal, even if a policy check previously permitted the action.
-
-PowerShell display quoting used to cause false refusals. A test invocation and a cleanup command split into
-four and seven pieces instead of three (`pwsh`, `-Command`, script). [#553](https://github.com/osnova-gmbh/board/pull/553)
-decodes the displayed arguments once using `shlex.split(command, posix=True)`. In an isolated replay, both
-original displays matched their complete scripts once with fresh records in the original directory. Expired
-records, changed directories, appended arguments and reuse were rejected. A match here does not override
-the initial policy decision or establish that a command executed.
 
 ### Cursor
 
@@ -200,8 +185,8 @@ MIT ([license](https://github.com/badlogic/pi-mono/blob/main/LICENSE)).
 - An extension's `tool_call` handler can block a call. A handler that throws blocks the tool, and the docs advise gate
   handlers to fail closed
   ([extensions](https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/docs/extensions.md)).
-- **For the board:** [Pi checks](../../pi_gate.py) already return `terminate: true` for protected paths.
-  The [extension](../../pi_gate.ts) passes this decision to Pi.
+- **For the board:** `pi_gate.ts` already follows this. It could add `terminate: true` for hard refusals, such as
+  writes to live data or never-touch files.
 
 ---
 
@@ -253,8 +238,7 @@ Apache-2.0 ([repo](https://github.com/guardrails-ai/guardrails)).
     - CodeShield, Semgrep and regex analysis of code.
   - On AgentDojo, the attack success rate fell from 17.6% to 1.75% with both model scanners, while utility fell from
     47.7% to 42.7%.
-  - Scanner costs vary. Regex runs locally, Prompt Guard needs inference and AlignmentCheck uses a model.
-    A uniform policy for scanner exceptions could not be verified. Treat a missing result as a failed check.
+  - The default behaviour on error is *(unverified)*.
 - **For the board:**
   - Prompt Guard 2 (22M) is a cheap local *signal* on the text the engine is about to read.
   - AlignmentCheck is the same idea as the board's decision engine, so there is no need to adopt it.
@@ -268,8 +252,7 @@ Apache-2.0. Acquired by Snyk in 2025 ([announcement](https://snyk.io/news/snyk-a
   - Rules can say "a `ToolOutput` with a `prompt_injection(...)` match, followed by a `ToolCall` to `send_email`,
     raises".
   - Rules run locally (`LocalPolicy`) or through a gateway.
-  - Local flow rules use CPU. ML detectors add inference cost. The [policy implementation](https://github.com/invariantlabs-ai/invariant/blob/main/invariant/analyzer/policy.py)
-    returns findings by default (`raise_unhandled=False`). Callers must inspect errors or explicitly request exceptions.
+  - Flow rules are deterministic; the detectors are ML.
 - **mcp-scan** ([repo](https://github.com/invariantlabs-ai/mcp-scan)), now presented as a Snyk tool, sends tool
   descriptions to a hosted API.
 - **For the board:** borrow the idea of **flow rules**: "after reading untrusted text, X needs more than the
@@ -283,8 +266,7 @@ Proprietary SaaS. Acquired by Check Point in 2025
 - **API:** `/v2/guard`, with detectors for prompt injection, moderation, PII and links
   ([docs](https://docs.lakera.ai/guard)).
 - **Latency:** sub-50 ms per check *(unverified, third-party)*.
-- The [screening API](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) documents 429, 500 and 503 responses.
-  These provide no approval. The caller must handle them. A public unit price was not verified.
+- **Not public:** pricing and the behaviour on error.
 - **For the board:** it would send the user's agent text to a third party. Not recommended for a single-user, local
   board.
 
@@ -343,15 +325,17 @@ Apache-2.0; CNCF graduated ([announcement](https://cncf.io/announcements/2021/02
 
 Apache-2.0 *(core crate license unverified)*.
 
-- [Cedar evaluation](https://docs.cedarpolicy.com/auth/authorization.html) denies by default. A matching forbid wins.
-  A rule that errors is skipped. Another permit can still succeed, so reject decisions with evaluation errors.
+- **Deterministic:** deny by default, and **forbid always wins over permit**
+  ([AWS blog](https://aws.amazon.com/blogs/opensource/introducing-cedar-analysis-open-source-tools-for-verifying-authorization-policies)).
 - **Verified:** it has a formal model, and an SMT analysis can prove things such as "this permit is shadowed"
   ([paper](https://arxiv.org/pdf/2403.04651)).
 - **How it runs:** a Rust library with community Python bindings, `cedarpy`, which AWS does not support. Decisions
   take about a millisecond.
-- [Bedrock AgentCore](https://aws.amazon.com/blogs/security/why-policy-in-amazon-bedrock-agentcore-chose-cedar-for-securing-agentic-workflows/)
-  checks gateway calls. [Strands Cedar Authorization](https://strandsagents.com/docs/user-guide/sdk/agents/interventions/cedar-authorization/)
-  checks calls when configured and denies them if it cannot resolve the principal.
+- **Agent use:** Bedrock AgentCore checks every gateway tool call against Cedar
+  ([AWS blog](https://aws.amazon.com/blogs/security/why-policy-in-amazon-bedrock-agentcore-chose-cedar-for-securing-agentic-workflows/)),
+  and so do Strands Agents
+  ([docs](https://strandsagents.com/docs/user-guide/concepts/agents/interventions/cedar-authorization/)). Both fail
+  closed.
 - **For the board:** adopt the *semantics*, not the dependency. `policy.py` is stdlib-only on purpose. Its hard part
   is turning shell text into actions (`classify_command`), which neither engine does. Cedar becomes worth a second
   look if the user's rules grow into many path and repository grants that need an analysis such as "can any rule ever
@@ -365,8 +349,8 @@ Apache-2.0 *(core crate license unverified)*.
   [deprecations](https://console.groq.com/docs/deprecations.md),
   [blog](https://groq.com/blog/day-zero-support-for-openai-open-safety-model)).
   - Llama Guard 4 was retired there in March 2026, and `openai/gpt-oss-safeguard-20b` replaces it.
-  - [Safeguard 20B pricing](https://console.groq.com/docs/model/openai/gpt-oss-safeguard-20b) per million tokens is
-    $0.17 input, $0.09 cached input and $0.36 output. Treat [API errors](https://console.groq.com/docs/errors) as no decision.
+  - The replacement is in preview, runs at over 1000 tokens/s and is priced at about $0.075 / $0.30 per million input
+    / output tokens.
   - Prompt Guard 2 (22M, 86M) is also listed.
   - There is a free tier with low daily limits *(exact limits unverified)*.
   - Logs are kept up to 30 days unless zero data retention is turned on ([your data](https://console.groq.com/docs/your-data)).
@@ -377,24 +361,21 @@ Apache-2.0 *(core crate license unverified)*.
 - **Cloudflare Workers AI** ([Llama Guard 3 8B](https://developers.cloudflare.com/workers-ai/models/llama-guard-3-8b/),
   [pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/),
   [AI Gateway guardrails](https://developers.cloudflare.com/ai-gateway/features/guardrails/usage-considerations/)).
-  - [Published rates](https://developers.cloudflare.com/workers-ai/platform/pricing/) checked 15 December 2026 for
-    Llama Guard 3 8B were $0.484 per million input tokens and $0.030 per million output tokens.
-    [Quota or capacity errors](https://developers.cloudflare.com/workers-ai/platform/errors/) can return HTTP 429. A retry is not approval.
-  - [Cloudflare's gateway guidance](https://developers.cloudflare.com/ai-gateway/features/guardrails/usage-considerations/)
-    estimates about 500 ms of added latency per Llama Guard 3 8B request. The board did not benchmark this.
-    The gateway covers S1–S14, including code interpreter abuse. Prompt Guard 2 checks injection separately.
-    If Workers AI gives no response, any hazard category set to `block` stops the request. With flagging alone,
-    the request can proceed unevaluated.
+  - Llama Guard 3 8B is still listed, at about $0.48 per million input tokens, with 10,000 free "neurons" a day.
+  - The AI Gateway guardrails add about 500 ms per request and leave out S14, the code-abuse category.
 - **TypeSafe AI Jev ("System One")**: an optional extra entry, added after the main research.
-  - [Vendor pricing](https://help.typesafe.ai/articles/5187202169-how-much-does-jev-cost) confirms $0.042 per million input tokens,
-    free output and HTTP 402 on exhausted credit. Other claims below are secondary evidence
-    ([overview](https://www.educative.io/newsletter/artificial-intelligence/jev-explained),
-    [preprints](https://arxiv.org/abs/2609.26758) and [evaluation](https://arxiv.org/abs/2610.33775)).
+  - **Sources.** The vendor's own pages (typesafe.ai, docs.typesafe.ai) could not be fetched from the research
+    session. Everything here comes from search summaries of third-party pages and is *(unverified)*: explainers
+    ([educative](https://www.educative.io/newsletter/artificial-intelligence/jev-explained)), a pricing aggregator
+    ([aipricing.guru](https://www.aipricing.guru/models/typesafe-jev-1-13-0/)) and preprints
+    ([2609.26758](https://arxiv.org/pdf/2609.26758), [2610.33775](https://arxiv.org/pdf/2610.33775)).
   - **What it is.** A hosted, model-based "decision" model that returns typed answers (a choice, a score) instead of
     free text.
   - **What the typing guarantees.** The typed output fixes the *shape* of the answer, not whether it is right. One
     preprint reports that it follows an option's name rather than its definition.
-  - Injection handling, retention and behavior on other failures remain unverified. The reported 70–500 ms is not a board benchmark.
+  - **Not stated:** injection handling, behaviour on error, data retention, SDKs.
+  - **Latency and cost.** The vendor reports about 70–500 ms. Aggregators list about $0.04–0.06 per million input
+    tokens.
   - **License and availability.** Proprietary, API-only. Access is described as early or uneven.
   - **Compared with the others:**
     - Like Groq and gpt-oss-safeguard, it is model-based and must be wrapped by the caller to fail closed.
@@ -414,58 +395,43 @@ Apache-2.0 *(core crate license unverified)*.
 
 ## 6. Comparison
 
-Det. means deterministic. A dash in the injection column means no dedicated handling was established.
-Costs cover the extra decision only. Local checks consume compute and can wait for a person. They incur no
-separate model fee unless they invoke inference. Model costs depend on provider and token count. Hosted prices
-below are USD per million input / output tokens. Latencies are indicative, not comparable end-to-end measurements.
-
-A rejected action, a reported violation and a crashed checker are different outcomes. For the board, require
-an explicit valid decision before execution. The following sources clarify the limits of the comparison.
-
-- [Cline](https://github.com/cline/cline/blob/main/docs/features/auto-approve.mdx), [Roo](https://github.com/RooCodeInc/Roo-Code/blob/main/apps/docs/docs/features/auto-approving-actions.mdx)
-  and [Aider](https://aider.chat/docs/config/options.html) describe approval settings. They do not establish a universal
-  crash response. [Pi extensions](https://docs.pi.dev/latest/extensions) can block before execution.
-- [NeMo](https://docs.nvidia.com/nemo/guardrails/resources/runtime-security-faq) varies by integration.
-  [Guardrails AI](https://guardrailsai.com/guardrails/docs/api_reference_markdown/types) can ignore a validation failure,
-  raise an exception or request another model response. This setting does not guarantee recovery from a crash.
-- [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/guardrails/) runs input checks in parallel by default.
-  Set `run_in_parallel=False` for pre-execution checks and guard individual tools before side effects.
+Det. = deterministic; model = model-based.
 
 | tool | rules | tool-output injection | on error | latency / cost | license | board can use |
 |---|---|---|---|---|---|---|
 | Claude Code rules | det. | – | enforced by the CLI | none | proprietary | **yes**: put the never-touch paths in `deny` |
-| Claude Code hooks | det. (yours) | – | open unless configured to block | one process per call | proprietary | already returns `ask` on error |
+| Claude Code hooks | det. (yours) | – | **open** (non-2 exit, timeout) unless `onFailure: block` / exit 2 | one process per call | proprietary | **yes**: already used; fix the error path |
 | Claude Code auto mode | model | server-side probe on tool results | **closed** | one model call per check | proprietary | indirectly; it already runs under the hook |
 | Codex approvals + sandbox | det. + sandbox | – | sandbox holds | none | Apache-2.0 | **yes**: `read-only` / `workspace-write`, no network |
 | Codex execpolicy | det. | – | strictest rule wins | none | Apache-2.0 | borrow the self-testing rule examples |
-| Codex hooks / auto_review | det. / model | – | hook defaults to continue, reviewer blocks on failure | local hook or model review | Apache-2.0 | shell hook in use |
-| Cursor | det. + sandbox + hooks | – | reported open unless `failClosed` (unverified) | local process or prompt inference | proprietary | pattern only |
-| Cline / Roo | the model's own flag / prefix lists | – | ask outside auto-approval, crash handling unverified | local settings or prefix match | Apache-2.0 | pattern only (longest prefix wins) |
-| Aider | confirmations | – | interactive unless auto-confirmed, crash handling unverified | local prompt and human delay | Apache-2.0 | no |
-| OpenHands | det. + the model's self-rating, ensemble | regex on every field | unknown risk requires confirmation | local rules or risk field in model output | MIT | pattern: deterministic first, model only raises risk |
+| Codex hooks / auto_review | det. / model | – | hooks **open** by default; reviewer closed | one model call | Apache-2.0 | **yes**: register `policy_hook.py` with `onFailure: block` |
+| Cursor | det. + sandbox + hooks | – | **open** unless `failClosed` | – | proprietary | pattern only |
+| Cline / Roo | the model's own flag / prefix lists | – | – | – | Apache-2.0 | pattern only (longest prefix wins) |
+| Aider | confirmations | – | – | – | Apache-2.0 | no |
+| OpenHands | det. + the model's self-rating, ensemble | regex on every field | **closed** (UNKNOWN → confirm) | none / one field | MIT | pattern: deterministic first, model only raises risk |
 | Goose | modes + reviewer | regex + optional classifier | reviewer **open** | one model call | Apache-2.0 | pattern: plain-language policy, but fail closed |
-| Pi | extension hook | – (isolation) | handler error blocks a tool call | local extension plus any services it calls | MIT | **yes**: already used by `pi_gate.ts` |
+| Pi | extension hook | – (isolation) | **closed** (handler error blocks) | – | MIT | **yes**: already used by `pi_gate.ts` |
 | NeMo Guardrails | det. + model | tool-result rails | per action | tens of ms + models | Apache-2.0 | no (too heavy) |
-| Guardrails AI | det. + model validators | – | `noop`, exception or retry on violation | local validator or extra inference | Apache-2.0 | only for output-format checks |
+| Guardrails AI | det. + model validators | – | per `on_fail` | – | Apache-2.0 | only for output-format checks |
 | Llama Guard 4 | model | – (content harm) | caller decides | GPU or hosted | Llama 4 license | no |
-| Prompt Guard 2 | model (classifier) | **yes**, a detector | caller decides | 19–92 ms per GPU check, hardware cost | Llama 4 license | **maybe**: as a signal before the engine |
-| LlamaFirewall | det. + model | PromptGuard + AlignmentCheck | scanner exception handling unverified | local matching or model inference | MIT + Llama | pattern only |
-| Invariant Guardrails | det. flow rules + ML | flow rules after untrusted output | returns findings unless raising enabled | local rules plus optional ML | Apache-2.0 | pattern: flow rules |
-| Lakera Guard | model (SaaS) | yes | 429 or 5xx requires caller handling | price unknown, ~50 ms unverified | proprietary | no (third party sees the text) |
-| OpenAI Agents SDK | yours, often a model | via tool guardrails | tripwire raises, parallel actions may have started | local function or model tokens | MIT | lesson only |
-| OPA / Rego | det. | – | caller must reject undefined results and errors | local evaluation or service round trip | Apache-2.0 | no (dependency) |
-| Cedar | det., verified | – | default deny, skips errored policies | local evaluation | Apache-2.0 | semantics yes, library later |
-| Groq (gpt-oss-safeguard-20b) | model | via your policy | API failure gives no decision | $0.17 / $0.36 | Apache-2.0 model + hosted service | optional, narrow |
-| TypeSafe AI Jev | model, typed output | not stated | 402 on exhausted credit | $0.042 / $0 | proprietary, API only | avoid external disclosure |
-| Cloudflare Workers AI | model | Prompt Guard 2 via gateway | direct API can return 429. Gateway blocks on missing response if any category blocks, otherwise flagging can pass | [listed rates](https://developers.cloudflare.com/workers-ai/platform/pricing/) $0.484 / $0.030 for Llama Guard 3 8B | hosted | no |
+| Prompt Guard 2 | model (classifier) | **yes**, a detector | caller decides | 19–92 ms on GPU, 512-token chunks | Llama 4 license | **maybe**: as a signal before the engine |
+| LlamaFirewall | det. + model | PromptGuard + AlignmentCheck | *(unverified)* | one LLM call per step | MIT + Llama | pattern only |
+| Invariant Guardrails | det. flow rules + ML | flow rules after untrusted output | – | – | Apache-2.0 | pattern: flow rules |
+| Lakera Guard | model (SaaS) | yes | *(unverified)* | ~50 ms *(unverified)* | proprietary | no (third party sees the text) |
+| OpenAI Agents SDK | yours, often a model | via tool guardrails | exception stops the run | parallel by default | MIT | lesson only |
+| OPA / Rego | det. | – | your choice | < 1 ms, needs a server or Wasm | Apache-2.0 | no (dependency) |
+| Cedar | det., verified | – | deny by default, forbid wins | ~1 ms, Rust + bindings | Apache-2.0 | semantics yes, library later |
+| Groq (gpt-oss-safeguard-20b) | model | via your policy | network failures are yours to handle | 1000+ tok/s, ~$0.08–0.30 per million tokens | Apache-2.0 model + hosted service | optional, narrow |
+| TypeSafe AI Jev *(unverified)* | model, typed output | not stated | not stated (caller must fail closed) | ~70–500 ms, ~$0.04–0.06 per million input tokens | proprietary, API only | not now: no docs read, third party |
+| Cloudflare Workers AI | model | Prompt Guard via the gateway | – | ~500 ms through the gateway | hosted | no |
 
-**Design recommendations for the board**
+**What the field agrees on:**
 
 - Deterministic rules decide first. A model may only make a decision *stricter*.
 - A sandbox or a credential is the real wall. Several vendors call their own command allowlists "not a security
   boundary": Claude Code, Cursor and Cline.
-- Require a valid decision before execution. Test crashes, timeouts and malformed replies separately.
-  A policy that denies by default can still skip an errored rule.
+- A gate must be told to fail closed. Claude Code hooks, Codex hooks, Cursor hooks and Goose's reviewer all fail open
+  by default.
 - Almost nobody detects injection in tool output reliably. The serious answers are structural: provenance (CaMeL),
   removing a leg of the trifecta, and plan-then-execute.
 
@@ -496,7 +462,7 @@ These are as before (P3), and every harness above agrees with them.
 
 *Built: see [never-touch.md](../never-touch.md).*
 
-- The `never_touch` list in `policy.json` applies in four places.
+- Add a `never_touch` list of path globs to `policy.json`, next to `protected_setup`. Compile it in four places:
   - **Claude:** `Edit(<glob>)` deny rules, and `Read` too if the user wants it, in `agents.claude_settings` via
     `edit_rules()`. **This is the layer that matters.** The CLI enforces it for every file tool, before any hook, and
     a hook crash doesn't weaken it.
@@ -505,34 +471,38 @@ These are as before (P3), and every harness above agrees with them.
     deny.
   - **Shell commands:** `command_verdict` gives `refuse` to any command that names a never-touch path. This is a
     speed bump only: a command built at run time escapes it (P3), so the file tools and the sandbox carry the weight.
-- Edit `policy.json` directly. The settings page does not expose this list. See [configuration and limits](../never-touch.md).
+- Neither the orchestrator nor the engine can change this list. Changes come only from the user's browser, as with
+  `policy.save` today. This also closes the P4 shape for this setting.
 - Add tests in the style of Codex execpolicy: every rule ships with `match` / `not_match` examples that run in CI.
   `tests/test_policy.py` already has `KNOWN_GAPS` for the escapes.
 
 ### L2: the policy's classes, fail closed (P1)
 
-- **Implemented.** The command hook asks the board on error. Supported Claude versions block hook failures.
-  Keep tests for missing, late and malformed replies.
-- **Tool coverage.** The four file-writing tools are covered. Extend equivalent checks to external tool calls
-  and `WebFetch` where they can expose protected data.
-- **Silent results.** Keep regression cases for unclassified operations involving git, gh, docker, ssh, scp,
-  curl and cloud CLIs. Include wrappers that can hide the actual program from the detector.
-- **Codex.** The board uses a per-run shell hook. Test a host-side timeout separately from a failure
-  inside the running check. Require both to block or ask before execution.
+- **`policy_hook.py`, on error.** Answer `ask` (JSON on stdout), not silence. If even that can't be written, exit 2
+  with a one-line reason on stderr. The board then decides, as `pi_gate.py` and `perm_mcp.py` already do.
+- **`agents.claude_settings`.** Register the hook with `"onFailure": "block"` where the installed Claude Code supports
+  it, so a timeout or crash blocks too.
+- **Wider matcher.** Also register the hook for `Write|Edit|MultiEdit|NotebookEdit`, and later for `mcp__.*` and
+  `WebFetch`, so that the L1 path list and the board's rights-file rules are checked in one place for every tool.
+- **A `none` verdict** on a command whose program is git, gh, docker, ssh, scp, curl, a cloud CLI or an IaC tool
+  becomes `ask` rather than silence. Each case is logged, so the board sees what it doesn't read. Plain local commands
+  keep `none`, so threads don't drown in cards.
+- **Codex.** Register the same hook through Codex's PreToolUse hooks, with `onFailure` set to `block`. That makes
+  Codex like Claude and closes P2's "no command check".
 
 ### L3: model-based checks for meaning (need 2), fenced (I1)
 
 The decision engine stays the model-based layer. It already reads the thread with read-only tools. To stop text the
 agent read from steering it:
 
-1. **Proposed stricter grant rule.**
-   - Remove the remaining `useronly.go_ahead_classes(message)` fallback in `board/decisions.py`.
+1. **Grants come from structure, never from prose.**
+   - Remove the `useronly.go_ahead_classes(message)` path at `decisions.py:1278`.
    - The go-ahead is only the engine's declared `CLASS` field, intersected *in code* with the classes the agent
      actually asked for in that run (its `NEEDS YOU` / permission questions).
    - This is the CaMeL principle: untrusted text may inform the decision, but only typed fields that code checks can
      grant anything.
-2. **Extend existing per-prompt markers to all untrusted text.**
-   - The agent's last answer, other threads' messages, review text (including the verdict), and anything the engine
+2. **Fence untrusted text in every engine and orchestrator prompt** (spotlighting).
+   - The agent's last answer (`decisions.py:187`), other threads' messages, review text, and anything the engine
      reads from files go between delimiters carrying a random marker for that prompt:
 
      ```
@@ -571,15 +541,15 @@ agent read from steering it:
 
 ---
 
-## 8. Implementation status and priorities
+## 8. Order of work
 
-| Priority | Control | Status on 16 December 2026 |
-|---|---|---|
-| 1 | Failed command checks (P1) | [#259](https://github.com/osnova-gmbh/board/pull/259) added `ask` on exceptions. [#312](https://github.com/osnova-gmbh/board/pull/312) handles bad replies and [#352](https://github.com/osnova-gmbh/board/pull/352) blocks hook failures where supported. Item 5 covers remaining silent decisions. |
-| 2 | Permission classes (I1) | Partial. [#291](https://github.com/osnova-gmbh/board/pull/291) restricts prose-derived grants. Requiring both declaration and request remains a proposal. |
-| 3 | Untrusted prompt text (I1) | [#360](https://github.com/osnova-gmbh/board/pull/360) added markers. Check review verdict coverage and standalone incomplete marker lines separately. |
-| 4 | User-protected paths | [#356](https://github.com/osnova-gmbh/board/pull/356) implemented `never_touch`. |
-| 5 | Broader tool coverage | File writes and recognized sensitive programs are covered. Test missed programs and extend coverage to external tools. |
-| 6 | Codex checks (P2) | [#313](https://github.com/osnova-gmbh/board/pull/313) established hook trust for steerable sessions. [#553](https://github.com/osnova-gmbh/board/pull/553) fixed approval matching. Verify host failure handling separately. |
-| 7 | Outside data and sensitive actions | Proposal. Require the user to approve deployment or production access after outside input. |
-| 8 | Local Prompt Guard 2 | Optional. A warning can require more review and can never grant permission. |
+| # | change | closes | size |
+|---|---|---|---|
+| 1 | `policy_hook.py` error → `ask`; `onFailure: block` in `claude_settings` | P1 | small |
+| 2 | Go-aheads only from the declared `CLASS`, intersected with the agent's asks; drop the prose path | I1 (grant side) | small |
+| 3 | Fence untrusted text with a per-prompt marker in the engine and orchestrator prompts | I1 (prompt side) | small |
+| 4 | `never_touch` in `policy.json` → Claude deny rules, `pi_gate`, Codex read-only, command refuse | need 1 | medium |
+| 5 | Hook matcher for the file tools; `none` on network-reaching programs → `ask` + log | P1, need 1 | medium |
+| 6 | Codex PreToolUse hook with `onFailure: block` | P2 | medium |
+| 7 | Flow rule: outside text read in the run → no orchestrator grant for deploy or production classes | I1 | medium |
+| 8 | Optional: local Prompt Guard 2 signal, downgrade-only | need 2 | optional |

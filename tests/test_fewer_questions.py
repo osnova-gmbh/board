@@ -4,7 +4,6 @@ row stuck on "deciding", a closed probe, a safety-checked step the engine could 
 itself, takes the board's own default, or goes to the orchestrator's row as a board event.
 Run:  python -I tests\\test_fewer_questions.py
 """
-import io
 import json
 import os
 import pathlib
@@ -288,11 +287,10 @@ class BrokenRuns(Base):
         orig = orch.user_answered
         orch.user_answered = lambda tid, text: None
         try:
-            r = FakeRequest("/api/retry", {"id": "a3f9c0d1e2"})
-            r.do_POST()
+            out = _post("/api/retry", {"id": "a3f9c0d1e2"})
         finally:
             orch.user_answered = orig
-        self.assertEqual(r.out[0], 200, r.out)
+        self.assertEqual(out[0], 200, out)
         new = next(m for m in store.state["messages"] if m.get("retryOf") == "a3f9c0d1e2")
         new["state"] = "running"
         runs.fail_start("T1", new, "claude not found")          # raised ValueError before (int("a3f9c0d1e2"))
@@ -342,16 +340,10 @@ class SafetyCheckedStep(Base):
         self.assertEqual(req["state"], "waiting")
 
 
-class FakeRequest(web.H):
-    def __init__(self, path, body):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 class ClosedProbe(Base):
@@ -362,11 +354,10 @@ class ClosedProbe(Base):
         orig = orch.user_answered
         orch.user_answered = lambda tid, text: None
         try:
-            r = FakeRequest("/api/status", {"thread": "P1", "status": "done", "by": "you"})
-            r.do_POST()
+            out = _post("/api/status", {"thread": "P1", "status": "done", "by": "you"})
         finally:
             orch.user_answered = orig
-        self.assertEqual(r.out[0], 200)
+        self.assertEqual(out[0], 200)
         self.assertNotIn("waitingProbe", self.t)
         self.assertNotIn("pick the next step", self.t.get("needs") or "")
         sent = [m for m in store.state["messages"] if m["thread"] == "T1"]

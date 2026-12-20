@@ -1,0 +1,16 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ Refusals.test_denial_is_durable_and_repeat_or_equivalent_step_is_not_asked_again _
+
+self = <test_permission_refusals_http.Refusals testMethod=test_denial_is_durable_and_repeat_or_equivalent_step_is_not_asked_again>
+
+    def test_denial_is_durable_and_repeat_or_equivalent_step_is_not_asked_again(self):
+        rid = self.refuse()
+>       denied = self.snapshot()['threads']['T5']['refused'][-1]
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'refused'
+
+.scratch/t673/refusal-coverage/tests/test_permission_refusals_http.py:39: KeyError
+=========================== short test summary info ============================
+FAILED .scratch/t673/refusal-coverage/tests/test_permission_refusals_http.py::Refusals::test_denial_is_durable_and_repeat_or_equivalent_step_is_not_asked_again
+1 failed in 3.46s

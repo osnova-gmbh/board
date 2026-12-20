@@ -1,0 +1,7 @@
+{
+  "base": "0c46ecc03377f50aabeced36222bc0b5f1a44860",
+  "development_test_sha256": "7b67432eee72d0fc0e856a81e25887a130ee74e99376470a0b8633e23b5163fc",
+  "baseline_exit": 0,
+  "mutant_exit": 1,
+  "production_restored": true
+}

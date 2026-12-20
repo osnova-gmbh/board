@@ -3,7 +3,6 @@ remembered: the same kind of step is not asked again in that thread (or in every
 next run and after a restart. Allow once and no work as before. No engine and no command is ever run.
 Run:  python -I tests\\test_waiting_cards_and_always.py
 """
-import io
 import json
 import os
 import pathlib
@@ -45,22 +44,22 @@ def stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-class FakeRequest(web.H):
-    def __init__(self, path, body):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def post(path, body):
-    r = FakeRequest(path, body)
-    r.do_POST()
-    return r.out
+def _opts(path, body):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def post(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = body
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 class Base(unittest.TestCase):

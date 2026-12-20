@@ -1,0 +1,27 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ ReviewerLaunch.test_user_requested_review_launches_a_fresh_read_only_child_without_spending_gate_start _
+
+self = <test_reviewer_launch_http.ReviewerLaunch testMethod=test_user_requested_review_launches_a_fresh_read_only_child_without_spending_gate_start>
+
+    def test_user_requested_review_launches_a_fresh_read_only_child_without_spending_gate_start(self):
+        self.request('/api/send', {'thread': 'T5', 'text': 'Independent quality review', 'via': 'typed'}, bearer=True)
+        saved = self.until(self.snapshot, lambda state: any(t.get('reviewOf') == 'T5' for t in state['threads'].values()))
+        tid, child = next((tid, t) for tid, t in saved['threads'].items() if t.get('reviewOf') == 'T5')
+        self.addCleanup(self.request, '/api/stop', {'thread': tid})
+        self.until(lambda: self.records(self.calls), lambda rows: any(r['kind'] == 'run' for r in rows))
+        saved = self.snapshot()
+        child = saved['threads'][tid]
+        self.assertEqual(child['run'], 'running')
+        args = json.loads(self.argv.read_text(encoding='utf-8'))
+        self.assertEqual(args[args.index('--model') + 1], 'opus')
+>       self.assertEqual(args[args.index('--effort') + 1], 'xhigh')
+E       AssertionError: 'high' != 'xhigh'
+E       - high
+E       + xhigh
+E       ? +
+
+tests/test_reviewer_launch_http.py:48: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_reviewer_launch_http.py::ReviewerLaunch::test_user_requested_review_launches_a_fresh_read_only_child_without_spending_gate_start
+1 failed in 3.90s

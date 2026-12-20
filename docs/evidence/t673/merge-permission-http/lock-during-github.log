@@ -1,0 +1,9 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ MergePermissionsHTTP.test_http_merge_admission_uses_each_remote_answer_once_and_persists _
+tests/test_merge_permissions_http.py:69: in test_http_merge_admission_uses_each_remote_answer_once_and_persists
+    self.assertTrue(all(self.lock_free), self.lock_free)
+E   AssertionError: False is not true : [False, False, False]
+=========================== short test summary info ============================
+FAILED tests/test_merge_permissions_http.py::MergePermissionsHTTP::test_http_merge_admission_uses_each_remote_answer_once_and_persists
+1 failed, 6 deselected in 4.18s

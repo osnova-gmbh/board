@@ -9,7 +9,8 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,8 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
         port = sock.getsockname()[1]
     assert port != 7820
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    from provider_environment import isolate_provider_discovery
+    isolate_provider_discovery(env, data)
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
@@ -103,9 +106,18 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
             deadline = time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                        break
-                except OSError:
+                    # Binding precedes startup recovery. A TCP handshake alone
+                    # cannot establish that the real request loop is serving.
+                    with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as ready:
+                        ready.request("GET", "/api/health")
+                        response = ready.getresponse()
+                        body = response.read()
+                        if response.status == 200:
+                            health = json.loads(body)
+                            assert health["ok"] and health["port"] == port, health
+                            assert health["dataDir"] == data.name, health
+                            break
+                except (OSError, HTTPException):
                     time.sleep(0.05)
             else:
                 raise AssertionError(log.read_text())
@@ -705,7 +717,16 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
             expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
-            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            # Settings opens after all three live reads, each bounded by the
+            # shipped page's 15-second request deadline. Observe the actual
+            # responses rather than racing that contract with a five-second poll.
+            with ExitStack() as pending:
+                reads = [pending.enter_context(page.expect_response(
+                    lambda r, endpoint=endpoint: r.request.method == "GET" and r.url.endswith(endpoint),
+                    timeout=15000)) for endpoint in ("/api/run-settings", "/api/usage", "/api/policy")]
+                page.get_by_role("menuitem", name="Settings", exact=True).click()
+            for read in reads:
+                assert read.value.ok, (read.value.url, read.value.status)
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
@@ -2580,14 +2601,25 @@ class RestartMenu(FullBoard):
                     page.locator('#panel-view').click()
                 page.locator('#msg').fill(draft)
                 page.locator('#menu-btn').click()
+                # Hold recovery traffic at the browser network boundary while the
+                # real replacement PID is located. Otherwise a fast recovery can
+                # reload before the test has suspended the replacement server.
+                cdp = page.context.new_cdp_session(page)
+                cdp.send('Fetch.enable', {'patterns': [{'urlPattern': '*/api/state', 'requestStage': 'Request'}]})
                 with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
                     page.locator('[data-menu="restart"]').click()
                     replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
                     with suspended_process(replacement):
+                        cdp.send('Fetch.disable')
                         page.evaluate("window.releaseRestartReceipt && window.releaseRestartReceipt()")
+                        # Observe a fresh, unintercepted request reaching the real
+                        # suspended server, then its own shipped timeout/abort.
+                        request = page.wait_for_event('request',
+                                                      predicate=lambda request: request.url.endswith('/api/state'),
+                                                      timeout=8000)
                         failed = page.wait_for_event('requestfailed',
-                                                     predicate=lambda request: request.url.endswith('/api/state'),
-                                                     timeout=12000)
+                                                     predicate=lambda failed: failed == request,
+                                                     timeout=5000)
                         self.assertIn('ABORTED', failed.failure.upper())
                     if os.name != "nt":
                         self.assertTrue(self.evaluate('from board import peers; '
@@ -2606,6 +2638,11 @@ class RestartMenu(FullBoard):
                 expect(page.locator('#msg')).to_be_enabled()
                 self.assertEqual(self.request('/api/state')[0]['Content-Type'], 'application/json')
                 self.assertFalse(self.snapshot()['messages'])
+                OUT.mkdir(parents=True, exist_ok=True)
+                for width in (970, 390):
+                    page.set_viewport_size({'width': width, 'height': 850})
+                    expect(page.locator('#msg')).to_have_value(draft)
+                    capture(page, [], f'restart-draft-{width}.png', 'Draft after actual Board restart')
             finally:
                 browser.close()
 
@@ -2676,37 +2713,47 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
         browser.close()
 
 
-def test_late_send_receipt_preserves_streamed_message(tmp_path):
+@pytest.mark.parametrize("width", [390, 1440])
+def test_late_send_receipt_preserves_streamed_message(tmp_path, width):
     from continuity.stand_in import make_claude
     ctl = tmp_path / "provider.json"
     ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
     thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
                   driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
     SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[], orchRounds={"on": False}))
-    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
-                settings={"agents": "claude"},
+    with server(tmp_path, settings={"agents": "claude", "continuity": {}}, claude=make_claude(tmp_path / "bin"),
                 overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-        page = browser.new_page(base_url=url)
-        # Delay only the receipt. The real server, runner and SSE connection keep working.
-        page.add_init_script("""localStorage.setItem('board.view','chat');
-            const originalFetch = window.fetch;
-            window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
-                if (args[0] === '/api/send') await new Promise(resolve => window.releaseReceipt = resolve);
-                return response;
-            };""")
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 900})
+        # Pause the actual HTTP response after admission. SSE and the real runner
+        # continue; neither the shipped fetch implementation nor its result changes.
+        page.add_init_script("localStorage.setItem('board.view','chat')")
+        cdp = page.context.new_cdp_session(page)
+        paused = {}
+        def hold_receipt(event):
+            import base64
+            paused["requestId"] = event["requestId"]
+            body = cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
+            raw = base64.b64decode(body["body"]) if body.get("base64Encoded") else body["body"]
+            paused["message"] = json.loads(raw)["message"]
+        cdp.on("Fetch.requestPaused", hold_receipt)
+        cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/api/send", "requestStage": "Response"}]})
         page.goto("/#T10")
         page.locator("#msg").fill("Check receipt ordering")
-        with page.expect_response("**/api/send") as response:
-            page.locator("#orb").click()
-        receipt = response.value.json()["message"]
+        page.locator("#orb").click()
+        deadline = time.monotonic() + 12
+        while "message" not in paused and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert "message" in paused, "the real send never returned a receipt"
+        receipt = paused["message"]
         assert receipt["state"] == "queued"
         question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
         answer = page.locator(f'#conv .who [data-copy="{receipt["id"]}"][data-kind="a"]')
         expect(answer).to_be_attached(timeout=12000)
         expect(question).to_be_attached()
-        page.evaluate("window.releaseReceipt()")
+        capture(page, [], f"late-receipt-{width}-held.png", "answer before send receipt")
+        cdp.send("Fetch.continueResponse", {"requestId": paused["requestId"]})
+        cdp.send("Fetch.disable")
         expect(page.locator("#msg")).to_have_value("")
         # Sending from Needs You may return the panel to the orchestrator.
         page.locator('.tab[data-f="all"]').click()

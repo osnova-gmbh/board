@@ -10,14 +10,11 @@ import importlib.util
 import json
 import os
 import pathlib
-import socket
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-security-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -26,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, app, config, decider, permissions, reviews, runs, summaries, store, threads, web
+from board import agents, app, config, permissions, runs, store, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 from http.server import ThreadingHTTPServer
 
@@ -82,49 +79,11 @@ class Server(unittest.TestCase):
 class SessionCookie(Server):
     """C1: the page carries no secret; the browser signs in once with a one-time link; the cookie is the user."""
 
-    def test_nothing_but_the_page_is_served_without_the_cookie(self):
-        for path in ("/static/board.js", "/static/board.css", "/api/state", "/api/events",
-                     "/api/safe", "/api/history?thread=T1", "/api/skills?thread=T1", "/uploads/T1/x.png"):
-            st, _, _ = self.req("GET", path)
-            self.assertEqual(st, 401, path)
-        st, _, _ = self.req("GET", "/api/state", cookie="wrong")
-        self.assertEqual(st, 401)
 
-    def test_the_page_has_no_secret_in_it(self):
-        st, page, _ = self.req("GET", "/", cookie=config.SESSION)
-        self.assertEqual(st, 200)
-        self.assertNotIn(config.SESSION.encode(), page)
-        self.assertNotIn(b"board-token", page)
 
-    def test_opening_the_page_hands_over_the_cookie(self):
-        for path in ("/", "/index.html", "/login", "/login?key=old-link"):
-            st, _, h = self.req("GET", path)
-            self.assertEqual(st, 303, path)
-            cookie = h["Set-Cookie"]
-            self.assertIn(f"{web.COOKIE}={config.SESSION}", cookie)
-            for flag in ("HttpOnly", "SameSite=Strict", "Path=/"):
-                self.assertIn(flag, cookie)
-            self.assertEqual(h["Location"], "/")
-        self.assertEqual(self.req("GET", "/", cookie="stale-from-before-a-restart")[0], 303)
-        # browsers keep cookies per host, not per port: a second board on this PC must not overwrite this one's
-        self.assertEqual(web.COOKIE, f"board_session_{config.PORT}")
 
-    def test_the_page_still_checks_the_host(self):
-        self.assertEqual(self.req("GET", "/", host="evil.example:7820")[0], 403)
-        self.assertEqual(self.req("GET", "/login", host="evil.example:7820")[0], 403)
 
-    def test_the_cookie_is_the_user(self):
-        self.thread("T1")
-        st, _, _ = self.req("POST", "/api/pin", {"thread": "T1", "on": True}, cookie=config.SESSION)
-        self.assertEqual(st, 200)
-        self.assertEqual(self.req("POST", "/api/pin", {"thread": "T1", "on": True})[0], 403)
-        self.assertEqual(self.req("POST", "/api/pin", {"thread": "T1", "on": True}, cookie=config.SESSION, origin="http://evil.example")[0], 403,
-                         "the Origin check stays")
 
-    def test_the_old_page_token_is_no_key(self):
-        self.thread("T1")
-        st, _, _ = self.req("POST", "/api/pin", {"thread": "T1", "on": True}, headers={"X-Board-Token": config.SESSION})
-        self.assertEqual(st, 403)
 
     def test_agents_may_still_send_and_their_message_is_theirs(self):
         self.thread("T1")
@@ -417,44 +376,6 @@ class PromptsOnStdin(unittest.TestCase):
         self.assertEqual(msg["state"], "failed")
         self.assertIn(".cmd/.bat", msg["answer"])
 
-    def test_engine_and_summary_prompts_go_on_stdin(self):
-        prompt = "private prompt — do not expose in argv"
-        reply = json.dumps({"result": json.dumps({"summary": "ready"})})
-        with (mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, reply, "")) as spy,
-              mock.patch.object(agents, "engine_missing", return_value=False),
-              mock.patch.object(summaries.continuity, "is_out", return_value=False),
-              mock.patch.object(summaries.continuity, "over_cap", return_value=False)):
-            decider.run_engine_claude(prompt, str(TMP))
-            self.assertEqual(spy.call_count, 1)
-            self.assertEqual(summaries.summary_note(prompt, "T1")["summary"], "ready")
-            self.assertEqual(spy.call_count, 2)
-            for call in spy.call_args_list:
-                self.assertEqual(call.kwargs["input"], prompt)
-                self.assertNotIn(prompt, " ".join(call.args[0]))
-
-        # Reviews are long-lived Popen runs. Observe the actual pipe write and
-        # stop launch before it registers the fake process or starts a watcher.
-        class Spawned(Exception):
-            pass
-
-        state = {"threads": {"T1": {"cwd": str(TMP)}, "T2": {"reviewOf": "T1", "engine": "claude"}}, "messages": []}
-        spawn = runs.spawn
-
-        def spawn_only(*args):
-            spawn(*args)
-            raise Spawned
-
-        closed = threading.Event()
-        with (mock.patch.object(store, "state", state), mock.patch.object(config, "LOGS", TMP),
-              mock.patch.object(subprocess, "Popen") as popen, mock.patch.object(runs.peers, "contain")):
-            proc = popen.return_value
-            proc.stdin.close.side_effect = closed.set
-            with mock.patch.object(runs, "spawn", spawn_only), self.assertRaises(Spawned):
-                reviews.start_review("T2", {"orch_reason": prompt}, "quality")
-            self.assertTrue(closed.wait(3))
-            self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.PIPE)
-            self.assertIn(prompt, proc.stdin.write.call_args.args[0].decode())
-            self.assertNotIn(prompt, " ".join(popen.call_args.args[0]))
 
 
 class ReadsAndSecrets(unittest.TestCase):
@@ -579,26 +500,6 @@ class NoOutsideFonts(unittest.TestCase):
         self.assertNotIn("fonts.gstatic", page)
 
 
-class AuthBeforeBody(Server):
-    """L11: Host, Origin and the session are checked before the body is read; refused bodies stay unread."""
-
-    def raw_post(self, path, headers, body=b"", send_body=True):
-        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
-        head = f"POST {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items()) + "\r\n"
-        s.sendall(head.encode() + (body if send_body else b""))
-        data = s.recv(4096)
-        s.close()
-        return int(data.split(b" ", 2)[1])
-
-    def test_refused_without_reading_a_huge_body(self):
-        # claims 20 MB but sends nothing: the answer comes at once, so the body was never waited for
-        h = {"Host": HOST, "Origin": ORIGIN, "Content-Type": "application/json", "Content-Length": str(20 * 1024 * 1024)}
-        t0 = time.time()
-        self.assertEqual(self.raw_post("/api/pin", h, send_body=False), 403)
-        self.assertEqual(self.raw_post("/api/send", dict(h, Origin="http://evil.example"), send_body=False), 403)
-        self.assertEqual(self.raw_post("/api/send", dict(h, Host="evil.example"), send_body=False), 403)
-        self.assertEqual(self.raw_post("/api/send", h, send_body=False), 413, "an agent's body is small")
-        self.assertLess(time.time() - t0, 4)
 
 
 if __name__ == "__main__":

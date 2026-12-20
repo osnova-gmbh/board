@@ -3,7 +3,6 @@ message, for the orchestrator row and for threads; in its turn the engine's own 
 going to the agent, and what was queued after it runs afterwards. No agent is ever started: spawn is faked.
 Run:  python -I tests\\test_queued_compact.py
 """
-import io
 import json
 import os
 import pathlib
@@ -23,30 +22,14 @@ from board.engines import pi as pi_engine
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return ""
-
-    def __init__(self, path, body, user=True):
-        raw = json.dumps({"via": "typed", **body}).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if user:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body, user=True):
-    r = FakeRequest(path, body, user)
-    r.do_POST()
-    return r.out
+    return _post(path, {"via": "typed", **body}, cookie=bool(user))
 
 
 class FakeProc:

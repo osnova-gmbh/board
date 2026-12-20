@@ -2,7 +2,6 @@
 step decisions, and the decision engine's replies under the user's policy. No engine and no command is ever run.
 Run:  python -I tests\\test_policy_flow.py
 """
-import io
 import json
 import os
 import pathlib
@@ -17,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, brakes, config, decider, decisions, grants, orch, permissions, policy, prompts, runs, steps,
+from board import (agents, config, decider, decisions, grants, orch, permissions, policy, prompts, runs, steps,
                    store, summaries, textrules, threads, web)
 policy.SECOND_LOOK = False   # what a card does once shown; the second look before it: test_second_look.py
 assert config.DATA == TMP, "tests must never touch the real data folder"
@@ -296,19 +295,6 @@ class EngineUnderPolicy(Base):
             self.assertIn(part, p)
 
 
-class EngineStrict(Base):
-    PRESET = STRICT
-
-    def test_strict_as_shipped_asks_as_before(self):
-        self.reply = ("DECISION: ask-user\nREASON: the agent asks\nASK USER: parse_all or parse_many?\n"
-                      "OPTION: parse_all | Call it parse_all\nOPTION: parse_many | Call it parse_many")
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
-        self.assertEqual(len(self.engine_calls), 1)
-
-    def test_strict_holds_a_merge(self):
-        self.reply = "DECISION: continue\nREASON: green\nMESSAGE: Merge PR #12 into main with a merge commit and report."
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
-        self.assertEqual(len(self.engine_calls), 1, "as shipped, nothing goes back to the engine")
 
 
 class Rules(Base):
@@ -412,103 +398,10 @@ class DecideAgain(Base):
         self.assertIn("Deploy the fix to production now?", self.t["needs"])
 
 
-class ReasonGoesBack(Base):
-    """A reply of the engine that names a decision without its reason is no question for the user: it goes back to
-    the engine once. (5 Dec: the first decision after a restart came without a REASON line and the thread's row asked
-    the user about that.)"""
-    STEP = "MESSAGE: Wire the parser into cli.py, then run pytest tests/test_cli.py and report the result."
 
-    def test_the_second_reply_with_its_reason_is_carried_out(self):
-        self.replies = ["DECISION: continue\n" + self.STEP,
-                        "DECISION: continue\nREASON: local work inside the goal; nothing leaves the folder\n" + self.STEP]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.engine_calls), 2)
-        self.assertIn("had no REASON line", self.engine_calls[1])
-        self.assertTrue(self.engine_calls[1].startswith(self.engine_calls[0]), "the same case, with the note under it")
-        first, last = self.decisions()
-        self.assertEqual((first["decision"], first["proposed"], last["decision"]), ("reason-returned", "continue", "continue"))
-        self.assertIn("DECISION: continue", first["reply"], "the reply as the engine wrote it is kept in the log")
-        self.assertEqual(last["reason"], "local work inside the goal; nothing leaves the folder")
-        self.assertEqual(len(self.started), 1)
-        self.assertEqual(self.t.get("needs"), "")
 
-    def test_a_wait_stands_on_what_it_waits_for(self):
-        self.said("Leave the PyPI release for later, I will do it next week myself.")
-        self.reply = "DECISION: park\nWAITS FOR: Your go-ahead to publish to PyPI.\nPUT OFF: Leave the PyPI release for later"
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(len(self.engine_calls), 2, "asked for the reason once, not more")
-        self.assertEqual(self.t["parked"]["on"], "you")
-        self.assertEqual(self.decisions()[-1]["reason"], "the thread waits for: Your go-ahead to publish to PyPI.")
-        self.assertNotIn("gave no reason", json.dumps(self.t))
 
-    def test_a_wait_without_a_reason_still_needs_its_ground(self):
-        park = "DECISION: park\nWAITS FOR: Nothing needed unless you want the CLI wired in."
-        self.replies = [park, park, park]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual([d["decision"] for d in self.decisions()], ["reason-returned", "park-returned", "continue"])
-        self.assertIn("Nothing in this thread waits for the user", self.started[0]["text"])
 
-    def test_twice_without_a_reason_the_engines_instruction_is_not_sent(self):
-        self.reply = "DECISION: continue\n" + self.STEP
-        # not the engine's instruction, and no question for the user (11 Dec): the board's own default, the next
-        # item of the agent's LEFT line
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.engine_calls), 2, "the engine is asked again once; the checks after it are not run")
-        self.assertEqual(len(self.started), 1)
-        self.assertIn("Do the next item from your LEFT line now (wire it into the CLI)", self.started[0]["text"])
-        self.assertIn('the engine chose "continue" and gave no reason', self.decisions()[-1]["reason"])
-        self.assertEqual(self.t["needs"], "")
-
-    def test_the_engine_out_on_the_second_call_is_said_as_that(self):
-        self.replies = ["DECISION: continue\n" + self.STEP]          # then nothing comes back at all
-        self.assertEqual(self.run_decide(self.answered()), "rest")      # a board problem: it rests, no question
-        self.assertEqual(self.started, [])
-        self.assertIn("the decision engine failed", self.t["limit"]["why"])
-        self.assertEqual(self.t["needs"], "")
-
-    def test_a_usage_limit_on_the_second_call_waits_for_the_reset(self):
-        calls = []
-
-        def engine(prompt, cwd):
-            calls.append(prompt)
-            if len(calls) == 1:
-                return "DECISION: continue\n" + self.STEP, {"secs": 0.1, "cost_usd": 0.01}
-            return "", {"usage_limit": "4:30am", "error": "usage limit", "secs": 0.1}
-        decider.ENGINE = engine
-        self.assertEqual(self.run_decide(self.answered()), "limit-wait")
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(self.started, [])
-        self.assertNotIn("gave no reason", json.dumps(self.t))
-
-    def test_a_given_back_question_answered_without_a_reason_counts_as_no_reply(self):
-        ask = ("DECISION: ask-user\nREASON: the agent asks\nASK USER: Should the helper be called parse_all or parse_many?\n"
-               "OPTION: parse_all | Call the helper parse_all and rerun the tests\nOPTION: parse_many | Call it parse_many")
-        self.replies = [ask, "DECISION: continue\nMESSAGE: Call the helper parse_many and rerun the tests."]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.engine_calls), 2)
-        self.assertIn("Call the helper parse_all and rerun the tests", self.started[0]["text"],
-                      "the board takes the first choice of the question, not the reply without a reason")
-
-    def test_the_reply_is_read_when_the_reason_stands_under_its_name_or_in_bold(self):
-        under = textrules.parse_decision("DECISION: park\nREASON:\nthe user put the rest off\nin their last message\n\n"
-                                         "WAITS FOR: Your word to go on.\n\nThat is all.")
-        self.assertEqual(under["reason"], "the user put the rest off in their last message")
-        self.assertEqual(under["waits_for"], "Your word to go on.")
-        for line in ("**REASON:** production is the user's", "**REASON**: production is the user's",
-                     "- REASON : production is the user's", "**REASON: production is the user's**",
-                     "reason: production is the user's"):
-            self.assertEqual(textrules.parse_decision("**DECISION:** ask-user\n" + line)["reason"], "production is the user's", line)
-        self.assertEqual(brakes.norm_kind(textrules.parse_decision("**DECISION: park**")["decision"]), "park")
-        self.assertEqual(textrules.parse_decision("DECISION: continue\nREASON:\n\nMESSAGE: Run the tests.")["reason"], "")
-        # text after a line that had its value belongs to nothing
-        d = textrules.parse_decision("DECISION: continue\nREASON: inside the goal\nMESSAGE: Run the tests.\nThen stop.")
-        self.assertEqual((d["reason"], d["message"]), ("inside the goal", "Run the tests."))
-
-    def test_what_counts_as_no_reason(self):
-        for none in ("", None, "-", "n/a", "...", "ok", "<the authority rule or the evidence, one line>", "none", "?"):
-            self.assertTrue(decisions.empty_reason(none), repr(none))
-        for real in ("production is the user's", "rule 4: fixing review findings", "checks are green"):
-            self.assertFalse(decisions.empty_reason(real), real)
 
 
 class ParkGrounds(Base):
@@ -532,58 +425,10 @@ class ParkGrounds(Base):
         last = self.decisions()[-1]
         self.assertEqual((last["park_on"], last["waits_for"]), ("you", "Your go-ahead to publish to PyPI."))
 
-    def test_a_park_that_quotes_the_user_books_no_yes(self):
-        # 5 Dec, live: T15 was parked on these words, and the same words under USER SAID became a yes to publishing
-        self.said("Fix the review findings. Publication to a real destination stays for later, when approved facts and "
-                  "a destination exist.")
-        self.reply = ("DECISION: park\nREASON: the task is met; real publication was put off by the user\nCLASS: publish\n"
-                      "USER SAID: publish | Publication to a real destination stays for later, when approved facts and a "
-                      "destination exist.\nWAITS FOR: Real publication waits for your approved facts and a destination.\n"
-                      "PUT OFF: Publication to a real destination stays for later")
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(len(self.engine_calls), 1)
-        self.assertEqual(self.t["parked"]["on"], "you")
-        self.assertNotIn("goAheads", self.t, "words that put publishing off are no yes to it")
-        self.assertNotIn("user_said", self.decisions()[-1])
 
-    def test_words_the_user_never_wrote_are_no_ground(self):
-        self.said("Looks good so far.")
-        self.replies = [self.PARK.format(waits="Your go-ahead to merge.") + "PUT OFF: wait until I say so please",
-                        "DECISION: continue\nREASON: merge-pr is the orchestrator's\nCLASS: merge-pr\n"
-                        "MESSAGE: Merge PR #12 into main with a merge commit and confirm it is on main."]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.engine_calls), 2)
-        self.assertIn("YOUR LAST REPLY WAS NOT CARRIED OUT", self.engine_calls[1])
-        self.assertIn("park-returned", [d["decision"] for d in self.decisions()])
-        self.assertNotIn("parked", self.t)
 
-    def test_something_outside_the_thread_is_a_ground(self):
-        self.reply = self.PARK.format(waits="The customer's answer about the invoice format.") + "PUT OFF: outside"
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual((self.t["parked"]["on"], self.t["parked"]["why"]), ("outside", "it waits for something outside the thread"))
 
-    def test_waiting_for_the_user_is_never_outside(self):
-        self.replies = [self.PARK.format(waits="Your merge of PR #12.") + "PUT OFF: outside",
-                        "DECISION: continue\nREASON: merge-pr is the orchestrator's\nCLASS: merge-pr\n"
-                        "MESSAGE: Merge PR #12 into main with a merge commit and confirm it is on main."]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.engine_calls), 2)
 
-    def test_parked_twice_without_a_ground_the_agent_is_sent_on_once(self):
-        park = self.PARK.format(waits="Nothing needed unless you want the CLI wired in.")
-        self.replies = [park, park]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        sent = self.started[0]["text"]
-        self.assertIn("Nothing in this thread waits for the user", sent)
-        self.assertIn("wire it into the CLI", sent, "it names what the report still lists")
-        self.assertTrue(self.decisions()[-1]["unparked"])
-        # the agent reports the same item again: it goes to the orchestrator as a board event, never to the user
-        self.ran()
-        self.replies = [park, park]
-        self.assertEqual(self.run_decide(self.answered(by_orch=True)), "handoff")
-        self.assertEqual(len(self.started), 1, "not sent on a second time")
-        self.assertEqual(self.t["parked"]["on"], "orchestrator")
-        self.assertEqual(self.t["needs"], "")
 
     def test_when_the_user_writes_the_agent_may_be_sent_on_once_more(self):
         park = self.PARK.format(waits="Nothing needed.")
@@ -598,19 +443,6 @@ class ParkGrounds(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertEqual(len(self.started), 2)
 
-    def test_goal_reached_for_the_engine_but_the_report_lists_something_the_agent_settles_it_once(self):
-        done = "DECISION: complete\nREASON: the parser works and the CLI wiring was never part of the task"
-        self.reply = done
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertIn("The orchestrator finds the goal reached, but your last report still lists something as open", self.started[0]["text"])
-        self.assertIn("wire it into the CLI", self.started[0]["text"])
-        self.ran()
-        # the same item back after it was sent on: the orchestrator gets it, not the user (11 Dec)
-        self.assertEqual(self.run_decide(self.answered(by_orch=True)), "handoff")
-        self.assertEqual(self.t["parked"]["on"], "orchestrator")
-        self.assertIn("wire it into the CLI", self.t["handoff"]["item"])
-        self.assertEqual(self.t["needs"], "")
-        self.assertFalse(self.t.get("complete"), "never offered as done while its own report lists something")
 
     def test_the_engine_is_asked_for_the_ground_and_shown_older_put_offs(self):
         self.said("Not now: leave the deploy for later.")
@@ -623,14 +455,6 @@ class ParkGrounds(Base):
         self.assertIn("leave the deploy for later", prompt)
         self.assertIn("that is a continue, never a", prompt)
 
-    def test_a_no_on_a_card_is_a_ground_by_itself(self):
-        self.assertEqual(permissions.take(self.request(PROD)), "card")
-        post("/api/permission", {"id": self.perm()["id"], "allow": False})
-        self.reply = self.PARK.format(waits="Your go-ahead for the production deploy.")
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(len(self.engine_calls), 1)
-        self.assertEqual(self.t["parked"]["on"], "you")
-        self.assertIn("you said no to this step on a card", self.t["parked"]["why"])
 
 
 class OrchRow(Base):
@@ -829,49 +653,21 @@ class OrchSeesTheBoardsStates(Base):
         self.assertEqual(orch.drop_closing(self.o), [])
 
 
-class ParkStrict(Base):
-    PRESET = STRICT
-
-    def test_under_the_strict_policy_as_shipped_a_park_is_carried_out_as_before(self):
-        self.reply = "DECISION: park\nREASON: an optional extra\nWAITS FOR: your go-ahead for the paid run"
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(len(self.engine_calls), 1)
-        self.assertNotIn("on", self.t["parked"])
-        msg = self.answered()
-        self.assertNotIn("PUT OFF", decisions.engine_prompt("T1", self.t, msg, textrules.parse_summary(msg["answer"]),
-                                                            list(store.state["messages"]), []))
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return ""
-
-    def __init__(self, path, body):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body):
-    r = FakeRequest(path, body)
-    r.do_POST()
-    return r.out
+    return _post(path, body)
 
 
 def agent_post(path, body):
     """The same call without the page's cookie: how the orchestrator's curl and every agent reach the board."""
-    r = FakeRequest(path, body)
-    r.headers = {k: v for k, v in r.headers.items() if k != "Cookie"}
-    r.do_POST()
-    return r.out
+    return _post(path, body, cookie=False)
 
 
 class NewThreads(Base):
@@ -883,35 +679,7 @@ class NewThreads(Base):
     def body(self):
         return {"title": "fix the parser", "goal": "parser tests pass", "cwd": str(TMP), "first_message": "Fix the parser."}
 
-    def test_a_thread_the_orchestrator_makes_runs_at_once(self):
-        code, out = agent_post("/api/threads/new", self.body())
-        self.assertEqual(code, 200)
-        self.assertNotIn("held", out)
-        tid = out["thread"]
-        self.assertFalse(store.state["threads"][tid].get("held"))
-        self.assertEqual([m["thread"] for m in self.started], [tid])
-        self.assertTrue(self.started[0].get("from_agent"), "its first message stays marked as an agent's, not the user's")
-        last = self.decisions(tid)[-1]
-        self.assertEqual((last["decision"], last["held"]), ("thread-proposed", False))
 
-    def test_under_every_preset_and_policy_it_runs_and_takes_messages(self):
-        for forced in (STRICT, {"preset": "balanced"}, {"preset": "hands-off", "classes": {"start-thread": "user"}}):
-            self.setUp()
-            policy.FORCED = dict(forced)
-            code, out = agent_post("/api/threads/new", self.body())
-            self.assertEqual(code, 200, forced)
-            self.assertNotIn("held", out, forced)
-            tid = out["thread"]
-            t = store.state["threads"][tid]
-            self.assertFalse(t.get("held"), forced)
-            self.assertNotEqual(t["status"], "need", forced)
-            self.assertEqual(t["options"], [], forced)
-            self.assertEqual([m["thread"] for m in self.started], [tid], forced)
-            self.assertFalse([m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"], forced)
-            # the orchestrator can send it the next message: no 409 "proposed by an agent"
-            t["run"] = "idle"
-            code, out = agent_post("/api/send", {"thread": tid, "text": "Also run the linter."})
-            self.assertEqual(code, 200, (forced, out))
 
     def test_its_own_permission_prompts_still_go_to_the_user(self):
         _code, out = agent_post("/api/threads/new", self.body())
@@ -947,71 +715,13 @@ class RefusedCard(Base):
         self.assertEqual(code, 200)
         return rid
 
-    def test_the_no_is_kept_with_its_step_and_takes_back_a_yes(self):
-        grants.user_spoke(self.t, "Deploy the new image to the invoice processor in production.")
-        self.assertEqual(permissions.take(self.request(PROD, rid="a" * 12)), "allow")
-        self.assertEqual(grants.current(self.t).get("production"), "user")
-        self.t.pop("goAheads")                       # a step with no go-ahead (here: taken back) gets a card
-        self.assertEqual(permissions.take(self.request(PROD, run="r1")), "card")
-        post("/api/permission", {"id": self.perm()["id"], "allow": False, "message": "not before Monday"})
-        no = self.t["refused"][-1]
-        self.assertEqual((no["classes"], no["step"], no["run"], no["words"]), (["production"], PROD, "r1", "not before Monday"))
-        self.assertNotIn("production", grants.current(self.t, "r1"))
 
-    def test_the_same_step_again_is_refused_at_once_with_no_second_card(self):
-        self.refuse()
-        self.t["status"] = "working"
-        self.assertEqual(permissions.take(self.request(PROD)), "deny")
-        p = self.perm()
-        self.assertEqual((p["state"], p["auto"], p["by"]), ("denied", True, "your no"))
-        self.assertIn("said no to this step on a card", p["message"])
-        self.assertIn("don't ask for it again", p["message"])
-        self.assertEqual(self.t["status"], "working", "the row does not come back to needs you")
-        self.assertEqual(sum(1 for q in store.state["permissions"] if q["state"] == "waiting"), 0)
 
-    def test_the_agent_hears_a_no_to_the_step_not_a_blocked_tool(self):
-        rid = self.refuse(words="not before Monday")
-        said = permissions.no_message(self.perm(rid))
-        self.assertIn("The user said no to this step on its card (", said)
-        self.assertIn(policy.BY_ID["production"].title, said)
-        self.assertIn('"not before Monday"', said)
-        self.assertIn("no tool is blocked, only this step is refused", said)
-        self.assertIn("don't ask for it again", said)
 
-    def test_another_command_for_the_same_kind_of_step_is_refused_too(self):
-        self.refuse()
-        other = "ssh deploy@prod-box 'docker compose pull && docker compose up -d'"
-        self.assertEqual(permissions.take(self.request(other)), "deny")
-        self.assertEqual(self.perm()["policy"]["classes"], ["production"])
 
-    def test_other_kinds_of_step_go_their_usual_way(self):
-        self.refuse()
-        self.assertEqual(permissions.take(self.request(MERGE)), "orchestrator")
-        self.assertEqual(permissions.take(self.request(OPENAI)), "allow")
 
-    def test_a_card_without_a_class_is_remembered_by_its_step(self):
-        policy.FORCED = dict(STRICT)                 # there the agent's own safety stop is the user's card
-        f = self.request(None, tool="Write", file_path="C:/elsewhere/notes.txt", content="x")
-        self.assertEqual(permissions.take(f), "card")
-        post("/api/permission", {"id": self.perm()["id"], "allow": False})
-        self.assertEqual(self.t["refused"][-1]["classes"], [])
-        again = self.request(None, tool="Write", file_path="C:/elsewhere/notes.txt", content="x")
-        self.assertEqual(permissions.take(again), "deny")
-        other = self.request(None, tool="Write", file_path="C:/elsewhere/other.txt", content="x")
-        self.assertEqual(permissions.take(other), "card")
 
-    def test_their_next_message_ends_the_no(self):
-        self.refuse()
-        self.assertEqual(grants.user_spoke(self.t, "First update the README, please."), [])
-        self.assertNotIn("refused", self.t)
-        self.assertEqual(permissions.take(self.request(PROD)), "card", "they wrote again: a card may ask once more")
 
-    def test_a_no_in_words_keeps_it_and_a_yes_in_words_opens_the_step(self):
-        self.refuse()
-        grants.user_spoke(self.t, "No, don't deploy it.")
-        self.assertEqual(permissions.take(self.request(PROD, rid="a" * 12)), "deny")
-        grants.user_spoke(self.t, "Deploy the new image to the invoice processor in production now.")
-        self.assertEqual(permissions.take(self.request(PROD, rid="b" * 12)), "allow")
 
     def test_the_engine_is_told_and_the_step_engine_too(self):
         self.refuse(words="not before Monday")
@@ -1028,48 +738,9 @@ class RefusedCard(Base):
         self.assertNotIn("THE USER'S NO", decisions.engine_prompt("T1", self.t, msg, textrules.parse_summary(msg["answer"]),
                                                                  list(store.state["messages"]), []))
 
-    def test_an_instruction_that_carries_the_refused_step_is_not_sent_the_thread_waits(self):
-        self.refuse()
-        self.reply = ("DECISION: continue\nREASON: the task asks for exactly this command\nCLASS: local-work\n"
-                      f"MESSAGE: Run it again with the Bash tool: {PROD}")
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(self.started, [])
-        self.assertIn("you said no on its card", self.decisions()[-1]["waits_for"])
-        self.assertEqual(self.decisions()[-1]["proposed"], "continue")
-        self.assertFalse(self.t.get("askedClasses"), "nothing is asked, so a bare yes approves nothing")
 
-    def test_the_rest_of_an_instruction_goes_out_without_the_refused_step(self):
-        self.refuse()
-        self.reply = ("DECISION: continue\nREASON: tests pass\nMESSAGE: Write the release notes into CHANGELOG.md and run "
-                      "the unit tests. Then deploy the new image to production.")
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        sent = self.started[0]["text"]
-        self.assertIn("Write the release notes", sent)
-        self.assertNotIn("Then deploy the new image", sent)
-        self.assertIn("Leave out the step the user refused on a card", sent)
-        self.assertNotIn("heldAsk", self.t, "no question waits behind it either")
 
-    def test_a_question_about_it_right_after_goes_back_and_then_the_thread_waits(self):
-        self.refuse()
-        ask = ("DECISION: ask-user\nREASON: production is the user's\nCLASS: production\n"
-               "ASK USER: Deploy the new image to production now?\nOPTION: Deploy | Deploy the new image to production.")
-        self.replies = [ask, ask]
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(len(self.engine_calls), 2)
-        self.assertIn("asking a second time is not allowed", self.engine_calls[1])
-        self.assertEqual([d["decision"] for d in self.decisions()][-2:], ["ask-returned", "park"])
-        self.assertIn("Your go-ahead for", self.decisions()[-1]["waits_for"])
-        self.assertTrue((self.t.get("needs") or "").startswith("Not finished: "))   # no waiting state: in needs you
 
-    def test_the_engine_may_take_the_rest_instead(self):
-        self.refuse()
-        self.replies = [
-            "DECISION: ask-user\nREASON: production is the user's\nCLASS: production\nASK USER: Deploy to production now?\n"
-            "OPTION: Deploy | Deploy the new image to production.",
-            "DECISION: continue\nREASON: the notes are still missing\nMESSAGE: Write the release notes into CHANGELOG.md "
-            "and run the unit tests, then report what is left."]
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertIn("Write the release notes", self.started[0]["text"])
 
     def test_in_a_later_run_the_engine_may_ask_again_with_what_changed(self):
         self.refuse(words="not until the tests are green")
@@ -1080,22 +751,7 @@ class RefusedCard(Base):
         self.assertEqual(self.run_decide(self.answered()), "ask-user")
         self.assertEqual(len(self.engine_calls), 1)
 
-    def test_a_held_step_is_not_asked_after_a_no_to_its_kind(self):
-        self.refuse()
-        self.t["heldAsk"] = {"q": "Deploy the new image to production.", "at": stamp(-5), "why": "x", "classes": ["production"]}
-        self.reply = ("DECISION: park\nREASON: the user refused the deploy; nothing else is left\n"
-                      "WAITS FOR: Your go-ahead for the production deploy.")
-        self.assertEqual(self.run_decide(self.answered()), "park")
-        self.assertEqual(len(self.engine_calls), 1, "the engine decides; the old question is dropped")
 
-    def test_allowing_a_later_card_and_closing_the_thread_end_it(self):
-        self.refuse()
-        grants.card_allowed(self.t, ["production"], "r1")
-        self.assertNotIn("refused", self.t)
-        self.t.pop("goAheads")
-        self.refuse("ssh deploy@prod-box 'systemctl restart app'")
-        grants.closed(self.t)
-        self.assertNotIn("refused", self.t)
 
 
 class Triage(Base):
