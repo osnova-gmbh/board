@@ -69,7 +69,8 @@ def test_writer_isolates_finished_message_conflict_and_persists_healthy_threads(
             persisted = None
             while time.monotonic() < deadline:
                 snap = SqliteBoardStore(db_path).read_state()
-                if snap and snap["threads"]["T_HEALTHY"]["title"] == "healthy-v2":
+                # SQLite becomes visible before flush publishes the conflict under store.lock.
+                if snap and snap["threads"]["T_HEALTHY"]["title"] == "healthy-v2" and store.save_fault_view():
                     persisted = snap
                     break
                 time.sleep(0.05)
