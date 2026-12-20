@@ -1,6 +1,6 @@
-"""A report the board's done-check refuses twice in a row, the second time after the board's own continue, goes to
-the orchestrator instead of a third send: no engine call, no new run (19 Dec: one thread got 22 continues, each
-answered with a reworded "done" the check refused for a run its container could not make)."""
+"""Repeated done-check failures across guarded and engine continues."""
+import subprocess
+
 from real_decisions import RealDecisionCase
 
 from board import decisions as board_decisions
@@ -11,6 +11,7 @@ UNPROVEN_REWORDED = ("The handler now answers HTTP 200; the change is in.\nDONE:
                      "NEEDS YOU: nothing\nGOAL REACHED: yes")
 PROVEN = ("Ran pytest tests/test_a.py (8 passed, 0 failed) and verified HTTP 200 on the live server.\n"
           "DONE: verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes")
+ENGINE = {"by_orch": True, "orch_kind": "continue", "orch_reason": "prove it live"}
 SENT_ON = {"by_orch": True, "orch_kind": "continue",
            "orch_reason": "guarded auto-accept refused (unverified): report does not prove live execution or verification"}
 
@@ -34,6 +35,62 @@ class RefusedTwice(RealDecisionCase):
         self.assertEqual((last["decision"], last["reason"]), ("handoff", board_decisions.REFUSED_AGAIN))
         pending = (self.store.state.get("orchEvents") or {}).get("pending") or []
         self.assertTrue(any(e["thread"] == "T1" and e["decision"] == "handoff" for e in pending), pending)
+
+    def test_engine_continues_and_a_brake_rest_do_not_hide_the_second_refusal(self):
+        self.answered(answer=UNPROVEN, ago=2400)
+        self.answered(answer=UNPROVEN.replace("yes", "no"), ago=2100, **SENT_ON)
+        self.log(ago=1800, decision="rest", rest="brake", reason="10 continues in a row")
+        self.answered(answer=UNPROVEN_REWORDED.replace("yes", "no"), ago=300, **ENGINE)
+        self.assertEqual(self.run_decide(self.answered(answer=UNPROVEN_REWORDED, **ENGINE)), "handoff")
+        self.assertEqual(self.engine_calls, [])
+        self.assertEqual(self.started, [])
+        self.assertEqual([d["decision"] for d in self.decisions()].count("handoff"), 1)
+        pending = self.store.state["orchEvents"]["pending"]
+        self.assertEqual(sum(e["decision"] == "handoff" for e in pending), 1)
+
+    def test_findings_repeated_after_an_engine_continue_are_handed_over_once(self):
+        finding = "Findings:\nBlocked: sandbox access to the staging endpoint.\n"
+        self.answered(answer=finding + UNPROVEN, ago=600)
+        self.answered(answer=UNPROVEN.replace("yes", "no"), ago=300, **ENGINE)
+        last = self.answered(answer=finding + UNPROVEN_REWORDED, **ENGINE)
+        self.assertEqual(self.run_decide(last), "handoff")
+        self.assertEqual(self.run_decide(last), "handoff")
+        self.assertEqual(self.engine_calls, [])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["handoff"])
+        self.assertEqual(self.decisions()[0]["reason"], board_decisions.REFUSED_AGAIN)
+
+    def test_only_the_last_four_runs_count(self):
+        self.answered(answer=UNPROVEN, ago=1200)
+        for ago in (900, 600, 300):
+            self.answered(answer=UNPROVEN.replace("yes", "no"), ago=ago, **ENGINE)
+        self.assertEqual(self.run_decide(self.answered(answer=UNPROVEN_REWORDED, **ENGINE)), "continue")
+
+    def test_new_commit_between_reports_allows_the_engine_to_continue(self):
+        def git(*args):
+            return subprocess.check_output(["git", *self.config.GIT_SAFE, "-C", str(self.data),
+                                            "-c", "user.name=Board", "-c", "user.email=test@example.org",
+                                            *args], text=True).strip()
+
+        git("init", "-q")
+        git("commit", "--allow-empty", "-qm", "base")
+        self.answered(answer=UNPROVEN, ago=600)
+        head = git("rev-parse", "HEAD")
+        (self.data / "handler.py").write_text("status = 200", encoding="utf-8")
+        git("add", "handler.py")
+        git("commit", "-qm", "implement handler")
+        last = self.answered(answer=UNPROVEN_REWORDED, continueHead=head, **ENGINE)
+        self.assertEqual(self.run_decide(last), "continue")
+        self.assertEqual(self.started[0]["continueHead"], git("rev-parse", "HEAD"))
+
+    def test_new_evidence_in_an_intervening_report_breaks_the_loop(self):
+        self.answered(answer=UNPROVEN, ago=600)
+        self.answered(answer=PROVEN, ago=300, **ENGINE)
+        self.assertEqual(self.run_decide(self.answered(answer=UNPROVEN_REWORDED, **ENGINE)), "continue")
+
+    def test_cloud_commit_in_report_breaks_the_loop(self):
+        self.answered(answer="Commit abcdef1. " + UNPROVEN, ago=600)
+        last = self.answered(answer="Commit abcdef2. " + UNPROVEN_REWORDED, **SENT_ON)
+        self.assertEqual(self.run_decide(last), "continue")
 
     def test_a_first_refusal_is_still_sent_on_once(self):
         self.answered(answer=PROVEN, ago=600)
