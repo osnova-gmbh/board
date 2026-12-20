@@ -829,7 +829,8 @@ class H(BaseHTTPRequestHandler):
             self._json(200, ghcalls.stats())
         elif self.path == "/api/update":
             # the settings menu: the commit the board runs, and what the next update of its folder waits for
-            self._json(200, selfupdate.view())
+            from . import stray_servers
+            self._json(200, {**selfupdate.view(), "strayServers": stray_servers.listed()})
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info(max_age=5.0))
         elif url.path == "/api/storage":
@@ -1519,6 +1520,15 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "supervisor:" + self._relayed,
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path == "/api/stray-servers/stop":
+            from . import stray_servers
+            if remote or not self._authed or not self._browser():
+                return self._json(403, {"error": "only the local board page may stop servers"})
+            try:
+                remaining = stray_servers.stop()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return self._json(503, {"error": "Could not check running servers"})
+            return self._json(200, {"strayServers": remaining})
         if self.path == "/api/engines/back":
             # the user's (or a verified relay's) word that an engine marked out by a usage limit works again before the
             # reset its notice named: only a successful run clears the mark, and none starts while it is set (19 Dec:
