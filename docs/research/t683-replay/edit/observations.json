@@ -1,0 +1,217 @@
+{
+ "settings": {
+  "agents": "codex",
+  "orch_intake": false
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:44577",
+ "editing": {
+  "time": 10.56,
+  "png": "editing.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "57f3379ea5",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 main"
+   },
+   {
+    "id": "0408cea957",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 queued for later"
+   },
+   {
+    "id": "2fce32a7f3",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 remove me"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": false
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "SLOW TAG1 main",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG2 queued for later",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG3 remove me",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "saved": {
+  "time": 12.56,
+  "png": "saved.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "57f3379ea5",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 main"
+   },
+   {
+    "id": "0408cea957",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 saved update"
+   }
+  ],
+  "p_sub": "removed. it won't run.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": false
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "SLOW TAG1 main",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG2 saved update",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "delivered": {
+  "time": 23.77,
+  "png": "delivered.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "57f3379ea5",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 main"
+   },
+   {
+    "id": "0408cea957",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 saved update"
+   }
+  ],
+  "p_sub": "new: a message you send while an agent is working waits in a queue you can see; edit it, send it now or remove it.",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": false
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Exec answer for TAG1\nDONE: ok\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "SLOW TAG1 main",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "DECISION: continue\nREASON: ok",
+    "text": "TAG2 saved update",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "57f3379ea5",
+   "state": "answered",
+   "text": "SLOW TAG1 main",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "0408cea957",
+   "state": "answered",
+   "text": "TAG2 saved update",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "2fce32a7f3",
+   "state": "deleted",
+   "text": "TAG3 remove me",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  }
+ ]
+}

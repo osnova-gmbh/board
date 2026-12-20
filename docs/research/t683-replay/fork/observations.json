@@ -1,0 +1,276 @@
+{
+ "settings": {
+  "agents": "claude",
+  "orch_intake": true
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:39277",
+ "busy": {
+  "time": 6.67,
+  "png": "busy.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "6caaf58271",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "1d5e35163f",
+    "principal": null,
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "intake",
+    "viaFork": null,
+    "lane": "intake",
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "during": {
+  "time": 9.26,
+  "png": "during.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "6caaf58271",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "1d5e35163f",
+    "principal": null,
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "intake",
+    "viaFork": null,
+    "lane": "intake",
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "progress": {
+  "time": 12.23,
+  "png": "progress.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "6caaf58271",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "1d5e35163f",
+    "principal": null,
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "intake",
+    "viaFork": null,
+    "lane": "intake",
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "end": {
+  "time": 25.93,
+  "png": "end.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "6caaf58271",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "1d5e35163f",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   },
+   {
+    "id": "628d097fb7",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": true,
+    "text": "Your intake run (your parallel lane, whi"
+   }
+  ],
+  "p_sub": "",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "answered",
+    "viaFork": true,
+    "lane": null,
+    "answer": "Handled in parallel intake.\nFOR THE MAIN RUN: remember the blue file\nDONE: triaged in intake\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "Your intake run (your parallel lane, which took these messages while you worked) hands this to you: remember the blue file\n\nThe messages, word for word:\n\n(the user's own words): confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "6caaf58271",
+   "state": "answered",
+   "text": "HOLD_OPEN blue file",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "1d5e35163f",
+   "state": "answered",
+   "text": "confirm blue please",
+   "reply": null,
+   "viaFork": true,
+   "mergedInto": null
+  },
+  {
+   "id": "628d097fb7",
+   "state": "answered",
+   "text": "Your intake run (your parallel lane, which took these messages while you worked) hands this to you: remember the blue file\n\nThe messages, word for word:\n\n(the user's own words): confirm blue please",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  }
+ ],
+ "intake_decisions": [
+  "intake-fork",
+  "intake-answered"
+ ]
+}

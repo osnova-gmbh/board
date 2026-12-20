@@ -1,0 +1,197 @@
+{
+ "settings": {
+  "agents": "claude",
+  "orch_intake": false
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:35647",
+ "requests": [
+  200,
+  200
+ ],
+ "pair": {
+  "time": 4.72,
+  "png": "pair.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "13ab2283d9",
+    "principal": null,
+    "state": "failed",
+    "mergedInto": null,
+    "now": null,
+    "text": "alpha"
+   },
+   {
+    "id": "b161311d65",
+    "principal": null,
+    "state": "merged",
+    "mergedInto": "13ab2283d9",
+    "now": null,
+    "text": "beta"
+   }
+  ],
+  "p_sub": "",
+  "thread": {
+   "cloud": true,
+   "run": "idle",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "failed",
+    "viaFork": null,
+    "lane": null,
+    "answer": "the run couldn't start: no GitHub repository for its cloud session: its folder has no GitHub remote",
+    "text": "alpha",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "merged",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "beta",
+    "mergedInto": "13ab2283d9",
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "result": {
+  "time": 8.99,
+  "png": "result.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "13ab2283d9",
+    "principal": null,
+    "state": "failed",
+    "mergedInto": null,
+    "now": null,
+    "text": "alpha"
+   },
+   {
+    "id": "b161311d65",
+    "principal": null,
+    "state": "merged",
+    "mergedInto": "13ab2283d9",
+    "now": null,
+    "text": "beta"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": true,
+   "run": "idle",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "failed",
+    "viaFork": null,
+    "lane": null,
+    "answer": "the run couldn't start: no GitHub repository for its cloud session: its folder has no GitHub remote",
+    "text": "alpha",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "merged",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "beta",
+    "mergedInto": "13ab2283d9",
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "later": {
+  "time": 14.49,
+  "png": "later.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "13ab2283d9",
+    "principal": null,
+    "state": "failed",
+    "mergedInto": null,
+    "now": null,
+    "text": "alpha"
+   },
+   {
+    "id": "b161311d65",
+    "principal": null,
+    "state": "merged",
+    "mergedInto": "13ab2283d9",
+    "now": null,
+    "text": "beta"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": true,
+   "run": "idle",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "failed",
+    "viaFork": null,
+    "lane": null,
+    "answer": "the run couldn't start: no GitHub repository for its cloud session: its folder has no GitHub remote",
+    "text": "alpha",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "merged",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "beta",
+    "mergedInto": "13ab2283d9",
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "13ab2283d9",
+   "state": "failed",
+   "text": "alpha",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "b161311d65",
+   "state": "merged",
+   "text": "beta",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": "13ab2283d9"
+  }
+ ],
+ "intake_decisions": []
+}

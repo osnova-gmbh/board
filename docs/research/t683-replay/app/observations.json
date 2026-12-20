@@ -1,0 +1,247 @@
+{
+ "settings": {
+  "agents": "codex",
+  "orch_intake": true
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:34305",
+ "busy": {
+  "time": 7.02,
+  "png": "busy.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a6cbb2f0d4",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "d62bb148f6",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "codex",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "during": {
+  "time": 9.33,
+  "png": "during.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a6cbb2f0d4",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "d62bb148f6",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "codex",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "progress": {
+  "time": 11.65,
+  "png": "progress.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a6cbb2f0d4",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "d62bb148f6",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "codex",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "end": {
+  "time": 23.02,
+  "png": "end.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a6cbb2f0d4",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "d62bb148f6",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": true,
+   "runnerEngine": "codex",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Codex main complete (HOLD_OPEN blue file).\nDONE: codex turn done\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "a6cbb2f0d4",
+   "state": "answered",
+   "text": "HOLD_OPEN blue file",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "d62bb148f6",
+   "state": "steered",
+   "text": "confirm blue please",
+   "reply": "Codex steered live reply for inal report once the run ends.",
+   "viaFork": null,
+   "mergedInto": null
+  }
+ ]
+}
