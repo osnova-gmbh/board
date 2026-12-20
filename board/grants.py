@@ -51,7 +51,7 @@ PER_STEP = ("production", "rewrite-history", "spend-small", "spend-big", "real-p
 # kinds of step only the user may ever approve: an approver's yes (approve_held) never covers them. Production deploys,
 # merges and pushes to the main branch (and what reaches it another way: rewriting shared history, skipping its checks),
 # credentials and secrets, money; this PC's own setup and security settings, and what only the user has or decides
-USER_ALONE = ("production", "push-default", "merge-pr", "rewrite-history", "skip-checks",
+USER_ALONE = ("production", "production-read", "push-default", "merge-pr", "rewrite-history", "skip-checks",
               "use-credentials", "create-credentials", "change-credentials", "spend-small", "spend-big", "delete-data",
               "machine-setup", "only-you", "thread-settings", "goal-change", "close-thread")
 # classes that are about the board or the thread's direction, not about a step an agent takes

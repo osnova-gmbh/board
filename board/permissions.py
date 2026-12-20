@@ -702,7 +702,7 @@ def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], 
     rule: a second card never overwrites the first. Returns the held step. Under the lock."""
     rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
         ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
-    command = " ".join(step_text(req, 400).split())
+    command = " ".join(step_text(req).split())
     card = {"command": command, "rule": rule, "classes": list(dict.fromkeys(classes)), "took": took, "at": store.now(),
             "userAlone": [c for c in classes if c in grants.USER_ALONE]}
     old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
@@ -729,7 +729,7 @@ def held_of(cards: list[dict[str, Any]], prose: dict[str, Any] | None = None) ->
     if prose:
         return {**{k: v for k, v in prose.items() if k != "cards"}, "cards": cards}
     rules = list(dict.fromkeys(str(c.get("rule") or "") for c in cards))
-    return {"q": "; then ".join(f"run `{textrules.short(str(c['command']), 240)}`" for c in cards),
+    return {"q": "; then ".join(f"run `{c['command']}`" for c in cards),
             "at": min(str(c.get("at") or "") for c in cards) if cards else store.now(),
             "why": " · ".join(f"its card got no answer{' in ' + str(c['took']) if c.get('took') else ''}; "
                               f"rule: {c.get('rule')}" for c in cards),

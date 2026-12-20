@@ -1180,7 +1180,7 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
     unanswered card it carries is named with its own command and the rule that matched."""
     cards = permissions.held_cards(held)
     prose = "" if held.get("card") else " ".join((held.get("q") or "").split())
-    card_steps = [f"run `{textrules.short(str(c['command']), 240)}`" for c in cards]
+    card_steps = [f"run `{c['command']}`" for c in cards]
     step = "; then ".join([*([prose] if prose else []), *card_steps])
     stamp = time.strftime("%H:%M")
     own = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("label") and o.get("text")
@@ -1188,7 +1188,7 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
     # a step whose permission card nobody answered in time (permissions.hold_unanswered): the exact command and the rule
     if len(cards) == 1 and not prose:
         ask = (f"The agent's step got no answer on its card ({textrules.short(str(cards[0].get('rule') or ''), 160)}): "
-               f"{textrules.short(step, 300)} Go ahead?")
+               f"{step} Go ahead?")
     elif cards:
         listed = "; ".join(f"{i}) {s} (rule: {textrules.short(str(c.get('rule') or ''), 120)})"
                            for i, (s, c) in enumerate(zip(card_steps, cards, strict=True), 1))
