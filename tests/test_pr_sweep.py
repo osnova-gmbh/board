@@ -70,6 +70,17 @@ def _install_fake_gh(tmp_path):
         gh.chmod(0o755)
 
 
+def _scenario_process_options():
+    if os.name != "nt":
+        return {}
+    # Share one hidden console across real Git children instead of allocating
+    # a console for every program started by a console-less scenario process.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"startupinfo": startup, "creationflags": subprocess.CREATE_NEW_CONSOLE}
+
+
 def pull(n, **fields):
     return {"number": n, "state": "OPEN", "headRefOid": str(n)*40, "headRefName": f"feature/{n}", "baseRefName": "main",
             "isDraft": False, "isCrossRepository": False, "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE",
@@ -132,7 +143,7 @@ def test_standing_sweep(tmp_path):
         env = dict(os.environ, BOARD_POLICY=str(policy), BOARD_DATA=str(tmp_path / "data"), BOARD_SETTINGS=str(tmp_path / "settings"),
                    EXCLUDED_CLIENT_REPOS="osnova-gmbh/client", FIXTURES=f"http://127.0.0.1:{server.server_port}",
                    PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
-        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90, **_scenario_process_options())
     finally:
         server.shutdown()
         worker.join()
@@ -241,7 +252,7 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
             PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
             SWEEP_SCENARIO="owned_and_modes",
         )
-        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90, **_scenario_process_options())
     finally:
         server.shutdown()
         worker.join()
@@ -318,7 +329,7 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
             # (a developer PC has it, a cloud sandbox doesn't): point the board at an existing program so both agree.
             BOARD_AGY=sys.executable,
         )
-        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90, **_scenario_process_options())
     finally:
         server.shutdown()
         worker.join()
