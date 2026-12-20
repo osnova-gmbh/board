@@ -712,6 +712,7 @@ def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], 
     rule: a second card never overwrites the first. Returns the held step. Under the lock."""
     rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
         ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
+    # Store the complete command. Even whitespace inside quotes affects approval scope.
     command = step_text(req)
     card = {"command": command, "rule": rule, "classes": list(dict.fromkeys(classes)), "took": took, "at": store.now(),
             "userAlone": [c for c in classes if c in grants.USER_ALONE]}

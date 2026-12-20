@@ -530,6 +530,20 @@ class ACardNobodyAnsweredIsNeverDroppedQuietly(HeldCardsBase):
             self.assertEqual(grants.approve_held(self.t, "Yes, go ahead.", "ORCH")[0], [])
         self.assertIn("change-credentials", self.t["askedClasses"])
 
+    def test_unanswered_question_preserves_late_commands_and_owner_only_classes(self):
+        command = "echo " + "x" * 450 + " && read-prod"
+        first = permissions.hold_unanswered(self.t, {"input": {"command": command}}, ["production-read"], "25m")
+        self.assertIn(command, decisions.held_question(first, self.t)["ask_user"])
+        other = command.replace("read-prod", "git push")
+        held = permissions.hold_unanswered(self.t, {"input": {"command": other}}, ["push-feature"], "25m")
+        self.assertEqual(held["userAlone"], ["production-read"])
+        question = decisions.held_question(held, self.t)
+        for step in (command, other):
+            self.assertIn(step, question["ask_user"])
+        self.t.update(askedClasses=question["asked"], askedStep=question["held_step"])
+        self.assertEqual(grants.approve_held(self.t, "Yes", "ORCH"), ([], ["production-read"]))
+        self.assertNotIn("push-feature", grants.current(self.t))
+
 
 RELEASE = "gh release create v1.0 --notes done"       # publishing: the user's under the policy, not theirs alone
 

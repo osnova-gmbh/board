@@ -1188,7 +1188,8 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
     """The step the board held back, asked as one precise question with its own button (never "a decision"). Every
     unanswered card it carries is named with its own command and the rule that matched."""
     cards = permissions.held_cards(held)
-    prose = "" if held.get("card") else str(held.get("q") or "")
+    raw_question = str(held.get("q") or "")
+    prose = "" if held.get("card") or not raw_question.strip() else raw_question
     card_steps = [f"run `{c['command']}`" for c in cards]
     step = "; then ".join([*([prose] if prose else []), *card_steps])
     stamp = time.strftime("%H:%M")
