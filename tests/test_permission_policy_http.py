@@ -83,11 +83,13 @@ else:
     def reply(self, text):
         self.reply_file.write_text(text, encoding='utf-8')
 
+    tid = 'T5'
+
     def ask(self, command, *, rid=None):
         rid = rid or f'{len(self.requests) + 1:012x}'
         if rid not in self.requests:
             self.proofs[rid] = secrets.token_hex(16)
-            self.requests[rid] = {'id': rid, 'thread': 'T5', 'run': self.run_id, 'tool': 'Bash',
+            self.requests[rid] = {'id': rid, 'thread': self.tid, 'run': self.run_id, 'tool': 'Bash',
                                   'input': {'command': command}, 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                                   'proof_sha256': hashlib.sha256(self.proofs[rid].encode()).hexdigest()}
         self.post_as(self.agent, '/api/perm/ask', self.requests[rid], descendant=True)
@@ -112,6 +114,43 @@ else:
 
 
 class HandsOff(PermissionBoard):
+    def test_unclassified_steps_use_rules_only_for_complete_safe_commands(self):
+        for command in ('cat README.md && gh pr view 12 --json title | head -5', 'mkdir -p tmp/checks',
+                        'sqlite3 -readonly state.db "SELECT count(*) FROM tasks;"', 'cat README.md'):
+            rid = self.ask(command)
+            self.assertEqual(self.settled(rid, 'allowed')['by'], 'rule', command)
+            self.assertTrue(self.answer(rid)['allow'])
+            self.assertTrue(any(d.get('source') == 'rule' and d['inputs']['request'] == rid
+                                for d in self.decisions() if d.get('decision') == 'step'))
+        self.assertFalse(self.model_calls())
+        for command in ('cat README.md && npm run build -- --force', 'git log --output=out',
+                        'sqlite3 -readonly state.db "SELECT 1; DELETE FROM tasks"', 'cat README.md > out',
+                        'cat README.md | rg --pre=program text'):
+            self.settled(self.ask(command), 'allowed')
+            self.assertIn(command, self.model_calls()[-1]['text'])
+
+    def test_orchestrator_send_requires_its_own_board_and_a_single_transfer(self):
+        send = f"""curl -s -X POST {self.origin}/api/send -H "Content-Type: application/json" -d '{{"thread":"T5","text":"ok"}}'"""
+        self.settled(self.ask(send), 'allowed')
+        self.assertEqual(len(self.model_calls()), 1)
+        self.agent = self.caller('ORCH', run='r1')
+        self.tid = 'ORCH'
+        for command in (send, f'curl -s {self.origin}/api/send --data-binary @order.json'):
+            self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'rule')
+        self.assertEqual(len(self.model_calls()), 1)
+        for command in (send + ' https://example.org', send + ' -o out', send.replace(self.origin, self.origin + '.evil')):
+            self.settled(self.ask(command), 'allowed')
+            self.assertIn(command, self.model_calls()[-1]['text'])
+
+    def test_exact_test_invocation_is_remembered_only_in_its_run(self):
+        for command, by in [('npm test', 'orchestrator'), ('npm test', 'rule'), ('npm run build', 'orchestrator')]:
+            self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], by)
+        self.assertEqual(len(self.model_calls()), 2)
+        self.agent = self.caller('T5', run='r2')
+        self.run_id = 'r2'
+        self.assertEqual(self.settled(self.ask('npm test'), 'allowed')['by'], 'orchestrator')
+        self.assertEqual(len(self.model_calls()), 3)
+
     def test_step_decision_records_real_prompt_and_reuses_only_its_grant(self):
         self.hold_file.touch()
         rid = self.ask(MERGE)

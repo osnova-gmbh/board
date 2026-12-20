@@ -26,6 +26,7 @@ import http.client
 import json
 import os
 import pathlib
+import re
 import secrets
 import sys
 import threading
@@ -180,6 +181,17 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     """One question: written for the board, then asked for until the board has its answer, the time is up (limit
     seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
     long the board is then tried for its last word (stop_waiting)."""
+    # Ask about exactly what Claude will execute via updatedInput. Keep the
+    # standalone bridge independent of imports from the writable checkout.
+    inp = args.get("input")
+    guard = os.environ.get("BOARD_GIT_SAFE")
+    if guard and args.get("tool_name") == "Bash" and isinstance(inp, dict):
+        command = inp.get("command")
+        if isinstance(command, str) and re.fullmatch(r"git (status|log)(?: [a-zA-Z0-9= -]+)?", command):
+            sub = command.split()[1]
+            flags = "--ignore-submodules=all" if sub == "status" else "--no-ext-diff --no-textconv --no-show-signature"
+            guarded = f"git {guard} {sub} {flags}" + command[len(sub) + 4:]
+            args = {**args, "input": {**inp, "command": guarded}}
     rid = uuid.uuid4().hex[:12]
     proof = secrets.token_urlsafe(32)
     req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": permission_input(args.get("tool_name"), args.get("input", {})),

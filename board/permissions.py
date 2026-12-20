@@ -291,6 +291,109 @@ def safe_command(cmd, cwd=None):
     return False
 
 
+def _local_name(folder: str, word: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", word) and ".." not in word
+                and paths_inside(folder, [word]))
+
+
+def _simple_read(part: str, folder: str) -> bool:
+    # Split only a deliberately small Bash grammar. Quoting is supported solely for
+    # a single SELECT, with no functions except count(*), extensions or dot commands.
+    sql = re.fullmatch(r"""sqlite3 -readonly ([\w./-]+) (['"])(select +(?:\*|count\(\*\)|[\w, ]+) +from +\w+"""
+                       r"""(?: +limit +[0-9]+)?;?)\2""", part, re.I | re.ASCII)
+    if sql:
+        return _local_name(folder, sql[1])
+    if not re.fullmatch(r"[a-zA-Z0-9_.,:/= +\-]+", part):
+        return False
+    words = part.split()
+    if words[:2] == ["mkdir", "-p"]:
+        return len(words) == 3 and _local_name(folder, words[2])
+    if words[:1] == ["git"]:
+        # Only the hardened argv submitted by the bridge. Bare git can execute
+        # repository-configured helpers, even for status (see NEVER_AUTO).
+        prefix = ["git", *config.GIT_SAFE]
+        tail = words[len(prefix):]
+        if words[:len(prefix)] != prefix:
+            return False
+        if tail[:2] == ["status", "--ignore-submodules=all"]:
+            return all(w in {"-s", "-b", "-sb", "-uno", "--short", "--branch", "--porcelain", "--porcelain=v1"}
+                       for w in tail[2:])
+        return (tail[:4] == ["log", "--no-ext-diff", "--no-textconv", "--no-show-signature"]
+                and all(re.fullmatch(r"--oneline|--decorate|--all|--graph|-n?\d+|-n|\d+|HEAD", w) for w in tail[4:]))
+    return words[0] in {"cat", "head", "tail", "wc", "pwd", "ls", "grep", "rg", "gh"} and safe_command(part, folder)
+
+
+def _board_send(command: str, folder: str) -> bool:
+    # One literal URL, no second transfer, config, proxy, redirect or output options.
+    if not command.startswith("curl ") or re.search(r"[\x00-\x1f$\x60;&|<>*?~!#]", command):
+        return False
+    try:
+        args = shlex.split(command)[1:]
+    except ValueError:
+        return False
+    origin = f"http://127.0.0.1:{config.PORT}"
+    url = data = False
+    it = iter(args)
+    for arg in it:
+        if arg == origin + "/api/send" and not url:
+            url = True
+        elif arg in ("-s", "-sS", "-fsS", "--silent", "--show-error", "--fail"):
+            continue
+        elif arg in ("-X", "--request") and next(it, "") == "POST":
+            continue
+        elif arg in ("-H", "--header") and next(it, "") in ("Origin: " + origin, "Content-Type: application/json"):
+            continue
+        elif arg in ("-d", "--data", "--data-binary", "--data-raw") and not data:
+            value = next(it, "")
+            if value.startswith("@") and value.endswith(".json"):
+                data = arg != "--data-raw" and _local_name(folder, value[1:])
+            else:
+                try:
+                    data = isinstance(json.loads(value), dict)
+                except (ValueError, RecursionError):
+                    return False
+        else:
+            return False
+    return url and data
+
+
+# Under store.lock. Only the latest run per thread, bounded by the step decision cap.
+# Never generalize an approval to changed arguments, scripts, forced operations or a pipeline.
+_run_steps: dict[str, tuple[str, set[tuple[str, str]]]] = {}
+
+
+def remember_step(t: dict[str, Any], req: dict[str, Any]) -> None:
+    tid, run = str(req.get("thread") or ""), str(req.get("run") or "")
+    command = (req.get("input") or {}).get("command")
+    if (not tid or not run or run != t.get("runId") or req.get("tool") != "Bash"
+            or command not in ("npm test", "npm run build", "pytest", "uv run pytest", "cargo test", "go test ./...")):
+        return
+    if tid not in _run_steps or _run_steps[tid][0] != run:
+        _run_steps[tid] = (run, set())
+    _run_steps[tid][1].add((str(req.get("cwd") or t.get("cwd") or ""), command))
+
+
+def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -> str:
+    if req["tool"] != "Bash" or not cwd or cwd != t.get("cwd") or policy.tier("flagged-step") == policy.U:
+        return ""
+    memo = _run_steps.get(str(req.get("thread")))
+    if memo and memo[0] == req.get("run") == t.get("runId") and (cwd, command) in memo[1]:
+        return "the orchestrator already allowed this command in this run"
+    if req.get("thread") == t.get("id") == "ORCH" and _board_send(command, cwd):
+        return "ORCH sending a message to this Board"
+    parts = re.split(r"&&|\||;(?=\s|$)", command)
+    if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
+        return "only local reads or directory creation with mkdir -p"
+    return ""
+
+
+def _log_rule(req: dict[str, Any], more: dict[str, Any]) -> None:
+    if more.get("by") == "rule" and req.get("tool") in ("Bash", "PowerShell"):
+        store.log_decision({"thread": req["thread"], "decision": "step", "verdict": "allow", "source": "rule",
+                            "reason": more.get("why", "standing shell permission or safe command"),
+                            "inputs": {"run": req.get("run"), "request": req["id"]}})
+
+
 def auto_allow(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
     """A request the board answers yes by itself, without a card."""
     if t is None:
@@ -692,6 +795,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
                                         "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
         # A standing shell permission does not cover an unclassified extra step.
+        if not v.classes and (why := _step_rule(t, req, command, cwd)):
+            return "allow", {"by": "rule", "why": why}
         if not v.classes and auto_allow(t, req):
             return "allow", {"by": "rule"}
     elif auto_allow(t, req):
@@ -1003,6 +1108,7 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             store.state["permissions"].append(req)
             if t:
                 t["status"] = "need"
+    _log_rule(req, more)
     store.save_and_push()
     return what
 
@@ -1043,6 +1149,7 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
         store.state["permissions"].append(req)
         engine_step_ran(req)
         went_through(t, req)
+    _log_rule(req, more)
     store.save_and_push()
     return {"allow": True, "why": str(more.get("why") or "")}
 
