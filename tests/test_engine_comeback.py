@@ -50,8 +50,11 @@ class Probe(unittest.TestCase):
         with store.lock:
             store.state.setdefault("accounts", {}).clear()
             continuity.mark_out({"engine": ENGINE, "kind": "limit", "until": stamp(3 * 86400), "when": "22 Dec"})
+        self.started = comeback.STARTED
+        comeback.STARTED = time.time() + 1          # the board started after the engine went out
 
     def tearDown(self):
+        comeback.STARTED = self.started
         for k, v in self.env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -104,6 +107,13 @@ class Probe(unittest.TestCase):
             w.join(10)
         self.assertEqual(sorted(map(len, results)), [0, 1])
         self.assertFalse(continuity.is_out(ENGINE))
+
+    def test_a_mark_found_while_the_board_runs_waits_for_the_interval(self):
+        os.environ["BOARD_FIXTURE_AGENT"] = "1"
+        comeback.STARTED = time.time() - 3600                            # the board ran already when it went out
+        self.assertEqual(comeback.tick(), [])
+        self.assertFalse(self.mark().get("probes"))
+        self.assertEqual(comeback.tick(time.time() + 46 * 60), [ENGINE])
 
     def test_the_interval_is_held_within_thirty_to_sixty_minutes_and_zero_turns_it_off(self):
         old = config.setting

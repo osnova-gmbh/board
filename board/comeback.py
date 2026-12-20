@@ -27,6 +27,7 @@ LOG = logging.getLogger("board.comeback")
 _lock = threading.Lock()              # one probe of an engine at a time
 _busy: set[str] = set()
 _booted: set[str] = set()             # engines probed since this board started (the probe at startup)
+STARTED = time.time()                 # a mark older than this start is probed at once; a newer one after the interval
 
 
 def minutes() -> float:
@@ -72,13 +73,15 @@ def out_engines(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
 
 
 def due(eng: str, mark: dict[str, Any], now_s: float) -> bool:
-    """Probed once since the board started, then every minutes() after the last probe (or after it went out)."""
+    """A mark the board found when it started is probed at once; then every minutes() after the last probe, or after
+    the engine went out (a mark found while the board runs is not probed right away: the run that set it just failed)."""
     every = minutes()
     if not every:
         return False
-    if eng not in _booted:
+    went = continuity._secs(str(mark.get("at") or ""))
+    if eng not in _booted and (not went or went < STARTED):
         return True
-    last = continuity._secs(str(mark.get("probedAt") or "")) or continuity._secs(str(mark.get("at") or ""))
+    last = continuity._secs(str(mark.get("probedAt") or "")) or went
     return not last or now_s - last >= every * 60
 
 
@@ -125,9 +128,7 @@ def probe(eng: str) -> bool:
             store.save_and_push()
             from . import limits
             limits.flush_rest_events()
-        else:
-            store.save_and_push()
-        return bool(cleared)
+        return bool(cleared)          # (a probe that failed changes only its own notes: saved with the next save)
     finally:
         with _lock:
             _busy.discard(eng)
