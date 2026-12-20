@@ -40,13 +40,37 @@ with log.open('wb') as out:
 store.procs['session'] = p
 reaper = threading.Thread(target=p.wait)
 reaper.start()
+
+# Observe the watchdog decision separately from taskkill, process reaping and
+# reader shutdown. Windows may defer log mtime updates until the handle closes.
+timing = {}
+done = threading.Event()
+
+def observe():
+    size = 0
+    while not done.is_set():
+        current = log.stat().st_size
+        if current != size:
+            size = current
+            timing["last_output"] = time.time()
+        with store.lock:
+            if msg.get("stalled"):
+                timing["stalled_at"] = time.time()
+                return
+        done.wait(0.05)
+
+observer = threading.Thread(target=observe, daemon=True)
+observer.start()
 try:
     runs.read_run('session', msg, p.pid, log)
     ended = time.time()
+    if msg.get("stalled"):
+        observer.join(2)
     reaper.join(5)
     print(json.dumps({'message': msg, 'thread': t, 'ended': ended, 'returncode': p.poll(),
-                      'last_output': log.stat().st_mtime}), flush=True)
+                      **timing}), flush=True)
 finally:
+    done.set()
     if p.poll() is None:
         runs.kill_tree(p)
     p.wait(timeout=10)
@@ -101,10 +125,10 @@ def test_cloud_session_silence_is_measured_after_its_idle_window(tmp_path, scena
         assert not [r for r in stage.records() if r["kind"] == "cloud-send"]  # watched, never resent
         assert any(e["type"] == "board.alive" for e in events), log
         assert observed["returncode"] is not None, observed
-        elapsed = observed["ended"] - started
         if scenario == "silent":
-            assert IDLE + QUIET - 1 <= elapsed < IDLE + QUIET + 5, observed
-            assert QUIET - 0.3 <= observed["ended"] - observed["last_output"] < QUIET + 3, observed
+            stalled = observed["stalled_at"]
+            assert IDLE + QUIET - 1 <= stalled - started < IDLE + QUIET + 5, observed
+            assert QUIET - 0.3 <= stalled - observed["last_output"] < QUIET + 3, observed
             # Reads kept succeeding after the idle window, without adding anything to the runner log.
             assert reads[-1]["at"] - started >= IDLE + QUIET - 1, reads[-3:]
             assert msg["state"] == "failed" and msg["stalled"] == 1, msg
@@ -114,7 +138,7 @@ def test_cloud_session_silence_is_measured_after_its_idle_window(tmp_path, scena
                 "continue it, or ask where it stood."), msg
             assert not any(e["type"] == "result" for e in events), log
         else:
-            assert elapsed >= PERIOD, observed
+            assert observed["ended"] - started >= PERIOD, observed
             assert "stalled" not in msg and msg["state"] == "answered", msg
             assert msg["answer"] == "session finished", msg
             assert events[-1]["type"] == "result" and not events[-1]["is_error"], log

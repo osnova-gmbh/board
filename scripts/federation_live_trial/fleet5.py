@@ -46,12 +46,31 @@ def wait_for(fn, t=25):
     return bool(fn())
 
 
+def _ready(p, what, log=None):
+    """Fail loudly unless the child printed its JSON ready line and is still running."""
+    line = p.stdout.readline() if p.stdout is not None else ""
+    try:
+        ok = isinstance(json.loads(line), dict) and p.poll() is None
+    except ValueError:
+        ok = False
+    if not ok:
+        tail = Path(log).read_text(errors="replace")[-2000:] if log and Path(log).exists() else ""
+        raise RuntimeError(f"{what} did not start (exit={p.poll()}): {line!r}\n{tail}")
+
+
+_USED_PORTS: set[int] = set()
+
+
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    """A loopback port no other process in this trial was given (the OS may hand a just-closed port out again)."""
+    while True:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        if p not in _USED_PORTS:
+            _USED_PORTS.add(p)
+            return p
 
 
 BOARDS = [f"vps-{i}" for i in range(1, 6)]
@@ -82,9 +101,7 @@ def start_node(b):
         text=True,
         env={**os.environ, "BOARD_REPO": str(REPO)},
     )
-    if p.stdout is None:
-        raise RuntimeError("no stdout")
-    p.stdout.readline()
+    _ready(p, f"node {b}")
     procs[b] = p
 
 
@@ -129,7 +146,7 @@ def start_gateway(b):
         {
             "host": "127.0.0.1",
             "port": gw_ports[b],
-            "adminPort": 0,
+            "adminPort": free_port(),
             "publicBaseUrl": f"http://127.0.0.1:{gw_ports[b]}",
             "allowLoopback": True,
             "issuer": "interop",
@@ -194,13 +211,11 @@ def start_gateway(b):
     p = subprocess.Popen(
         [BIN / "cogit-messaging", "-config", cfg],
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=open(D / f"gw-{b}.log", "w"),
         text=True,
         env={**os.environ, "GW_BACKEND_TOKEN": f"backend-{b}"},
     )
-    if p.stdout is None:
-        raise RuntimeError("no stdout")
-    p.stdout.readline()
+    _ready(p, f"gateway for {b}", D / f"gw-{b}.log")
     procs[f"gw-{b}"] = p
 
 
