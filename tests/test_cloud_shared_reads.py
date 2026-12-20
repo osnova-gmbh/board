@@ -4,11 +4,13 @@ that fails or ends after a long quiet spell is noticed in the next round, and th
 itself dies under them. Real runner processes, the real helper process and the stand-in Claude CLI
 (tests/fixtures/continuity/fake_claude.py)."""
 import datetime
+import http.server
 import json
 import os
 import pathlib
 import signal
 import sys
+import threading
 import time
 
 import pytest
@@ -114,3 +116,55 @@ def test_runs_keep_working_when_the_shared_helper_dies_under_them(stage):
     # with the helper gone, the reads went the old way and nothing was lost; none was answered twice
     after = {json.loads(r["text"])["session_id"] for r in stage.records("cloud-helper") if r["action"] == "get_run_log"}
     assert after == set(sids), after
+
+
+def test_first_archived_read_ends_a_watch_after_helper_restart(stage):
+    """Simulate an HTTP refusal with the known send error. The live read status is unknown."""
+    sid = "session_archived"
+    notice = f"cloud session {sid} is archived and cannot accept new messages"
+    archived = threading.Event()
+    reads = []
+    now = time.time()
+
+    class Log(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            gone = archived.is_set()
+            reads.append((self.path, gone))
+            # Quoting the error in a healthy session must never terminate it.
+            body = json.dumps({"error": notice}) if gone else f"[{iso(now - 5)}] assistant: Example: {notice}"
+            self.send_response(410 if gone else 200)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Log) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            stage.control(log_port=server.server_port)
+            first = stage.helper()
+            run = attach(stage, sid, now)
+            wait_for(lambda: "board.alive" in said(run), 20, "watching through the first helper")
+            old = stage.records("mcp-call")[-1]["pid"]
+            first.terminate()
+            first.wait(timeout=10)
+            second = stage.helper()
+            wait_for(lambda: stage.records("mcp-call")[-1]["pid"] != old, 20, "replacement server read")
+            count = said(run).count("board.alive")
+            wait_for(lambda: said(run).count("board.alive") > count, 10, "watch resumed")
+            calls = len(stage.records("mcp-call"))
+            fallbacks = len(stage.records("cloud-helper"))
+            started = time.monotonic()
+            archived.set()
+            wait_for(lambda: run.poll() is not None, 10, "archive ends the watch")
+            elapsed = time.monotonic() - started
+            result = events(run)[-1]
+            assert result["type"] == "result" and result["is_error"] and f"cloud session {sid} is archived" in result["result"], said(run)
+            assert all(path == "/" + sid for path, _ in reads)
+            assert sum(gone for _, gone in reads) == 1
+            assert second.poll() is None and not stage.records("cloud-send")
+            assert len(stage.records("mcp-call")) == calls + 1
+            assert len(stage.records("cloud-helper")) == fallbacks
+            print(f"helpers {first.pid} -> {second.pid}, one archived read, exit after {elapsed:.3f}s (poll 1s)")
+        finally:
+            server.shutdown()
+            thread.join()
