@@ -1261,6 +1261,11 @@ def sandbox_failure(ev):
     return any(phrase in text for phrase in SANDBOX_PHRASES)
 
 
+# Event types (from the runners' streams) that say the agent compacted its conversation on its own. After one,
+# ORCH no longer holds the full board view it was given earlier: its next message must carry all of it again.
+COMPACTED_EVENTS = ("context_compacted", "thread.compacted", "auto_compaction_end")
+
+
 def _read_run(
     tid: str,
     msg: dict[str, Any],
@@ -1373,7 +1378,7 @@ def _read_run(
             continue
         if isinstance(ev, dict):
             if tid == "ORCH" and ((ev.get("type") == "system" and ev.get("subtype") == "compact_boundary")
-                                  or ev.get("type") in ("context_compacted", "thread.compacted", "auto_compaction_end")):
+                                  or ev.get("type") in COMPACTED_EVENTS):
                 orch.reset_view()
             if local_codex and sandbox_failure(ev):
                 sandbox_down = True

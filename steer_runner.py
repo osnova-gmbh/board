@@ -294,6 +294,8 @@ class PiAdapter(Adapter):
             emit({"type": "turn.failed", "error": str(ev.get("error"))[:300]})
             with self.lock:
                 self.finish()
+        elif ty == "auto_compaction_end" and not ev.get("aborted"):
+            emit({"type": "auto_compaction_end"})    # Pi compacted on its own: the board must hear it
         elif ty == "queue_update":
             with self.lock:
                 self.queue_empty = not (ev.get("steering") or ev.get("followUp"))

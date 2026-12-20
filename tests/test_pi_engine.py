@@ -235,6 +235,10 @@ for line in sys.stdin:
     elif m["type"] == "prompt":
         out({"id": m["id"], "type": "response", "command": "prompt", "success": True})
         out({"type": "agent_start"})
+        if "COMPACT" in m.get("message", ""):
+            out({"type": "auto_compaction_start", "reason": "threshold"})
+            out({"type": "auto_compaction_end", "result": {"summary": "s"}, "aborted": m["message"] == "COMPACT-ABORT",
+                 "willRetry": False})
         cost = {"cost": {"total": 0.25}}
         out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "step"}],
                                                  "usage": cost, "stopReason": "toolUse"}})
@@ -264,6 +268,14 @@ class TheRunner(unittest.TestCase):
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed"]
         self.assertEqual(answers, ["step", "the run ended with an error: model not supported"])
         self.assertEqual(evs[-1], {"type": "turn.completed", "status": "completed", "total_cost_usd": 0.5})
+
+    def test_a_compaction_pi_makes_on_its_own_reaches_the_board(self):
+        """Pi squeezes the conversation by itself: the board hears it as an event its run reader knows, so ORCH's
+        next message carries the whole board view again. An aborted compaction changed nothing and stays quiet."""
+        known = lambda evs: [e for e in evs if e.get("type") in runs.COMPACTED_EVENTS]
+        self.assertEqual(len(known(self.run_pi(text="COMPACT"))), 1)
+        self.assertFalse(known(self.run_pi(text="COMPACT-ABORT")))
+        self.assertFalse(known(self.run_pi()))
 
     def test_compact(self):
         evs = self.run_pi(compact=True, compact_prompt="SQUEEZE")
