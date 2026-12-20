@@ -126,7 +126,8 @@ def privacy_tests(old: Any, new: Any, validator: Any) -> dict[str, Any]:
                              (root + "/file; note=keep", "<HOME>/file; note=keep")):
         require(new.sanitize(sample) == expected, "Unambiguous syntax lost")
         count += 1
-    for sample in ("ordinary annotation; path=relative", "Users are ordinary text", "R:Users/Synthetic", "prefixR:/Users/Synthetic", "passwords are not paths", "schema fields: type, default, properties"):
+    negatives = ("ordinary annotation; path=relative", "Users are ordinary text", "R:Users/Synthetic", "prefixR:/Users/Synthetic", "passwords are not paths", "schema fields: type, default, properties")
+    for sample in negatives:
         require(new.sanitize(sample) == sample and not new.artifact_privacy_issues(sample), "Ordinary safe text changed")
     nested = {"outer": [{"path": root + " Space/file", "argv": [root + " Space/file"]}], "safe": ["one", "two"]}
     clean_code = new.privacy.clean.__code__
@@ -205,7 +206,7 @@ def privacy_tests(old: Any, new: Any, validator: Any) -> dict[str, Any]:
             schema_count += 1
     require(not hasattr(new, "main") and not hasattr(new, "refresh_manifest") and not hasattr(new.privacy, "start_trial"), "Executable native surface remains")
     return {"old_secret_and_fixture_key_failures": 2, "old_suffix_leaks": old_suffix_count, "old_known_home_suffix_leaks": old_known_suffix_count, "old_schema_combinator_failure": True,
-            "path_cases": count, "split_boundaries": chunks, "schema_combinators": schema_count, "negative_controls": 6,
+            "path_cases": count, "split_boundaries": chunks, "schema_combinators": schema_count, "negative_controls": len(negatives),
             "single_pass_scalar_calls": calls, "crlf_and_nonroot_bytes_preserved": True}
 
 
@@ -270,6 +271,144 @@ def v6_tests(old5: Any, new: Any) -> dict[str, Any]:
     return {"old_typed_annotation_collisions": old_collisions, "old_non_message_chunk_misses": old_misses,
             "chunk_kinds": len(new.CHUNK_KINDS), "kind_split_boundaries": kind_boundaries, "typed_accepts": len(accepted) + 1,
             "distinct_annotation_digests": True, "message_only_metadata_scope_preserved": True}
+
+
+def ndjson(records: list[dict[str, Any]], newline: str = "\r\n", final: bool = True) -> bytes:
+    text = newline.join(json.dumps(item, ensure_ascii=True) for item in records)
+    return (text + (newline if final else "")).encode()
+
+
+def idless(text: str, number: int, kind: str) -> dict[str, Any]:
+    item = kind_row(text, number, kind)
+    del item["payload"]["params"]["update"]["messageId"]
+    return item
+
+
+def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
+    """Annotation variants, three-way splits, interleaving, missing ids, non-text blocks, escapes, fixtures."""
+    root = "R:" + "/Users/" + "SyntheticPerson"
+    home = Path(root)
+    spaced_root = "R:" + "/Users/" + "Synthetic Space"
+    counts = {"typed_preserved_annotations": 0, "typed_annotation_rejections": 0, "typed_trailing_period_cases": 0, "typed_directory_name_cases": 0,
+              "known_home_byte_cases": 0, "three_way_boundaries": 0, "interleaved_cases": 0, "missing_id_cases": 0,
+              "non_text_cases": 0, "line_ending_cases": 0, "escaped_char_cases": 0, "fixture_boundaries": 0,
+              "old_fixture_chunk_misses": 0}
+    for suffix in (" alpha", ", alpha", " (alpha)", ";alpha", "=alpha", " alpha beta"):
+        rejected(lambda suffix=suffix: new.sanitize({"cwd": root + suffix}, home=home))
+        rejected(lambda suffix=suffix: new.redact_recorded_bytes(json.dumps({"cwd": root + suffix}).encode()))
+        counts["typed_annotation_rejections"] += 1
+    # A control character ends the profile component, so an annotation after it is preserved, never swallowed.
+    tab_a = new.sanitize({"cwd": root + "\talpha"}, home=home)
+    tab_b = new.sanitize({"cwd": root + "\tbeta"}, home=home)
+    require(tab_a == {"cwd": "<HOME>\talpha"} and tab_b == {"cwd": "<HOME>\tbeta"}, "Control-separated annotation lost")
+    require(new.metadata_digest([tab_a]) != new.metadata_digest([tab_b]), "Control-separated annotation digests collapsed")
+    counts["typed_preserved_annotations"] = 2
+    for period, expected in ((".", "<HOME>."), ("..", "<HOME>..")):
+        require(new.sanitize({"cwd": root + period}, home=home) == {"cwd": expected}, "Trailing period dropped")
+        require(old5.sanitize({"cwd": root + period}, home=home) == {"cwd": "<HOME>"}, "Frozen period collapse not reproduced")
+        counts["typed_trailing_period_cases"] += 1
+    require(new.metadata_digest([{"cwd": root + "."}]) != new.metadata_digest([{"cwd": root}]), "Trailing period digest collapsed")
+    # A component followed by a path separator is a directory name, not an annotation: it is replaced whole
+    # and never leaks; all foreign directory names intentionally share one marker.
+    for name in ("Name, alpha", "Name, beta", "Name (alpha); x"):
+        out = new.sanitize({"cwd": "R:" + "/Users/" + name + "/file"}, home=home)
+        require(out == {"cwd": "<HOME>/file"} and "alpha" not in json.dumps(out), "Typed directory name leaked")
+        counts["typed_directory_name_cases"] += 1
+    data = json.dumps({"cwd": spaced_root}).encode()
+    rejected(lambda: new.redact_recorded_bytes(data))
+    require(new.redact_recorded_bytes(data, known_home=spaced_root) == data.replace(spaced_root.encode(), b"<HOME>"), "Known home bytes")
+    rejected(lambda: new.metadata_digest([{"cwd": spaced_root}]))
+    require(new.metadata_digest([{"cwd": spaced_root}], known_home=spaced_root) == new.metadata_digest([{"cwd": "<HOME>"}]), "Known home digest")
+    rows_known = [{"cwd": spaced_root}]
+    record = {"event_count": 1, "metadata_sha256": new.metadata_digest([{"cwd": "<HOME>"}]), "user_root_redaction": "recorded"}
+    new.canonicalize_user_root_metadata(record, rows_known, known_home=spaced_root)
+    rejected(lambda: new.canonicalize_user_root_metadata(record, rows_known))
+    chunk_rows = [kind_row(spaced_root[:12], 1, "agent_thought_chunk"), kind_row(spaced_root[12:], 2, "agent_thought_chunk")]
+    rejected(lambda: new.normalize_message_chunks(chunk_rows))
+    require(new.normalize_message_chunks(chunk_rows, known_home=spaced_root) == 2, "Known home chunk correction")
+    counts["known_home_byte_cases"] = 5
+    sample = root + "/f"
+    for kind in new.CHUNK_KINDS:
+        for first in range(1, len(sample) - 1):
+            for second in range(first + 1, len(sample)):
+                parts = [sample[:first], sample[first:second], sample[second:]]
+                records = [kind_row(text, number, kind) for number, text in enumerate(parts, 1)]
+                require(new.artifact_privacy_issues(records) or parts[0] != "R:", "Three-way split missed")
+                fixed = new.redact_recorded_bytes(ndjson(records), ndjson=True)
+                corrected = [json.loads(line) for line in fixed.splitlines()]
+                joined = "".join(item["payload"]["params"]["update"]["content"]["text"] for item in corrected)
+                require(joined == "<HOME>/f" and not new.artifact_privacy_issues(corrected), "Three-way correction")
+                require(new.redact_recorded_bytes(fixed, ndjson=True) == fixed and len(corrected) == 3, "Three-way idempotence")
+                counts["three_way_boundaries"] += 1
+    for kind in new.CHUNK_KINDS:
+        stream = [kind_row("R:/Users/Synth", 1, kind), kind_row("ordinary ", 2, kind), kind_row("eticPerson/f", 3, kind), kind_row("text", 4, kind)]
+        stream[0]["payload"]["params"]["update"]["messageId"] = "message-a"
+        stream[2]["payload"]["params"]["update"]["messageId"] = "message-a"
+        stream[1]["payload"]["params"]["update"]["messageId"] = "message-b"
+        stream[3]["payload"]["params"]["update"]["messageId"] = "message-b"
+        require(new.artifact_privacy_issues(stream), "Interleaved split missed")
+        corrected = [json.loads(line) for line in new.redact_recorded_bytes(ndjson(stream), ndjson=True).splitlines()]
+        texts = ["".join(item["payload"]["params"]["update"]["content"]["text"] for item in corrected if item["sequence"] in group) for group in ((1, 3), (2, 4))]
+        require(texts == ["<HOME>/f", "ordinary text"] and not new.artifact_privacy_issues(corrected), "Interleaved correction")
+        counts["interleaved_cases"] += 1
+    for kind in new.CHUNK_KINDS:
+        run = [idless("R:/Users/", 1, kind), idless("SyntheticPerson/f", 2, kind)]
+        require(new.artifact_privacy_issues(run), "Id-less run not joined")
+        corrected = [json.loads(line) for line in new.redact_recorded_bytes(ndjson(run), ndjson=True).splitlines()]
+        require("".join(item["payload"]["params"]["update"]["content"]["text"] for item in corrected) == "<HOME>/f", "Id-less correction")
+        broken = [idless("R:/Users/", 1, kind), {"sequence": 2, "direction": "recv", "payload": {"method": "other"}}, idless("SyntheticPerson/f", 3, kind)]
+        require(not new.artifact_privacy_issues(broken), "Interrupted id-less run was joined")
+        literal = [idless("R:/Users/", 1, kind), kind_row("SyntheticPerson/f", 2, kind)]
+        literal[1]["payload"]["params"]["update"]["messageId"] = "None"
+        require(not new.artifact_privacy_issues(literal), "Literal None id grouped with missing id")
+        counts["missing_id_cases"] += 1
+    blocks = [{"type": "resource_link", "uri": "file:///synthetic/doc.txt", "name": "doc"}, {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+              {"type": "audio", "data": "AAAA", "mimeType": "audio/wav"}, {"type": "resource", "resource": {"uri": "file:///synthetic/a", "text": "ordinary"}}]
+    for kind in ("agent_thought_chunk", "user_message_chunk", "agent_message_chunk"):
+        for block in blocks:
+            item = kind_row("x", 1, kind)
+            item["payload"]["params"]["update"]["content"] = block
+            require(not new.artifact_privacy_issues([item]), "Non-text block flagged")
+            blob = ndjson([item])
+            require(new.redact_recorded_bytes(blob, ndjson=True) == blob, "Non-text block bytes changed")
+            counts["non_text_cases"] += 1
+        bad = kind_row("x", 1, kind)
+        del bad["payload"]["params"]["update"]["content"]["text"]
+        require(new.artifact_privacy_issues([bad]), "Text block without text accepted")
+        rooted = kind_row("x", 1, kind)
+        rooted["payload"]["params"]["update"]["content"] = {"type": "resource_link", "uri": root + "/f", "name": "doc"}
+        require(new.artifact_privacy_issues([rooted]), "Root in non-text block missed")
+        fixed = new.redact_recorded_bytes(ndjson([rooted]), ndjson=True)
+        require(root.encode() not in fixed and b"<HOME>/f" in fixed, "Root in non-text block not corrected")
+        counts["non_text_cases"] += 2
+    split = [kind_row(root[:10], 1, "user_message_chunk"), kind_row(root[10:] + "/f", 2, "user_message_chunk")]
+    for newline, final in (("\n", True), ("\n", False), ("\r\n", False), ("\r\n", True)):
+        blob = ndjson(split, newline, final)
+        fixed = new.redact_recorded_bytes(blob, ndjson=True)
+        require(fixed.endswith(newline.encode()) == final and fixed.count(newline.encode()) == (2 if final else 1), "Line endings changed")
+        require(new.redact_recorded_bytes(fixed, ndjson=True) == fixed and not new.artifact_privacy_issues([json.loads(x) for x in fixed.splitlines()]), "Line ending idempotence")
+        counts["line_ending_cases"] += 1
+    for prefix in ("\u00e9", "\U0001F600", "\u4e2d\u6587"):
+        records = [kind_row(prefix + " " + root[:10], 1, "agent_thought_chunk"), kind_row(root[10:] + "/f", 2, "agent_thought_chunk")]
+        fixed = new.redact_recorded_bytes(ndjson(records), ndjson=True)
+        corrected = [json.loads(line) for line in fixed.splitlines()]
+        joined = "".join(item["payload"]["params"]["update"]["content"]["text"] for item in corrected)
+        require(joined == prefix + " <HOME>/f" and fixed.count(b"\\u") >= (1 if prefix != "\U0001F600" else 2), "Escaped characters changed")
+        counts["escaped_char_cases"] += 1
+    fixture = "windows-protocol-" + "T708-synthetic_control"
+    for kind in new.CHUNK_KINDS:
+        for cut in range(1, len(fixture)):
+            records = [kind_row(fixture[:cut], 1, kind), kind_row(fixture[cut:], 2, kind)]
+            old_records = json.loads(json.dumps(records))
+            if kind != "agent_message_chunk":
+                counts["old_fixture_chunk_misses"] += old5.normalize_message_chunks(old_records) == 0
+            require(new.artifact_privacy_issues(records), "Fixture split missed")
+            new.normalize_message_chunks(records)
+            joined = "".join(item["payload"]["params"]["update"]["content"]["text"] for item in records)
+            require(joined == "<FIXTURE_ROOT>" and not new.artifact_privacy_issues(records), "Fixture correction")
+            counts["fixture_boundaries"] += 1
+    require(counts["old_fixture_chunk_misses"] > 0, "Frozen fixture chunk bypass not reproduced")
+    return counts
 
 
 def loader_tests(boot: Any, scratch: Path, digest: str) -> dict[str, Any]:
@@ -412,7 +551,8 @@ def worker(require_symlinks: bool) -> dict[str, Any]:
         privacy = privacy_tests(old, registry.load("finalize_evidence"), validator)
         boot5 = load_file("frozen_bootstrap_v5", ROOT / "privacy-bootstrap-v5/run.py")
         old5 = boot5.AuthenticatedModules(ROOT / "privacy-v5", V5_MANIFEST).load("finalize_evidence")
-        privacy["v6"] = v6_tests(old5, registry.load("finalize_evidence"))
+        normalizer_v6 = registry.load("finalize_evidence")
+        privacy["v6"] = {**v6_tests(old5, normalizer_v6), **v6_extended_tests(old5, normalizer_v6)}
         loader = loader_tests(boot, scratch, digest)
         containment = manifest_tests(boot, validator, scratch, require_symlinks)
         retained = scratch / "retained-copy"
@@ -422,6 +562,10 @@ def worker(require_symlinks: bool) -> dict[str, Any]:
         classifications = validator.scan_snapshot(snapshot)
         require(classifications == 10, "Pinned source/schema controls count")
         validator.main(retained, "manifest.privacy-v2.json", expected_sha256=v2pin)
+        outcome_checks = "PASS"  # validator.main raised on any failed historical outcome, so reaching here is the observation.
+        metadata = json.loads(snapshot.payloads["redaction_metadata.json"])
+        metadata_records = len(metadata)
+        metadata_events = sum(record["event_count"] for record in metadata.values())
         normalizer = registry.load("finalize_evidence")
         byte_identity_files = 0
         for name, data in snapshot.payloads.items():
@@ -448,7 +592,7 @@ def worker(require_symlinks: bool) -> dict[str, Any]:
         return {"optimized": not __debug__, "core_classifications": core_classifications, "frozen_files_checked_twice": len(entries),
                 "privacy": privacy, "loader": loader, "containment": containment, "real_cli": "PASS; archival selector rejected",
                 "retained_copy": {"files": len(snapshot.payloads), "classifications": classifications, "byte_identity_files": byte_identity_files,
-                    "historical_outcome_checks": "PASS", "metadata_records": 15, "events": 919}}
+                    "historical_outcome_checks": outcome_checks, "metadata_records": metadata_records, "events": metadata_events}}
 
 
 def main() -> None:

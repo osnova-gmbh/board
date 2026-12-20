@@ -47,7 +47,10 @@ def artifact_privacy_issues(value: Any, *, schema_definition: bool = False) -> l
                     issues.append("malformed ACP update")
                 elif update.get("sessionUpdate") in CHUNK_KINDS:
                     content = update.get("content")
-                    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+                    # Non-text blocks (image, audio, resource links) legitimately carry no text; their
+                    # strings are still scanned row by row. A text block must carry a string.
+                    if not isinstance(content, dict) or (
+                            content.get("type", "text") == "text" and not isinstance(content.get("text"), str)):
                         issues.append("malformed ACP message content")
             for chunks in message_chunks(item).values():
                 joined = "".join(chunk["text"] for chunk in chunks)
@@ -81,31 +84,36 @@ def sanitize(value: Any, *, structured_path: bool = False, home: Path | None = N
 
 def message_chunks(rows: list[Json], kinds: tuple[str, ...] = CHUNK_KINDS) -> dict[tuple[str, str, str], list[Json]]:
     groups: dict[tuple[str, str, str], list[Json]] = {}
+    run = 0
+    previous: tuple[str, str] | None = None
     for row in rows:
-        if not isinstance(row, dict):
+        payload = row.get("payload") if isinstance(row, dict) else None
+        params: Any = payload.get("params") if isinstance(payload, dict) and payload.get("method") == "session/update" else None
+        update: Any = params.get("update") if isinstance(params, dict) else None
+        content = update.get("content") if isinstance(update, dict) and update.get("sessionUpdate") in kinds else None
+        if not isinstance(content, dict) or content.get("type", "text") != "text" or not isinstance(content.get("text"), str):
+            previous = None  # Any other row interrupts an id-less run.
             continue
-        payload = row.get("payload")
-        if not isinstance(payload, dict) or payload.get("method") != "session/update":
-            continue
-        params = payload.get("params")
-        if not isinstance(params, dict):
-            continue
-        update = params.get("update")
-        if not isinstance(update, dict) or update.get("sessionUpdate") not in kinds:
-            continue
-        content = update.get("content")
-        if not isinstance(content, dict) or not isinstance(content.get("text"), str):
-            continue
-        key = (str(update.get("sessionUpdate")), str(params.get("sessionId")), str(update.get("messageId", params.get("messageId"))))
+        stream = (str(update.get("sessionUpdate")), str(params.get("sessionId")))
+        message_id = update.get("messageId", params.get("messageId"))
+        if message_id is None:
+            # An absent id gives no message boundary: join only an uninterrupted run of one stream.
+            if previous != stream:
+                run += 1
+            previous = stream
+            key = (*stream, "run:" + str(run))
+        else:
+            previous = None
+            key = (*stream, "id:" + str(message_id))
         groups.setdefault(key, []).append(content)
     return groups
 
-def chunk_edits(rows: list[Json]) -> dict[int, list[Edit]]:
+def chunk_edits(rows: list[Json], known_home: str | None = None) -> dict[int, list[Edit]]:
     """Map joined root spans back to the original content objects and offsets."""
     edits: dict[int, list[Edit]] = {}
     for chunks in message_chunks(rows).values():
         joined = "".join(chunk["text"] for chunk in chunks)
-        matches = sorted(root_edits(joined)
+        matches = sorted(root_edits(joined, known_home=known_home)
                          + [(m.start(), m.end(), "<FIXTURE_ROOT>") for m in FIXTURE_PREFIX.finditer(joined)])
         # A fixture-like profile can overlap a user-root span. The enclosing root wins.
         nonoverlapping: list[Edit] = []
@@ -126,9 +134,9 @@ def chunk_edits(rows: list[Json]) -> dict[int, list[Edit]]:
             start = end
     return edits
 
-def normalize_message_chunks(rows: list[Json]) -> int:
+def normalize_message_chunks(rows: list[Json], known_home: str | None = None) -> int:
     """Redact joined roots without moving events or changing their metadata."""
-    edits = chunk_edits(rows)
+    edits = chunk_edits(rows, known_home)
     changed = 0
     for chunks in message_chunks(rows).values():
         for chunk in chunks:
@@ -138,7 +146,7 @@ def normalize_message_chunks(rows: list[Json]) -> int:
                 changed += chunk["text"] != original
     return changed
 
-def redact_recorded_bytes(data: bytes, *, ndjson: bool = False) -> bytes:
+def redact_recorded_bytes(data: bytes, *, ndjson: bool = False, known_home: str | None = None) -> bytes:
     """Passive root correction: retain every byte outside exact serialized root spans.
 
     Keys are rejected before writing. Joined ACP roots retain their original rows,
@@ -158,7 +166,7 @@ def redact_recorded_bytes(data: bytes, *, ndjson: bool = False) -> bytes:
     value = ([json.loads(line, object_pairs_hook=unique_keys) for line in text.splitlines() if line.strip()]
              if ndjson else json.loads(text, object_pairs_hook=unique_keys))
     rows = [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
-    joined_edits = chunk_edits(rows)
+    joined_edits = chunk_edits(rows, known_home)
     tokens = iter(re.finditer(r'"(?:\\.|[^"\\])*"', text))
     replacements: list[Edit] = []
 
@@ -198,23 +206,24 @@ def redact_recorded_bytes(data: bytes, *, ndjson: bool = False) -> bytes:
             for child in item:
                 walk(child, structured_path=structured_path)
         elif isinstance(item, str):
-            string_token(item, root_edits(item, structured_path=structured_path) if overrides is None else overrides)
+            string_token(item, root_edits(item, structured_path=structured_path, known_home=known_home) if overrides is None else overrides)
 
     walk(value)
     return apply_edits(text, sorted(replacements)).encode("utf-8")
 
-def metadata_digest(rows: list[Json], *, redact_sensitive: bool = True, redact_user_paths: bool = True) -> str:
+def metadata_digest(rows: list[Json], *, redact_sensitive: bool = True, redact_user_paths: bool = True,
+                    known_home: str | None = None) -> str:
     metadata = json.loads(json.dumps(rows))
     for chunks in message_chunks(metadata, MESSAGE_KINDS).values():
         for chunk in chunks:
             chunk["text"] = "<AGENT_MESSAGE_TEXT>"
     if redact_user_paths:
-        metadata = redact_user_roots(metadata)
+        metadata = redact_user_roots(metadata, known_home=known_home)
     if redact_sensitive:
         metadata = privacy.clean(metadata)
     return hashlib.sha256(json.dumps(metadata, sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
 
-def canonicalize_user_root_metadata(record: Json, rows: list[Json]) -> None:
+def canonicalize_user_root_metadata(record: Json, rows: list[Json], known_home: str | None = None) -> None:
     """Check the old protected digest before extending its approved root canonicalization."""
     if len(rows) != record["event_count"]:
         raise ValueError("User-root correction changed the protected event count")
@@ -223,7 +232,7 @@ def canonicalize_user_root_metadata(record: Json, rows: list[Json]) -> None:
         if old_digest != record["metadata_sha256"]:
             raise ValueError("Pre-correction metadata did not match the checked privacy ledger")
         record["pre_user_root_metadata_sha256"] = old_digest
-        record["metadata_sha256"] = metadata_digest(rows)
+        record["metadata_sha256"] = metadata_digest(rows, known_home=known_home)
         record["user_root_redaction"] = "Windows profile roots canonicalized; pre-correction metadata checked and retained"
-    elif metadata_digest(rows) != record["metadata_sha256"]:
+    elif metadata_digest(rows, known_home=known_home) != record["metadata_sha256"]:
         raise ValueError("Canonical user-root metadata did not match the privacy ledger")

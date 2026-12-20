@@ -2,17 +2,17 @@
   "package": {
     "path": "privacy-v6",
     "manifest": "manifest.privacy-v6.json",
-    "manifest_sha256": "2df19114686bc52486a2fee88f811bfcd28c8c5f3697ee1c4674ecb1464dbae2",
+    "manifest_sha256": "35014c97062438a2bcea873f9fed8cf86119dbfe5c916914c4e4e77711f757a4",
     "payload_files": 10,
     "complete_privacy_scan": "PASS; zero classifications (package self-scan run by the harness)"
   },
   "external_indexes": {
     "privacy-bootstrap-v6": "e76d8f86541f9d15a14bd8ed5dd8c2b2e2a1e484537b65954f3456dbaa29406b",
-    "privacy-v6-tests": "f1d7d6af54eb24473946a1e33483c0e1c5e2d2f91aa30118588ec376065df1e3"
+    "privacy-v6-tests": "15f57846f0b6af26437964bf2b3b5d477617deda0d1ab4158bc96b7d44be3043"
   },
   "results": {
     "path": "privacy-v6-tests/results.json",
-    "sha256": "74397ebfc04f9086237d4bdd7d409665c0bcdab1d3a6e8943dc37cf5b83654c2",
+    "sha256": "23fd9663c19f2fe7deea1c84a943daad39b3b9bdc119c41d4d1cff6e30145a91",
     "normal_and_optimized": "PASS"
   },
   "checks": [
@@ -32,12 +32,12 @@
       "stdout": "Success: no issues found in 7 source files"
     },
     {
-      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 2df19114686bc52486a2fee88f811bfcd28c8c5f3697ee1c4674ecb1464dbae2",
+      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 35014c97062438a2bcea873f9fed8cf86119dbfe5c916914c4e4e77711f757a4",
       "exit_code": 0,
       "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
     },
     {
-      "command": "python -B -I -O privacy-bootstrap-v6/run.py --expected-sha256 2df19114686bc52486a2fee88f811bfcd28c8c5f3697ee1c4674ecb1464dbae2",
+      "command": "python -B -I -O privacy-bootstrap-v6/run.py --expected-sha256 35014c97062438a2bcea873f9fed8cf86119dbfe5c916914c4e4e77711f757a4",
       "exit_code": 0,
       "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
     }
@@ -58,7 +58,7 @@
   },
   "code_changes_only": true,
   "prompts_or_native_launch_request_changes": false,
-  "review_status": "v5 independent review: PASS WITH FINDINGS (two in-scope findings corrected here); independent review of v6: PENDING; no native reviewer launch; prior verdicts unchanged",
+  "review_status": "v5 independent review: PASS WITH FINDINGS (two findings corrected here); first v6 build reviewed statically only (shell unavailable to the reviewer): PASS WITH FINDINGS, eight findings addressed in this build; independent review of this corrected build: PENDING; no native reviewer launch; prior verdicts unchanged",
   "limitations": [
     "Actual Windows symbolic links unsupported (error 1314); mandatory capability test fails as expected",
     "Windows os.O_NOFOLLOW unavailable; no atomic flag guarantee claimed",
@@ -71,22 +71,35 @@
   "transfer": "Pull request branch only; identifying originals withheld; source and sibling checkouts unchanged",
   "external_synthetic_controls": {
     "index": "privacy-v6-verification/synthetic-control-index.json",
-    "file_sha256": "eabaf16e1ad0fbd37012d398207fc759515c2b20ee09c320e26f4e37bf19e9c4",
-    "line_count": 11,
+    "file_sha256": "c66493665a160bdef97fbdcb452941915fb5d3bc7496849ddff9798a64fab00f",
+    "line_count": 12,
     "meaning": "Only invented test values; inspected exact line controls, never historical identifying values"
   },
   "complete_external_scan": {
     "files": 13,
-    "synthetic_source_line_classifications": 11,
+    "synthetic_source_line_classifications": 12,
     "hash_and_privacy_result": "PASS"
   },
   "new_behavior": {
     "chunk_kinds": 3,
     "distinct_annotation_digests": true,
+    "escaped_char_cases": 3,
+    "fixture_boundaries": 114,
+    "interleaved_cases": 3,
     "kind_split_boundaries": 198,
+    "known_home_byte_cases": 5,
+    "line_ending_cases": 4,
     "message_only_metadata_scope_preserved": true,
+    "missing_id_cases": 3,
+    "non_text_cases": 18,
+    "old_fixture_chunk_misses": 76,
     "old_non_message_chunk_misses": 54,
     "old_typed_annotation_collisions": 4,
-    "typed_accepts": 5
+    "three_way_boundaries": 900,
+    "typed_accepts": 5,
+    "typed_annotation_rejections": 6,
+    "typed_directory_name_cases": 3,
+    "typed_preserved_annotations": 2,
+    "typed_trailing_period_cases": 2
   }
 }

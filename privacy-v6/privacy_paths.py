@@ -27,6 +27,11 @@ def root_edits(text: str, *, structured_path: bool = False, known_home: str | No
             typed = text[left:right]
             typed_suffix = right < len(text) and text[right] in "\\/"
             typed_known = known_home is not None and canonical_root(typed) == canonical_root(known_home)
+            # As in free text, trailing periods are syntax: they stay outside the marker, so
+            # `name.` and `name` remain distinguishable. Windows profile names cannot end with one.
+            while not (typed_suffix or typed_known) and typed.endswith("."):
+                typed = typed[:-1]
+                right -= 1
             typed_profile = re.sub(_PREFIX, "", typed, count=1, flags=re.IGNORECASE)
             if not (typed_suffix or typed_known or _COMPACT.fullmatch(typed_profile)):
                 raise ValueError("Ambiguous typed path annotation; keep annotations in a separate field")

@@ -10,8 +10,8 @@
       "source_sha256": "3bd94b77812203c4bd0a6559ab4e6fc2452f7d224e874cbbe678a19d0182c20a",
       "source_bytes": 4954,
       "replacement": "privacy-v6/privacy_paths.py",
-      "replacement_sha256": "c1ba26e78f988f9b1b3b443aa4e7cc50740e174f3be40ded96fdcd3e12b0ea00",
-      "replacement_bytes": 5621,
+      "replacement_sha256": "4ffa4b33c37626671e9c9457435be92257fcaf5334eef80b0041b256307ec076",
+      "replacement_bytes": 5953,
       "edits": [
         {
           "operation": "insert",
@@ -21,7 +21,7 @@
           ],
           "replacement_lines": [
             25,
-            32
+            37
           ]
         }
       ]
@@ -61,8 +61,8 @@
       "source_sha256": "c74d2eeef1fe250f9c46f9a23ebbcb114cd7474ac5ab6024e38b8edd3fe4c034",
       "source_bytes": 11216,
       "replacement": "privacy-v6/finalize_evidence.py",
-      "replacement_sha256": "6c371afbf515424fad2e9276f3c113cd8e9e133a23e575c36501398c2e3b1d36",
-      "replacement_bytes": 11524,
+      "replacement_sha256": "8c432bb3d74b43a327196e294471b812901310532cbe31d2c44b48fbfc939ca5",
+      "replacement_bytes": 12570,
       "edits": [
         {
           "operation": "replace",
@@ -100,34 +100,133 @@
         {
           "operation": "replace",
           "source_lines": [
+            47,
+            47
+          ],
+          "replacement_lines": [
+            50,
+            53
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
             79,
             80
           ],
           "replacement_lines": [
-            82,
-            83
+            85,
+            88
           ]
         },
         {
           "operation": "replace",
           "source_lines": [
-            91,
-            91
+            82,
+            82
           ],
           "replacement_lines": [
-            94,
-            94
+            90,
+            95
           ]
         },
         {
           "operation": "replace",
           "source_lines": [
-            96,
+            84,
             96
           ],
           "replacement_lines": [
-            99,
-            99
+            97,
+            107
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            100,
+            100
+          ],
+          "replacement_lines": [
+            111,
+            111
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            105,
+            105
+          ],
+          "replacement_lines": [
+            116,
+            116
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            126,
+            126
+          ],
+          "replacement_lines": [
+            137,
+            137
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            128,
+            128
+          ],
+          "replacement_lines": [
+            139,
+            139
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            138,
+            138
+          ],
+          "replacement_lines": [
+            149,
+            149
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            158,
+            158
+          ],
+          "replacement_lines": [
+            169,
+            169
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            198,
+            198
+          ],
+          "replacement_lines": [
+            209,
+            209
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            203,
+            203
+          ],
+          "replacement_lines": [
+            214,
+            215
           ]
         },
         {
@@ -137,8 +236,52 @@
             205
           ],
           "replacement_lines": [
-            208,
-            208
+            217,
+            217
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            209,
+            209
+          ],
+          "replacement_lines": [
+            221,
+            221
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            214,
+            214
+          ],
+          "replacement_lines": [
+            226,
+            226
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            223,
+            223
+          ],
+          "replacement_lines": [
+            235,
+            235
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            225,
+            225
+          ],
+          "replacement_lines": [
+            237,
+            237
           ]
         }
       ]
@@ -276,12 +419,42 @@
     {
       "id": "typed-path-annotation-collision",
       "location": "privacy-v6/privacy_paths.py",
-      "change": "typed path values holding an inline annotation without a path suffix, exact known home or compact name now raise instead of collapsing to one marker"
+      "change": "typed path values holding an inline annotation without a path suffix, exact known home or compact name raise instead of collapsing to one marker; trailing periods stay outside the marker"
     },
     {
       "id": "split-root-other-chunk-kinds",
       "location": "privacy-v6/finalize_evidence.py",
       "change": "joined-root scanning and correction cover agent_message_chunk, agent_thought_chunk and user_message_chunk; groups are keyed by kind; metadata digests keep their historical message-only scope"
+    },
+    {
+      "id": "known-home-in-byte-and-digest-paths",
+      "location": "privacy-v6/finalize_evidence.py",
+      "change": "optional known_home argument reaches redact_recorded_bytes, chunk correction, metadata_digest and canonicalize_user_root_metadata; default none stays fail-closed"
+    },
+    {
+      "id": "typed-directory-names",
+      "location": "privacy-v6/privacy_paths.py",
+      "change": "documented decision, no code change: a component followed by a path separator is a directory name and is replaced whole; foreign directory names share one marker by design"
+    },
+    {
+      "id": "non-text-content-blocks",
+      "location": "privacy-v6/finalize_evidence.py",
+      "change": "image, audio, resource-link and resource blocks are no longer reported as malformed; only text blocks must carry a string; other strings are still scanned row by row"
+    },
+    {
+      "id": "missing-message-ids",
+      "location": "privacy-v6/finalize_evidence.py",
+      "change": "chunks without a message id join only as an uninterrupted run of one stream; any other row ends the run; a missing id is never confused with the literal id None"
+    },
+    {
+      "id": "observed-receipt-counts",
+      "location": "privacy-v6-tests/verify_v6.py",
+      "change": "negative-control, metadata-record and event counts are computed from the observed data instead of written by hand"
+    },
+    {
+      "id": "fixture-root-chunk-kinds",
+      "location": "privacy-v6/finalize_evidence.py",
+      "change": "joined fixture-prefix correction now also applies inside thought and user chunk text; documented in the report; retained artifacts byte identical"
     }
   ],
   "findings_not_addressed": [

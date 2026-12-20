@@ -6,8 +6,8 @@ changes only**. No prompts, prompt templates, installed native executables,
 launch/request sources, wire records, historical verdicts or source ledgers were
 changed or executed.
 
-Version 6 corrects two findings from the independent review of version 5 and
-keeps everything else byte-identical in behavior:
+Version 6 corrects findings from the independent review of version 5 and of its own
+first build, and keeps everything else unchanged in behavior. The first two:
 
 1. **Typed path annotations.** A typed path field (`path`, `cwd`, `home`,
    `codexHome`, `fixture_root`, `argv`) used to replace the whole profile
@@ -24,10 +24,33 @@ keeps everything else byte-identical in behavior:
    pass changes nothing. Metadata digests keep their historical scope (agent message
    text only), so existing protected digests are unchanged.
 
-Not changed, and not claimed: roots glued to a word character, dot-segment and
-other path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, and
-`tool_call_update` content, which is not a chunk stream. These remain documented
-limitations for a later explicit decision.
+Follow-up corrections made after the independent review of this package:
+
+3. Trailing periods stay outside the typed marker, so `name.` and `name` remain
+   distinguishable (Windows profile names cannot end with a period).
+4. An exact known home now reaches byte redaction, chunk correction, metadata
+   digests and canonical metadata through an optional `known_home` argument. The
+   default keeps the fail-closed behavior.
+5. Non-text content blocks (image, audio, resource link, resource) are no longer
+   reported as malformed. They carry no text to join; their other strings are still
+   scanned row by row. Only a text block must carry a string.
+6. Chunks without a message id are joined only as an uninterrupted run of one
+   stream; any other row ends the run, and a missing id is never confused with the
+   literal id `None`. An unrelated adjacent message without an id can still be
+   joined, which fails closed.
+7. Receipt counts for negative controls, metadata records and events are computed
+   from observed data, not written by hand.
+8. Fixture-root correction: joined fixture-prefix matches are now also corrected
+   inside thought and user chunk text. Version 5 did this only for agent message
+   chunks. The 47 retained corrected artifacts remain byte identical.
+
+Documented limits, not claimed as closed: a typed value whose profile component is
+followed by a path separator is a directory name, not an annotation. It is replaced
+whole, never leaks, and all foreign directory names share one marker by design.
+A compact annotation such as `name.alpha` is indistinguishable from a profile name.
+Also not covered: roots glued to a word character, dot-segment and other
+path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, and
+`tool_call_update` content, which is not a chunk stream.
 
 The entry point is `../privacy-bootstrap-v6/run.py`, a separately retained trusted
 bootstrap authenticated by the digest in `../privacy-v6-verification/HANDOFF.md`.
