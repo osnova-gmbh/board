@@ -156,11 +156,16 @@ RELEASE_NOTES = re.compile(r"(?i)\breleases?[\s-]+notes?\b")
 NOT_PROD = re.compile(r"(?i)\b(?:non|pre)[\s-]+(?:production|prod|live)\b")
 
 
+# a branch named release-<topic> ("release-prov-task2") is a feature branch about a release, not the release branch
+# (release, release/1.2, release-1.2, release-v3: policy.RELEASE_BRANCH). It is read as the feature branch it is
+RELEASE_TOPIC = re.compile(r"(?i)(?<![\w./-])(releases?[-_](?!v?\d)[A-Za-z][\w.-]*[\w])(?![\w/-])")
+
+
 def _branch_words(s: str) -> tuple[str, str]:
     """The sentence without where a PR goes or a branch started ("open a PR into main", "a branch off main"), and the
     same without the branch names that only carry a protected word in their path ("feat/main-menu"). A name that starts
-    with a protected one ("release/1.2") stays: it is that branch."""
-    plain = NOT_PROD.sub(" ", RELEASE_NOTES.sub(" ", s))
+    with a protected one ("release/1.2") stays: it is that branch. A release-<topic> branch is a feature branch."""
+    plain = NOT_PROD.sub(" ", RELEASE_NOTES.sub(" ", RELEASE_TOPIC.sub(r"feat/\1", s)))
     rest = BRANCH_START.sub(" ", PR_BASE.sub(lambda m: m.group("pr") + m.group("mid") + " ", plain))
     names = re.sub(r"(?i)(?<![\w/-])(?!(?:origin|upstream)/)(?!" + _PROTECTED_HEAD + r")[\w-]+/[\w./-]+", " ", rest)
     return rest, names
@@ -699,6 +704,26 @@ def _names_production(s: str, pol: dict) -> bool:
 UNNAMED = "production?"        # a deploy that names no environment: production, unless the sender says it is a test one
 
 
+# "live" said of something of the thread's own on this PC: "a local live server", "the live server on localhost",
+# "live data in a temp folder". 19 Dec: buttons for a live end-to-end verification against a local server were
+# dropped as giving the user's go-ahead for changing production
+_LOCAL = r"(?:local|localhost|127\.0\.0\.1|\[::1\]|throwaway|disposable|temporary|temp|isolated|sandbox(?:ed)?)"
+LOCAL_LIVE = re.compile(r"(?i)\b(?:" + _LOCAL + r"|(?:its|your|their)\s+own)\s+(?:[\w-]+\s+)?live\b|"
+                        r"\blive\s+(?:[\w/-]+\s+){0,3}?(?:on|at|against|in|with)\s+(?:(?:a|an|the|its|your|their)\s+)?"
+                        r"(?:own\s+)?" + _LOCAL + r"(?![\w-])")
+# ...and only for a check: running, testing, verifying it. A change to it ("restart the live server on localhost") is
+# still read as one: the user's own live board may run on this PC
+CHECK_WORDS = re.compile(r"(?i)\b(tests?|testing|verif\w*|checks?|trials?|proofs?|e2e|end-to-end|smoke|uat|acceptance)\b")
+
+
+def _local_live_check(s: str, text: str, pol: dict) -> bool:
+    """The matched "live" phrase is a check against something of the thread's own on this PC, and the sentence names no
+    production and changes nothing."""
+    return (bool(re.search(r"(?i)\blive\b", text)) and bool(LOCAL_LIVE.search(s)) and bool(CHECK_WORDS.search(s))
+            and not re.search(r"(?i)\b(production|prod|prd)\b", s) and not policy.prod_name(s, pol)
+            and not CHANGE_WORDS.search(NO_CHANGE.sub(" ", s)))
+
+
 def _env(s: str, pol: dict) -> str:
     """production when the sentence names production, a test environment when it names one, else UNNAMED."""
     if _names_production(s, pol):
@@ -718,7 +743,8 @@ def _amounts(s: str) -> list[float]:
 
 def classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") -> list[str]:
     """The policy classes of one matched phrase, read in its sentence. Never empty for a phrase that names a step;
-    [] only for an HTTP read of another site, which is nobody's decision. A deploy that names no environment comes
+    [] only for an HTTP read of another site, which is nobody's decision, and for a live check against something of
+    the thread's own on this PC (_local_live_check). A deploy that names no environment comes
     back as UNNAMED. whole: the text the sentence stands in (an amount of money may be named a sentence later).
     A sentence that says read-only and names no change ("read-only access to the production logs") is a production
     read, not a production change."""
@@ -770,6 +796,8 @@ def _classes_of(s: str, m: re.Match, pol: dict | None = None, whole: str = "") -
         # no amount named anywhere: a commitment (buying, a plan, credits, a card) is big; a paid run or call is small
         return ["spend-big"] if COMMITMENT.search(text) else ["spend-small"]
     if part == "live":
+        if _local_live_check(s, text, pol):
+            return []                                    # a live check of a server of its own on this PC: local work
         if re.search(r"production|prod\b|live", text) or policy.prod_name(text, pol) or not PEOPLE_WORDS.search(text):
             reads = READ_WORDS.search(s) or verb in ("access", "connect", "connects", "connected", "connecting", "query", "queries")
             return ["production-read"] if reads and not CHANGE_WORDS.search(NO_CHANGE.sub(" ", s)) else ["production"]
@@ -1046,8 +1074,12 @@ def affirmed(text: str | None, pol: dict | None = None, declared: tuple[str, ...
     out: dict[str, str] = {}
     do_it = _does_it(text)                  # "Don't just describe publishing; do it now.": the "it" points back
     gated = gated_spans(text)
+    # Reuse phrase matches within this message only. Gating still depends on each occurrence’s position.
+    matches: dict[str, list[re.Match]] = {}
     for pos, s in _sentences(text):
-        for m in _step_matches(s, pol):
+        if s not in matches:
+            matches[s] = _step_matches(s, pol)
+        for m in matches[s]:
             if not (do_it and not _feature_step(s, m)) and _not_asked(text, s, m, pos, gated):
                 continue
             for c in classes_of(s, m, pol, text):
