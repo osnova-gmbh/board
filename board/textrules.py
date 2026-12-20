@@ -1027,7 +1027,13 @@ MOCK_ONLY = re.compile(
     r"|(?<!not )(?<!never )(?<!n't )\b(?:tested|testing|verified|validated)\s+"
     r"(?:only|solely|exclusively)\s+(?:with|using|against|on)\s+"
     r"(?:mocks?|mocked\s+\w+|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
-    r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
+    r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b"
+    r"|(?<!not )(?<!never )(?<!n't )\b(?:only|solely|exclusively) (?:tested|verified|validated|ran tests?) "
+    r"(?:with|using|against|on) (?:mocks?|mocked \w+|stubs?|FakeRequest|stubbed handlers)\b"
+    r"|(?<!not )(?<!never )(?<!n't )\b(?:used|tested with|verified with) (?:mocks?|stubs?) only\b")
+UNTESTED_LIVE = re.compile(
+    r"(?i)\b(?:did not|didn't|never|have not|haven't) (?:test(?:ed)?|check(?:ed)?|verif(?:y|ied)|tr(?:y|ied)|run|ran) "
+    r"(?:(?:it|this|that|the change|the fix) )?(?:live|end-to-end|in a real session)\b")
 
 
 # A sentence that states the gate itself ("the decider refuses to mark a thread complete if it skipped a live trial")
@@ -1043,6 +1049,7 @@ def verification_gap(answer: str, summary: str = "") -> str:
         sentence = re.sub(r"(?i)\b(?:not|never) (?:skipped|deferred)\b", "", sentence)
         if RULE_STATEMENT.search(sentence):
             continue
-        if (LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence)) or MOCK_ONLY.search(sentence):
+        if ((LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence))
+                or MOCK_ONLY.search(sentence) or UNTESTED_LIVE.search(sentence)):
             return short(sentence, 300)
     return ""

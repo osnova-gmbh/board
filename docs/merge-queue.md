@@ -60,15 +60,22 @@ Bring current main into the fix or revert and wait for its own CI to go green. W
 
 ## Native cloud ownership
 
-For Codex and Antigravity, Board checks for a successful origin push in a saved
-run bound to the same thread and repository. It records the evidence in
+For Codex and Antigravity, Board checks the latest GitHub activity on the exact
+branch. The signed-in account must own the PR and have pushed its head to this
+repository during the thread's native run. The PR and all returned commits must
+postdate thread creation. Both attribution and landing require the configured
+integration branch, or the default branch when no integration branch is configured.
+
+Use a standalone `git push origin <full-sha>:refs/heads/<branch>` with the actual
+commit and branch. When command events are absent, Board can instead match the
+branch assigned before launch to the native session and GitHub update. A missing
+or failed command completion cannot stand in for a successful push. Board records evidence in
 `data/own-branches/<thread>.json` and `decisions.jsonl`. A PR link, author,
 date or branch name alone cannot establish ownership.
 
 When another thread already claims the branch, Board reports the conflict
 even if push evidence is missing. Leave both ownership records intact and
-use a fresh feature branch from the requesting thread. The runner must
-report the push and its successful completion.
+use a fresh assigned feature branch from the requesting thread.
 
 Attribution alone does not queue a PR. A head-pinned merge request still needs
 repository authorization and green CI. Trunk receives `/trunk merge` (or

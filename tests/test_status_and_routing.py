@@ -359,6 +359,12 @@ class OneAcceptButton(Base):
     def test_exclusively_mocked_checks_require_continuation(self):
         self.check_verification_continues("I tested exclusively with mocks.")
 
+    def test_only_tested_with_mocks_requires_continuation(self):
+        self.check_verification_continues("I only tested with mocks.")
+
+    def test_no_live_test_requires_continuation(self):
+        self.check_verification_continues("I did not test this live.")
+
     def test_complete_rejected_for_only_fake_request_tests(self):
         self.check_verification_continues("The new tests only use FakeRequest and stubbed handlers.")
 

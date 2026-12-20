@@ -254,3 +254,4 @@ This addition replaces the "user-only list" of the hard rules and the "always pa
 - Report: what changed (files, functions), test output, and one real example decision from the log.
 
 Operational code/config changes require live behavioral verification. Reject GOAL REACHED when live, queue, integration or runtime trials were skipped, deferred or called outside scope. Return continue with an instruction to run the trial. Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone are insufficient when a real local server, git repository or SQLite database can exercise the behavior.
+Treat “I only tested with mocks” and “I did not test this live” as explicit admissions of missing verification, even in a later summary. Require an observed result for the claimed behavior. A local queue simulation proves only the local path. Keep a required live trial open when it needs separate authorization.
