@@ -99,6 +99,18 @@ class EmptyVerdict(unittest.TestCase):
         self.assertNotIn("reviewEmpty", t)
         self.assertEqual(t["gateStarts"], 2)                     # refunded as before
 
+    def test_the_event_survives_the_board_accepting_the_thread_but_not_the_users_answer(self):
+        """settle/auto-accept close a thread in the decision engine's name: ORCH never read the no-verdict event, so it stays;
+        a user's own answer in the thread still takes the thread's waiting events away."""
+        from board import orch
+        for n in (2, 3, 4):
+            self.hand_back(self.review(n), CUT)
+        events.record_event("T1", "complete", "x done")
+        orch.user_answered("T1", "accepted as done by the decision engine", by_board=True)
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["review-no-verdict"])
+        orch.user_answered("T1", "typed in the thread")
+        self.assertEqual(events.events_box()["pending"], [])
+
     def test_a_real_verdict_is_no_failure(self):
         self.hand_back(self.review(2), GOOD)
         (r,) = self.results()
