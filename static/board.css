@@ -190,7 +190,8 @@ td:nth-child(4) .number{white-space:normal}
   /* narrow: the panel comes first and fills the screen; the thread list is secondary, below it */
   .frame{display:flex;flex-direction:column;gap:20px;padding-block:12px}
   .panel{position:static;height:calc(100dvh - 24px - var(--foot-h,150px));min-height:160px}
-  th:nth-child(3),td:nth-child(3){display:none}
+  /* the thread list's third column; the stats token tables keep theirs (Input) */
+  :not(.sc-engines *):is(th,td):nth-child(3){display:none}
   /* the text box and what belongs to it stay at the bottom of the window, wherever the page is scrolled, so you can
      always type (8 Dec: four windows on one screen, the box sat below the window's edge) */
   .panel-foot{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--paper);box-shadow:0 -4px 12px #2c30241a;

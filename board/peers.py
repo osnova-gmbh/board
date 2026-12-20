@@ -470,7 +470,9 @@ def browser_peer(client_port: int, server_port: int) -> bool:
                 kernel.CloseHandle(wintypes.HANDLE(handle))
         else:
             path = os.readlink(f"/proc/{pid}/exe")
-        return os.path.basename(path).lower().removesuffix(".exe") in {
+        # (".real": a browser started through a wrapper script that execs the binary under that name, as cloud
+        # images wrap Playwright's headless shell; the check is the file name either way)
+        return os.path.basename(path).lower().removesuffix(".exe").removesuffix(".real") in {
             "chrome", "chromium", "chromium-browser", "msedge", "firefox", "firefox-bin",
             "brave", "vivaldi", "opera", "headless_shell", "chrome-headless-shell", "librewolf", "zen"}
     except OSError:

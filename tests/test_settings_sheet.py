@@ -464,7 +464,7 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
     port = srv.server_port
     monkeypatch.setattr(web, "HOSTS", {f"127.0.0.1:{port}"})
     monkeypatch.setattr(web, "ORIGINS", {f"http://127.0.0.1:{port}"})
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         def req(method: str, url_path: str, body: dict | None = None, authed: bool = True) -> tuple[int, dict]:

@@ -180,6 +180,39 @@ print("OPT_IN_OK")
             )
             self.assertIn("OPT_IN_OK", res.stdout)
 
+    def test_stub_precedes_account_limit_and_fixture_keeps_review_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "settings.json").write_text(json.dumps({"agents": "codex", "continuity": {"enabled": True}}))
+            _run_py(data, """
+from board import agents, continuity, decider, reviewgate, store
+account = continuity.account(agents.own_engine("decider"))
+store.state["accounts"] = {account: {"kind": "limit", "until": "2999-01-01"}}
+assert decider.known_limit()["skipped"]
+text, info = decider.run_engine("You are the board's DECISION ENGINE. LEFT: step 2", ".")
+assert info["mode"] == "stub" and "DECISION: continue" in text
+t = {"engine": "fixture-agent", "title": "review retained work", "messages": []}
+assert "assessment" in reviewgate.gate("T1", t)
+""", {"BOARD_FIXTURE_AGENT": "1", "BOARD_DECIDER_MODE": "stub", "BOARD_FIXTURE_DECIDER_MODE": "stub"})
+
+    def test_usage_audit_requires_valid_fixture_ledger(self) -> None:
+        from scripts.benchmark_scale import audit_zero_cost, verified_zero_cost
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            ledger = data / "usage.jsonl"
+            self.assertFalse(audit_zero_cost(data)["zero_cost_verified"])
+            good = ('{"ev":"start","run":"r","engine":"fixture-agent","cost":0}\n'
+                    '{"ev":"update","run":"r"}\n{"ev":"end","run":"r","outcome":"failed","cost":null}\n{"ev":"backfill"}\n')
+            for bad in ("{", "{}", '{"ev":"end","run":"missing"}', '{"ev":"end","run":"r","spend":1}', '{"engine":"codex"}', '{"engine":"fixture-agent","cost":1}',
+                        '{"engine":"fixture-agent","spend":0.00000001}', '{"engine":"fixture-agent","cost":"bad"}'):
+                ledger.write_text(good + bad)
+                self.assertFalse(audit_zero_cost(data)["zero_cost_verified"], bad)
+            ledger.write_text(good)
+            audit = audit_zero_cost(data)
+            self.assertTrue(verified_zero_cost({"tiers": [{"audit": audit}], "chaos": {}}))
+            self.assertFalse(verified_zero_cost({"tiers": [{"audit": audit}], "chaos": {"audit": {}}}))
+
     def test_enabled_driver_plan_run_steer_runner_and_zero_cost_decider(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fixture-driver-") as tmp:
             data = Path(tmp)
@@ -272,6 +305,8 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
                     "default_where": "local",
                     "local_runs_max": 4,
                     "self_update": {"mode": "off"},
+                    "review_gate": False,
+                    "settle_routine": False,
                     "fixture_agent": {"enabled": True, "decider_mode": "stub", "decision": "auto"},
                 }),
                 encoding="utf-8",
@@ -363,7 +398,11 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
                     if not busy:
                         # Ensure multi-turn thread actually ran at least 2 messages (initial + decider continue)
                         _, mm = self._req(port, cookie, f"/api/messages?thread={tid_multi}")
-                        if len(mm.get("messages") or []) >= 2:  # type: ignore[arg-type]
+                        turns = mm.get("messages") or []
+                        _, crash = self._req(port, cookie, f"/api/messages?thread={tid_crash}")
+                        failures = crash.get("messages") or []
+                        if (isinstance(turns, list) and len(turns) >= 2 and all(m.get("state") == "answered" for m in turns)
+                                and isinstance(failures, list) and failures and failures[-1].get("state") == "failed"):
                             break
                     time.sleep(0.2)
 

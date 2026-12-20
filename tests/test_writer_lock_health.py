@@ -69,7 +69,8 @@ def test_writer_isolates_finished_message_conflict_and_persists_healthy_threads(
             persisted = None
             while time.monotonic() < deadline:
                 snap = SqliteBoardStore(db_path).read_state()
-                if snap and snap["threads"]["T_HEALTHY"]["title"] == "healthy-v2":
+                # SQLite becomes visible before flush publishes the conflict under store.lock.
+                if snap and snap["threads"]["T_HEALTHY"]["title"] == "healthy-v2" and store.save_fault_view():
                     persisted = snap
                     break
                 time.sleep(0.05)
@@ -89,7 +90,7 @@ def test_writer_isolates_finished_message_conflict_and_persists_healthy_threads(
 
             # Verify HTTP /api/update exposes saveFault and saveProblem.
             with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
-                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
                 host = f"127.0.0.1:{config.PORT}"
                 conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
                 conn.request("GET", "/api/update", headers={
@@ -272,7 +273,7 @@ def test_delivery_backfill_dismiss_and_wait_preserve_finished_rows(tmp_path):
 
         # Verify T_DISM manual Done via real HTTP POST /api/status dismisses without FinishedMessageConflict.
         with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             host = f"127.0.0.1:{config.PORT}"
             conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
             conn.request("POST", "/api/status", json.dumps({"thread": "T_DISM", "status": "done", "by": "you"}),
@@ -526,7 +527,7 @@ def test_orch_watches_coordination_and_health_visibility(tmp_path):
 
             # Expose watch health over real HTTP GET /api/update.
             with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
-                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
                 host = f"127.0.0.1:{config.PORT}"
                 conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
                 conn.request("GET", "/api/update", headers={

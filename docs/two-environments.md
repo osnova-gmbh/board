@@ -18,6 +18,17 @@ Each environment keeps its own `.env`, `data/` (`board.db`, `logs/`, `pending/`,
 3. `board-staging` (checked out on `staging`, `self_update.mode="auto"`, `self_update.branch="staging"`) automatically pulls green commits from `origin/staging`.
 4. `main` stays gated for explicit `staging` -> `main` promotion PRs through Trunk. Once promoted to `origin/main`, Main pulls that verified commit via `promote`.
 
+## Where Threads Work
+
+A checkout a Board runs from is never a thread's work place: an agent that switches its branch or edits its files changes the code that Board loads at its next restart.
+
+- Threads run in the cloud by default (`default_where`), in a clone of their own. This includes the fix threads Board makes by itself, such as the one for a red nightly check.
+- A local thread whose folder is Main's or Staging's checkout gets its own checkout before its first run: `<staging>/.worktrees/<thread>` on a new branch `board/<thread>` from the pull request target (`origin/staging`). With no Staging checkout it is made under Board's own folder. Board tells the thread where that checkout is; the thread does not make one itself. This needs no setting (`local_worktree` only adds the same isolation for other repositories).
+- The Staging checkout is the configured one (`windows_staging_verify.staging_dir` or `BOARD_STAGING_DIR`), else the sibling `<main folder>-staging`. It counts only as a separate checkout of the same repository.
+- A thread that has already worked in a Board folder stays there: its agent's conversation is tied to the folder it started in. Move such work by starting a new thread.
+
+Main's checkout changes only through a release; Staging's own checkout only through its updater.
+
 ## Setup Staging
 
 From your Main Board checkout (`C:\ai\_experiments\board`):

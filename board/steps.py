@@ -61,7 +61,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in mine)
     running = next((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") == "running"
                     and not m.get("review")), None)
-    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you'})" for g in grants.describe(t))
+    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you' if g['by'] == 'orchestrator' else grants.by_words(g['by'])})" for g in grants.describe(t))
     flagged = classes == ["flagged-step"]
     about = [f"- {c}: {policy.what(policy.BY_ID[c])}" for c in classes if c in policy.BY_ID]
     if (req.get("policy") or {}).get("check"):
@@ -358,9 +358,12 @@ def _decide(rid: str) -> None:
         info = info or {}
         if info.get("usage_limit"):
             inputs = {"run": run, "request": rid}
-            store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
-                                "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
-                                **brakes.cost_fields(info), "inputs": inputs})
+            if not info.get("skipped"):
+                # a real try that met the limit. An engine already known to be out was not called at all
+                # (decider.known_limit): no retry happened, so none is logged; the order goes on at once
+                store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
+                                    "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
+                                    **brakes.cost_fields(info), "inputs": inputs})
             text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
     d = parse_step(text)
     reason = d["reason"] or ""

@@ -22,7 +22,7 @@ from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -126,6 +126,7 @@ RELAY_ACTIONS: dict[str, dict[str, Any]] = {
     "/api/status": {"status": "done"},                   # close / accept a thread as done (never reopen it)
     "/api/continue": {},                                  # continue an idle thread
     "/api/threads/cloud-request/abandon": {},             # retire a stuck native cloud request
+    "/api/engines/back": {},                              # an engine marked out (usage limit) is back before its reset
 }
 
 
@@ -617,6 +618,15 @@ class H(BaseHTTPRequestHandler):
                 if closed:
                     store.log_decision(closed)
                     store.save_and_push()
+            if closed and closed.get("held"):
+                # never dropped quietly: the orchestrator hears of the held step at once (it may approve it in its own
+                # name when no kind of it stays the user's alone); the user's "needs you" question follows the run
+                h = closed["held"]
+                events.record_event(closed["thread"], "ask-user",
+                                    f"a card got no answer in time, held for "
+                                    f"{'the user' if h.get('userAlone') else 'an approval'}: "
+                                    f"{textrules.short(closed.get('message'), 120)} (rule: {textrules.short(h.get('rule'), 80)})",
+                                    events.event_level("ask-user", ""))
             if req.get("state") in ("allowed", "denied"):
                 # the user's own no on a card is told to the agent as what it is: a no to this step, not a blocked tool
                 theirs = req["state"] == "denied" and not req.get("auto")
@@ -800,6 +810,10 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+        elif url.path == "/api/quota":
+            # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
+            from . import quota
+            self._json(200, quota.view())
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls
@@ -1496,6 +1510,24 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "supervisor:" + self._relayed,
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path == "/api/engines/back":
+            # the user's (or a verified relay's) word that an engine marked out by a usage limit works again before the
+            # reset its notice named: only a successful run clears the mark, and none starts while it is set (19 Dec:
+            # Codex reset early and stayed blocked for days)
+            from . import continuity
+            if not self._authed and not self._relayed:
+                return self._json(403, {"error": "only the board page or a signed supervisor may do this"})
+            engine = str(body.get("engine") or "").strip().lower()
+            with store.lock:
+                was = (store.state.get("accounts") or {}).get(continuity.account(engine))
+                cleared = continuity.clear(engine) if engine else False
+            if not cleared:
+                return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
+            said_by = ("supervisor:" + self._relayed) if self._relayed else "user"
+            store.log_decision({"thread": "BOARD", "decision": "engine-back", "engine": engine, "by": said_by,
+                                "was": was if isinstance(was, dict) else {}})
+            store.save_and_push()
+            return self._json(200, {"ok": True, "engine": engine, "by": said_by})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
@@ -2128,9 +2160,32 @@ class H(BaseHTTPRequestHandler):
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
                         return (409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
+                    # the orchestrator or a named supervisor (relay-signed) answering a step the board held back and
+                    # asked about: its yes approves the step in its own name (grants.approve_held), recorded as its
+                    # approval, never as the user's. A step that stays the user's alone is refused, and stays asked
+                    approver = ("supervisor:" + self._relayed) if self._relayed else "ORCH" if who_sent == "ORCH" else ""
+                    approved: list[str] = []
+                    if approver and tid != "ORCH" and not compact and not ordered:
+                        step = " ".join(str(t.get("needs") or "").split())
+                        approved, alone = grants.approve_held(t, text, approver)
+                        if alone:
+                            store.log_decision({"thread": tid, "decision": "held-approval-refused", "by": approver,
+                                                "classes": alone, "step": textrules.short(step, 300),
+                                                "reason": "only the user may approve this kind of step"})
+                            return (403, {"error": "only the user may approve this step ("
+                                                   + ", ".join(policy.BY_ID[c].title for c in alone if c in policy.BY_ID)
+                                                   + "): it stays asked", "userOnly": alone})
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **flags}       # not the user: see do_POST
+                    if approved:
+                        msg["heldApproved"] = {"by": approver, "classes": approved}
+                        store.log_decision({"thread": tid, "decision": "held-approved", "by": approver,
+                                            "class": approved[0], "classes": approved,
+                                            "step": textrules.short(step, 300), "message": msg["id"]})
+                        # its answer takes the question off the row, as the user's own words would
+                        t["options"], t["needs"], t["status"] = [], "", "working"
+                        t.pop("escalated", None)
                     if t.get("cloud") and self._page_or_supervisor() and text == message_text.strip():
                         msg["text"] = message_text
                     if msg["principal"] == "orchestrator" and tid != "ORCH":
@@ -2621,7 +2676,7 @@ class H(BaseHTTPRequestHandler):
                         t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
-        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume user-held threads
+        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume held threads (user-held and system-held)
             wanted = body.get("threads")
             if wanted is not None and not isinstance(wanted, list):
                 return self._json(400, {"error": "threads must be a list of ids"})
@@ -2655,9 +2710,20 @@ class H(BaseHTTPRequestHandler):
                     if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
                         continue
                     h = holds.hold_of(t)
-                    is_user_hold = bool(h and h.get("by") == "user")
-                    if not is_user_hold:
+                    if not h and not t.get("held"):
                         continue
+                    if wanted_set is None and not (h and h.get("by") == "user"):
+                        continue    # Settings' "Resume all held" (no list) keeps system holds; the Paused tab names its rows
+                    if not h:
+                        # Legacy held proposal (no hold record): release it the way the Waiting tab used to.
+                        kind, item = self._prepare_waiting_held_resume(tid, t)
+                        if kind in ("start_msg", "after_send"):
+                            to_resume.append((tid, "", item))
+                        else:
+                            to_resume.append((tid, str(item), None))
+                        continue
+                    # Any hold on the Paused tab resumes with the same button: the user's own and the system's
+                    # (orchestrator, board). The row says who held it; pressing Resume is the user's override.
                     self._lift_hold(tid, t)
                     queued_msg = next((m for m in store.state["messages"]
                                        if m.get("thread") == tid and m.get("state") == "queued"), None)

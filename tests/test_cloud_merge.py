@@ -14,7 +14,9 @@ from test_real_http_lifecycle import BoardCase
 class CloudMerge(BoardCase):
     def setUp(self):
         super().setUp()
-        from board import cloudmerge, config, ghcalls, ownbranches
+        from board import cloudmerge, config, ghcalls, measurements, ownbranches
+        # Merge telemetry writes to the disposable ledger on a worker thread.
+        self.addCleanup(measurements._pending.join)
         self.cm, self.config, self.ghcalls, self.own = cloudmerge, config, ghcalls, ownbranches
         self.repo = self.data / "repo"
         self.repo.mkdir()
@@ -35,6 +37,8 @@ class CloudMerge(BoardCase):
         self.store.state.update(threads={"T9": {"id": "T9", "title": "work", "engine": "claude", "cloud": True,
                                 "cwd": str(self.repo), "run": "idle", "status": "working", "waitingProbe": "provider-holder"}},
                                 messages=[], permissions=[])
+        self.store.state["threads"]["T9"]["reviewOk"] = {"quality": {"verdict": "approve",
+            "src": [{"kind": "pr", "repo": "osnova-gmbh/board", "pr": 12, "head": self.sha}]}}
         self.own.record("T9", "git switch -c feat/mine")
         self.own.record_pushed("T9", "git push -u origin feat/mine")
         self.assertEqual(self.git(self.remote, "rev-parse", "feat/mine"), self.sha)
@@ -93,6 +97,21 @@ class CloudMerge(BoardCase):
 
     def request_merge(self, **kwargs):
         return self.cm.request(kwargs.get("tid", "T9"), kwargs.get("repo", "osnova-gmbh/board"), 12, kwargs.get("sha", self.sha))
+
+    def test_green_head_needs_its_own_approval_and_resolutions(self):
+        t = self.store.state["threads"]["T9"]
+        quality = t["reviewOk"]["quality"]
+        quality["src"][0]["head"] = self.base
+        self.assertFalse(self.request_merge()["ok"])
+        quality["src"][0]["head"] = self.sha
+        quality["verdict"] = "blocked"
+        self.assertFalse(self.request_merge()["ok"])
+        quality["verdict"] = "approve"
+        t["reviewPending"] = {"T2": ["1"]}
+        self.assertIn("T2.1", self.request_merge()["reason"])
+        self.assertEqual(self.mutations, [])
+        t["reviewPending"].clear()
+        self.assertTrue(self.request_merge()["ok"])
 
     def test_green_owned_head_uses_real_policy_and_pinned_admin_command(self):
         self.assertEqual(self.request_merge(), {"ok": True, "reason": "", "commit": self.sha})

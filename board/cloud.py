@@ -276,7 +276,7 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             return why
     if on and not t.get("cloud"):
         from . import grants          # (grants imports modules that import this one)
-        yes = [g["title"] for g in grants.describe(t) if g["by"] == "user"]
+        yes = [g["title"] for g in grants.describe(t) if g["by"] != "orchestrator"]   # also an approver's yes
         if yes:
             # a cloud session has no command check in front of it (board/engines/cloud.py): it would use the user's yes
             # with nothing between it and the step
@@ -533,13 +533,15 @@ WIN_VERIFY_RULE = (
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
-    from . import agents, continuity            # (continuity imports this module)
+    from . import agents, cloudhelper, continuity            # (continuity imports this module)
     target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
              if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
+            # the board's one process for the runs' RemoteTrigger calls (cloudhelper.py); '' when it is turned off
+            "helper_file": cloudhelper.ensure(),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
             "end_on_limit": continuity.enabled()}
 
@@ -549,7 +551,7 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
 # run before its slot came, its slot is freed here, so a retry never queues behind its own dead claim (19 Dec: runs
 # closed while waiting for a slot left their slots taken and every retry claimed one more, ~53 min of queue). The same
 # lock as the runner's: <file>.lock made exclusively, taken over when older than LAUNCH_STALE_LOCK.
-LAUNCH_GAP = 0.25                # cloud_runner.LAUNCH_GAP
+LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 0.25)   # cloud_runner.LAUNCH_GAP
 LAUNCH_STALE_LOCK = 180          # cloud_runner.STALE_LOCK
 
 

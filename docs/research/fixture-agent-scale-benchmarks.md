@@ -2,7 +2,8 @@
 
 - **Date (UTC):** 2026-12-17T16:42:55Z
 - **Platform:** Linux-6.18.65-x86_64-with-glibc2.39 | Python 3.12.16 | CPUs: 4 (15 GiB RAM cloud VM)
-- **Zero-cost verification:** 100% `fixture-agent` CLI + deterministic stub decider (`$0.00` total LLM cost, `0` paid LLM calls across 1,644 total `fixture-agent` usage records)
+- **Usage evidence** All 1,644 recorded entries identified `fixture-agent`. The original audit read the wrong cost field, so the archived totals cannot independently confirm spend.
+- **Load achieved** The 100-thread run accepted 97 creates and returned three errors. The 1,000-thread run used 900 seeded threads and 100 accepted creates. One thread was still working at final sampling. Rates measure accepted creates over the wave duration, including wait time.
 - **Raw measurements:** [fixture-agent-scale-benchmarks.json](../evidence/fixture-agent-scale-benchmarks.json)
 - **Reproduce:**
   ```sh
@@ -13,7 +14,7 @@
 
 ## Scale Tiers (10 / 100 / 1,000 Threads)
 
-| Tier | Seeded / Live Runs | Boot (ms) | Live Wave (s) | Throughput (runs/s) | DB / WAL (KB) | `/api/state` p50 / p95 (ms, KB) | `/api/state?lazy=1` p50 / p95 (ms, KB) | `/api/threads?tab=all` p50 / p95 (ms, KB) | SSE Init / Diff p95 (KB) | Peak RSS (MB) | Server CPU (s) | Paid Calls |
+| Tier | Seeded / Attempted Creates | Boot (ms) | Live Wave (s) | Accepted creates/s | DB / WAL (KB) | `/api/state` p50 / p95 (ms, KB) | `/api/state?lazy=1` p50 / p95 (ms, KB) | `/api/threads?tab=all` p50 / p95 (ms, KB) | SSE Init / Diff p95 (KB) | Peak RSS (MB) | Server CPU (s) | Paid Calls |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **10** | 0 / 10 | 854.12 | 8.26 | 1.21 | 425.98 / 0.0 | 8.23 / 12.18 (69.98 KB) | 11.73 / 12.91 (90.09 KB) | 11.58 / 13.14 (69.25 KB) | 90.12 / 24.68 | 49.12 | 4.02 | 0 |
 | **100** | 0 / 100 | 859.27 | 41.23 | 2.35 | 1,957.89 / 0.0 | 20.06 / 23.64 (558.19 KB) | 35.43 / 38.24 (646.45 KB) | 35.11 / 38.91 (557.47 KB) | 646.48 / 22.47 | 101.57 | 39.80 | 0 |

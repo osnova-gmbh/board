@@ -101,7 +101,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
                      [m for m in msgs if m["thread"] == tid and m.get("principal") == "user" and not m.get("auto")
                       and not m.get("from_agent") and not m.get("review") and m.get("state") != "deleted"][-8:])
     # what holds for the run the engine's instruction would start, and what the user's yes no longer covers
-    have = "; ".join(f"{g['class']} (by {'the user' if g['by'] == 'user' else 'the orchestrator'}"
+    have = "; ".join(f"{g['class']} (by {grants.by_words(g['by'])}"
                      + (f": {g['why']}" if g.get("why") else "") + ")" for g in grants.describe(t, onward=True))
     gone = "; ".join(f"{g['class']}" + (f" ({g['why']})" if g.get("why") else "") for g in grants.used_up(t))
     cap, in_a_row = policy.limit("agent_cost_per_hour"), int(policy.limit("continues_without_you"))
@@ -556,6 +556,10 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         item, why_open = open_item_for_orch(tid, msg, msgs)
         if item:
             return hand_over(tid, t, msg, item, why_open, revision)
+        # Engine continues and streak rests can separate identical done-check refusals.
+        item = refused_again(tid, t, msg, msgs)
+        if item:
+            return hand_over(tid, t, msg, item, REFUSED_AGAIN, revision)
         # no progress is not the user's question either: an approach review first (the orchestrator's call), and
         # when one already ran, a rest. A review's own result is no new run: it is decided as it stands
         stuck = "" if msg.get("review") or msg.get("reviewThread") else brakes.stalled(tid, msgs)
@@ -826,6 +830,65 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     return "", ""
 
 
+REFUSED_AGAIN = "the board's done-check refused the same report twice in four runs without new evidence"
+REFUSAL_WINDOW = 4
+REPORT_FACT = re.compile(r"(?i)\b[0-9a-f]{7,40}\b|\bhttp [1-5]\d\d\b|\b\d+ (?:passed|failed|skipped)\b")
+
+
+def checkout_head(t: Thread) -> str:
+    cwd = t.get("cwd")
+    return reviewgate._git(cwd, "rev-parse", "--verify", "HEAD", timeout=3).strip() if cwd else ""
+
+
+def report_facts(m: Message) -> set[str]:
+    """Cloud runs may report commits and checks unavailable in the Board's checkout."""
+    text = (m.get("answer") or "") + "\n" + textrules.note_of(m)
+    facts = set(REPORT_FACT.findall(text.lower()))
+    for line in text.splitlines():
+        if re.match(r"(?i)^\s*evidence:", line) or VERIFICATION_PROOF.search(line):
+            facts.add(" ".join(line.lower().split()))
+    return facts
+
+
+def refused_again(tid: str, t: Thread, msg: Message, msgs: list[Message]) -> str:
+    """Compare finished reports across automatic continues, stopping at user input or progress."""
+    if msg.get("orch_kind") != "continue" or msg.get("review") or msg.get("reviewThread") or t.get("kind") in ("probe", "review"):
+        return ""
+
+    def refusal(m: Message) -> tuple[str, str]:
+        answer = m.get("answer") or ""
+        summary = textrules.parse_summary(answer)
+        if not (summary.get("goal_reached") or "").lower().startswith("yes"):
+            return "", ""
+        return auto_accept_guard_violation(tid, t, answer, textrules.note_of(m), summary)
+
+    code, why = refusal(msg)
+    if not code or code in ("active_probe", "user_pending"):
+        return ""
+    # Each continue carries the checkout HEAD from before that run. Compare every
+    # edge, including intervening runs whose reports failed a different guard.
+    head = checkout_head(t) if "continueHead" in msg else ""
+    newer = msg
+    facts = report_facts(msg)
+    runs = [m for m in brakes.answered_runs(tid, msgs) if not m.get("reviewThread")]
+    if not runs or runs[-1].get("id") != msg.get("id"):
+        return ""
+    for prior in reversed(runs[-REFUSAL_WINDOW:-1]):
+        # A direct orchestrator instruction (including a review-limit fix) starts fresh.
+        if (newer.get("orch_kind") != "continue" or newer.get("principal") in ("user", "orchestrator")
+                or newer.get("decider") == "orchestrator" or str(newer.get("text")).startswith("Orchestrator:")):
+            break
+        if newer.get("continueHead", head) != head:
+            break
+        previous = report_facts(prior)
+        if facts - previous:
+            break
+        if refusal(prior) == (code, why):
+            return why
+        newer, facts = prior, previous
+    return ""
+
+
 def norm_item(s: str) -> str:
     return " ".join(re.sub(r"[^\w ]+", " ", (s or "").lower()).split())
 
@@ -837,6 +900,8 @@ def hand_over(tid: str, t: Thread, msg: Message, item: str, why: str, revision: 
         if not current_turn(tid, t, msg, revision):
             return "superseded"
         t.pop("deciding", None)
+        if (t.get("handoff") or {}).get("msg") == msg.get("id"):
+            return "handoff"
         limits.handoff(tid, t, msg, item, why)
     store.save_and_push()
     limits.flush_rest_events()
@@ -1113,11 +1178,15 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
     stamp = time.strftime("%H:%M")
     own = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("label") and o.get("text")
            and not o.get("review")][:1]
+    # a step whose permission card nobody answered in time (permissions.hold_unanswered): the exact command and the rule
+    ask = (f"The agent's step got no answer on its card ({textrules.short(held.get('rule'), 160)}): "
+           f"{textrules.short(step, 300)} Go ahead?" if held.get("card") else
+           f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?")
     return cast(Decision, {
         "decision": "ask-user", "notify": [],
         "reason": "the board held this step back: only you may approve it" + (f" ({textrules.short(held.get('why'), 120)})"
                                                                               if held.get("why") else ""),
-        "ask_user": f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?",
+        "ask_user": ask,
         "asked": [c for c in held.get("classes") or [] if c in policy.BY_ID],
         "options": [{"label": "yes, go ahead", "text": f"Yes, go ahead ({stamp}): {step}"},
                     {"label": "not now", "text": f"Not now ({stamp}): leave this step for later and don't do it: {step}"},
@@ -1857,7 +1926,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         flags: dict[str, Any] = {"ref": dec_id} if dec_id else {}
         if kind == "continue":
             text = "Decision: " + message + refused
-            flags.update(read_as=message, classes=declared,
+            flags.update(read_as=message, classes=declared, continueHead=checkout_head(t),
                          consent=lambda: grants.preview_said(t, policy.known(who), quote, store.state["messages"])[0] if said_yes else t)
         else:
             text = f"Independent {rv} review ({stamp})"
@@ -2282,7 +2351,8 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
     if not candidates:
         return []
     accepted: list[str] = []
-    bounced: list[tuple[str, str, str]] = []
+    bounced: list[tuple[str, str, str, str]] = []
+    handed: list[str] = []
     stamp = time.strftime("%H:%M")
     for tid, t_snap, last_msg, expected_updated in candidates:
         answer = str((last_msg or {}).get("answer") or "")
@@ -2293,6 +2363,15 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             continue
         if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not textrules.verification_gap(answer, note) and not textrules.unrun_check(answer, note):
             # Never bounce an already-merged PR thread back into a pointless continue loop; leave orange Accept for the user.
+            continue
+        if guard_code and last_msg and refused_again(tid, t_snap, last_msg, list(store.state["messages"])):
+            # refused the same way after the board's own continue: the orchestrator has it, not a third send
+            with store.lock:
+                cur = store.state["threads"].get(tid)
+                if cur and str(cur.get("updated") or "") == expected_updated and tid not in store.procs:
+                    cur.pop("completedAt", None)
+                    limits.handoff(tid, cur, last_msg, guard_why, REFUSED_AGAIN, from_agent=False)
+                    handed.append(tid)
             continue
         if guard_code:
             with store.lock:
@@ -2312,7 +2391,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             store.log_decision({"thread": tid, "decision": "auto-accept-refused", "source": "rule",
                                 "code": guard_code, "reason": guard_why,
                                 "inputs": {"run": (last_msg or {}).get("id")}})
-            bounced.append((tid, guard_code, guard_why))
+            bounced.append((tid, guard_code, guard_why, checkout_head(t_snap)))
             continue
         with store.lock:
             cur = store.state["threads"].get(tid)
@@ -2336,14 +2415,14 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                             "reason": f"guarded auto-accept after {delay // 60} min: verified complete with empty LEFT",
                             "inputs": {"run": (last_msg or {}).get("id")}})
         accepted.append(tid)
-    if accepted or bounced:
+    if accepted or bounced or handed:
         store.save_and_push()
     for tid in accepted:
         from . import orch
-        orch.user_answered(tid, "auto-accepted as done")
-    for tid, guard_code, guard_why in bounced:
+        orch.user_answered(tid, "auto-accepted as done", by_board=True)
+    for tid, guard_code, guard_why, head in bounced:
         threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp),
-                        by_orch=True, orch_kind="continue",
+                        by_orch=True, orch_kind="continue", continueHead=head,
                         orch_reason=f"guarded auto-accept refused ({guard_code}): {guard_why}")
     return accepted
 
@@ -2564,7 +2643,7 @@ def mark_complete_if_ready(
         store.save_and_push()
     if auto_accepted:
         from . import orch
-        orch.user_answered(tid, "auto-accepted as done")
+        orch.user_answered(tid, "auto-accepted as done", by_board=True)
     return {"changed": changed, "complete": not auto_accepted, "auto_accepted": auto_accepted}
 
 

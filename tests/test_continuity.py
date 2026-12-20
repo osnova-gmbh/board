@@ -1524,6 +1524,26 @@ class FallbackBudget(Checked):
         self.assertNotIn("engine-retry", kinds)
         self.assertEqual(kinds.count("engine-fallback"), 3)
 
+    def test_a_step_check_on_an_engine_marked_out_logs_no_retry(self):
+        from board import steps
+        self.cfg["order"]["decider"] = ["codex", "claude"]
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "codex"
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(4 * 86400)})
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        decider.ENGINE = decider.run_engine
+        self.addCleanup(setattr, decider, "ENGINE_FALLBACK", decider.ENGINE_FALLBACK)
+        decider.ENGINE_FALLBACK = lambda prompt, cwd: ("STEP: allow\nCLASS: local-work\nREASON: a local check", {"secs": 0.1})
+        self.message()
+        req = {"id": "stepreq00001", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "ls"},
+               "state": "deciding", "policy": {"classes": ["local-work"]}}
+        store.state["permissions"].append(req)
+        self.addCleanup(lambda: store.state["permissions"].remove(req) if req in store.state["permissions"] else None)
+        steps._decide(req["id"])
+        kinds = self.decisions()
+        self.assertNotIn("engine-retry", kinds, "the engine known to be out was never called: nothing was retried")
+        self.assertIn("engine-fallback", kinds)
+
     def test_a_limit_with_no_reset_is_out_for_wait_minutes(self):
         self.cfg["wait_minutes"] = 45
         until = continuity.unknown_until()
@@ -1848,3 +1868,70 @@ class ParkedOnStart(Checked):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+UNKNOWN = "Error: the backend refused the request (code 7, internal)."      # an ending no signature knows
+
+
+class FailingWithAnUnknownEnding(Base):
+    """Two failed runs in a row on one engine, whatever their ending says, hand the thread to the next engine of its
+    order (18-19 Dec: the orchestrator failed 95 runs in a row on an exhausted engine whose wording the board did not
+    know, and no orchestrator ran for 29 h)."""
+
+    def two_failures(self, tid, t):
+        first = self.message(tid, "What is open?")
+        self.run_ends(first, UNKNOWN, tid=tid)
+        self.assertEqual(t["engine"], "claude", "one failure is not enough to call an engine out")
+        self.assertEqual(self.started, [])
+        second = self.message(tid, "What is open now?")
+        self.run_ends(second, UNKNOWN, tid=tid)
+        return second
+
+    def test_the_orchestrator_moves_on_its_second_failure_in_a_row(self):
+        orch = self.thread("ORCH")
+        msg = self.two_failures("ORCH", orch)
+        self.assertEqual(orch["engine"], "codex")
+        self.assertEqual(self.started, [("ORCH", msg)])
+        self.assertTrue(continuity.is_out("claude"), "the next thread does not try it first either")
+        kinds = [d["decision"] for d in store.recent_decisions("ORCH", n=50)]
+        self.assertIn("engine-failing", kinds)
+        self.assertIn("failover", kinds)
+        self.assertIn("moved from claude to codex", continuity.row_note(orch))
+
+    def test_a_work_thread_moves_on_its_second_failure_in_a_row(self):
+        msg = self.two_failures("T1", self.t)
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertEqual(self.started, [("T1", msg)])
+
+    def test_an_answered_run_in_between_starts_the_count_again(self):
+        first = self.message()
+        self.run_ends(first, UNKNOWN)
+        ok = self.message(text="And now?")
+        self.run_ends(ok, "Parser fixed.\nDONE: parser fixed\nLEFT: nothing", is_error=False)
+        third = self.message(text="Next?")
+        self.run_ends(third, UNKNOWN)
+        self.assertEqual(self.t["engine"], "claude")
+        self.assertEqual(self.t["failStreak"]["n"], 1)
+
+
+class OrchestratorOnAnEngineKnownOut(Base):
+    """The orchestrator whose engine is already known to be out moves by its own order before its run starts: no
+    failed start on that engine first."""
+
+    def test_it_moves_before_the_start(self):
+        orch = self.thread("ORCH", run="idle")
+        with store.lock:
+            continuity.mark_out({"engine": "claude", "kind": "limit", "when": "resets in 3h",
+                                 "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 3600))})
+        msg = self.message("ORCH", "What is open?", state="queued")
+        held, first = runs.engine_known_out("ORCH", msg)
+        self.assertEqual((held, first), (False, msg))
+        self.assertEqual(orch["engine"], "codex")
+        self.assertEqual(msg["failoverFrom"], "claude")
+        self.assertIn("failover", self.decisions("ORCH"))
+
+    def test_an_engine_that_is_in_starts_as_it_is(self):
+        orch = self.thread("ORCH", run="idle")
+        msg = self.message("ORCH", "What is open?", state="queued")
+        self.assertEqual(runs.engine_known_out("ORCH", msg), (False, None))
+        self.assertEqual(orch["engine"], "claude")

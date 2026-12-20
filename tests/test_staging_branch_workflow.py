@@ -194,7 +194,7 @@ class SelfUpdateBranchTrackingTests(unittest.TestCase):
         port = int(srv.server_address[1])
         self.web.HOSTS = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self.web.ORIGINS = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
 
@@ -368,6 +368,8 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
 
         with patch.object(self.ghcalls, "RUNNER", fake_github), patch.object(self.cloudmerge, "RUN", fake_mutation):
             # 1. Green owned feature PR targeting staging lands directly without --admin or Trunk.
+            self.store.state["threads"]["T1"]["reviewOk"] = {"quality": {"verdict": "approve",
+                "src": [{"kind": "pr", "repo": BOARD_REPO, "pr": 42, "head": self.feat_sha}]}}
             res = self.cloudmerge.request("T1", BOARD_REPO, 42, self.feat_sha)
             self.assertEqual(res, {"ok": True, "reason": "", "commit": self.feat_sha})
             self.assertEqual(
