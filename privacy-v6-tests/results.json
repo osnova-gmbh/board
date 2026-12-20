@@ -1,0 +1,148 @@
+[
+  {
+    "containment": {
+      "actual_hardlink_rejected": true,
+      "actual_junction_rejected": true,
+      "actual_symlinks_rejected": 0,
+      "all_formats_scanned": 4,
+      "canary_unchanged": true,
+      "duplicate_controls": 2,
+      "os_o_nofollow": false,
+      "unsafe_path_controls": 7,
+      "unsupported_winerrors": [
+        1314,
+        1314
+      ]
+    },
+    "core_classifications": 0,
+    "frozen_files_checked_twice": 168,
+    "loader": {
+      "archival_and_direct_import_rejected": true,
+      "frozen_pre_auth_execution_reproduced": true,
+      "post_auth_mutation_executed_original_snapshot": true,
+      "tampered_modules_rejected_before_execution": 5
+    },
+    "optimized": false,
+    "privacy": {
+      "crlf_and_nonroot_bytes_preserved": true,
+      "negative_controls": 6,
+      "old_known_home_suffix_leaks": 8,
+      "old_schema_combinator_failure": true,
+      "old_secret_and_fixture_key_failures": 2,
+      "old_suffix_leaks": 7,
+      "path_cases": 73,
+      "schema_combinators": 28,
+      "single_pass_scalar_calls": 4,
+      "split_boundaries": 104,
+      "v6": {
+        "canonical_round_trip_cases": 6,
+        "chunk_kinds": 3,
+        "distinct_annotation_digests": true,
+        "escaped_char_cases": 3,
+        "fixture_boundaries": 114,
+        "interleaved_cases": 3,
+        "kind_split_boundaries": 198,
+        "known_home_byte_cases": 5,
+        "line_ending_cases": 4,
+        "message_only_metadata_scope_preserved": true,
+        "missing_id_cases": 87,
+        "nested_group_cases": 5,
+        "nested_negative_cases": 2,
+        "non_text_cases": 18,
+        "old_fixture_chunk_misses": 76,
+        "old_nested_leaks": 4,
+        "old_non_message_chunk_misses": 54,
+        "old_typed_annotation_collisions": 4,
+        "three_way_boundaries": 900,
+        "turn_boundary_cases": 3,
+        "typed_accepts": 5,
+        "typed_annotation_rejections": 6,
+        "typed_directory_name_cases": 3,
+        "typed_preserved_annotations": 2,
+        "typed_trailing_period_cases": 2
+      }
+    },
+    "real_cli": "PASS; archival selector rejected",
+    "retained_copy": {
+      "byte_identity_files": 47,
+      "classifications": 10,
+      "events": 656,
+      "files": 71,
+      "historical_outcome_checks": "PASS",
+      "metadata_records": 10
+    }
+  },
+  {
+    "containment": {
+      "actual_hardlink_rejected": true,
+      "actual_junction_rejected": true,
+      "actual_symlinks_rejected": 0,
+      "all_formats_scanned": 4,
+      "canary_unchanged": true,
+      "duplicate_controls": 2,
+      "os_o_nofollow": false,
+      "unsafe_path_controls": 7,
+      "unsupported_winerrors": [
+        1314,
+        1314
+      ]
+    },
+    "core_classifications": 0,
+    "frozen_files_checked_twice": 168,
+    "loader": {
+      "archival_and_direct_import_rejected": true,
+      "frozen_pre_auth_execution_reproduced": true,
+      "post_auth_mutation_executed_original_snapshot": true,
+      "tampered_modules_rejected_before_execution": 5
+    },
+    "optimized": true,
+    "privacy": {
+      "crlf_and_nonroot_bytes_preserved": true,
+      "negative_controls": 6,
+      "old_known_home_suffix_leaks": 8,
+      "old_schema_combinator_failure": true,
+      "old_secret_and_fixture_key_failures": 2,
+      "old_suffix_leaks": 7,
+      "path_cases": 73,
+      "schema_combinators": 28,
+      "single_pass_scalar_calls": 4,
+      "split_boundaries": 104,
+      "v6": {
+        "canonical_round_trip_cases": 6,
+        "chunk_kinds": 3,
+        "distinct_annotation_digests": true,
+        "escaped_char_cases": 3,
+        "fixture_boundaries": 114,
+        "interleaved_cases": 3,
+        "kind_split_boundaries": 198,
+        "known_home_byte_cases": 5,
+        "line_ending_cases": 4,
+        "message_only_metadata_scope_preserved": true,
+        "missing_id_cases": 87,
+        "nested_group_cases": 5,
+        "nested_negative_cases": 2,
+        "non_text_cases": 18,
+        "old_fixture_chunk_misses": 76,
+        "old_nested_leaks": 4,
+        "old_non_message_chunk_misses": 54,
+        "old_typed_annotation_collisions": 4,
+        "three_way_boundaries": 900,
+        "turn_boundary_cases": 3,
+        "typed_accepts": 5,
+        "typed_annotation_rejections": 6,
+        "typed_directory_name_cases": 3,
+        "typed_preserved_annotations": 2,
+        "typed_trailing_period_cases": 2
+      }
+    },
+    "real_cli": "PASS; archival selector rejected",
+    "retained_copy": {
+      "byte_identity_files": 47,
+      "classifications": 10,
+      "events": 656,
+      "files": 71,
+      "historical_outcome_checks": "PASS",
+      "metadata_records": 10
+    }
+  }
+]
