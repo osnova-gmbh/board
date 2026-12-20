@@ -36,6 +36,7 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -501,7 +502,7 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> bool:
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True
     guard.start()
-    threading.Thread(target=read, args=(rid, msgs, p.pid, log_path), daemon=True, name=f"intake-read-{rid}").start()
+    threading.Thread(target=read, args=(rid, msgs, p.pid, log_path, p), daemon=True, name=f"intake-read-{rid}").start()
     return True
 
 
@@ -518,14 +519,16 @@ def overdue(rid: str, p: Any) -> None:
     runs.kill_tree(p)
 
 
-def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None:
+def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any,
+         process: subprocess.Popen[Any] | None = None) -> None:
     final, live, cost, sid, errored, used = None, [], None, "", False, None
     lead, seen = msgs[0], ""
     with store.lock:
         cur = running()
         forked = bool(cur and cur.get("run") == rid and cur.get("fork"))
     tokens = usage.TokenCount(fresh=not forked)
-    for line in runs.tail(log_path, pid_):
+    lines = runs.tail(log_path, pid_, process=process) if process is not None else runs.tail(log_path, pid_)
+    for line in lines:
         try:
             ev = json.loads(line)
         except ValueError:

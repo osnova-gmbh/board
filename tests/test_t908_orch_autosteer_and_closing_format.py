@@ -222,6 +222,9 @@ class RealBoardHTTPBase(unittest.TestCase):
                     "stopFile": str(steer_dir / "stop")} if runner else {"runner": False}),
             }
             self.store.procs["ORCH"] = proc
+        if engine == "claude":
+            # A real main run performs this capability probe before becoming busy.
+            self.assertEqual(self.agents.engines.get("claude").version(), (2, 1, 300))
         return steer_dir
 
 

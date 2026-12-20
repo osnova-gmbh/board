@@ -1,5 +1,6 @@
 """Agent runs: starting them, following their logs (read_run), stopping and compacting them, restarting the board."""
 import calendar
+from collections.abc import Iterator
 import json
 import logging
 import os
@@ -747,14 +748,19 @@ def _lines(data: bytes, pos: int):
         yield ln
 
 
-def tail(path, pid, start=0, started=None):
+def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None = None, *,
+         process: subprocess.Popen[Any] | None = None) -> Iterator[Line]:
     """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it).
     From byte `start` on (a run re-attached after a restart goes on where the board before it stopped). Read as bytes:
-    a text file's position can't be counted on, and each line says where it ends (Line.end)."""
+    a text file's position can't be counted on, and each line says where it ends (Line.end).
+    An owned process handle gives definitive exit status without the PID-only debounce."""
+    if process is not None and process.pid != pid:
+        raise ValueError("log reader process does not match its PID")
     try:
         f = open(path, "rb")
     except FileNotFoundError:
-        if not _pid_alive(pid, started):
+        alive = process.poll() is None if process is not None else _pid_alive(pid, started)
+        if not alive:
             return
         raise
     with f:
@@ -775,8 +781,11 @@ def tail(path, pid, start=0, started=None):
                 idle = 0
                 continue
             idle += 1
-            # the agent counts as gone only when two checks a second apart agree
-            if idle % 10 == 0 and not _pid_alive(pid, started) and (bool(time.sleep(1)) or not _pid_alive(pid, started)):  # type: ignore[func-returns-value]
+            # A handle names this exact child even if Windows reuses its PID.
+            # Reattached processes retain the conservative PID-only checks.
+            exited = process is not None and process.poll() is not None
+            if exited or (process is None and idle % 10 == 0 and not _pid_alive(pid, started)
+                          and (bool(time.sleep(1)) or not _pid_alive(pid, started))):  # type: ignore[func-returns-value]
                 yield from _lines(buf + f.read(), pos)
                 return
             time.sleep(0.2)
