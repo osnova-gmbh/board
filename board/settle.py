@@ -510,9 +510,14 @@ def sweep(now_s: float | None = None, *, limit: int = 16) -> list[str]:
         return []
     now_s = time.time() if now_s is None else now_s
     with store.lock:
-        msgs, perms = store.state["messages"], store.state["permissions"]
+        # board_tab checks for runnable work even on done threads. Keep message order
+        # while avoiding a full history scan per thread on every orchestrator tick.
+        by_thread: dict[str, list[dict[str, Any]]] = {}
+        for msg in store.state["messages"]:
+            by_thread.setdefault(msg.get("thread", ""), []).append(msg)
+        perms = store.state["permissions"]
         found = [(tid, c) for tid, t in list(store.state["threads"].items())
-                 if isinstance(t, dict) and (c := classify(tid, t, msgs, perms, now_s)) in ROUTINE
+                 if isinstance(t, dict) and (c := classify(tid, t, by_thread.get(tid, []), perms, now_s)) in ROUTINE
                  and due(t, c, now_s)][:limit]
     out = []
     for tid, cls in found:

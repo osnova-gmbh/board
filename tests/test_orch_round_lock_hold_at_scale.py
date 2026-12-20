@@ -15,7 +15,7 @@ import sys
 SCRIPT = r"""
 import json, sys, time
 sys.path.insert(0, sys.argv[1])
-from board import rounds, store, watchdog
+from board import rounds, settle, store, watchdog
 old = "2026-11-02T10:00:00Z"
 threads = {"ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle"}}
 messages = []
@@ -57,6 +57,15 @@ for _ in range(3):
     t = time.perf_counter()
     items = rounds.attention(now, [])
     times.append((time.perf_counter() - t) * 1e3)
+# Only the queued thread asks for a routine verify. Losing its queued message would dispatch it.
+for tid, thread in threads.items():
+    thread["needs"] = "verify" if tid == "T1001" else "Deploy to production?"
+sweeps = []
+assert settle.enabled()
+for _ in range(3):
+    t = time.perf_counter()
+    assert settle.sweep(now_s=now) == []
+    sweeps.append((time.perf_counter() - t) * 1e3)
 wd = []
 for _ in range(3):
     t = time.perf_counter()
@@ -64,7 +73,7 @@ for _ in range(3):
     wd.append((time.perf_counter() - t) * 1e3)
 print("RESULT " + json.dumps({"same": plain == fast, "listed": sum(1 for v in fast.values() if v[0]),
                               "prs": sum(len(v[1]) for v in fast.values()), "items": len(items),
-                              "attention_ms": sorted(times), "watchdog_ms": sorted(wd)}, default=str))
+                              "sweep_ms": sorted(sweeps), "attention_ms": sorted(times), "watchdog_ms": sorted(wd)}, default=str))
 """
 
 
@@ -83,3 +92,4 @@ def test_review_round_and_pr_recovery_group_messages_once_per_pass(tmp_path):
     # 2.3 s before; the grouped pass is ~0.15 s here
     assert got["attention_ms"][1] < 600, got
     assert got["watchdog_ms"][1] < 300, got
+    assert got["sweep_ms"][1] < 300, got
