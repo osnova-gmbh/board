@@ -832,7 +832,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
 
 REFUSED_AGAIN = "the board's done-check refused the same report twice in four runs without new evidence"
 REFUSAL_WINDOW = 4
-REPORT_FACT = re.compile(r"(?i)\b[0-9a-f]{7,40}\b|\b\d+ (?:passed|failed|skipped)\b")
+REPORT_FACT = re.compile(r"(?i)\b[0-9a-f]{7,40}\b|\bhttp [1-5]\d\d\b|\b\d+ (?:passed|failed|skipped)\b")
 
 
 def checkout_head(t: Thread) -> str:
@@ -874,7 +874,9 @@ def refused_again(tid: str, t: Thread, msg: Message, msgs: list[Message]) -> str
     if not runs or runs[-1].get("id") != msg.get("id"):
         return ""
     for prior in reversed(runs[-REFUSAL_WINDOW:-1]):
-        if newer.get("principal") == "user" or newer.get("orch_kind") != "continue":
+        # A direct orchestrator instruction (including a review-limit fix) starts fresh.
+        if (newer.get("orch_kind") != "continue" or newer.get("principal") in ("user", "orchestrator")
+                or newer.get("decider") == "orchestrator" or str(newer.get("text")).startswith("Orchestrator:")):
             break
         if newer.get("continueHead", head) != head:
             break

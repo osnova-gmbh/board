@@ -48,6 +48,17 @@ class RefusedTwice(RealDecisionCase):
         pending = self.store.state["orchEvents"]["pending"]
         self.assertEqual(sum(e["decision"] == "handoff" for e in pending), 1)
 
+    def test_findings_repeated_after_an_engine_continue_are_handed_over_once(self):
+        finding = "Findings:\nBlocked: sandbox access to the staging endpoint.\n"
+        self.answered(answer=finding + UNPROVEN, ago=600)
+        self.answered(answer=UNPROVEN.replace("yes", "no"), ago=300, **ENGINE)
+        last = self.answered(answer=finding + UNPROVEN_REWORDED, **ENGINE)
+        self.assertEqual(self.run_decide(last), "handoff")
+        self.assertEqual(self.run_decide(last), "handoff")
+        self.assertEqual(self.engine_calls, [])
+        self.assertEqual([d["decision"] for d in self.decisions()], ["handoff"])
+        self.assertEqual(self.decisions()[0]["reason"], board_decisions.REFUSED_AGAIN)
+
     def test_only_the_last_four_runs_count(self):
         self.answered(answer=UNPROVEN, ago=1200)
         for ago in (900, 600, 300):
