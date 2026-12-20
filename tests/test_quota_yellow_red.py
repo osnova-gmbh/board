@@ -25,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import agents, config, ownbranches, quota, reviews, runs, store, threads
+from board import agents, config, continuity, ownbranches, quota, reviews, runs, store, threads
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SETTINGS = {"enabled": True, "order": {"work": ["claude", "codex"], "review": ["claude", "codex"]}}
@@ -147,6 +147,20 @@ class OrchNote(Base):
         read(97, reset + 3600)
         self.assertNotIn("pctPerHour", quota.windows("codex")["300m"])
         self.assertEqual(quota.level("codex", epoch(950)), "green")
+
+    def test_grouped_usage_preserves_each_provider_bucket(self):
+        # Usage fields from agy 1.2.6 output published in HarnessDesk/HarnessDesk#769.
+        groups = [
+            {"name": "Gemini Models", "buckets": [{"id": "gemini-weekly", "window": "weekly",
+                "remaining_fraction": 0, "reset_time": "2026-09-24T00:02:21Z"}]},
+            {"name": "Claude and GPT models", "buckets": [{"id": "3p-weekly", "window": "weekly",
+                "remaining_fraction": 1, "reset_time": "2026-09-25T05:22:58Z"}]},
+        ]
+        data = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}
+        rows = quota.agy_samples(data)
+        self.assertEqual([(r["window"], r["used"], continuity._stamp(r["resets"])) for r in rows], [
+            ("gemini-weekly", 100, "2026-09-24T00:02:21Z"), ("3p-weekly", 0, "2026-09-25T05:22:58Z")])
+        self.assertFalse(quota.agy_samples(dict(data, status="ERROR")))
 
     def test_idle_probes_use_cli_results_and_back_off_on_failure(self):
         import runpy

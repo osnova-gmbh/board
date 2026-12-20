@@ -38,7 +38,7 @@ CODEX = stand_in.make_python_cli(BIN, CODEX_SCRIPT, name="codex-exec")
 CLAUDE = stand_in.make_claude(BIN)              # the cloud runner gets it in its config, as the board passes it
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import cloud, config, ownbranches, quota, runs, store
+from board import cloud, config, continuity, ownbranches, quota, runs, store
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 BRANCH = "t1407/cloud-work"
@@ -215,6 +215,22 @@ class CloudRed(unittest.TestCase):
         self.assertIn("half-finished parser change", git("show", "HEAD:work.txt", cwd=self.session_repo))
         self.assertNotIn("half-finished parser change", git("show", f"{before}:work.txt", cwd=self.remote))
         self.assertNotIn("handoverNote", t)
+
+    def test_destination_out_during_push_keeps_original_session_and_remote_work(self):
+        quota.see("claude", red_line())
+        self.turn({"id": "m1", "thread": "T5", "text": "build the parser", "at": store.now(),
+                   "state": "running", "mergeAsked": True}, "r1")
+        t = store.state["threads"]["T5"]
+        push = next(m for m in store.state["messages"] if m.get("redHandover"))
+        with store.lock:
+            continuity.mark_out({"engine": t["redHandover"]["to"], "kind": "limit",
+                                 "until": continuity._stamp(time.time() + 3600)})
+        self.turn(push, "r2")
+        self.assertIn("half-finished parser change", git("show", f"{BRANCH}:work.txt", cwd=self.remote))
+        self.assertIn("left: the parser's error paths", git("log", "-1", "--format=%b", BRANCH, cwd=self.remote))
+        self.assertEqual((t["cloudProvider"], t.get("cloudSid")), ("claude", "session_abc"))
+        self.assertNotIn("redHandover", t)
+        self.assertFalse(t.get("handoverNote"))
 
     def test_no_eligible_successor_keeps_the_session_and_its_work_goes_on(self):
         quota.see("claude", red_line())

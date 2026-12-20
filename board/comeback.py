@@ -98,6 +98,8 @@ def probe(eng: str) -> bool:
             if not isinstance(mark, dict):
                 return False
             gen = continuity.account_generation(eng)
+            account = continuity.account(eng)
+            before = dict((store.state.get("quota") or {}).get(account) or {})
             started = store.now()
             mark["probedAt"] = started
         _booted.add(eng)
@@ -116,6 +118,12 @@ def probe(eng: str) -> bool:
                                                                     or info.get("account") or "no answer"))
             cleared = ok and continuity.clear(eng, started_gen=gen, started_at=started)
             if cleared:
+                # quota.record replaces each sampled row. Retire only pre-probe readings,
+                # even if a concurrent update has the same second-resolution timestamp.
+                current = (store.state.get("quota") or {}).get(account) or {}
+                for name, row in before.items():
+                    if name in current and current[name] is row:
+                        del current[name]
                 line = f"{eng} is back: a probe call worked before the reset its notice named ({secs} s)"
                 store.state.setdefault("restEvents", []).append(
                     {"thread": "ORCH", "kind": "rest",

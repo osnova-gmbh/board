@@ -422,6 +422,9 @@ def finish_turn(tid: str, t: Thread, msg: dict[str, Any], run: str, *,
                     if store.is_committed_finished(msg):
                         saved = True
                         break
+        if saved and snapshot.get("redHandover"):
+            # Git verification and durable writes can outlive a provider availability check.
+            available_cloud = cloud.available_providers()
     except Exception:
         saved = False
     finally:
@@ -453,7 +456,7 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
         if pending.get("msg") == msg_id or not any(
                 m.get("id") == pending.get("msg") and m.get("state") in ("queued", "running", "steering")
                 for m in store.state["messages"]):
-            return _cloud_switch(tid, t, pending, msg_id, wip_proof or {})
+            return _cloud_switch(tid, t, pending, msg_id, wip_proof or {}, available_cloud)
         return ""
     if not on() or agents.read_only(t) or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
         return ""
@@ -514,7 +517,8 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
     return new
 
 
-def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, proof: dict[str, Any]) -> str:
+def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, proof: dict[str, Any],
+                  available_cloud: frozenset[str] | set[str] | None) -> str:
     """The hand-over push turn ended: when origin holds the hand-over commit (verify_wip's proof), the thread leaves
     its cloud session for the successor provider, on that branch, and the successor's note quotes the commit and the
     session's own note. Without the proof the thread stays on its session: nothing it did is left behind. Under the
@@ -530,6 +534,14 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
                             "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
                             "reason": str(proof.get("error") or "no proof of the hand-over commit")
                                       + f"; the thread stays on its {old} session instead of leaving work behind"})
+        return ""
+    # The verified commit names a specific destination. Never redirect it to a different one.
+    if (not on() or agents.read_only(t) or t.get("hold") or t.get("held") or t.get("adoptedPr")
+            or t.get("status") == "done" or cloud.provider(t) != old or level(old) != "red"
+            or _successor(tid, t, old, cloud_only=True, available_cloud=available_cloud) != new):
+        t["now"] = f"Hand-over to {new} no longer eligible, staying on {old}"
+        store.log_decision({"thread": tid, "decision": "red-handover-cancelled", "from": old, "to": new,
+                            "source": "rule", "cloud": True, "reason": t["now"], "sha": proof["sha"]})
         return ""
     why = "usage near its limit (Red)"
     branch = str(proof.get("branch") or pending.get("branch") or "")
@@ -598,7 +610,30 @@ def probe_agy() -> list[dict[str, Any]]:
         return []
     with tempfile.TemporaryDirectory() as cwd:
         result = subprocess.run([exe, "usage", "--json"], cwd=cwd, capture_output=True, timeout=12, check=True)
-    data = json.loads(result.stdout)
+    return agy_samples(json.loads(result.stdout))
+
+
+def agy_samples(data: Any) -> list[dict[str, Any]]:
+    """Read usage command buckets, keeping groups with the same window distinct."""
+    if isinstance(data, dict):
+        if data.get("status", "SUCCESS") != "SUCCESS":
+            return []
+        command = data.get("command", {})
+        if isinstance(command, dict):
+            data = command.get("data", data)
+    if isinstance(data, dict) and isinstance(data.get("groups"), list):
+        buckets = []
+        for group in data["groups"]:
+            if not isinstance(group, dict) or group.get("disabled") or not isinstance(group.get("buckets"), list):
+                continue
+            for bucket in group["buckets"]:
+                if isinstance(bucket, dict) and not bucket.get("disabled"):
+                    key = bucket.get("id")
+                    if not key and group.get("name") and bucket.get("window"):
+                        key = f"{group['name']}:{bucket['window']}"
+                    if key:
+                        buckets.append(dict(bucket, name=key))
+        data = buckets
     rows = data.get("quotas", data.get("limits", [])) if isinstance(data, dict) else data
     if isinstance(rows, dict):
         rows = [dict(v, name=k) for k, v in rows.items() if isinstance(v, dict)]
