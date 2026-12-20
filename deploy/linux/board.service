@@ -1,0 +1,36 @@
+# The board as a systemd service on a Linux server (docs/vps.md). deploy/linux/setup-server.sh installs it.
+[Unit]
+Description=Board: control panel for coding agents
+Documentation=https://github.com/osnova-gmbh/board/blob/main/docs/vps.md
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=board
+Group=board
+WorkingDirectory=/home/board/board
+# The owner's tailnet name and login (board/tailnet.py), written by deploy/linux/enable-tailnet.sh. No secrets.
+EnvironmentFile=-/etc/board/board.env
+Environment=BOARD_DATA=/home/board/board-data
+Environment=BOARD_PORT=7820
+Environment=BOARD_NO_BROWSER=1
+Environment=PYTHONUNBUFFERED=1
+# Codex cloud runs with the stock CLI here: the patched client (tools/build_codex_cloud_client.py) is for a Windows
+# machine policy only (docs/subscription-cloud.md)
+Environment=BOARD_CODEX_CLOUD=/home/board/.npm-global/bin/codex
+Environment=PATH=/home/board/.local/bin:/home/board/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/home/board/board/.venv/bin/python -I server.py
+# The board restarts itself by starting a fresh process and ending its own; it names the fresh one as the service's
+# main process first (board/systemd.py).
+NotifyAccess=main
+# Agent runs outlive a restart of the board (the fresh board re-attaches them), as they do on Windows.
+KillMode=process
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+LimitNOFILE=65536
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target

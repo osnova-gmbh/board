@@ -1,0 +1,37 @@
+# A Tailscale exit node whose internet traffic leaves through a commercial VPN (here: the owner's Surfshark dedicated
+# IP). A phone runs one VPN app at a time: with Tailscale on and this node picked as its exit node, the phone reaches
+# the board and its internet goes out through the VPN. Pattern: github.com/mhajder/ts-vpn-exit. Runbook: docs/vps.md.
+#
+#   /opt/vpn-exit/wg0.conf   the provider's WireGuard config (root only, 0600): the owner copies it here, nobody else reads it
+#   docker compose -f /opt/vpn-exit/compose.yaml up -d
+#   docker compose -f /opt/vpn-exit/compose.yaml logs tailscale   # first start: the sign-in link for the owner
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: vpn-exit-gluetun
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv6.conf.all.forwarding=1
+    environment:
+      - VPN_SERVICE_PROVIDER=custom
+      - VPN_TYPE=wireguard
+      - TZ=Etc/UTC
+    volumes:
+      - /opt/vpn-exit/wg0.conf:/gluetun/wireguard/wg0.conf:ro
+    restart: unless-stopped
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: vpn-exit-tailscale
+    network_mode: "service:gluetun"       # every packet it forwards leaves through gluetun's tunnel
+    depends_on: [gluetun]
+    environment:
+      - TS_HOSTNAME=surfshark
+      - TS_EXTRA_ARGS=--advertise-exit-node --accept-dns=false
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true                 # gluetun owns the tun device
+    volumes:
+      - /opt/vpn-exit/tailscale:/var/lib/tailscale
+    restart: unless-stopped

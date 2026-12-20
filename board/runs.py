@@ -96,7 +96,9 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 
 def agent_env(**extra):
-    return config.agent_defaults(config.clean_env(strip_session=True, **extra))
+    env = config.agent_defaults(config.clean_env(strip_session=True, **extra))
+    env.pop("NOTIFY_SOCKET", None)          # systemd's line to the service manager is the board's, not its agents'
+    return env
 
 
 def fail_start(tid, msg, why):
@@ -2363,17 +2365,19 @@ def _restart_board():
             command = selfupdate.supervisor_command()
         with server_log() as log:
             try:
-                subprocess.Popen(command, cwd=str(config.HERE),
-                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 creationflags=flags | (0x01000000 if os.name == "nt" else 0),
-                                 close_fds=True, env=env)  # CREATE_BREAKAWAY_FROM_JOB when allowed
+                fresh = subprocess.Popen(command, cwd=str(config.HERE),
+                                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         creationflags=flags | (0x01000000 if os.name == "nt" else 0),
+                                         close_fds=True, env=env)  # CREATE_BREAKAWAY_FROM_JOB when allowed
             except OSError as exc:
                 if os.name != "nt" or getattr(exc, "winerror", None) != 5:
                     raise
                 # An enclosing job may forbid breakaway. Our own run jobs are already detached.
-                subprocess.Popen(command, cwd=str(config.HERE),
-                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 creationflags=flags, close_fds=True, env=env)
+                fresh = subprocess.Popen(command, cwd=str(config.HERE),
+                                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         creationflags=flags, close_fds=True, env=env)
+        from . import systemd
+        systemd.hand_over(fresh.pid)        # as a systemd service: the fresh process is the service from now on
         peers.detach_for_restart()
         if store.background:
             store.stop_writer()
