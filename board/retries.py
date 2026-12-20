@@ -5,8 +5,13 @@ Independent pending work (e.g. a PR awaiting repair while a run fails) must
 survive a change of activity. Keep its counts here too. Existing dated queue
 entries remain the delivery mechanism and seed boards upgraded mid-wait.
 """
+import time
 from typing import Any
 from .shapes import Thread
+
+
+def state(t: Thread) -> dict[str, Any]:
+    return t.setdefault("retry", {"counts": {}, "attempts": 0, "lastFailure": "", "nextTry": ""})
 
 
 def count(t: Thread, scope: str, seed: int = 0) -> int:
@@ -14,8 +19,8 @@ def count(t: Thread, scope: str, seed: int = 0) -> int:
 
 
 def record(t: Thread, scope: str, failure: str, attempts: int, due: str = "") -> dict[str, Any]:
-    r = t.setdefault("retry", {})
-    r.setdefault("counts", {})[scope] = attempts
+    r = state(t)
+    r["counts"][scope] = attempts
     r.update(scope=scope, attempts=attempts, lastFailure=failure, nextTry=due)
     return r
 
@@ -34,9 +39,9 @@ def reset(t: Thread, scope: str) -> None:
 def exhaust(tid, t, msg, scope, failure, attempts, item, reason):
     """Claim the handoff before emitting it, even if a later observer gives a different reason."""
     from . import limits
-    r = record(t, scope, failure, attempts)
-    if r.get("exhausted") == scope:
+    if state(t).get("exhausted") == scope and t.get("handoff"):
         return
+    r = record(t, scope, failure, attempts)
     r["exhausted"] = scope
     t.pop("autoContinue", None)
     t.pop("limit", None)
@@ -45,3 +50,14 @@ def exhaust(tid, t, msg, scope, failure, attempts, item, reason):
 
 def run_count(t, msg):
     return count(t, "run", max(int(msg.get(k) or 0) for k in ("retryTry", "autoRetry")))
+
+
+def schedule_run(t, msg, failure, waits, floor=0.0):
+    """Reserve one continuation or return an empty deadline at the cap."""
+    from . import limits
+    attempt = run_count(t, msg) + 1
+    if attempt > len(waits):
+        return attempt, ""
+    due = limits._stamp(max(time.time() + waits[attempt - 1], floor))
+    record(t, "run", failure, attempt, due)
+    return attempt, due

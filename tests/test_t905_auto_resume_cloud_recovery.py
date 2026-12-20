@@ -77,6 +77,8 @@ def test_reconcile_rearms_orphaned_cut_off_and_skips_superseded_or_held(tmp_path
             assert app.continue_cut_off() == ["T_ORPHAN"]
             assert "cutOff" not in ts["T_ORPHAN"]
             assert ts["T_ORPHAN"].get("slotWait")
+            assert ts["T_ORPHAN"]["retry"]["lastFailure"] == "cloud-restart"
+            assert ts["T_ORPHAN"]["retry"]["attempts"] == 1
     """, settings={"cloud_runs_max": {"antigravity": 1}})
 
 

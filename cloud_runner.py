@@ -244,8 +244,12 @@ def emit(ev):
     sys.stdout.flush()
 
 
-def say(text):
-    emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+def retry(kind, attempt, delay):
+    emit({"type": "board.retry", "failure": kind, "attempt": attempt, "until": clock() + delay})
+
+
+def say(text, *, provider=False):
+    emit({"type": "assistant", **({} if provider else {"board_note": True}), "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
 
 
 def with_usage_step(text, since):
@@ -549,6 +553,7 @@ def create(cfg, body):
         named = int(m.group(1)) + 1 if m else 0
         backoff = min(10 * 2 ** attempt, RETRY_429_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
         wait = min(max(named, backoff), MAX_WAIT)
+        retry("rate-limit", attempt + 1, wait)
         say(f"· the cloud refused a new session for now (rate limit); trying again in {round(wait)} s")
         until = clock() + wait
         while (left := until - clock()) > 0:     # reported, so the board never closes a run waiting here as silent
@@ -649,6 +654,7 @@ def start(cfg):
             return sid, url, trig
         wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
         # this run's own wait: a refusal never holds the board's other runs back (as with a 429)
+        retry("session-refused", busy, wait)
         say(f"· the cloud refused the new session ({refused[:120]}); a new one is made in {round(wait)} s")
         until = clock() + wait
         while (left := until - clock()) > 0:         # reported, so the board never takes this wait for silence
@@ -756,6 +762,7 @@ def send(cfg, sid, text):
             raise SessionArchived("the message did not reach the cloud session: " + said)
         if ACCOUNT_OUT.search(said) or attempt == SEND_TRIES - 1:
             break
+        retry("send", attempt + 1, SEND_RETRY * 2 ** attempt)
         time.sleep(SEND_RETRY * 2 ** attempt)
         if arrived(cfg, sid, since, text) is not None:
             return since
@@ -825,6 +832,7 @@ def deliver(cfg, sid, text, since):
     except SessionArchived as e:
         if not cfg.get("handover"):
             raise
+        retry("archived", 1, 0)
         say(f"· the thread's cloud session {sid} is archived and takes no more messages; starting a new session ({str(e)[-120:]})")
     new_sid, url, trig = start(cfg)
     emit({"type": "board.cloud", "session": new_sid, "url": url, "trigger": trig, "model": cfg["model"],
@@ -1016,6 +1024,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 if busy > BUSY_TRIES:
                     finish(f"the cloud refused the task {BUSY_TRIES} times: " + text[:200], error=True)
                 wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+                retry("task-refused", busy, wait)
                 say(f"· the cloud runs too many tasks at once; the task goes in again in {round(wait)} s")
                 until = clock() + wait
                 while (left := until - clock()) > 0:     # reported, so the board never takes this wait for silence
@@ -1026,12 +1035,14 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 checked = False
                 say("· the message went to the cloud session again")
                 break
+            if kind.startswith("env[error]"):
+                finish(text or "the cloud session failed", error=True)
             if kind == "user" and not checked and same_message(text, sent):
                 checked = True
                 check_arrival(text, sent)
             elif kind == "assistant" and text and text != "[thinking]":
                 last = text
-                say(text)
+                say(text, provider=True)
             elif kind.startswith("tool_result"):
                 # only the output of this run's own usage command counts, never a line any other tool printed; and
                 # only when it was the one call waiting (with calls in parallel, which result is whose is not certain)
@@ -1059,7 +1070,8 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                     {"type": "tool_use", "id": call_id, "name": kind.split(" ", 1)[-1], "input": shown}]}})
             elif kind == "result":
                 answer, incomplete = complete(cfg, sid, last or text.split(" — ", 1)[-1])
-                finish(answer, error="is_error=true" in text, incomplete=incomplete)
+                failed_result = bool(re.match(r"(?i)^error\b|^error_", text) or "is_error=true" in text.lower())
+                finish(text if failed_result else answer, error=failed_result, incomplete=incomplete)
         if fresh:
             quiet_from = time.time()
         elif helper_file and time.time() - quiet_from >= PROBE_QUIET:

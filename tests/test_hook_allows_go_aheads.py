@@ -245,6 +245,10 @@ class ClassifierRefusals(unittest.TestCase):
         self.assertIn("SAFETY CHECK REFUSED", "\n".join(decisions.classifier.lines(store.state["threads"]["T1"])))
         classifier.record("T1", "r2", classifier.Seen(), [])             # the next run was not refused
         self.assertEqual(classifier.lines(store.state["threads"]["T1"]), [])
+        t = store.state["threads"]["T1"]
+        self.assertIn("git push --force", "\n".join(classifier.earlier(t, "history")))
+        decisions.grants.user_spoke(t, "Here is the revised plan")
+        self.assertEqual(classifier.earlier(t, "history"), [])
 
     def test_a_run_read_by_the_board_records_its_refusals(self):
         # runs._read_run takes each stream event through classifier.see and, at the result, classifier.record

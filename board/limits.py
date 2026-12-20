@@ -128,6 +128,7 @@ def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str
     eng = continuity.account(continuity.engine_of(t)) if what == "run" else ""
     t["limit"] = {"until": until(when, engine=eng), "when": when, "msg": msg.get("id"), "what": what, "at": store.now(),
                   **({"engine": eng} if eng else {})}     # whose account the wait is for (threads.change_engine)
+    retries.record(t, "limit", "usage-limit", retries.count(t, "limit") + 1, t["limit"]["until"])
     if what == "decision":
         t["limit"]["decisionRevision"] = t.get("decisionRevision", 0)
     status.park(tid, t, msg, "the usage limit to reset" + ("" if when == "unknown time" else f" ({when})"),
@@ -200,6 +201,8 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
         retries.exhaust(tid, t, msg, kind, kind, before + 1, f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
                              "why it keeps looping, then continue, redirect or stop it", f"too many {kind} rests in a row")
         return
+    if kind == "engine":
+        retries.reset(t, "decision")
     if kind == "brake":
         t["brakeRests"] = {"user": _user_id(tid), "count": before + 1, "at": store.now()}
     elif kind in CAPPED_RESTS:
@@ -275,26 +278,25 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
         t["needs"] = blocked
         t.pop("limit", None)
         return False
-    tries = retries.run_count(t, msg)
-    if tries >= len(RETRY_SECS_RUN):
-        broke_off_again(tid, t, msg, tries + 1, why_text)
-        return True
-    until = time.time() + RETRY_SECS_RUN[tries]
+    floor = 0.0
     from . import cloud
     if t.get("cloud") and cloud.provider(t) == cloud.CLAUDE and not cloud.session(t):
         # the retry needs a new cloud session, so a launch slot: while the board's launch queue is backed off past the
         # usual wait, the retry waits for the queue instead of claiming one more slot behind it (19 Dec)
-        until = max(until, cloud.launch_queue_until())
+        floor = cloud.launch_queue_until()
     failure = "silence" if msg.get("stalled") else "cloud" if t.get("cloud") else "run"
-    retries.record(t, "run", failure, tries + 1, _stamp(until))
-    rest(tid, t, msg, until, "retry", why_text, what="retry")
+    attempt, due_at = retries.schedule_run(t, msg, failure, RETRY_SECS_RUN, floor)
+    if due_at:
+        rest(tid, t, msg, store.ts(due_at), "retry", why_text, what="retry")
+    else:
+        broke_off_again(tid, t, msg, attempt, why_text, failure)
     return True
 
 
-def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str) -> None:
+def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str, failure: str = "crash") -> None:
     """The board's own retries are used up: the run goes to the orchestrator's row as a board event (handoff), to
     look at why it keeps breaking off and continue it or route it. The thread counts as working. Under the lock."""
-    retries.exhaust(tid, t, msg, "run", "crash" if msg.get("brokeOff") else "run", times,
+    retries.exhaust(tid, t, msg, "run", failure, times,
                     f"the run broke off {times} times in a row ({textrules.short(why_text, 140)}); the board "
                          "stopped retrying: find out why, then continue it or route it",
             "the board's automatic retries are used up")

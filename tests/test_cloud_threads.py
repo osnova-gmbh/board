@@ -222,6 +222,12 @@ class NativeCloudOutcomes(unittest.TestCase):
             runs.read_run("T5", msg, 0, TMP / "T5-native-result.jsonl")
         return t, msg
 
+    def test_claude_cloud_error_with_answer_is_failed_and_retried(self):
+        t, msg = self.read([{"type": "result", "is_error": True, "result": "remote task failed"}], engine="claude")
+        self.assertEqual(msg["state"], "failed")
+        self.assertEqual(t["retry"]["lastFailure"], "cloud")
+        self.assertEqual(t["retry"]["nextTry"], t["limit"]["until"])
+
     def test_native_cloud_errors_are_failed_messages_with_their_provider_preserved(self):
         for engine in ("codex", "antigravity"):
             with self.subTest(engine=engine):
@@ -290,6 +296,25 @@ class BrokeOff(unittest.TestCase):
         # its retries are used up: the orchestrator gets it as a board event, nothing is asked of the user
         self.assertIn("stopped retrying", t["handoff"]["item"])
         self.assertEqual(t["needs"], "")
+
+    def test_crash_and_silence_share_the_budget_and_only_hand_off_once(self):
+        t = thread(run="running")
+        msg = {"id": "mixed", "thread": "T5", "text": "work", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        self.end(t, msg)
+        self.assertEqual(t["retry"]["attempts"], 1)
+        t.pop("autoContinue")
+        for i in range(2, 6):
+            failed = dict(msg, id=f"silent{i}", stalled=10)
+            store.state["messages"].append(failed)
+            with store.lock:
+                runs.limits.retry_run("T5", t, failed, f"silent for {i} minutes")
+            if i <= 3:
+                self.assertEqual(t.pop("limit")["until"], t["retry"]["nextTry"])
+                self.assertEqual(t["retry"]["attempts"], i)
+        self.assertFalse(t["needs"])
+        self.assertEqual(t["handoff"]["msg"], "silent4")
+        self.assertEqual(sum(e.get("kind") == "handoff" for e in store.state["restEvents"] if e["thread"] == "T5"), 1)
 
     def test_a_newer_message_wins(self):
         thread()

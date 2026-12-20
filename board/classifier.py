@@ -7,7 +7,7 @@ reaches only the agent. Such a refusal is now:
   - kept on the thread for the orchestrator's next decision (lines()): which step, which reason, and what the board's
     policy says about the same step, so that it decides: give the go-ahead the step needs, send the agent another way, or
     leave it. It is never ordered again unchanged.
-Only the last run's refusals are kept.
+The current run is shown separately from bounded history since the user last spoke.
 
 How a refusal shows in a run's stream (read from 54 real ones in the board's own run logs, 13 Dec): always as the tool's
 result, an error text "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [..]"
@@ -17,7 +17,7 @@ board's own runs mostly do not). So the text of the tool result is what is read,
 tool_use it answers."""
 import re
 from typing import Any
-from . import policy, store, textrules
+from . import fence, policy, retries, store, textrules
 from .shapes import Thread
 
 KEEP = 6                    # refusals kept per run
@@ -116,10 +116,25 @@ def record(tid: str, run: str, seen: Seen, result_denials: Any = None) -> int:
         t = store.state["threads"].get(tid)
         if t is not None:
             if steps:
+                r = retries.state(t)
+                history = r.get("refusals", [])
+                for step in steps:
+                    history = [s for s in history if (s["tool"], s["step"]) != (step["tool"], step["step"])]
+                    history.append(step)
+                r["refusals"] = history[-KEEP:]
                 t["classifierDenied"] = {"run": run, "at": store.now(), "steps": steps}
             else:
                 t.pop("classifierDenied", None)
     return len(steps)
+
+
+def earlier(t: Thread, marker: str) -> list[str]:
+    current = (t.get("classifierDenied") or {}).get("steps", [])
+    old = [s for s in t.get("retry", {}).get("refusals", []) if s not in current]
+    if not old:
+        return []
+    return fence.lines("Earlier classifier refusals. Do not repeat unchanged or infer consent",
+                       [f"{s['tool']}: {s['step']} ({s['why']})" for s in old], marker)
 
 
 def lines(t: Thread | None) -> list[str]:

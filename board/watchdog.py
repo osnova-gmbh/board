@@ -804,6 +804,10 @@ def _exhausted_park_reason(tid: str, t: dict[str, Any], msgs: list[dict[str, Any
     parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
     lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
 
+    # Managed timers belong to limits.resume_due. Only legacy parks without
+    # a retry record need the watchdog's recovery buttons.
+    if lim and (t.get("retry") or {}).get("nextTry") == lim.get("until") and lim.get("until"):
+        return ""
     if parked:
         try:
             park_retries = int(parked.get("retries") or 0)

@@ -379,6 +379,8 @@ def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs:
     t.pop("autoContinue", None)
     t["limit"] = {"until": until, "when": "", "msg": msg.get("id"), "what": "run", "at": store.now(), "outage": kind,
                   "engines": engs, "notBefore": floor, "why": why[:240], **({"engine": account(eng)} if eng else {})}
+    from . import retries
+    retries.record(t, "outage", kind, resumes(t, now_s) + 1, until)
     at = _when_text(until, store.now())
     ground = (f"{why[:1].upper()}{why[1:]}. The board starts the same message again once an engine of the order is "
               f"back (by {at} at the latest). Nothing for you to do")
@@ -405,6 +407,12 @@ def exhaust(tid: str, t: Thread, msg: Message, why: str, kind: str = "") -> None
     if kind in OUTAGES:
         if resumes(t) < RESUMES_MAX:
             wait_out(tid, t, msg, why, kind)
+            return
+        if kind != "auth":
+            from . import retries
+            retries.exhaust(tid, t, msg, "outage", kind, resumes(t) + 1,
+                            f"Every engine is still out after {resumes(t)} restarts. Check availability and route this thread.",
+                            "outage retries exhausted")
             return
         why = f"{why}; it was started again {resumes(t)} times after outages within {CHAIN_HOURS} h"
     t["chainExhausted"] = {"at": store.now(), "msg": msg.get("id"), "why": why}

@@ -48,6 +48,9 @@ class Recovery(unittest.TestCase):
             self.pr["headRefOid"] = str(i) * 40
             self.step(5000 * (i+1))
             self.assertEqual(self.launch.call_count, i+1)
+            self.assertEqual(self.thread["retry"]["attempts"], i+1)
+            self.assertEqual(self.thread["retry"]["lastFailure"], "merge-repair")
+            self.assertGreater(store.ts(self.thread["retry"]["nextTry"]), 5000 * (i+1))
             msg = store.state["messages"][-1]
             self.assertIn(self.pr["headRefOid"], msg["text"])
             msg["state"] = "answered"

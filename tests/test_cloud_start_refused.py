@@ -33,6 +33,8 @@ class RefusedSandbox(unittest.TestCase):
         out = p.stdout
         events = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
         self.assertEqual((run / "fake" / "creates.txt").read_text(), "2", out[-2000:] + p.stderr[-2000:])
+        retries = [e for e in events if e["type"] == "board.retry"]
+        self.assertEqual([(e["failure"], e["attempt"]) for e in retries], [("session-refused", 1)])
         self.assertNotIn("is archived", out)
         started = [e["session"] for e in events if e.get("type") == "board.cloud"]
         self.assertEqual(len(started), 1, out[-2000:])

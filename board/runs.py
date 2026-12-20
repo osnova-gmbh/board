@@ -135,6 +135,7 @@ def launch(tid, msg, args, cwd, prompt=None):
         t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
+        msg.pop("providerAt", None)
         msg.update(state="running", startedAt=store.now(), live="",
                    answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
         _start_cloud = cloud.provider(t) if t.get("cloud") else ""
@@ -880,6 +881,8 @@ class RunActivity:
             self.finished_at = time.monotonic()
         # board.alive is bounded by the provider session's idle window. Relay
         # accounting and polling must neither clear a wait nor buy more time.
+        if ev.get("board_note") or ev.get("source") == "board-usage":
+            return
         if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed", "board.alive")):
             return
         if not replay:
@@ -1507,6 +1510,14 @@ def _read_run(
                     keep_place()
             if not quiet:
                 store.save_and_push()
+        elif ev.get("type") == "board.retry" and not quiet and _start_eng == "cloud":
+            attempt, deadline = ev.get("attempt"), ev.get("until")
+            if type(attempt) is int and 0 < attempt <= 100 and isinstance(deadline, (float, int)) and 0 < deadline < 1e10:
+                with store.lock:
+                    retries.record(store.state["threads"][tid], "relay", str(ev.get("failure") or "relay")[:40],
+                                   attempt, limits._stamp(deadline))
+                    keep_place()
+                store.save_and_push()
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
@@ -1882,7 +1893,8 @@ def _read_run(
             t.pop("limit", None)
         if msg.get("state") == "answered":
             if current:
-                retries.reset(t, "run")
+                for scope in ("run", "limit", "outage", "relay"):
+                    retries.reset(t, scope)
             t.pop("chainExhausted", None)    # an engine works for it again: the next failure may fail over again
             t.pop("outageResumes", None)     # (and the next outage gets its own restarts)
             if (t.get("failStreak") or {}).get("run") != msg.get("id"):
@@ -1895,7 +1907,7 @@ def _read_run(
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
                                continuity.SESSION)
-        if closed or moved:
+        if closed or moved or t.get("handoff"):
             pass                             # closed by the user while stopping, or moved to the next engine
         elif t.get("chainExhausted"):
             pass                             # every engine failed: the user decides, nothing goes on by itself
@@ -1972,14 +1984,13 @@ def _read_run(
         if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
                 and not t.get("held") and t.get("status") != "done"):
-            n = retries.run_count(t, msg) + 1        # a board continue that broke off again counts on
-            if n <= len(AUTO_BACKOFF):
+            n, due = retries.schedule_run(t, msg, "crash", AUTO_BACKOFF)
+            if due:
                 retry = (AUTO_BACKOFF[n - 1], n)
                 t["status"] = "working"
                 t["needs"] = f"the run broke off: the board continues it in {retry[0]} s (try {n} of {len(AUTO_BACKOFF)})"
                 # a dated entry in the state, not a timer in this process: a restart in between keeps it (auto_continue_due)
-                t["autoContinue"] = {"due": limits._stamp(time.time() + retry[0]), "msg": msg["id"], "n": n}
-                retries.record(t, "run", "crash", n, t["autoContinue"]["due"])
+                t["autoContinue"] = {"due": due, "msg": msg["id"], "n": n}
             else:
                 # its retries are used up: the orchestrator gets it as a board event, never "needs you"
                 limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))
@@ -2364,7 +2375,9 @@ def auto_continue_due(now: str | None = None) -> list[str]:
         due = [(tid, dict(t["autoContinue"])) for tid, t in store.state["threads"].items()
                if isinstance(t.get("autoContinue"), dict) and str(t["autoContinue"].get("due") or "") <= now][:RESUME_PER_ROUND]
         for tid, _a in due:
-            store.state["threads"][tid].pop("autoContinue", None)
+            t = store.state["threads"][tid]
+            t.pop("autoContinue", None)
+            _a["n"] = retries.count(t, "run", int(_a.get("n") or 1))
     for tid, a in due:
         auto_continue(tid, a.get("msg"), int(a.get("n") or 1))
     return [tid for tid, _a in due]
@@ -2492,22 +2505,28 @@ def sweep_queue() -> list[str]:
             t = store.state["threads"].get(tid) or {}
             ran = tid in store.procs or t.get("run") == "running" or m.get("state") == "running"
             went = ran or m.get("state") != "queued" or _sweep_waits(tid)
-            tries = int(m.get("sweepTries") or 0) + (0 if went else 1)
+            tries = retries.count(t, "queue", int(m.get("sweepTries") or 0)) + (0 if went else 1)
             why = textrules.short(str(t.get("needs") or "the board did not start a run for it"), 200)
             gave_up = not went and tries >= SWEEP_TRIES
             if went:
+                retries.reset(t, "queue")
                 m.pop("sweepTries", None)
                 m.pop("sweepNext", None)
             elif gave_up:
                 m.pop("sweepNext", None)
                 m.update(state="failed", sweepTries=tries, answeredAt=store.now(),
                          answer=f"the queued message couldn't start after {tries} tries: {why}")
-                if t:
+                retries.reset(t, "queue")
+                if t and not m.get("deliveryId") and tid != "ORCH":
+                    retries.exhaust(tid, t, m, "queue", "launch-refused", tries, m["answer"], "queue retries exhausted")
+                elif t:
+                    # A delivery to a thread no longer in the cloud requires an explicit routing choice.
                     t.update(run="idle", status="need", updated=store.now(),
                              needs=f"The queued message couldn't start: {why}. Retry, or move it to done?"[:300],
                              options=[{"label": "retry", "rec": True, "text": str(m.get("text") or "")}])
             else:
                 m.update(sweepTries=tries, sweepNext=time.time() + SWEEP_AFTER * (2 ** tries))
+                retries.record(t, "queue", "launch-refused", tries, limits._stamp(m["sweepNext"]))
         if went:
             if ran:
                 store.log_decision({"thread": tid, "decision": "queue-unstuck", "source": "rule",
@@ -2520,4 +2539,5 @@ def sweep_queue() -> list[str]:
                                 "source": "rule", "message": textrules.short(m["text"], 200), "reason": why,
                                 "tries": tries})
         store.save_and_push()
+        limits.flush_rest_events()
     return started
