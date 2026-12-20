@@ -67,6 +67,7 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.origin_repo = self.data / "origin.git"
         self.main_repo = self.data / "main-checkout"
         self.staging_repo = self.data / "staging-checkout"
+        self.addCleanup(self._check_worktree_cleanup)
         self.cloud_repo = self.data / "cloud-clone"
         self.git_config = self.data / "gitconfig"
         self.git_config.write_text(
@@ -169,6 +170,13 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
             self.own.record(record_owner, f"git switch -c {branch}")
             self.own.record_pushed(record_owner, f"git push -u origin {branch}")
         return sha
+
+    def _check_worktree_cleanup(self) -> None:
+        # Git registrations alone miss untracked directories left by a fixture.
+        root = self.staging_repo / ".worktrees"
+        if root.exists():
+            self.assertEqual(list(root.iterdir()), [])
+            root.rmdir()
 
     def _assert_checkouts_unmutated(self) -> None:
         self.assertEqual(_git(self.main_repo, "rev-parse", "HEAD"), self.base_sha)
@@ -393,7 +401,6 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         # Trusted runner was NEVER inside the untrusted worktree.
         runner = pathlib.Path(rec["command"][0]).resolve()
         self.assertFalse(runner.is_relative_to(self.staging_repo.resolve() / ".worktrees"))
-        self.assertEqual(list((self.staging_repo / ".worktrees").glob("wv-*")), [])
         # External symlink target survived untouched and stayed read-only (never chmod'd or deleted!).
         self.assertTrue(outside_file.is_file())
         self.assertEqual(outside_file.read_text(encoding="utf-8"), "do-not-chmod-or-delete\n")
