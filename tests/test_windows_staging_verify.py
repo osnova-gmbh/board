@@ -390,8 +390,16 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertTrue(rec["ok"], rec)
         self.assertEqual(rec["passedCount"], 1)
         self.assertTrue(rec["worktreeCleaned"])
-        # Trusted runner was NEVER inside the untrusted worktree.
-        self.assertNotIn(".worktrees", rec["command"][0])
+        # Trusted runner was NEVER inside the untrusted detached worktree, nor inside the staging checkout's
+        # ".worktrees" folder: the two locations _trusted_runner_candidate rejects. Compare against those real
+        # paths, not a bare ".worktrees" substring, because the checkout running this test may itself be a git
+        # worktree whose own trusted interpreter legitimately lives under a ".worktrees" directory.
+        runner = str(rec["command"][0]).replace("\\", "/")
+        untrusted = str(rec["worktreePath"]).replace("\\", "/").rstrip("/")
+        wt_root = str(rec["stagingDir"]).replace("\\", "/").rstrip("/") + "/.worktrees"
+        self.assertTrue(runner and untrusted and rec["stagingDir"], rec)
+        self.assertNotIn(untrusted + "/", runner + "/")
+        self.assertNotIn(wt_root + "/", runner + "/")
         # External symlink target survived untouched and stayed read-only (never chmod'd or deleted!).
         self.assertTrue(outside_file.is_file())
         self.assertEqual(outside_file.read_text(encoding="utf-8"), "do-not-chmod-or-delete\n")
