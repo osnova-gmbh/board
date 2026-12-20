@@ -280,7 +280,7 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
     return True
 
 
-def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any]) -> None:
+def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None = None) -> None:
     from . import limits
     from . import threads                       # (threads imports runs, which imports this module)
     parts = []
@@ -323,7 +323,7 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any]) -> No
         with store.lock:
             latest = next((m for m in reversed(store.state["messages"])
                            if m["thread"] == tid and m.get("state") != "deleted"), None)
-            if latest is msg and t.get("status") != "done" and not t.get("hold"):
+            if msg is not None and latest is msg and t.get("status") != "done" and not t.get("hold"):
                 key = exhausted[0][0]
                 retries.exhaust(tid, t, msg, key, "merge-refused", retries.count(t, key) + 1,
                                 "Repeated merge refusal for " + ", ".join(ref for _, ref in exhausted),
