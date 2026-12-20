@@ -1,0 +1,251 @@
+{
+ "settings": {
+  "agents": "claude",
+  "orch_intake": false
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:39685",
+ "busy": {
+  "time": 8.31,
+  "png": "busy.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "7b5c24aae7",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "0f50f73367",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "response": {
+  "ok": true,
+  "steered": true
+ },
+ "during": {
+  "time": 10.68,
+  "png": "during.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "7b5c24aae7",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "0f50f73367",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "progress": {
+  "time": 12.96,
+  "png": "progress.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "7b5c24aae7",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "0f50f73367",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "end": {
+  "time": 19.68,
+  "png": "end.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "7b5c24aae7",
+    "principal": null,
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "HOLD_OPEN blue file"
+   },
+   {
+    "id": "0f50f73367",
+    "principal": null,
+    "state": "steered",
+    "mergedInto": null,
+    "now": null,
+    "text": "confirm blue please"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "answered",
+    "viaFork": null,
+    "lane": null,
+    "answer": "Main turn finished.\nDONE: main work complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+    "text": "HOLD_OPEN blue file",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steered",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "confirm blue please",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "7b5c24aae7",
+   "state": "answered",
+   "text": "HOLD_OPEN blue file",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "0f50f73367",
+   "state": "steered",
+   "text": "confirm blue please",
+   "reply": "Confirmed blue",
+   "viaFork": null,
+   "mergedInto": null
+  }
+ ]
+}

@@ -1,0 +1,224 @@
+{
+ "settings": {
+  "agents": "codex",
+  "orch_intake": false
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:44963",
+ "waiting": {
+  "time": 9.92,
+  "png": "waiting.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a2be77e533",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 main"
+   },
+   {
+    "id": "72af7f6410",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 queued for later"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": false
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "SLOW TAG1 main",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG2 queued for later",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "stop": 200,
+ "held": {
+  "time": 12.66,
+  "png": "held.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a2be77e533",
+    "principal": null,
+    "state": "stopped",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 main"
+   },
+   {
+    "id": "72af7f6410",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 queued for later"
+   }
+  ],
+  "p_sub": "",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": {
+    "why": "you stopped every agent (stop all agents)",
+    "by": "user",
+    "at": "2026-12-20T08:13:38Z",
+    "stop": true
+   },
+   "steering": false
+  },
+  "detail": [
+   {
+    "state": "stopped",
+    "viaFork": null,
+    "lane": null,
+    "answer": "stopped by you.",
+    "text": "SLOW TAG1 main",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG2 queued for later",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "resume": {
+  "time": 16.93,
+  "png": "resume.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "a2be77e533",
+    "principal": null,
+    "state": "stopped",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 main"
+   },
+   {
+    "id": "72af7f6410",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 queued for later"
+   },
+   {
+    "id": "a508b8444e",
+    "principal": null,
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 resume"
+   }
+  ],
+  "p_sub": "it's busy; this starts as soon as the current run ends.",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": false,
+   "runnerEngine": null,
+   "hold": null,
+   "steering": false
+  },
+  "detail": [
+   {
+    "state": "stopped",
+    "viaFork": null,
+    "lane": null,
+    "answer": "stopped by you.",
+    "text": "SLOW TAG1 main",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG2 queued for later",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "queued",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "TAG3 resume",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "a2be77e533",
+   "state": "stopped",
+   "text": "SLOW TAG1 main",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "72af7f6410",
+   "state": "queued",
+   "text": "TAG2 queued for later",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "a508b8444e",
+   "state": "queued",
+   "text": "TAG3 resume",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  }
+ ],
+ "intake_decisions": []
+}

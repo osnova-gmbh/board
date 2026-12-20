@@ -1,0 +1,7 @@
+[0.1, ["codex", "idle", true, []]]
+[0.8, ["codex", "idle", true, [["queued", "user"]]]]
+[3.7, ["codex", "running", true, [["running", "user"]]]]
+[5.2, ["codex", "running", true, [["running", "user"], ["queued", "user"]]]]
+[12.8, ["codex", "running", true, [["running", "user"], ["intake", "user"]]]]
+[16.9, ["codex", "idle", true, [["answered", "user"], ["intake", "user"]]]]
+[40.0, ["codex", "idle", true, [["answered", "user"], ["answered", "user"]]]]
