@@ -231,7 +231,7 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
 
     def eligible():
         return enabled() and idle(tid) and (bool(tid) or not any(
-            t.get("adoptedPr") == key for t in store.state["threads"].values()))
+            t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()))
 
     with claims.claim(repo, number, tid) as lease:
         if not lease:
@@ -455,7 +455,7 @@ def sweep(repo, w, prs, now):
             if not owner_idle:
                 owner_t = store.state["threads"].get(tid) or {} if tid else {}
                 if reason in ("merge conflict", "failed CI", "Trunk ejection", "stale") and status.cloud_blocked(owner_t):
-                    if budget and not any(t.get("adoptedPr") == key for t in store.state["threads"].values()):
+                    if budget and not any(t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()):
                         cloud_stuck_eng = str(cloud.provider(owner_t) or owner_t.get("engine") or "")
                     if notified != sig and enabled():
                         events.record_event(tid, "pr-recovery", f"{key} {reason}: {tid} is blocked on unresolved cloud request", "now")

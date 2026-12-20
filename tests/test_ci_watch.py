@@ -298,7 +298,15 @@ class Watch(unittest.TestCase):
         ciwatch.FAILURE = failure
         ciwatch.BRANCHES = lambda tid: frozenset({"T5": {"feat/list"}, "T6": {"feat/ci-watch"}}.get(tid, set()))
         ciwatch.REPO_OF = lambda cwd: REPO if cwd == str(BOARD) else ""
-        ciwatch.threads.enqueue = lambda tid, text, **kw: self.sent.append((tid, text, kw))
+        def capture(tid, text, **kw):
+            with store.lock:
+                if kw.get("eligible") and not kw["eligible"]():
+                    return
+                if kw.get("on_admit"):
+                    kw["on_admit"]()
+                self.sent.append((tid, text, kw))
+
+        ciwatch.threads.enqueue = capture
         store.save_and_push = lambda: None
         store.log_decision = lambda d: None
         self.now = time.time()

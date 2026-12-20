@@ -250,7 +250,8 @@ def _gh_json(args: list[str], caller: str = "startwhen") -> Any:
 
 def checks_of(rollup: Any) -> str:
     """green | failed | pending, from gh's statusCheckRollup (check runs and commit statuses)."""
-    items = [x for x in rollup or [] if isinstance(x, dict)]
+    from . import policy
+    items = [x for x in rollup or [] if isinstance(x, dict) and not policy.repair_status(x)]
     if not items:
         return "pending"                             # no checks reported yet
     outcomes = [str(x.get("conclusion") or x.get("state") or "").upper() for x in items]

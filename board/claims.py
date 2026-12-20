@@ -1,12 +1,13 @@
 """Cooperative GitHub repair leases. See docs/design/multi-board-claims.md."""
 import logging
 import re
-import socket
 import threading
 import time
 import uuid
+from itertools import count
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 
 from . import config, ghcalls, store
 
@@ -19,6 +20,41 @@ def api(args):
     return ghcalls.json_call("repair-claims", ["api", *args], timeout=15)
 
 
+TRACKER = "<!-- board-repair-tracker-v1 -->"
+
+
+def _pages(path):
+    for page in count(1):
+        rows = api([f"{path}&per_page=100&page={page}"])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("claim list unavailable")
+        yield from rows
+        if len(rows) < 100:
+            return
+
+
+def _find_tracker(repo):
+    # Avoid eventually indexed search. Closed issues remain canonical too.
+    path = f"repos/{repo}/issues?state=all&sort=created&direction=asc"
+    return min((int(row["number"]) for row in _pages(path)
+                if "pull_request" not in row and str(row.get("body") or "").startswith(TRACKER)), default=0)
+
+
+@lru_cache(maxsize=256)
+def _tracker(repo):
+    number = _find_tracker(repo)
+    if not number:
+        body = TRACKER + "\nBoard repair leases for main and nightly CI. Keep this issue available for coordination."
+        result = api([f"repos/{repo}/issues", "-f", "title=Board repair leases", "-f", f"body={body}"])
+        if not isinstance(result, dict) or not result.get("number"):
+            raise ValueError("tracker creation denied")
+        # A concurrent creator may have obtained an earlier issue number.
+        number = _find_tracker(repo)
+        if not number or number > int(result["number"]):
+            raise ValueError("tracker creation unconfirmed")
+    return number
+
+
 @dataclass
 class Lease:
     repo: str
@@ -28,63 +64,35 @@ class Lease:
     name: str
     until: int
     ident: int = 0
+    issue: int = 0
 
     @property
     def path(self):
-        if self.sha:
-            return f"repos/{self.repo}/commits/{self.sha}/statuses"
-        return f"repos/{self.repo}/issues/{self.scope}/comments"
+        return f"repos/{self.repo}/issues/{self.issue or int(self.scope)}/comments"
+
+    @property
+    def marker(self):
+        return MARK + (self.scope + " " if self.issue else "")
 
     def winner(self):
-        # Status pages run newest first. Collapse renewals without changing priority.
-        records: dict[str, tuple[int, int, int]] = {}
-        page = 1
-        while True:
-            rows = api([f"{self.path}?per_page=100&page={page}"])
-            if not isinstance(rows, list):
-                raise ValueError("claim list unavailable")
-            for row in rows:
-                if not isinstance(row, dict):
-                    raise ValueError("invalid GitHub record")
-                ident = int(row["id"])
-                if self.sha:
-                    prefix = f"board-repair/{self.scope}/"
-                    context = row.get("context") or ""
-                    if not isinstance(context, str) or not context.startswith(prefix):
-                        continue
-                    token = context[len(prefix):]
-                    description = row.get("description") or ""
-                else:
-                    body = row.get("body") or ""
-                    if not isinstance(body, str) or not body.startswith(MARK):
-                        continue
-                    token, _, description = body[len(MARK):].partition(" -->\n")
-                match = re.fullmatch(r"Board [\w.-]+ until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", description)
-                if not re.fullmatch("[a-f0-9]{32}", token):
-                    continue
-                try:
-                    until = int(store.ts(match[1])) if match else 0
-                except (ValueError, OverflowError):
-                    continue
-                if not self.sha and token in records:
-                    continue  # PR comments are ordered oldest first. A copy cannot retire the original.
-                first, last, expiry = records.get(token, (ident, 0, 0))
-                records[token] = min(first, ident), max(last, ident), until if ident > last else expiry
-            if len(rows) < 100:
-                break
-            page += 1
-        now = time.time()
-        return min(((first, token) for token, (first, _, expiry) in records.items()
-                    if now < expiry <= now + TTL + 60), default=(0, ""))
+        # Explicit ID ordering also breaks ties between comments created in the same second.
+        live = []
+        for row in _pages(self.path + "?sort=created&direction=asc"):
+            body = str(row.get("body") or "")
+            if not body.startswith(self.marker):
+                continue
+            token, _, description = body[len(self.marker):].partition(" -->\n")
+            match = re.fullmatch(r"Board [\w.-]+ until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", description)
+            if match and re.fullmatch("[a-f0-9]{32}", token):
+                now = time.time()
+                if now < store.ts(match[1]) <= now + TTL + 60:
+                    live.append((int(row["id"]), token))
+        return min(live, default=(0, ""))
 
     def publish(self, until):
         description = f"Board {self.name} " + (time.strftime("until %Y-%m-%dT%H:%M:%SZ", time.gmtime(until)) if until else "released")
-        if self.sha:
-            args = [f"repos/{self.repo}/statuses/{self.sha}", "-f", "state=success",
-                    "-f", f"context=board-repair/{self.scope}/{self.token}", "-f", f"description={description}"]
-        else:
-            args = (["-X", "PATCH", f"repos/{self.repo}/issues/comments/{self.ident}"] if self.ident else [self.path])
-            args += ["-f", f"body={MARK}{self.token} -->\n{description}"]
+        args = (["-X", "PATCH", f"repos/{self.repo}/issues/comments/{self.ident}"] if self.ident else [self.path])
+        args += ["-f", f"body={self.marker}{self.token} -->\n{description}"]
         result = api(args)
         if not isinstance(result, dict) or not result.get("id"):
             raise ValueError("claim write denied or unavailable")
@@ -103,7 +111,7 @@ class Lease:
 @contextmanager
 def claim(repo, scope, tid="", sha=""):
     """Yield a verified lease or None. Unbound candidates are retired on exit."""
-    name = re.sub(r"[^\w.-]", "-", str(config.setting("board_name", "") or socket.gethostname()))[:48]
+    name = config.board_name()
     lease = Lease(repo.lower(), str(scope), sha, uuid.uuid4().hex, name, 0)
     admitted = None
     try:
@@ -112,6 +120,8 @@ def claim(repo, scope, tid="", sha=""):
             (re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch(r"main|nightly-\d+-[\w-]+", lease.scope))
         ):
             raise ValueError("invalid claim target")
+        if sha:
+            lease.issue = _tracker(lease.repo)
         first, token = lease.winner()
         if token:
             with store.lock:
@@ -144,10 +154,13 @@ def maintain():
     changed = False
     for tid, lease, done in work:
         now = time.time()
+        if lease.sha and not lease.issue:
+            # Legacy status receipts expire in place. Never PATCH a status ID as a comment.
+            lease.until = 0
         if not done and lease.until > now + TTL / 2:
             continue
         try:
-            if done:
+            if done and lease.until:
                 lease.publish(0)
             elif lease.until > now + 30 and lease.winner() == (lease.ident, lease.token) and lease.until > time.time() + 15:
                 lease.publish(int(time.time()) + TTL)

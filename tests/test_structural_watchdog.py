@@ -241,6 +241,8 @@ def test_pr_recovery_seeds_dispatches_prunes_reconciles_trunk_and_releases_lock(
             repairs = [m for m in store.state["messages"] if m["thread"] == "T1" and m.get("repairPr") == 41]
             assert len(repairs) == 1 and head_conflict in repairs[0]["text"], repairs
 
+            receipt, = store.state["threads"]["T1"]["repairClaims"].values()
+            assert receipt["scope"] == "41" and receipt["ident"] > 0
             t2 = store.state["threads"]["T2"]
             assert t2["trunkQueue"]["state"] == "merged", t2
             assert "parked" not in t2, t2
