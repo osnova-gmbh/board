@@ -7,10 +7,12 @@ the session itself (stop only stops watching it; the next message goes into the 
 Codex uses its native non-interactive cloud client, with a separate cloud ID and no API-key billing path.
 Antigravity uses a native remote handshake and ACP; its current remote protocol omits individual tool events.
 """
+import json
 import os
 import pathlib
 import re
 import subprocess
+import time
 from typing import Any
 
 from . import config, fence, ownbranches, status, store
@@ -120,8 +122,10 @@ def handover(tid: str, t: dict[str, Any]) -> str:
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
     title = t.get("title", "")
-    task = status.first_task(tid) or "(none recorded)"
-    answer = last["answer"][-3000:] if last else "(no answer yet)"
+    task = status.first_task(tid, whole=True) or "(none recorded)"   # whole: the session works from it
+    answer = last["answer"] if last else "(no answer yet)"
+    if len(answer) > 3000:                        # its end: where it stands; the cut is said, never hidden
+        answer = f"(its first {len(answer) - 3000} characters are left out here)\n…" + answer[-3000:]
     heading = f"You continue board thread {tid}: {title}."
     if provider(t) == CODEX:
         marker = fence.new_marker()
@@ -529,12 +533,85 @@ WIN_VERIFY_RULE = (
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
-    from . import agents, continuity            # (continuity imports this module)
+    from . import agents, cloudhelper, continuity            # (continuity imports this module)
     target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
              if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
+            # the board's one process for the runs' RemoteTrigger calls (cloudhelper.py); '' when it is turned off
+            "helper_file": cloudhelper.ensure(),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
             "end_on_limit": continuity.enabled()}
+
+
+# The launch file cloud_runner.py spaces session creations with (run_config's launch_file): {"slots": {token: epoch},
+# "limited": epoch, "next": epoch}. A run waiting for its slot says so ("board.waiting"); when the board closes such a
+# run before its slot came, its slot is freed here, so a retry never queues behind its own dead claim (19 Dec: runs
+# closed while waiting for a slot left their slots taken and every retry claimed one more, ~53 min of queue). The same
+# lock as the runner's: <file>.lock made exclusively, taken over when older than LAUNCH_STALE_LOCK.
+LAUNCH_GAP = float(os.environ.get("BOARD_CLOUD_LAUNCH_GAP") or 0.25)   # cloud_runner.LAUNCH_GAP
+LAUNCH_STALE_LOCK = 180          # cloud_runner.STALE_LOCK
+
+
+def launch_file() -> pathlib.Path:
+    return config.DATA / "cloud-launches.json"
+
+
+def launch_queue_until(path: str | os.PathLike[str] | None = None) -> float:
+    """When the next cloud session may be created (epoch seconds; 0 when nothing is queued or the file is unreadable).
+    Read without the lock: a glance, never a claim."""
+    try:
+        state = json.loads(pathlib.Path(path or launch_file()).read_text(encoding="utf-8"))
+        return float(state.get("next") or 0) if isinstance(state, dict) else 0.0
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def release_launch(path: str | os.PathLike[str] | None, token: str) -> bool:
+    """Free a closed run's claimed launch slot (call without store.lock: it may wait for the file's lock). True when
+    the slot was there."""
+    if not path or not token:
+        return False
+    target = pathlib.Path(path)
+    if target.resolve().parent != launch_file().resolve().parent:
+        return False                                   # only the board's own launch file, whatever a log says
+    lock = str(target) + ".lock"
+    waited, held = 0.0, False
+    while waited <= LAUNCH_STALE_LOCK:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            held = True
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > LAUNCH_STALE_LOCK:
+                    os.remove(lock)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.2)
+            waited += 0.2
+        except OSError:
+            break
+    if not held:
+        return False
+    try:
+        try:
+            state = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        slots = state.get("slots") if isinstance(state, dict) else None
+        if not isinstance(slots, dict) or token not in slots:
+            return False
+        slots.pop(token)
+        limited = float(state.get("limited") or 0)
+        state["next"] = max([limited] + [float(at) + LAUNCH_GAP for at in slots.values() if isinstance(at, (int, float))])
+        target.write_text(json.dumps(state), encoding="utf-8")
+        return True
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass

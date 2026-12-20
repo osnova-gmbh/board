@@ -85,7 +85,8 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
-    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source,
+                        **({"by": source} if source.startswith("supervisor:") else {})})
     return ""
 
 
@@ -107,7 +108,7 @@ def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
     msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
     if msg and msg.get("state") in ("failed", "queued"):
         store.preserve_finished(msg, carry_authority=True)
-        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
             msg.pop(key, None)
         msg.update(state="queued", now=True)
         back = continuity.back_at(new)
@@ -501,6 +502,11 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
+    if not extra.get("cloud"):
+        # Yellow/Red: a new thread starts on the next engine of the owner's order while its own is near its limit
+        from . import quota
+        engine = quota.route(engine, "probe" if extra.get("kind") == "probe" else
+                             "review" if extra.get("kind") == "review" else "work")
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:

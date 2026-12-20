@@ -234,6 +234,7 @@ class LiveBoard:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         settings = {
             "agents": "fixture-agent",
+            "review_gate": False,
             "default_where": "local",
             "local_runs_max": self.local_runs_max,
             "self_update": {"mode": "off"},
@@ -515,31 +516,55 @@ def audit_zero_cost(data_dir: Path) -> dict[str, Any]:
                 decision_kinds[kind] = decision_kinds.get(kind, 0) + 1
 
     total_usd = 0.0
+    run_engines: dict[str, str] = {}
+    invalid_rows = 0
     engines_seen: dict[str, int] = {}
     usage_file = data_dir / "usage.jsonl"
     if usage_file.is_file():
-        for line in usage_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
+        for raw_line in usage_file.read_bytes().splitlines():
+            if not raw_line.strip():
                 continue
             try:
-                row = json.loads(line)
+                row = json.loads(raw_line.decode("utf-8"))
             except ValueError:
+                invalid_rows += 1
                 continue
-            if isinstance(row, dict):
-                eng = str(row.get("engine") or "")
-                if eng:
-                    engines_seen[eng] = engines_seen.get(eng, 0) + 1
-                cost = row.get("cost_usd")
-                if isinstance(cost, (int, float)):
-                    total_usd += float(cost)
+            if not isinstance(row, dict):
+                invalid_rows += 1
+                continue
+            event = row.get("ev")
+            run = str(row.get("run") or "")
+            eng = row.get("engine")
+            if event in ("backfill", "tokens-filled", "use-filled", "spend-filled") and not eng:
+                if any(k in row for k in ("cost", "spend", "cost_usd")):
+                    invalid_rows += 1
+                continue
+            if event in ("update", "end") and not eng:
+                eng = run_engines.get(run)
+            if not isinstance(eng, str) or not eng.strip():
+                invalid_rows += 1
+                continue
+            if event == "start" and run:
+                run_engines[run] = eng
+            engines_seen[eng] = engines_seen.get(eng, 0) + 1
+            # A row can report both measured cost and estimated spend. Count it once.
+            # record_end writes null when an injected failure prevents a result.
+            if event == "end" and row.get("outcome") == "failed" and row.get("cost") is None:
+                row.pop("cost", None)
+            amounts = [row[k] for k in ("cost", "spend", "cost_usd") if k in row]
+            if any(type(v) not in (int, float) or not 0 <= v < math.inf for v in amounts):
+                invalid_rows += 1
+                continue
+            total_usd += max(amounts, default=0.0)
     paid_engines = {k: v for k, v in engines_seen.items() if k and k != "fixture-agent"}
     return {
         "decisions_logged": decisions_count,
         "decision_kinds": decision_kinds,
         "usage_engines": engines_seen,
         "paid_llm_calls": sum(paid_engines.values()),
-        "total_cost_usd": round(total_usd, 6),
+        "total_cost_usd": total_usd,
+        "invalid_usage_rows": invalid_rows,
+        "zero_cost_verified": bool(engines_seen) and not (invalid_rows or paid_engines or total_usd),
     }
 
 
@@ -682,8 +707,9 @@ def run_scale_tier(
             steady_sse_stats = steady_sse.stop()
 
             # Final state snapshot counts
-            _, final_state, _, _ = board.get_json("/api/state?lazy=1", timeout=45.0)
+            final_code, final_state, _, _ = board.get_json("/api/state?lazy=1", timeout=45.0)
             tab_counts = final_state.get("tabCounts") or {}
+            settled = settled and final_code == 200 and tab_counts.get("working") == 0
             sse_stats = [c.stop() for c in collectors]
             proc_stats = sampler.stop()
         finally:
@@ -696,12 +722,13 @@ def run_scale_tier(
         return {
             "tier_threads": total_threads,
             "seeded_threads": seeded,
-            "live_fixture_runs": live_runs,
+            "attempted_creates": live_runs,
+            "accepted_creates": len(created_tids),
             "seed_s": seed_s,
             "server_boot_ms": boot_ms,
             "live_wave_s": wave_s,
             "live_wave_settled": settled,
-            "live_throughput_runs_per_s": round(len(created_tids) / wave_s, 2) if wave_s > 0 else 0.0,
+            "accepted_creates_per_s": round(len(created_tids) / wave_s, 2) if wave_s > 0 else 0.0,
             "create_thread_ms": summarize_samples(create_lat_ms),
             "create_errors": create_errors,
             "tab_counts": tab_counts,
@@ -942,6 +969,13 @@ def run_chaos_suite() -> dict[str, Any]:
     return results
 
 
+def verified_zero_cost(report: dict[str, Any]) -> bool:
+    audits = [tier["audit"] for tier in report["tiers"]]
+    if report["chaos"]:
+        audits.append(report["chaos"].get("audit", {}))
+    return bool(audits) and all(a.get("zero_cost_verified") is True for a in audits)
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     env = report["environment"]
     lines = [
@@ -949,11 +983,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"- **Date (UTC):** {report['generated_at']}",
         f"- **Platform:** {env['platform']} | Python {env['python']} | CPUs: {env['cpus']}",
-        "- **Zero-cost verification:** 100% `fixture-agent` CLI + deterministic stub decider (`$0.00` total LLM cost)",
+        "- **Usage audit** " + ("PASS (fixture-only records, no reported spend)" if verified_zero_cost(report) else "FAILED or incomplete"),
         "",
         "## Scale Tiers (10 / 100 / 1,000 Threads)",
         "",
-        "| Tier | Seeded / Live Runs | Boot (ms) | Live Wave (s) | Throughput (runs/s) | DB / WAL (KB) | `/api/state` p50 / p95 (ms, KB) | `/api/state?lazy=1` p50 / p95 (ms, KB) | `/api/threads?tab=all` p50 / p95 (ms, KB) | SSE Init / Diff p95 (KB) | Peak RSS (MB) | Paid Calls |",
+        "| Tier | Seeded / Attempted / Accepted | Boot (ms) | Live Wave (s) | Accepted creates/s | DB / WAL (KB) | `/api/state` p50 / p95 (ms, KB) | `/api/state?lazy=1` p50 / p95 (ms, KB) | `/api/threads?tab=all` p50 / p95 (ms, KB) | SSE Init / Diff p95 (KB) | Peak RSS (MB) | Paid Calls |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for t in report["tiers"]:
@@ -963,8 +997,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         sq = t["sqlite"]
         sse = t["sse"]
         lines.append(
-            f"| **{t['tier_threads']}** | {t['seeded_threads']} / {t['live_fixture_runs']} | {t['server_boot_ms']} "
-            f"| {t['live_wave_s']} | {t['live_throughput_runs_per_s']} "
+            f"| **{t['tier_threads']}** | {t['seeded_threads']} / {t['attempted_creates']} / {t['accepted_creates']} | {t['server_boot_ms']} "
+            f"| {t['live_wave_s']} | {t['accepted_creates_per_s']} "
             f"| {sq['db_kb']} / {sq['wal_kb']} "
             f"| {st_full['latency_ms']['p50']} / {st_full['latency_ms']['p95']} ({st_full['payload_kb']['p50']} KB) "
             f"| {st_lazy['latency_ms']['p50']} / {st_lazy['latency_ms']['p95']} ({st_lazy['payload_kb']['p50']} KB) "
@@ -1061,7 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.out_md).write_text(md, encoding="utf-8")
     print("\n" + md)
     all_chaos_ok = all(v.get("pass", True) for k, v in chaos_report.items() if k != "audit")
-    all_zero_cost = all(t["audit"]["paid_llm_calls"] == 0 for t in tier_reports) and chaos_report.get("audit", {}).get("paid_llm_calls", 0) == 0
+    all_zero_cost = verified_zero_cost(report)
     return 0 if (all_chaos_ok and all_zero_cost) else 1
 
 

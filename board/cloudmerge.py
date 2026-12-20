@@ -28,8 +28,15 @@ from typing import Any
 from . import mergequeue, ownbranches, policy, status, store
 
 REQUEST = re.compile(
-    r"(?im)^[ \t>*_`-]*MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
+    r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
 )
+# What may stand before a request on its line. Its own line, as asked: only markup. The condensed session log that
+# cloud_runner.py reads gives each message on one line, its line breaks turned into spaces (19 Dec: every cloud
+# answer came that way and no request was found), so a request also counts after the end of a sentence or after a
+# GOAL REACHED value. A request inside a sentence ("I would end with MERGE REQUEST: ...") or quoted inline
+# (`MERGE REQUEST: ...`) stays a mention.
+LINE_START = re.compile(r"[ \t>*_`-]*")
+AFTER_SENTENCE = re.compile(r"(?i)(?:[.!?)]|\bGOAL REACHED[*_]*[ \t]*:[*_]*[ \t]*(?:yes|no)[*_]*)[ \t]+[*_]*\Z")
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
@@ -54,11 +61,20 @@ VIEW: Callable[[list[str], str], Any] = policy._gh_json
 def parse(answer: str) -> list[tuple[str, int, str]]:
     """The merge requests an answer holds: (repository, pull request number, head sha), each once, first ones."""
     out: list[tuple[str, int, str]] = []
-    for m in REQUEST.finditer(answer or ""):
+    text = answer or ""
+    for m in REQUEST.finditer(text):
+        before = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        if not LINE_START.fullmatch(before) and not _ends_sentence(before):
+            continue
         item = (m.group(1), int(m.group(2)), m.group(3).lower())
         if item not in out:
             out.append(item)
     return out[:MAX_REQUESTS]
+
+
+def _ends_sentence(before: str) -> bool:
+    """The text before a request on its line ends a sentence (or a GOAL REACHED value) and quotes nothing open."""
+    return before.count("`") % 2 == 0 and AFTER_SENTENCE.search(before) is not None
 
 
 def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = None) -> tuple[str, str]:
@@ -116,8 +132,9 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
-    from . import pr_recovery, winverify
+    from . import measurements, pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, target)
+    measurements.emit_pr_observation(repo, pr, thread=tid, episode_id=str(t.get("episodeId") or tid), info=info, source="GitHub")
     with store.lock:
         live_t = store.state["threads"].get(tid)
         if isinstance(live_t, dict):
@@ -177,6 +194,12 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
         store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
+        if not res["queued"]:
+            from . import measurements
+            with store.lock:
+                ep = str((store.state["threads"].get(tid) or {}).get("episodeId") or tid or "")
+            measurements.emit_merge_and_allocations(
+                repo, int(pr), thread=str(tid or ""), episode_id=ep, commit=str(res.get("commit") or ""), source="GitHub")
         if tid and tid != "ORCH":
             with store.lock:
                 live_t = store.state["threads"].get(tid)

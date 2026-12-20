@@ -663,8 +663,9 @@ def request_info(tid: str) -> dict[str, Any]:
     return out
 
 
-def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -> str:
-    """Authenticated page action only. Under store.lock; retire locally, hold, and never submit/cancel.
+def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", by: str = "user") -> str:
+    """The page's action, or a verified relay's in its own name (by "supervisor:<via>", board/web.py RELAY_ACTIONS).
+    Under store.lock; retire locally, hold, and never submit/cancel.
 
     Permanent message tombstones prevent replay. The archived receipt records unknown remote status.
     """
@@ -702,15 +703,17 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
     mids = {str(m["id"]) for m in messages if m.get("id")}
     if record.get("message"):
         mids.add(str(record["message"]))
-    record.update(status="abandoned", remote_status="unknown", by="user", at=store.now(), reason=why,
+    if by not in ("user", "decision engine") and not by.startswith("supervisor:"):
+        return "only the page, a verified relay or the decision engine (stale requests) abandons a cloud request"
+    record.update(status="abandoned", remote_status="unknown", by=by, at=store.now(), reason=why,
                   previous_hold=t.get("hold"), blocked_messages=sorted(mids))
     # The audit and tombstones are durable in board.db BEFORE releasing admission protection.
     _store_for(path).stage_abandon_cloud_guard(
         tid, path.name, expected_run, _hash(expected_run), record, sorted(mids), damaged=bool(info.get("damaged")))
-    store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": "user",
+    store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": by, "by": by,
                         "run": expected_run, "session": record.get("session"), "remote_status": "unknown", "reason": why})
     if not t.get("hold") or t["hold"].get("by") != "user":
-        holds.put(tid, t, "native cloud request abandoned locally; remote status unknown", "user", stop=True)
+        holds.put(tid, t, "native cloud request abandoned locally; remote status unknown", by, stop=True)
     else:
         t["hold"] = dict(t["hold"], stop=True)
     for msg in messages:

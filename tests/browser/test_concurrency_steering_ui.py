@@ -231,7 +231,7 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
         port = sock.getsockname()[1]
     assert port != 7820
 
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "default_where": "local", **engine_settings}), encoding="utf-8")
+    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "default_where": "local", **engine_settings}), encoding="utf-8")
     (data / "policy.json").write_text(json.dumps({"preset": "hands-off"}), encoding="utf-8")
     (data / "authority.md").write_text("Test authority", encoding="utf-8")
 
@@ -246,7 +246,6 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
         BOARD_CLEANUP="0",
         BOARD_NO_BROWSER="1",
         BOARD_PAGE_FROM_DISK="1",
-        BOARD_INTAKE_SETTLE="0.5",
         BOARD_AUTO_PROVISION_CODEX_CLOUD="0",
         BOARD_CLAUDE=claude_exe,
         BOARD_AGY=agy_exe,
@@ -365,7 +364,7 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
             browser.close()
 
     # 2) Claude ORCH parallel intake: main finishes BEFORE intake finishes -> intake stays "taken now", NOT "stopped"
-    with live_board(tmp_path / "claude-intake", {"agents": "claude", "orch_intake": True}) as (url, _data, _log):
+    with live_board(tmp_path / "claude-intake", {"agents": "claude"}) as (url, _data, _log):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             page = browser.new_page(viewport={"width": 1440, "height": 900})

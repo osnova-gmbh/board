@@ -163,7 +163,9 @@ class Signals(unittest.TestCase):
         repo.mkdir()
 
         def git(*args):
-            subprocess.run(["git", *config.GIT_SAFE, "-C", str(repo), *args], check=True, capture_output=True)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_SSL_CAINFO",)}
+            env["GIT_CEILING_DIRECTORIES"] = str(TMP)
+            subprocess.run(["git", *config.GIT_SAFE, "-C", str(repo), *args], check=True, capture_output=True, env=env)
 
         git("init", "-b", "main")
         git("-c", "user.name=Board", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")

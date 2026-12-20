@@ -132,7 +132,7 @@ def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
                 finished.set()
 
     srv = app.Server(("127.0.0.1", 0), FailingStream)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
     thread.start()
     try:
@@ -223,6 +223,7 @@ def test_stats_snapshot(board_state, monkeypatch):
 
 
 def test_live_intake():
+    intake.box()["cur"] = {"run": "run"}
     with (patch.object(intake.runs, "tail", return_value=['{"type":"assistant"}']), patch.object(intake, "finish"),
           patch.object(intake.usage, "record_end"), patch.object(store, "save_soon") as soon, patch.object(store, "save_and_push") as save):
         intake.read("run", [{}], 1, None)

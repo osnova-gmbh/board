@@ -140,7 +140,9 @@ class Reattach(unittest.TestCase):
         self.assertEqual(m["state"], "answered")
         self.assertIn("all of it", m["answer"])
         self.assertEqual(m["cost"], 2.5)
-        self.assertEqual(self.ends[-1], ("abcd1234", {"tokens": 15, "cum": True}))
+        # the result's modelUsage is this run's own share (cum False), per model, not a session running total
+        self.assertEqual(self.ends[-1], ("abcd1234", {"tokens": 15, "cum": False, "use": {
+            "claude-x": {"in": 10, "cw": 0, "cr": 0, "out": 5, "usd": None}}}))
         self.assertIn("step 399", m["live"], "the live text goes on from what the old lines said")
         self.assertNotIn("logOffset", store.state["threads"]["T1"], "the run ended: its place goes")
         self.assertNotIn("T1", store.state.get("logCarry") or {})

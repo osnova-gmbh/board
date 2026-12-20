@@ -57,6 +57,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             "T_OUTSIDE": {**base, "id": "T_OUTSIDE", "title": "Azure outage"},
             "T_QUOTA": {**base, "id": "T_QUOTA", "title": "Quota outage"},
             "T_BRAKE10": {**base, "id": "T_BRAKE10", "title": "10-continue brake"},
+            "T_BRAKE10_END": {**base, "id": "T_BRAKE10_END", "title": "10-continue brake past its end"},
             "T_RATE": {**base, "id": "T_RATE", "title": "Hourly rate brake"},
             "T_HOLD_U": {**base, "id": "T_HOLD_U", "title": "User hold"},
             "T_HOLD_O": {**base, "id": "T_HOLD_O", "title": "Orchestrator hold"},
@@ -70,7 +71,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
                           "handoff": {"item": "missing live verification proof", "why": "incomplete report", "at": now},
                           "parked": {"on": "orchestrator", "note": "missing live verification proof", "at": now}},
         })
-        for tid in ("T_OUTSIDE", "T_QUOTA", "T_BRAKE10", "T_RATE"):
+        for tid in ("T_OUTSIDE", "T_QUOTA", "T_BRAKE10", "T_BRAKE10_END", "T_RATE"):
             store.state["messages"].append({"id": f"m-{tid}", "thread": tid, "state": "answered", "at": now,
                                             "answeredAt": now, "answer": "Report.", "summary": "Summarized."})
 
@@ -86,6 +87,9 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             m_b10 = next(m for m in store.state["messages"] if m["thread"] == "T_BRAKE10")
             limits.rest("T_BRAKE10", store.state["threads"]["T_BRAKE10"], m_b10, time.time() + 1200, "brake",
                         "brake: 10 automatic continues in a row (limit 10)", event=False)
+            m_end = next(m for m in store.state["messages"] if m["thread"] == "T_BRAKE10_END")
+            limits.rest("T_BRAKE10_END", store.state["threads"]["T_BRAKE10_END"], m_end, time.time() - 60, "brake",
+                        "brake: 10 automatic continues in a row (limit 10)", event=False)
 
             m_rate = next(m for m in store.state["messages"] if m["thread"] == "T_RATE")
             limits.rest("T_RATE", store.state["threads"]["T_RATE"], m_rate, time.time() + 1200, "brake",
@@ -100,9 +104,10 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
         expected = {
             "T_OUTSIDE": "need",
             "T_QUOTA": "need",
-            "T_BRAKE10": "need",
-            "T_HOLD_U": "need",
-            "T_HOLD_O": "need",
+            "T_BRAKE10": "waiting",          # its rest still runs: the board goes on by itself, nothing is asked
+            "T_BRAKE10_END": "need",         # past its end and still stopped: stagnant, so it shows
+            "T_HOLD_U": "paused",
+            "T_HOLD_O": "paused",
             "T_HOLD_DONE": "done",
             "T_RATE": "waiting",
             "T_WAITFOR": "waiting",
@@ -115,7 +120,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
                 self.assertEqual((api_tab, js_tab), (want, want))
 
         # Recovery action buttons are present on surfaced threads.
-        for tid in ("T_OUTSIDE", "T_QUOTA", "T_BRAKE10"):
+        for tid in ("T_OUTSIDE", "T_QUOTA", "T_BRAKE10", "T_BRAKE10_END"):
             labels = [o["label"] for o in store.state["threads"][tid]["options"]]
             self.assertIn("continue", labels, tid)
             self.assertIn("retry", labels, tid)
@@ -147,14 +152,14 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             "ORCH": {**base, "id": "ORCH", "title": "orchestrator"},
             "T_OUT": {**base, "id": "T_OUT", "parked": {"on": "outside", "note": "Azure quota error", "at": now}},
             "T_BRK": {**base, "id": "T_BRK",
-                      "limit": {"until": stamp(1200), "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
+                      "limit": {"until": stamp(-60), "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
                       "parked": {"on": "board", "note": "a brake of the decision engine", "at": now}},
             "T_HLD": {**base, "id": "T_HLD", "hold": {"by": "user", "why": "wait for operator", "at": now}},
             "T_PRK": {**base, "id": "T_PRK", "needs": "The orchestrator left this handoff unresolved after three review rounds: missing proof",
                       "options": status.recovery_options("missing proof", rec=True)},
         })
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web.H)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         old_port, old_hosts, old_origins = config.PORT, web.HOSTS, web.ORIGINS
         config.PORT = server.server_port
         web.HOSTS = {f"127.0.0.1:{server.server_port}"}
@@ -181,8 +186,9 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             with opener.open(url + "/login", timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
             tids = ("T_OUT", "T_BRK", "T_HLD", "T_PRK")
+            expected_tabs = {"T_OUT": "need", "T_BRK": "need", "T_HLD": "paused", "T_PRK": "need"}
             initial = get_state()["threads"]
-            self.assertEqual({tid: initial[tid]["tab"] for tid in tids}, dict.fromkeys(tids, "need"))
+            self.assertEqual({tid: initial[tid]["tab"] for tid in tids}, expected_tabs)
 
             # Snooze all four via HTTP -> move to waiting.
             for tid in tids:
@@ -191,7 +197,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             snoozed = get_state()["threads"]
             self.assertEqual({tid: snoozed[tid]["tab"] for tid in tids}, dict.fromkeys(tids, "waiting"))
 
-            # Expire snoozes in the future -> watcher clears snoozeUntil, persists, and returns all four to Needs You.
+            # Expire snoozes in the future -> watcher clears snoozeUntil, persists, and returns threads to need/paused.
             future_now = time.time() + 7200
             resurfaced = status.resurface_expired_snoozes(now_s=future_now)
             self.assertEqual(set(resurfaced), set(tids))
@@ -201,7 +207,7 @@ class RuntimeClassificationAndSnooze(unittest.TestCase):
             for tid in tids:
                 self.assertNotIn("snoozeUntil", saved[tid])
                 self.assertNotIn("snoozeUntil", after[tid])
-                self.assertEqual(after[tid]["tab"], "need")
+                self.assertEqual(after[tid]["tab"], expected_tabs[tid])
         finally:
             server.shutdown()
             worker.join(timeout=5)
@@ -261,7 +267,9 @@ class StartupClassificationRealServer(unittest.TestCase):
             },
         }
         (data / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+        # settle_routine off: this checks where startup puts each thread; board/settle.py, which settles the
+        # routine ones afterwards, has its own test (tests/test_routine_needs_you.py)
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False}), encoding="utf-8")
         (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
 
         with socket.socket() as sock:
@@ -307,7 +315,7 @@ class StartupClassificationRealServer(unittest.TestCase):
                 self.assertIn("continue", [o["label"] for o in threads["T_BRAKE10"]["options"]])
                 self.assertIn("retry", [o["label"] for o in threads["T_BRAKE10"]["options"]])
 
-                self.assertEqual(threads["T_HOLD"]["tab"], "need")
+                self.assertEqual(threads["T_HOLD"]["tab"], "paused")
                 self.assertEqual(threads["T_HOLD"]["status"], "need")
                 self.assertEqual([o["label"] for o in threads["T_HOLD"]["options"]], [holds.RELEASE_LABEL])
 
@@ -318,7 +326,7 @@ class StartupClassificationRealServer(unittest.TestCase):
                 self.assertIn("incomplete report: missing live proof", threads["T_EXHAUSTED"]["needs"])
                 self.assertEqual([o["label"] for o in threads["T_EXHAUSTED"]["options"][:2]], ["continue", "retry"])
 
-                self.assertEqual(threads["T_EXPIRED_SNOOZE"]["tab"], "need")
+                self.assertEqual(threads["T_EXPIRED_SNOOZE"]["tab"], "paused")
                 self.assertNotIn("snoozeUntil", threads["T_EXPIRED_SNOOZE"])
 
                 self.assertEqual(threads["T_WAITFOR"]["tab"], "waiting")

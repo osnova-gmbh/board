@@ -5,9 +5,17 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
+
+# a board of its own on disk: without it, the import below wrote to the checkout's data folder whenever no earlier
+# file in the same pytest batch had set BOARD_DATA (and the suite's temporary-data guard then failed every test)
+os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-decisions-test-")
+for _name in list(sys.modules):
+    if _name == "board" or _name.startswith("board."):
+        del sys.modules[_name]
 
 from board import agents, cloud, config, decisions, events, policy, reviewgate, runsettings, startwhen, store, threads
 

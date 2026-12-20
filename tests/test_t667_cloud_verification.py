@@ -81,6 +81,8 @@ def test_live_success_not_reopened(board):
         "Tests do not use only mocks: real git and HTTP checks passed.",
         "Live verification was not skipped.",
         "No live tests were deferred.",
+        "Separately, the decision engine now refuses to mark a thread complete if it skipped a live trial or only has mock tests.",
+        "The orchestrator rejects GOAL REACHED when a live queue trial was skipped.",
     ):
         assert not rules.verification_gap(answer), answer
 
@@ -164,7 +166,7 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
 
     def transport(args, cwd):

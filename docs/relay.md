@@ -62,9 +62,28 @@ second board.)
 * Logged: a `relayed` entry in the decision log for every relayed call (thread, route, who relays); refusals are
   `agent-refused` (an agent run presented the signature) or `relay-refused` (a bad, old, altered or used signature).
 
+### Page controls a relay may use in its own name
+
+A verified relay may also use a short allow-list of page controls (`web.RELAY_ACTIONS`), always recorded under its
+own principal (`supervisor:<via>`), never as the user:
+
+| control | route | recorded as |
+| --- | --- | --- |
+| close / accept a thread as done | `/api/status` with `status: "done"` only (a `by: "you"` in the body is ignored) | `status-done` decision with `by: supervisor:<via>` and `via`; the closing measurement's actor is the supervisor |
+| continue a thread | `/api/continue` | a `continue` message with `principal: supervisor:<via>`, `relay: <via>`; a `continue` decision with `by` |
+| switch its engine | `/api/threads/engine` (already a program route) | `engine` decision with `source` and `by: supervisor:<via>` |
+| retire a stuck cloud request | `/api/threads/cloud-request/abandon` | `cloud-request-abandoned` decision, the run receipt and the stop hold all carry `by: supervisor:<via>` |
+
+A relayed close is not the user's acceptance: it refuses (409) a running thread, one with a user message on its way,
+and one that waits to start (closing would discard it); it does not tell the orchestrator that the user answered. A
+relayed continue does not lift a hold the user set. Reopening a thread, bulk accept (`/api/accept-done`) and everything
+below stay the page's. An unsigned caller, a bad or used signature and an agent run presenting a signature are refused
+as on any other route.
+
 ### What stays the page's
 
-Only the user's click does these, relayed or not: thread settings (`Board settings: …`), standing approvals, the start
+Only the user's click does these, relayed or not: merges and their go-aheads, permission cards and grants, policy and
+settings, thread settings (`Board settings: …`), standing approvals, the start
 and discard texts of a held or waiting thread sent as messages (the routes `/api/threads/start-when` and
 `/api/threads/review-limit` are the user's or the orchestrator's, where delegated actions are logged under the supervisor), "accept as done" in words (a relayed "accept as done" is a message to the agent, not the
 click on the row), permission cards, and every route that is not open to programs. The orchestrator-only routes

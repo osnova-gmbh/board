@@ -80,6 +80,7 @@ GENERIC_FILENAMES = frozenset({
     "package.json",
     "pyproject.toml",
 })
+JS_CHECK_TRIGGER_FILES = frozenset({"static/board.js", "eslint.config.mjs", "package.json", "package-lock.json"})
 GENERIC_SYMBOLS = frozenset({
     "main", "init", "setup", "teardown", "setUp", "tearDown", "setUpClass", "tearDownClass",
     "run", "start", "stop", "open", "close", "load", "save", "read", "write", "send", "post",
@@ -172,7 +173,29 @@ def pinned_mypy_version(root: Path = ROOT) -> str:
 
 
 def resolve_base(root: Path, base: str | None = None) -> tuple[str, str]:
-    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against origin/main (or fallback)."""
+    """Return (base_ref_for_tools, merge_base_sha) comparing HEAD against its base branch.
+
+    With no --base (the pre-push hook passes none): the branch's base is whichever of origin/staging and origin/main
+    HEAD has the fewest own commits on top of (a tie goes to origin/main). Feature branches target staging first, and
+    a hook that always compared against origin/main missed the pass cache recorded with --base origin/staging and
+    re-ran a different, larger test set (~35 min) before every push."""
+    if not base:
+        best: tuple[int, int, str, str] | None = None
+        for rank, ref in enumerate(("origin/main", "origin/staging")):
+            if _run_git(root, "rev-parse", "--verify", f"{ref}^{{commit}}", check=False).returncode != 0:
+                continue
+            mb = _run_git(root, "merge-base", ref, "HEAD", check=False)
+            if mb.returncode != 0 or not mb.stdout.strip():
+                continue
+            ahead = _run_git(root, "rev-list", "--count", f"{mb.stdout.strip()}..HEAD", check=False)
+            try:
+                count = int(ahead.stdout.strip())
+            except ValueError:
+                continue
+            if best is None or (count, rank) < (best[0], best[1]):
+                best = (count, rank, ref, mb.stdout.strip())
+        if best is not None:
+            return best[2], best[3]
     candidates = [base] if base else ["origin/main", "main", "HEAD~1"]
     for ref in candidates:
         if not ref:
@@ -1877,7 +1900,12 @@ def _pytest_command(include_playwright: bool = False, parallel: bool = False) ->
     needed = ("pytest", "pydantic", "cryptography", "playwright") if include_playwright else ("pytest", "pydantic", "cryptography")
     if _python_has_modules(*needed):
         has_xdist = parallel and _python_has_modules("xdist")
-        return [sys.executable, "-m", "pytest"], has_xdist
+        if has_xdist or not parallel or not shutil.which("uv"):
+            if parallel and not has_xdist:
+                print("[pre-pr-check] WARNING: pytest-xdist is not installed for this Python and uv is not on PATH: "
+                      "tests run one at a time (pip install pytest-xdist)", flush=True)
+            return [sys.executable, "-m", "pytest"], has_xdist
+        # this Python has pytest but not xdist: a serial run takes ~50 min where a parallel one takes minutes
     if shutil.which("uv"):
         cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "cryptography", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
         if parallel:
@@ -1951,8 +1979,40 @@ def _eslint_command(root: Path) -> list[str] | None:
     return None
 
 
+# Repository-locating variables git exports to hooks. Tests must never inherit them, or their own
+# git commands act on the pushing repository instead of their temporary ones.
+_GIT_REPO_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_QUARANTINE_PATH",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_PUSH_OPTION_COUNT",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    }
+)
+
+
 def _child_env(root: Path, extra: dict[str, str] | None = None, active_token: str | None = None) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in _GIT_REPO_ENV and not k.upper().startswith(("GIT_PUSH_OPTION_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
     if extra:
         env.update(extra)
     active = [p for p in env.get("BOARD_PRE_PR_ROOT", "").split(os.pathsep) if p]
@@ -2015,6 +2075,26 @@ def _run_captured_step(label: str, cmd: list[str], cwd: Path, env: dict[str, str
     )
 
 
+def _js_checks_needed(discovery: DiscoveryResult | None, full: bool = False) -> bool:
+    """Whether node --check and ESLint run: always unscoped, else when board.js, the lint config or the npm manifest changed."""
+    if full or discovery is None or not discovery.changed_files:
+        return True
+    return any(p in JS_CHECK_TRIGGER_FILES for p in discovery.changed_files)
+
+
+def eslint_missing_note(root: Path, discovery: DiscoveryResult | None, full: bool = False) -> str | None:
+    """The note printed when the JS checks are selected but local ESLint is not installed, so only node --check runs."""
+    if not (root / "static" / "board.js").is_file() or not _js_checks_needed(discovery, full):
+        return None
+    if _eslint_command(root) is not None or not (root / "eslint.config.mjs").is_file():
+        return None
+    why = ", ".join(p for p in (discovery.changed_files if discovery else []) if p in JS_CHECK_TRIGGER_FILES) or "full run"
+    return (
+        f"[pre-pr-check] Note: ESLint step selected ({why}) but local node_modules/.bin/eslint is not installed; "
+        "run 'npm ci --ignore-scripts && npm run lint' for full ESLint parity."
+    )
+
+
 def _static_check_steps(
     root: Path,
     base_ref: str,
@@ -2034,7 +2114,8 @@ def _static_check_steps(
     need_py = (not scoped) or any(
         p.endswith(".py") or p in {"pyproject.toml", ".github/workflows/checks.yml"} for p in changed
     )
-    need_js = (not scoped) or ("static/board.js" in changed)
+    # The lint config and the npm manifest decide what ESLint checks: an edit to them alone must still lint board.js.
+    need_js = _js_checks_needed(discovery, full)
     need_encoding = (not scoped) or any(p.startswith(ENCODING_CHECK_PREFIXES) for p in changed)
     need_test_quality = (not scoped) or any(
         p.startswith(TEST_QUALITY_PREFIXES) or p == "scripts/check_test_quality.py" for p in changed
@@ -2133,6 +2214,31 @@ def run_static_checks(
     return first_rc
 
 
+def test_workers(root: Path | None = None) -> int:
+    """pytest workers for this check, never -n auto (32 on the owner's PC, ~10 GB a run): BOARD_TEST_WORKERS or
+    PYTEST_XDIST_AUTO_NUM_WORKERS, else board-settings.json "test_workers" (the Board's Settings sheet), else
+    BOARD_TEST_WORKERS in .env, else 6. Always 1..64."""
+    root = root or Path(__file__).resolve().parent.parent
+    raw: Any = os.environ.get("BOARD_TEST_WORKERS") or os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+    if not raw:
+        try:
+            raw = json.loads((root / "board-settings.json").read_text(encoding="utf-8")).get("test_workers")
+        except (OSError, ValueError, AttributeError):
+            raw = None
+    if not raw:
+        try:
+            for line in (root / ".env").read_text(encoding="utf-8").splitlines():
+                key, _, value = line.strip().removeprefix("export ").partition("=")
+                if key.strip() == "BOARD_TEST_WORKERS":
+                    raw = value.split("#", 1)[0].strip().strip("'\"")
+        except OSError:
+            pass
+    try:
+        return max(1, min(64, int(raw or 6)))
+    except (TypeError, ValueError):
+        return 6
+
+
 def run_pytest_batches(
     root: Path,
     test_files: list[str],
@@ -2150,7 +2256,7 @@ def run_pytest_batches(
     for idx in range(total_batches):
         batch = test_files[idx * batch_size : (idx + 1) * batch_size]
         label = f"pytest batch {idx + 1}/{total_batches} ({len(batch)} files)"
-        extra = ["-n", "auto", "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
+        extra = ["-n", str(test_workers()), "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
         cmd = [*base_cmd, *batch, *extra, "-q", "-p", "no:cacheprovider"]
         rc = _run_step(label, cmd, root, env=env)
         if rc != 0:
@@ -2178,7 +2284,7 @@ def run_browser_tests(
         return 1
     want_parallel = len(browser_files) >= 2
     base_cmd, has_xdist = _pytest_command(include_playwright=True, parallel=want_parallel)
-    extra = ["-n", "auto", "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
+    extra = ["-n", str(test_workers()), "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
     cmd = [*base_cmd, *browser_files, *extra, "-q", "-p", "no:cacheprovider"]
     return _run_step(f"browser tests ({len(browser_files)} files)", cmd, root, env=_child_env(root, active_token=active_token))
 
@@ -2319,12 +2425,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
             flush=True,
         )
-    if "static/board.js" in discovery.changed_files and _eslint_command(root) is None:
-        print(
-            "[pre-pr-check] Note: static/board.js changed but local node_modules/.bin/eslint is not installed; "
-            "run 'npm ci --ignore-scripts && npm run lint' for full ESLint parity.",
-            flush=True,
-        )
+    note = eslint_missing_note(root, discovery, full=args.full)
+    if note:
+        print(note, flush=True)
 
     active_token, marker_path = _register_active_run(root)
     ran_browser = False

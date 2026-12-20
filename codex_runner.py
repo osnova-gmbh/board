@@ -449,20 +449,25 @@ def read_messages():
                     return
         elif m == "thread/tokenUsage/updated":
             # the thread's token usage after a model call: "last" is that call's, "total" the thread's running total
-            # (it starts from the earlier turns of a resumed thread). The run's own share is what each update adds.
+            # (it starts from the earlier turns of a resumed thread). Partition baselines by threadId so native Codex
+            # subagents sharing the app-server pipe cannot reset the parent's baseline and re-emit its history.
             tu = p.get("tokenUsage") or {}
             last, total = tu.get("last") or {}, tu.get("total") or {}
-            now = {k: int(total.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens")}
-            prev = state.get("usage_total")
+            now = {k: int(total.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens")}
+            tid_key = str(p.get("threadId") or state.get("thread") or "")
+            by_thread = state.setdefault("usage_by_thread", {})
+            prev = by_thread.get(tid_key)
+            by_thread[tid_key] = now
+            if not state.get("turn"):
+                continue                                              # replayed baseline during thread/resume before turn/started
             if prev is None or any(now[k] < prev[k] for k in now):
                 step = {k: int(last.get(k) or 0) for k in now}       # the first update, or the total began again
             else:
                 step = {k: now[k] - prev[k] for k in now}
-            state["usage_total"] = now
             if any(step.values()):
-                emit({"type": "board.usage", "model": cfg.get("model") or "",
+                emit({"type": "board.usage", "model": state.get("model") or cfg.get("model") or "", "thread_id": tid_key, "scope": "delta",
                       "in": max(0, step["inputTokens"] - step["cachedInputTokens"]), "cw": step["cacheWriteInputTokens"],
-                      "out": step["outputTokens"], "cr": step["cachedInputTokens"]})
+                      "out": step["outputTokens"], "cr": step["cachedInputTokens"], "re": step["reasoningOutputTokens"]})
         elif m == "turn/started":
             t = (p.get("turn") or {}).get("id")
             if t:
@@ -583,6 +588,8 @@ if __name__ == "__main__":
         else:
             r = request("thread/start", dict(common, ephemeral=bool(cfg.get("ephemeral"))))
         state["thread"] = (r.get("thread") or {}).get("id") or cfg.get("sid")
+        if isinstance(r.get("model"), str) and r["model"]:
+            state["model"] = r["model"]                  # the model Codex says it runs (the served slug), not the one asked for
         if cfg.get("compact"):
             # the "compact" button: Codex summarizes the conversation (with compact_prompt) and continues from the summary
             request("thread/compact/start", {"threadId": state["thread"]}, timeout=60)

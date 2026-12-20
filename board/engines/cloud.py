@@ -54,9 +54,17 @@ class Cloud:
         if cloud.provider(t) == "antigravity":
             from . import antigravity_cloud
             return antigravity_cloud.plan_run(ctx)
-        if not cloud.session(t):
-            text = self.handover(t, tid) + MESSAGE_MARK + text
+        known = cloud.session(t)
+        start = self.handover(t, tid) + MESSAGE_MARK
+        if not known:
+            text = start + text
         cfg = cloud.run_config(tid, t, text)
+        if known and ctx.message.get("attachSince"):
+            cfg["attach_since"] = ctx.message["attachSince"]          # after a restart: look before sending
+        if known:
+            # the saved session may have been archived since: the runner then starts a new one with this opening
+            # (the thread's goal and its last report) in front of the message
+            cfg["handover"] = start
         if not cfg["repos"]:
             raise RuntimeError("no GitHub repository for its cloud session: its folder has no GitHub remote")
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"

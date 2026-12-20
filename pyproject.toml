@@ -6,6 +6,23 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.0,<3", "cryptography>=42.0", "tzdata; sys_platform == 'win32'", "pywinpty>=3.0.2,<4; sys_platform == 'win32'"]
 license = "MIT"
 
+[dependency-groups]
+# Everything an agent needs to test and check the board locally: `uv sync` installs it into .venv with the above.
+dev = [
+    "pytest>=8.4",
+    "pytest-xdist>=3.6",
+    "pyyaml>=6.0",
+    "playwright>=1.45",
+    "distlib>=0.3.8",
+    "pip>=24.0",  # tests build a stand-in claude.exe from pip's console launcher
+    "pillow>=10.0",
+    "ruff>=0.6",
+    "mypy==2.5.0",
+]
+
+[tool.uv]
+package = false
+
 [tool.ruff]
 line-length = 140
 target-version = "py311"

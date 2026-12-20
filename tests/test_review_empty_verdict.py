@@ -1,0 +1,182 @@
+"""A review that answers without a VERDICT line (a cloud reply the log cut at 2000 characters, say) is a failed
+attempt, not "no review yet": at most two retries per thread and commit, then one event to the orchestrator, and never
+two reviews of one kind running for one thread. Run: python -I tests\\test_review_empty_verdict.py
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-review-empty-"))
+os.environ["BOARD_DATA"] = str(TMP)
+HERE = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
+from board import config, decisions, events, reviewgate, reviews, store, textrules
+assert config.DATA == TMP, "tests must never touch the real data folder"
+
+CUT = "PR #1005 does what it claims. " + "It adds one test and changes no production code. " * 50
+CUT = CUT[:2000] + "\u2026 [+564 chars]"            # the cloud log's cut: the closing VERDICT lines are gone
+GOOD = "Looks right.\nVERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: nothing\nDONE: read the diff\nLEFT: nothing\nNEEDS YOU: nothing"
+SEEN = {"work": "m1", "pr": "1005", "sig": "pr:abc", "head": "a" * 40, "recoveryHead": "a" * 40, "snapshot_digest": "d1"}
+
+
+class EmptyVerdict(unittest.TestCase):
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.procs.clear()
+        if store.DECISIONS_LOG.exists():
+            store.DECISIONS_LOG.unlink()
+
+    def review(self, n, head="a" * 40, done=True):
+        """A parent T1 waiting for review thread T<n>, as the board leaves it while a review runs."""
+        rid = f"T{n}"
+        seen = {**SEEN, "head": head, "recoveryHead": head}
+        t = store.state["threads"].setdefault("T1", {"id": "T1", "title": "x", "status": "working", "run": "idle", "cwd": str(TMP),
+                                                     "options": [], "needs": ""})
+        t["latestReview"] = {"quality": rid}
+        t["waitingReview"] = rid
+        store.state["threads"][rid] = {"id": rid, "kind": "review", "reviewOf": "T1", "reviewKind": "quality", "reviewSeen": seen,
+                                       "run": "idle", "status": "done" if done else "working", "reviewDone": done}
+        store.state["messages"].append({"id": f"m{n}", "thread": "T1", "state": "answered", "review": "quality",
+                                        "reviewThread": rid, "reviewRevision": 0, "at": store.now(), "text": "review"})
+        return rid
+
+    def hand_back(self, rid, answer):
+        s = textrules.parse_summary(answer)
+        with mock.patch.object(decisions, "decide_next"), mock.patch.object(store, "save_and_push"):
+            reviews.deliver_review("T1", rid, "quality", s, answer, False)
+
+    def results(self):
+        rows = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if x.strip()]
+        return [d for d in rows if d.get("decision") == "review-result"]
+
+    def test_a_reply_cut_before_its_verdict_is_a_failed_attempt(self):
+        self.hand_back(self.review(2), CUT)
+        (r,) = self.results()
+        self.assertTrue(r["failed"])
+        self.assertEqual((r["verdict"], r["passed"], r["no_verdict"]), ("", False, 1))
+        self.assertIn("cut at 2000 characters", r["cause"])
+        t = store.state["threads"]["T1"]
+        self.assertNotIn("reviewOk", t)
+        self.assertNotIn("waitingReview", t)
+        live = [m for m in store.state["messages"] if m.get("reviewThread") == "T2"][-1]
+        self.assertIn("broke off without a verdict", live["answer"])
+
+    def hand_back_no_answer(self, n, **last):
+        """The review's run ended with nothing at all (no transcript, no reply), as a clean exit does."""
+        rid = self.review(n)
+        store.state["threads"][rid]["reviewLevel"] = "deep"
+        store.state["messages"].append({"id": f"r{n}", "thread": rid, "state": "failed", "answer": "", "at": store.now(), **last})
+        store.state["threads"]["T1"]["gateStarts"] = 3
+        with mock.patch.object(decisions, "decide_next"), mock.patch.object(store, "save_and_push"):
+            reviews.deliver_review("T1", rid, "quality", {}, "", True)
+
+    def test_a_review_that_ends_without_any_answer_counts_and_is_not_refunded(self):
+        for n in (2, 3):
+            self.hand_back_no_answer(n)
+            self.assertEqual(events.events_box()["pending"], [])
+        self.hand_back_no_answer(4)
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t["reviewEmpty"], {f"quality:{'a' * 40}": 3})
+        self.assertEqual(t["gateStarts"], 3)                     # never refunded: broken-off reviews no longer start more
+        self.assertNotIn("reviewsBroken", t)
+        rows = [r for r in self.results() if r.get("cause")]
+        self.assertEqual([r["no_verdict"] for r in rows], [1, 2, 3])
+        (ev,) = events.events_box()["pending"]
+        self.assertIn("its run ended without any answer", ev["line"])
+        self.assertTrue(reviewgate.empty_exhausted(t, "quality", "a" * 40))
+
+    def test_a_usage_limit_is_an_engine_failure_not_an_empty_verdict(self):
+        self.hand_back_no_answer(2, limit="4:30am")
+        t = store.state["threads"]["T1"]
+        self.assertNotIn("reviewEmpty", t)
+        self.assertEqual(t["gateStarts"], 2)                     # refunded as before
+
+    def test_a_real_verdict_is_no_failure(self):
+        self.hand_back(self.review(2), GOOD)
+        (r,) = self.results()
+        self.assertFalse(r["failed"])
+        self.assertEqual(r["verdict"], "ok")
+        self.assertNotIn("reviewEmpty", store.state["threads"]["T1"])
+
+    def test_two_retries_then_one_event_with_the_cause(self):
+        for n in (2, 3):
+            self.hand_back(self.review(n), CUT)
+            self.assertEqual(events.events_box()["pending"], [])
+            self.assertFalse(reviewgate.empty_exhausted(store.state["threads"]["T1"], "quality", "a" * 40))
+        self.hand_back(self.review(4), CUT)
+        (ev,) = events.events_box()["pending"]
+        self.assertEqual((ev["thread"], ev["decision"]), ("T1", "review-no-verdict"))
+        self.assertIn("3 times, no more start", ev["line"])
+        self.assertIn("cut at 2000 characters", ev["line"])
+        self.assertTrue(reviewgate.empty_exhausted(store.state["threads"]["T1"], "quality", "a" * 40))
+        # another empty answer later adds no second event
+        self.hand_back(self.review(5), CUT)
+        self.assertEqual(len(events.events_box()["pending"]), 1)
+
+    def test_new_work_gets_a_fresh_count(self):
+        for n in (2, 3, 4):
+            self.hand_back(self.review(n), CUT)
+        t = store.state["threads"]["T1"]
+        self.assertTrue(reviewgate.empty_exhausted(t, "quality", "a" * 40))
+        self.assertFalse(reviewgate.empty_exhausted(t, "quality", "b" * 40))
+        self.assertFalse(reviewgate.empty_exhausted(t, "security", "a" * 40))
+
+    def test_only_a_review_that_still_runs_is_running(self):
+        rid = self.review(2, done=False)
+        with store.lock:
+            self.assertEqual(reviews.running_review("T1", "quality"), rid)
+            self.assertIsNone(reviews.running_review("T1", "security"))
+            store.state["threads"][rid]["reviewDone"] = True
+            self.assertIsNone(reviews.running_review("T1", "quality"))
+
+    def test_the_cloud_review_prompt_asks_for_the_lines_first_and_short(self):
+        rid = self.review(2, done=False)
+        store.state["threads"][rid].update(cloud=True, cwd=str(TMP))
+        with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
+            prompt = reviews.review_prompt(rid, {"id": "m"}, "quality")
+        self.assertIn("2000 characters", prompt)
+        self.assertIn("under 1500 characters", prompt)
+        store.state["threads"][rid]["cloud"] = False
+        with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
+            self.assertNotIn("2000 characters", reviews.review_prompt(rid, {"id": "m"}, "quality"))
+
+
+class SpawnGuards(unittest.TestCase):
+    """spawn_review on a thread with real local changes in a real git repository."""
+    def setUp(self):
+        store.state.clear()
+        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.procs.clear()
+        self.repo = pathlib.Path(tempfile.mkdtemp(prefix="board-review-empty-repo-"))
+        for cmd in (["init", "-q", "-b", "main"], ["config", "user.email", "a@b.c"], ["config", "user.name", "n"]):
+            subprocess.run(["git", *config.GIT_SAFE, *cmd], cwd=self.repo, check=True)
+        (self.repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(["git", *config.GIT_SAFE, "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", *config.GIT_SAFE, "commit", "-qm", "init"], cwd=self.repo, check=True)
+        (self.repo / "a.py").write_text("x = 2\n" * 30, encoding="utf-8")
+        store.state["threads"]["T1"] = {"id": "T1", "title": "x", "status": "need", "run": "idle", "cwd": str(self.repo),
+                                        "options": [], "needs": "", "engine": "claude"}
+
+    def test_no_review_starts_once_the_empty_answers_are_used_up(self):
+        t = store.state["threads"]["T1"]
+        seen = reviewgate.snapshot("T1", t)
+        t["reviewEmpty"] = {reviewgate.empty_key("quality", seen): reviewgate.EMPTY_MAX}
+        msg = {"id": "m9", "thread": "T1", "text": "review", "state": "running", "review": "quality", "at": store.now()}
+        store.state["messages"].append(msg)
+        with mock.patch.object(store, "save_and_push"):
+            self.assertEqual(reviews.spawn_review("T1", msg, "quality"), "")
+        self.assertEqual(msg["state"], "answered")
+        self.assertIn("ended without a verdict", msg["answer"])
+        self.assertEqual([k for k, v in store.state["threads"].items() if v.get("kind") == "review"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
