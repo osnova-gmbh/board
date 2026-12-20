@@ -3,7 +3,7 @@
   "records": [
     {
       "path": "privacy-v6-tests/verify_v6.py",
-      "sha256": "28b24e292d7019c0e40439a4f0f5ce9482cb1b9c699b175fe5863675cb44c705",
+      "sha256": "ee7c5b7c88d56eabe3d0ac5dbdcbd58ed7d79633240b7e7409aa3b4588f32815",
       "lines": [
         {
           "line": 77,
@@ -79,14 +79,14 @@
           ]
         },
         {
-          "line": 489,
+          "line": 520,
           "sha256": "71f264e25668961479eae528d42295ddd4fc7549f3ddbf0cf63eea013cc98d35",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
-          "line": 490,
+          "line": 521,
           "sha256": "7928680ee7fe0d5f8bab4a50303d2b192d4a5cda7d52ab1a7549e00068fd22b4",
           "issues": [
             "unredacted Windows profile root",

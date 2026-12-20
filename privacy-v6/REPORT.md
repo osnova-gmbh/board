@@ -45,9 +45,18 @@ Follow-up corrections made after the independent review of this package:
    inside thought and user chunk text. Version 5 did this only for agent message
    chunks. The 47 retained corrected artifacts remain byte identical.
 
+9. Chunk rows are found in every list of a document, however deeply nested (a list
+   inside a dictionary, a list inside a list, sibling keys), and grouped across the
+   whole document by kind, session and message id. Version 5 and the first version 6
+   build joined only a top-level list, so a root split across chunks in a nested list
+   was neither flagged nor corrected. Different sessions in different containers are
+   still never joined.
+
 Symbolic links: actual file and directory symlink escape probes are exercised by
-`tests/test_privacy_v6_containment.py` in the Ubuntu test shards. This Windows account
-cannot create links (error 1314), so there that test skips with that reason.
+`tests/test_privacy_v6_containment.py` in the Ubuntu test shards. The same test was
+also run once on Linux in a throwaway container without network and passed. This
+Windows account cannot create links (error 1314), so there that test skips with that
+reason.
 
 Documented limits, not claimed as closed: a typed value whose profile component is
 followed by a path separator is a directory name, not an annotation. It is replaced
@@ -69,10 +78,13 @@ folders by size and SHA-256. `derivation.json` records exact source hashes and
 changed line spans for each corrected file. The historical manifest beginning
 `b8031fcc` remains the preservation baseline.
 
-The original independent review file named in the task could not be re-hashed
-because its source worktree no longer exists. No claim rests on it. The version 5
-review of this work is recorded in `derivation.json`; an independent review of
-version 6 is pending and is not claimed here.
+The original independent review files named in the task were authenticated by
+hash against a retained evidence branch (commit `8830a3c00ff0426f392936faa1cc61b412d0230c`): the supplement
+`review.json` is `c9e78e880d878d85d22984724d5bab0037f4f957d29b9dc2caa61ee89b7ecdd8` and `report.md` is `005c95fa54bbdadd5adfb0014784148f01c946c6610ec02f8745cb2bc56b2890`,
+matching the values the task recorded. Their contents are not copied here, and no
+claim in this package depends on them. The version 5 review of this work is recorded
+in `derivation.json`; an independent review of this build is pending and is not
+claimed here.
 
 `../privacy-v6-tests/verify_v6.py` is the retained passive harness. It needs the
 retained historical inputs beside the package, so run it on a disposable copy of

@@ -6,13 +6,13 @@
   },
   {
     "path": "derivation.json",
-    "bytes": 14136,
-    "sha256": "271ab11757e6a5f75d2b41ea4e1a84f9b98889d08f1b0f87f49c3cd1220c83fd"
+    "bytes": 15948,
+    "sha256": "8af40ffa7039f8e02c1d0fecaa42f939bac0edc4c942bd8b18d9e079975af2fd"
   },
   {
     "path": "finalize_evidence.py",
-    "bytes": 12503,
-    "sha256": "0d6446c5222d8b918f2c88683d95cda388dfef436fde04db45373833cc5c7c63"
+    "bytes": 12922,
+    "sha256": "ef7576a2981f7c4389e83e8583ef1371d3623cf7d827b2d0b88bd4856c94c358"
   },
   {
     "path": "frozen-inputs.json",
@@ -36,8 +36,8 @@
   },
   {
     "path": "REPORT.md",
-    "bytes": 5237,
-    "sha256": "5ff4e5fab1ae25a2dff64ce95ea583dd1c04a8c0472c64ed2c9c79ce014ede5c"
+    "bytes": 6111,
+    "sha256": "0a7ff42be8b7958effc32419597b549ec020ce2b58e5ea4c772304f63f74bb67"
   },
   {
     "path": "text-controls.json",

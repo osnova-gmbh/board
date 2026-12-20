@@ -292,7 +292,7 @@ def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
     counts = {"typed_preserved_annotations": 0, "typed_annotation_rejections": 0, "typed_trailing_period_cases": 0, "typed_directory_name_cases": 0,
               "known_home_byte_cases": 0, "three_way_boundaries": 0, "interleaved_cases": 0, "missing_id_cases": 0,
               "non_text_cases": 0, "line_ending_cases": 0, "escaped_char_cases": 0, "fixture_boundaries": 0,
-              "old_fixture_chunk_misses": 0}
+              "old_fixture_chunk_misses": 0, "nested_group_cases": 0, "old_nested_leaks": 0, "nested_negative_cases": 0}
     for suffix in (" alpha", ", alpha", " (alpha)", ";alpha", "=alpha", " alpha beta"):
         rejected(lambda suffix=suffix: new.sanitize({"cwd": root + suffix}, home=home))
         rejected(lambda suffix=suffix: new.redact_recorded_bytes(json.dumps({"cwd": root + suffix}).encode()))
@@ -419,6 +419,37 @@ def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
             require(joined == "<FIXTURE_ROOT>" and not new.artifact_privacy_issues(records), "Fixture correction")
             counts["fixture_boundaries"] += 1
     require(counts["old_fixture_chunk_misses"] > 0, "Frozen fixture chunk bypass not reproduced")
+
+    def nested_row(text: str, number: int, session: str = "synthetic-session") -> dict[str, Any]:
+        item = kind_row(text, number, "agent_message_chunk")
+        item["payload"]["params"]["sessionId"] = session
+        return item
+
+    head_row, tail_row = nested_row("R:/Use", 1), nested_row("rs/SyntheticPerson/f", 2)
+    shapes: dict[str, Any] = {"dict_wrapped": {"events": [head_row, tail_row]}, "list_in_list": [[head_row], [tail_row]],
+                              "sibling_keys": {"first": [head_row], "second": [tail_row]},
+                              "deep": {"result": {"pages": [{"events": [head_row]}, {"events": [tail_row]}]}}}
+    for name, shape in shapes.items():
+        blob = json.dumps(shape, ensure_ascii=True).encode()
+        counts["old_nested_leaks"] += b"SyntheticPerson" in old5.redact_recorded_bytes(blob)
+        require(new.artifact_privacy_issues(shape), "Nested split missed: " + name)
+        fixed = new.redact_recorded_bytes(blob)
+        require(b"SyntheticPerson" not in fixed and b"Users" not in fixed and new.redact_recorded_bytes(fixed) == fixed, "Nested correction: " + name)
+        require(not new.artifact_privacy_issues(json.loads(fixed)), "Nested root remains: " + name)
+        require(new.metadata_digest([shape]) == new.metadata_digest([json.loads(fixed)]), "Nested metadata digest changed: " + name)
+        counts["nested_group_cases"] += 1
+    require(counts["old_nested_leaks"] > 0, "Frozen nested bypass not reproduced")
+    preserved = b'{ "note" : "keep  me" , "events": ' + json.dumps([head_row, tail_row]).encode() + b' }\r\n'
+    fixed = new.redact_recorded_bytes(preserved)
+    require(fixed.startswith(b'{ "note" : "keep  me" , "events": ') and fixed.endswith(b' }\r\n') and b"SyntheticPerson" not in fixed, "Nested byte preservation")
+    counts["nested_group_cases"] += 1
+    apart = {"a": [nested_row("R:/Use", 1, "synthetic-one")], "b": [nested_row("rs/SyntheticPerson/f", 2, "synthetic-two")]}
+    blob = json.dumps(apart).encode()
+    require(not new.artifact_privacy_issues(apart) and new.redact_recorded_bytes(blob) == blob, "Different sessions joined across containers")
+    ordinary = {"events": [nested_row("ordinary ", 1), nested_row("annotation; path=relative", 2)], "note": "keep"}
+    blob = json.dumps(ordinary).encode()
+    require(not new.artifact_privacy_issues(ordinary) and new.redact_recorded_bytes(blob) == blob, "Ordinary nested text changed")
+    counts["nested_negative_cases"] += 2
     return counts
 
 

@@ -1,4 +1,5 @@
 """Pure passive byte and metadata correction; no capture, manifest refresh or executable main."""
+from collections.abc import Iterator
 import hashlib
 import json
 from pathlib import Path
@@ -52,15 +53,15 @@ def artifact_privacy_issues(value: Any, *, schema_definition: bool = False) -> l
                     if not isinstance(content, dict) or (
                             content.get("type", "text") == "text" and not isinstance(content.get("text"), str)):
                         issues.append("malformed ACP message content")
-            for chunks in message_chunks(item).values():
-                joined = "".join(chunk["text"] for chunk in chunks)
-                issues.extend(privacy.privacy_issues(joined))
-                issues.extend(user_root_issues(joined))
-                if FIXTURE_PREFIX.search(joined):
-                    issues.append("unredacted joined fixture root")
             for child in item:
                 visit(child)
     visit(value)
+    for chunks in message_chunks(value).values():
+        joined = "".join(chunk["text"] for chunk in chunks)
+        issues.extend(privacy.privacy_issues(joined))
+        issues.extend(user_root_issues(joined))
+        if FIXTURE_PREFIX.search(joined):
+            issues.append("unredacted joined fixture root")
     return issues
 
 def sanitize(value: Any, *, structured_path: bool = False, home: Path | None = None, work: Path | None = None) -> Any:
@@ -82,9 +83,20 @@ def sanitize(value: Any, *, structured_path: bool = False, home: Path | None = N
         return FIXTURE_PREFIX.sub("<FIXTURE_ROOT>", value)
     return value
 
-def message_chunks(rows: list[Json], kinds: tuple[str, ...] = CHUNK_KINDS) -> dict[tuple[str, str, str], list[Json]]:
+def row_lists(value: Any) -> Iterator[list[Any]]:
+    """Every list in a document, depth first, so rows are found however deeply they are nested."""
+    if isinstance(value, list):
+        yield value
+        for child in value:
+            yield from row_lists(child)
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from row_lists(child)
+
+def message_chunks(rows: Any, kinds: tuple[str, ...] = CHUNK_KINDS) -> dict[tuple[str, str, str], list[Json]]:
+    """Group chunks across the whole document by kind, session and message id, wherever the rows sit."""
     groups: dict[tuple[str, str, str], list[Json]] = {}
-    for row in rows:
+    for row in (item for rows_list in row_lists(rows) for item in rows_list):
         payload = row.get("payload") if isinstance(row, dict) else None
         params: Any = payload.get("params") if isinstance(payload, dict) and payload.get("method") == "session/update" else None
         update: Any = params.get("update") if isinstance(params, dict) else None
@@ -103,7 +115,7 @@ def message_chunks(rows: list[Json], kinds: tuple[str, ...] = CHUNK_KINDS) -> di
         groups.setdefault(key, []).append(content)
     return groups
 
-def chunk_edits(rows: list[Json], known_home: str | None = None) -> dict[int, list[Edit]]:
+def chunk_edits(rows: Any, known_home: str | None = None) -> dict[int, list[Edit]]:
     """Map joined root spans back to the original content objects and offsets."""
     edits: dict[int, list[Edit]] = {}
     for chunks in message_chunks(rows).values():
@@ -129,7 +141,7 @@ def chunk_edits(rows: list[Json], known_home: str | None = None) -> dict[int, li
             start = end
     return edits
 
-def normalize_message_chunks(rows: list[Json], known_home: str | None = None) -> int:
+def normalize_message_chunks(rows: Any, known_home: str | None = None) -> int:
     """Redact joined roots without moving events or changing their metadata."""
     edits = chunk_edits(rows, known_home)
     changed = 0
@@ -160,8 +172,7 @@ def redact_recorded_bytes(data: bytes, *, ndjson: bool = False, known_home: str 
 
     value = ([json.loads(line, object_pairs_hook=unique_keys) for line in text.splitlines() if line.strip()]
              if ndjson else json.loads(text, object_pairs_hook=unique_keys))
-    rows = [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
-    joined_edits = chunk_edits(rows, known_home)
+    joined_edits = chunk_edits(value, known_home)
     tokens = iter(re.finditer(r'"(?:\\.|[^"\\])*"', text))
     replacements: list[Edit] = []
 
