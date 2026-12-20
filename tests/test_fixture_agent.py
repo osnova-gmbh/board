@@ -306,6 +306,7 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
                     "local_runs_max": 4,
                     "self_update": {"mode": "off"},
                     "review_gate": False,
+                    "settle_routine": False,
                     "fixture_agent": {"enabled": True, "decider_mode": "stub", "decision": "auto"},
                 }),
                 encoding="utf-8",
@@ -397,7 +398,11 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
                     if not busy:
                         # Ensure multi-turn thread actually ran at least 2 messages (initial + decider continue)
                         _, mm = self._req(port, cookie, f"/api/messages?thread={tid_multi}")
-                        if len(mm.get("messages") or []) >= 2:  # type: ignore[arg-type]
+                        turns = mm.get("messages") or []
+                        _, crash = self._req(port, cookie, f"/api/messages?thread={tid_crash}")
+                        failures = crash.get("messages") or []
+                        if (isinstance(turns, list) and len(turns) >= 2 and all(m.get("state") == "answered" for m in turns)
+                                and isinstance(failures, list) and failures and failures[-1].get("state") == "failed"):
                             break
                     time.sleep(0.2)
 

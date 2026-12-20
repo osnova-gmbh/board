@@ -144,7 +144,7 @@ FORBIDDEN_CHARS = set("()[]{}$@`;&|<>\n\r")
 # git runs programs named in a repository's config even for reads: core.fsmonitor (status, diff, ls-files), an external
 # diff or textconv (diff, log, show), gpg (signatures), aliases, submodules' own configs. The thread's agent can write
 # that config, and Claude's Bash tool keeps its working folder between calls, so the board can't know which repository a
-# `git status` runs in. So git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
+# `git status` runs in. So bare git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
 # The decision engine gets its git facts from git_facts() instead, which switches all of that off.
 NEVER_AUTO = {"git"}
 
@@ -289,6 +289,172 @@ def safe_command(cmd, cwd=None):
                 return False
         return True
     return False
+
+
+def _local_name(folder: str, word: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", word) and ".." not in word
+                and paths_inside(folder, [word]))
+
+
+def _simple_read(part: str, folder: str) -> bool:
+    # Split only a deliberately small Bash grammar. Quoting is supported solely for
+    # a single SELECT, with no functions except count(*), extensions or dot commands.
+    # -readonly alone still executes ~/.sqliterc. Match the exact hardened
+    # invocation returned by the bridge, including the empty init file.
+    sql_prefix = f"sqlite3 -batch -safe -init {os.devnull} -readonly "
+    sql = re.fullmatch(re.escape(sql_prefix) + r"""([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
+                       r"""(?: +limit +[0-9]+)?;?)\2""", part, re.I | re.ASCII)
+    if sql:
+        return (_local_name(folder, sql[1]) and not is_secret_path((pathlib.Path(folder) / sql[1]).resolve()))
+    if not re.fullmatch(r"[a-zA-Z0-9_.,:/= +\-]+", part):
+        return False
+    words = part.split()
+    if words[:2] == ["mkdir", "-p"]:
+        return len(words) == 3 and _local_name(folder, words[2])
+    if words[:1] == ["git"]:
+        # Only the hardened argv submitted by the bridge. Bare git can execute
+        # repository-configured helpers, even for status (see NEVER_AUTO).
+        prefix = ["git", *config.GIT_SAFE]
+        tail = words[len(prefix):]
+        if words[:len(prefix)] != prefix:
+            return False
+        # Even with GIT_SAFE, status can execute a clean filter from .gitattributes.
+        return (tail[:4] == ["log", "--no-ext-diff", "--no-textconv", "--no-show-signature"]
+                and all(re.fullmatch(r"--oneline|--decorate|--all|--graph|-n?\d+|-n|\d+|HEAD", w) for w in tail[4:]))
+    return words[0] in {"cat", "head", "tail", "wc", "pwd", "ls", "grep", "rg", "gh"} and safe_command(part, folder)
+
+
+def _new_order_path(folder: str, name: str) -> bool:
+    # Plain, dedicated payload names only. Do not follow links or overwrite existing files.
+    if not re.fullmatch(r"(?:order|orch-send)(?:-[A-Za-z0-9_-]{1,64})?\.json", name):
+        return False
+    path = pathlib.Path(folder) / name
+    if policy.file_verdict("Write", {"file_path": str(path)}, folder, str(config.DATA)).action != "allow":
+        return False
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _order_json(value: str) -> bool:
+    try:
+        body = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(body, dict) and set(body) == {"thread", "text"}
+            and isinstance(body["thread"], str) and bool(re.fullmatch(r"T[0-9]+", body["thread"]))
+            and isinstance(body["text"], str) and bool(body["text"].strip()))
+
+
+def _order_write(command: str, folder: str) -> bool:
+    # Fixed format, quoted literal and noclobber. No interpolation or arbitrary redirection.
+    match = re.fullmatch(r"\(set -C && printf '%s' '([^'\r\n]+)' > ([A-Za-z0-9_.-]+)\)", command)
+    return bool(match and _order_json(match[1]) and _new_order_path(folder, match[2]))
+
+
+def _board_call(command: str) -> bool:
+    # One literal URL, no second transfer, config, proxy, redirect or output options.
+    # shlex alone would erase the distinction between quoted JSON and Bash
+    # brace expansion. Accept only complete literal tokens, never interpolation.
+    literal = r"""(?:[a-zA-Z0-9_@./:-]+|'[^']*'|"(?:[^"\\]|\\["\\])*")"""
+    if (re.search(r"[\x00-\x1f$`]", command)
+            or not re.fullmatch(rf"curl(?: +{literal})+", command)):
+        return False
+    args = shlex.split(command)
+    # Disable ~/.curlrc and ambient proxies before any other options.
+    if args[:4] != ["curl", "-q", "--noproxy", "*"]:
+        return False
+    origin = f"http://127.0.0.1:{config.PORT}"
+    route = ""
+    data = post = False
+    it = iter(args[4:])
+    for arg in it:
+        if not route and arg.startswith(origin + "/api/"):
+            route = arg.removeprefix(origin + "/api/")
+            if route not in ("health", "send"):
+                return False
+        elif arg in ("-s", "-sS", "-fsS", "--silent", "--show-error", "--fail"):
+            continue
+        elif arg in ("-X", "--request") and next(it, "") == "POST":
+            post = True
+        elif arg in ("-H", "--header") and next(it, "") in ("Origin: " + origin, "Content-Type: application/json"):
+            continue
+        elif arg in ("-d", "--data", "--data-binary", "--data-raw") and not data:
+            # curl opens @file at execution, after our permission check. Only
+            # literal JSON binds the approved bytes to the actual transfer.
+            data = _order_json(next(it, ""))
+            if not data:
+                return False
+        else:
+            return False
+    if route == "health":
+        return not post and not data
+    return data and route == "send"
+
+
+# Under store.lock. Only the latest run per thread, bounded by the step decision cap.
+# Normalize whitespace between literal words only. Preserve every operand and flag.
+_run_steps: dict[str, tuple[str, set[tuple[str, tuple[str, ...]]]]] = {}
+
+
+def _command_shape(req: dict[str, Any]) -> tuple[str, ...]:
+    inp = req.get("input")
+    if req.get("tool") != "Bash" or not isinstance(inp, dict) or set(inp) - {"command", "description", "timeout"}:
+        return ()
+    command = inp.get("command")
+    if not isinstance(command, str) or not re.fullmatch(r"[a-zA-Z0-9_. +/=-]{1,2048}", command):
+        return ()
+    words = tuple(command.split())
+    # The bridge cannot bind a future invocation to the same executable,
+    # scripts, dependencies or config. Never retain such approvals, even for
+    # identical argv. These Bash builtins only inspect names or shell state.
+    if words in (("pwd", "-P"), ("pwd", "-L"), ("jobs", "-p")):
+        return words
+    if (len(words) == 3 and words[:2] in (("type", "-t"), ("command", "-v"))
+            and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", words[2])):
+        return words
+    return ()
+
+
+def remember_step(t: dict[str, Any], req: dict[str, Any]) -> None:
+    tid, run = str(req.get("thread") or ""), str(req.get("run") or "")
+    shape = _command_shape(req)
+    if not tid or not run or run != t.get("runId") or not shape:
+        return
+    if tid not in _run_steps or _run_steps[tid][0] != run:
+        _run_steps[tid] = (run, set())
+    _run_steps[tid][1].add((str(req.get("cwd") or t.get("cwd") or ""), shape))
+
+
+def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -> str:
+    # _route checks current refusals, secrets and command classes before every lookup.
+    if req["tool"] != "Bash" or not cwd or policy.tier("flagged-step") == policy.U:
+        return ""
+    memo = _run_steps.get(str(req.get("thread")))
+    if memo and memo[0] == req.get("run") == t.get("runId") and (cwd, _command_shape(req)) in memo[1]:
+        return "the orchestrator already allowed this command in this run"
+    if cwd != t.get("cwd"):
+        return ""
+    if req.get("thread") == t.get("id") == "ORCH":
+        if _board_call(command):
+            return "ORCH calling this Board’s local API"
+        if _order_write(command, cwd):
+            return "ORCH creating a Board send payload"
+    parts = re.split(r"&&|\||;(?=\s|$)", command)
+    if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
+        return "read-only commands or directory creation with mkdir -p"
+    return ""
+
+
+def _log_rule(req: dict[str, Any], more: dict[str, Any]) -> None:
+    if more.get("by") == "rule" and req.get("tool") in ("Bash", "PowerShell"):
+        store.log_decision({"thread": req["thread"], "decision": "step", "verdict": "allow", "source": "rule",
+                            "reason": more.get("why", "standing shell permission or safe command"),
+                            "inputs": {"run": req.get("run"), "request": req["id"]}})
 
 
 def auto_allow(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
@@ -518,9 +684,90 @@ def no_answer(req: dict[str, Any], why: str, waited: object = 0) -> dict[str, An
     _drop_file(req)
     if t and t.get("run") == "running" and t.get("status") == "need" and not waiting_cards(tid):
         t["status"] = "working"                      # back to work, unless another card of this thread still waits
+    held = None
+    if why == "time" and not ask_first and t is not None:
+        held = hold_unanswered(t, req, classes, took)
     return {"thread": tid, "decision": "card-unanswered" if why == "time" else "card-withdrawn", "source": "rule",
             "classes": classes, "reason": reason, "message": textrules.short(step_text(req, 400), 300),
+            **({"held": {"rule": held.get("rule", ""), "userAlone": held.get("userAlone", [])}} if held else {}),
             "inputs": {"run": str(req.get("run") or ""), "request": str(req.get("id") or "")}}
+
+
+def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], took: str) -> dict[str, Any]:
+    """A card nobody answered in time is never dropped quietly (19 Dec: steps of T587 went unanswered for 25 minutes
+    each, the owner never saw a prompt, and the thread never ran them): the step is held for an answer. When the run is
+    over the board asks it as its own question in "needs you", with the exact command and the rule that matched
+    (decisions.held_question); the orchestrator hears it as an event, and may approve it in its own name when no kind
+    of it stays the user's alone (grants.approve_held). Each card is kept as its own entry, with its own command and
+    rule: a second card never overwrites the first. Returns the held step. Under the lock."""
+    rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
+        ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
+    command = " ".join(step_text(req, 400).split())
+    card = {"command": command, "rule": rule, "classes": list(dict.fromkeys(classes)), "took": took, "at": store.now(),
+            "userAlone": [c for c in classes if c in grants.USER_ALONE]}
+    old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
+    cards = [c for c in held_cards(old) if c.get("command") != command] + [card]
+    t["heldAsk"] = held_of(cards, old if old and not old.get("card") else None)
+    return t["heldAsk"]
+
+
+def held_cards(held: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The unanswered cards a held step carries, each with its own command and rule (an older single-card shape is
+    read as one card)."""
+    if not isinstance(held, dict):
+        return []
+    cards = [c for c in held.get("cards") or [] if isinstance(c, dict) and c.get("command")]
+    if not cards and held.get("card") and held.get("command"):
+        cards = [{"command": held["command"], "rule": held.get("rule", ""), "classes": list(held.get("classes") or []),
+                  "userAlone": list(held.get("userAlone") or []), "at": held.get("at", ""), "took": ""}]
+    return cards
+
+
+def held_of(cards: list[dict[str, Any]], prose: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The held step for these cards, plus the orchestrator's own held step (prose) when there is one. The summary
+    fields (q, why, classes, rule) are built from the cards, which stay apart."""
+    if prose:
+        return {**{k: v for k, v in prose.items() if k != "cards"}, "cards": cards}
+    rules = list(dict.fromkeys(str(c.get("rule") or "") for c in cards))
+    return {"q": "; then ".join(f"run `{textrules.short(str(c['command']), 240)}`" for c in cards),
+            "at": min(str(c.get("at") or "") for c in cards) if cards else store.now(),
+            "why": " · ".join(f"its card got no answer{' in ' + str(c['took']) if c.get('took') else ''}; "
+                              f"rule: {c.get('rule')}" for c in cards),
+            "classes": list(dict.fromkeys(k for c in cards for k in c.get("classes") or [])),
+            "card": True, "rule": " · ".join(r for r in rules if r), "command": str(cards[-1]["command"]) if cards else "",
+            "userAlone": list(dict.fromkeys(k for c in cards for k in c.get("userAlone") or [])), "cards": cards}
+
+
+def with_cards(new: dict[str, Any], old: dict[str, Any] | None) -> dict[str, Any]:
+    """The orchestrator's held step (new), keeping the unanswered cards an earlier held step still carries."""
+    cards = held_cards(old)
+    return held_of(cards, new) if cards else new
+
+
+def still_held(t: dict[str, Any], held: dict[str, Any] | None, user_at: str) -> dict[str, Any] | None:
+    """What of a held step still waits for an answer when the board decides the thread's next step. Each unanswered
+    card stands on its own: it goes only when the user said no to it (that step, or its kind) or a go-ahead for its
+    exact command stands now, never because some other message came in between. The orchestrator's own held step goes
+    when the user wrote since (their message decides) or said no to its kind. Under the lock."""
+    if not isinstance(held, dict):
+        return None
+    keep = []
+    for c in held_cards(held):
+        kinds = [k for k in c.get("classes") or [] if k in policy.BY_ID]
+        if grants.refusal_of(t, step=str(c["command"]), classes=kinds):
+            continue
+        have = grants.current(t, command=str(c["command"]))
+        if kinds and all(have.get(k) == "user" for k in kinds):
+            continue
+        keep.append(c)
+    if held.get("card"):
+        return held_of(keep) if keep else None
+    prose: dict[str, Any] | None = held
+    if user_at > str(held.get("at") or "") or grants.refusal_of(t, classes=[c for c in held.get("classes") or []]):
+        prose = None
+    if prose:
+        return held_of(keep, prose) if keep else {k: v for k, v in prose.items() if k != "cards"}
+    return held_of(keep) if keep else None
 
 
 def run_ended(tid: str) -> None:
@@ -654,7 +901,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             return "deny", busy
         cwd = str(req.get("cwd") or t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
-        v = policy.command_verdict(command, cwd, grants.current(t, run), own)
+        v = policy.command_verdict(command, cwd, grants.current(t, run, command=command), own)
         if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green
             #                                          (policy.MERGE_REFUSED), or a gh run watch that asks GitHub every 3 seconds
             by = "GitHub call check" if "gh-run-watch" in v.classes else "merge check"
@@ -683,7 +930,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             if policy.rides_along(command, cwd):
                 # other commands are chained to it: "by itself" is something the agent can do
                 return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
-            more = policy.more_than_its_step(command, grants.current(t, run), cwd)
+            more = policy.more_than_its_step(command, grants.current(t, run, command=command), cwd)
             if more:
                 # it already is by itself: a script file it runs, code it spells or a file it writes may do more than the
                 # step found in it. "Run it by itself" could never pass (13 Dec: five rounds): the orchestrator looks at
@@ -692,6 +939,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
                                         "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
         # A standing shell permission does not cover an unclassified extra step.
+        if not v.classes and (why := _step_rule(t, req, command, cwd)):
+            return "allow", {"by": "rule", "why": why}
         if not v.classes and auto_allow(t, req):
             return "allow", {"by": "rule"}
     elif auto_allow(t, req):
@@ -1003,6 +1252,7 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             store.state["permissions"].append(req)
             if t:
                 t["status"] = "need"
+    _log_rule(req, more)
     store.save_and_push()
     return what
 
@@ -1043,6 +1293,7 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
         store.state["permissions"].append(req)
         engine_step_ran(req)
         went_through(t, req)
+    _log_rule(req, more)
     store.save_and_push()
     return {"allow": True, "why": str(more.get("why") or "")}
 

@@ -61,7 +61,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in mine)
     running = next((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") == "running"
                     and not m.get("review")), None)
-    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you'})" for g in grants.describe(t))
+    have = "; ".join(f"{g['title']} (by {'the user' if g['by'] == 'user' else 'you' if g['by'] == 'orchestrator' else grants.by_words(g['by'])})" for g in grants.describe(t))
     flagged = classes == ["flagged-step"]
     about = [f"- {c}: {policy.what(policy.BY_ID[c])}" for c in classes if c in policy.BY_ID]
     if (req.get("policy") or {}).get("check"):
@@ -404,7 +404,9 @@ def _decide(rid: str) -> None:
                                     f"the decision engine gave no answer ({info.get('error') or 'no STEP line'})")
         elif d["step"] == "allow" and t is not None:
             req.update(state="allowed", auto=True, by="orchestrator")
-            if classes != ["flagged-step"]:
+            if classes == ["flagged-step"]:
+                permissions.remember_step(t, req)
+            else:
                 grants.step_allowed(t, run or grants.run_now(t), classes)
             permissions.engine_step_ran(req)         # a step on the shared engines: other threads wait for it
             permissions.went_through(t, req)         # what in it stood on the user's own yes is this run's now

@@ -20,9 +20,10 @@ Settings (board-settings.json "continuity"): "yellow": 80, "red": 95 (percent of
 this off. Only with continuity enabled does anything move; the readings are kept either way (GET /api/quota)."""
 import json
 import time
+import uuid
 from typing import Any
 
-from . import agents, continuity, store
+from . import agents, cloud, config, continuity, ownbranches, store
 from .shapes import Thread
 
 YELLOW, RED = 80.0, 95.0
@@ -242,42 +243,144 @@ def prefer(candidates: list[str]) -> list[str]:
     return [e for e in candidates if ranks[e] == least]
 
 
-def red_handover(tid: str, t: Thread, msg_id: str = "") -> str:
-    """The run just answered and the thread's engine is Red: before the account hits the wall, the thread moves to
-    the next engine of the owner's order that is not Red (work in progress committed, a hand-over note for its next
-    message). The new engine, or '' when it stays. Under the lock."""
-    if not on() or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
-        return ""
-    if t.get("cloud"):
-        return ""                                  # a cloud session's provider is switched by its own failover path
-    old = str(t.get("engine") or "claude")
-    if level(old) != "red":
-        return ""
-    kind = continuity.kind_of(tid, t)
-    o = continuity.order(kind)
+WIP_SUBJECT = "wip: hand-over to {new}"
+WIP_PUSH = ("(board: this subscription is close to its usage limit, so the thread moves to {new} after this turn. "
+            "Before anything else, save the work for {new} in exactly one commit and push it: git add -A, then "
+            "git commit --allow-empty with the subject line \"" + WIP_SUBJECT + "\" and, as its body, a short hand-over "
+            "note for {new} (what is done, what is left, what to do next, anything half-finished), then git push origin "
+            "HEAD:{branch}. The board checks that commit on origin before {new} starts; without it the thread stays here. "
+            "Do no other work in this turn. Reply with the branch name and the commit sha you pushed.)")
+NOTE_MAX = 2000                       # characters of the session's hand-over note carried into the next engine's note
+
+
+def _successor(tid: str, t: Thread, old: str, *, cloud_only: bool,
+               available_cloud: frozenset[str] | set[str] | None) -> str:
+    """The next engine of the owner's order after `old` that is not Red, not out, within its cost cap and able to run
+    the thread here (a cloud thread: a subscription cloud provider that is available). '' when none is."""
+    o = continuity.order(continuity.kind_of(tid, t))
     if old not in o:
         return ""
     at = o.index(old)
     ro = agents.read_only(t)
-    new = ""
     for e in o[at + 1:] + o[:at]:
         if continuity.account(e) == continuity.account(old) or continuity.is_out(e) or level(e) == "red":
             continue
         if ro and e not in continuity.READ_ONLY_ENGINES:
             continue
-        if agents.engine_missing(e) or continuity.over_cap(e, tid) or continuity.model_unavailable(e, continuity.model_for(e, t)):
+        if continuity.over_cap(e, tid):
             continue
-        new = e
-        break
+        if cloud_only:
+            if e not in cloud.PROVIDERS:
+                continue                           # a cloud thread never moves onto paid/metered pi or the PC
+            if not ((e in available_cloud) if available_cloud is not None else cloud.available(e)):
+                continue
+        elif agents.engine_missing(e) or continuity.model_unavailable(e, continuity.model_for(e, t)):
+            continue
+        return e
+    return ""
+
+
+def _session_branch(tid: str, t: Thread) -> str:
+    """The branch a cloud session's work is on: a confirmed push or PR head (continuity._cloud_branch), else the newest
+    branch the thread's own commands made (a cloud runner reports no exit status, so its pushes are never confirmed)."""
+    return continuity._cloud_branch(tid, t) or next(
+        (b for b in ownbranches.newest(tid) if not continuity.PROTECTED.match(b)), "")
+
+
+def _window_facts(old: str) -> tuple[float, str]:
+    live = windows(old).values()
+    used = max((_num(w.get("used")) or 0.0 for w in live), default=0.0)
+    resets = min((str(w.get("resets") or "") for w in live if w.get("resets")), default="")
+    return used, resets
+
+
+def verify_wip(tid: str, t: Thread) -> dict[str, Any]:
+    """The proof a cloud session's hand-over push landed, read from origin itself (the cloud runner reports no exit
+    status, so the session's word is not enough): the branch is fetched in the thread's folder and its tip must be the
+    hand-over commit (subject WIP_SUBJECT) with a note in its body. {"sha", "subject", "note", "branch"}, or
+    {"error"} when it isn't there. Never under the lock: it runs git against the remote."""
+    import subprocess
+    raw = t.get("redHandover")
+    pending: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    branch = str(pending.get("branch") or "")
+    new = str(pending.get("to") or "")
+    cwd = str(t.get("cwd") or "")
+    if not branch or not cwd or not new:
+        return {"error": "no branch or folder to check the hand-over commit in"}
+
+    def git(*args: str) -> tuple[int, str]:
+        try:
+            r = subprocess.run(["git", *config.GIT_SAFE, "-C", cwd, *args], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 1, type(e).__name__
+        return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip()
+
+    rc, out = git("fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}")
+    if rc:
+        return {"error": f"git fetch origin {branch} failed: {out[:200]}", "branch": branch}
+    rc, out = git("log", "-1", "--format=%H%x00%s%x00%b", "FETCH_HEAD")
+    if rc or out.count("\0") < 2:
+        return {"error": f"no commit on origin/{branch}", "branch": branch}
+    sha, subject, body = out.split("\0", 2)
+    if subject.strip() != WIP_SUBJECT.format(new=new):
+        return {"error": f"the tip of origin/{branch} is not the hand-over commit ({subject.strip()[:80]!r})",
+                "branch": branch, "sha": sha}
+    if not body.strip():
+        return {"error": f"the hand-over commit {sha[:12]} on origin/{branch} carries no note", "branch": branch, "sha": sha}
+    return {"sha": sha, "subject": subject.strip(), "note": body.strip()[:NOTE_MAX], "branch": branch}
+
+
+def red_handover(tid: str, t: Thread, msg_id: str = "", *,
+                 available_cloud: frozenset[str] | set[str] | None = None,
+                 wip_proof: dict[str, Any] | None = None) -> str:
+    """The run just answered and the thread's engine is Red: before the account hits the wall, the thread moves to
+    the next engine of the owner's order that is not Red, with its work in progress kept and a hand-over note for its
+    next message. Returns the new engine ('' when it stays). Under the lock; callers pass pre-probed
+    `available_cloud` for cloud threads.
+
+    Local thread: the work in progress is committed on its own branch (continuity.wip_commit) and the thread moves now.
+    Cloud thread (section 7, phase 4: one guarded hand-over push turn): its work lives in the remote session, so the
+    board first asks that same session, in one turn, to commit and push it (WIP_PUSH, first in line); when that turn
+    ends the session is left and the next message starts a fresh session on the successor provider, on the pushed
+    branch. The thread keeps its one slot all along: nothing waits and no run is added."""
+    pending = t.get("redHandover")
+    if isinstance(pending, dict) and t.get("cloud"):
+        if pending.get("msg") == msg_id or not any(
+                m.get("id") == pending.get("msg") and m.get("state") in ("queued", "running", "steering")
+                for m in store.state["messages"]):
+            return _cloud_switch(tid, t, pending, msg_id, wip_proof or {})
+        return ""
+    if not on() or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
+        return ""
+    from_cloud = bool(t.get("cloud"))
+    old = cloud.provider(t) if from_cloud else str(t.get("engine") or "claude")
+    if level(old) != "red":
+        return ""
+    new = _successor(tid, t, old, cloud_only=from_cloud, available_cloud=available_cloud)
     if not new:
+        return ""
+    used, resets = _window_facts(old)
+    if from_cloud:
+        branch = _session_branch(tid, t) or f"wip/{tid.lower()}-handover"   # always one the board can check
+        push = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "queued", "now": True,
+                "principal": "board", "redHandover": True,
+                "text": WIP_PUSH.format(new=new, branch=branch)}
+        store.state["messages"].append(push)
+        t["redHandover"] = {"from": old, "to": new, "msg": push["id"], "at": store.now(), "after": msg_id,
+                            "used": round(used, 1), "resets": resets, **({"branch": branch} if branch else {})}
+        t["now"] = f"{old} near its limit: its session pushes its work, then {new} takes over"
+        store.log_decision({"thread": tid, "decision": "red-handover-push", "from": old, "to": new, "source": "rule",
+                            "used": round(used, 1), "resets": resets, "cloud": True, "msg": push["id"],
+                            **({"branch": branch} if branch else {}),
+                            "reason": f"{old} is at {used:.0f}% of a usage window: its cloud session commits and pushes "
+                                      f"its work in one turn, then {new} takes the thread"})
         return ""
     why = "usage near its limit (Red)"
     wip = continuity.wip_commit(tid, t, why)
     t.pop(continuity.SIDS.get(new, ""), None)
     t["engine"], t["model"] = new, ("" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
     t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, wip)
-    used = max((_num(w.get("used")) or 0.0 for w in windows(old).values()), default=0.0)
-    resets = min((str(w.get("resets") or "") for w in windows(old).values() if w.get("resets")), default="")
     moved = {"from": old, "to": new, "why": why, "kind": "red", "until": resets, "at": store.now(),
              "msg": msg_id, **({"wip": wip} if wip else {})}
     t.setdefault("failovers", []).append(moved)
@@ -287,6 +390,49 @@ def red_handover(tid: str, t: Thread, msg_id: str = "") -> str:
                         "used": round(used, 1), "resets": resets, **({"wip": wip} if wip else {}),
                         "reason": f"{old} is at {used:.0f}% of a usage window; {new} takes the thread at this turn "
                                   "boundary, before the account hits its limit"})
+    return new
+
+
+def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, proof: dict[str, Any]) -> str:
+    """The hand-over push turn ended: when origin holds the hand-over commit (verify_wip's proof), the thread leaves
+    its cloud session for the successor provider, on that branch, and the successor's note quotes the commit and the
+    session's own note. Without the proof the thread stays on its session: nothing it did is left behind. Under the
+    lock."""
+    t.pop("redHandover", None)
+    old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
+    if not new or new == old or new not in cloud.PROVIDERS:
+        return ""
+    if not proof.get("sha") or proof.get("error"):
+        t["now"] = f"{old} near its limit: its hand-over commit is not on origin, so it stays on its session"
+        store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
+                            "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
+                            "reason": str(proof.get("error") or "no proof of the hand-over commit")
+                                      + f"; the thread stays on its {old} session instead of leaving work behind"})
+        return ""
+    why = "usage near its limit (Red)"
+    branch = str(proof.get("branch") or pending.get("branch") or "")
+    for k in cloud.KEYS:
+        t.pop(k, None)
+    t.update(cloud=True, cloudProvider=new)
+    t.pop(continuity.SIDS.get(new, ""), None)
+    t["model"] = continuity._cloud_default_model(tid, t, new)
+    t["run"] = "idle"
+    wip = str(proof["sha"])
+    t["handoverNote"] = (continuity.handover_note(tid, t, old, new, why, wip, branch, from_cloud=True, to_cloud=True)
+                         + f"\n(board: checked on origin before you started: {branch} is at {wip[:12]}, the hand-over "
+                           f"commit \"{proof.get('subject')}\". The {old} session's own hand-over note:\n"
+                         + str(proof.get("note") or "") + "\n)")
+    moved = {"from": old, "to": new, "why": why, "kind": "red", "until": str(pending.get("resets") or ""),
+             "at": store.now(), "msg": msg_id, "cloud": True, **({"branch": branch} if branch else {}),
+             **({"wip": wip} if wip else {})}
+    t.setdefault("failovers", []).append(moved)
+    t["movedFrom"] = moved
+    t["now"] = continuity.row_note(t)
+    store.log_decision({"thread": tid, "decision": "red-handover", "from": old, "to": new, "source": "rule",
+                        "cloud": True, "used": pending.get("used"), "resets": pending.get("resets"),
+                        **({"branch": branch} if branch else {}), **({"wip": wip} if wip else {}),
+                        "reason": f"origin/{branch} holds {old}'s hand-over commit {wip[:12]} with its note"
+                                  + f"; {new} takes the thread in a fresh session at this turn boundary"})
     return new
 
 

@@ -16,6 +16,8 @@ import tempfile
 import threading
 import time
 import unittest
+from typing import Any
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-unanswered-cards-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -446,6 +448,180 @@ class TheBridge(Base):
         self.assertFalse(th.is_alive())
         self.assertEqual(self.perm(card)["state"], "expired")
         self.assertEqual([m.get("id") for m in sent], [7])
+
+
+class HeldCardsBase(Base):
+    """A run whose cards nobody answers, then the board's decision when the run is over."""
+    REPORT = "Built it.\nDONE: built\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no"
+
+    def setUp(self) -> None:
+        super().setUp()
+        store.state["orchEvents"] = {"pending": [], "sent": []}
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        self.engine_calls: list[str] = []
+        decider.ENGINE = lambda prompt, cwd: (self.engine_calls.append(prompt) or "DECISION: park\nREASON: x", {"secs": 0.1})
+
+    def time_out(self, command: str) -> str:
+        _, rid = self.ask(command)
+        self.assertEqual(self.gave_up(rid)[0], 200)
+        return rid
+
+    def end_run_and_decide(self) -> str:
+        self.t.update(run="idle", status="need", deciding=True)
+        m = {"id": "m9", "thread": "T1", "text": "go", "at": stamp(600), "state": "answered", "answer": self.REPORT,
+             "startedAt": stamp(600), "answeredAt": stamp(0), "cost": 0.1}
+        store.state["messages"].append(m)
+        return decisions.decide_next("T1", m, textrules.parse_summary(m["answer"]))
+
+
+class ACardNobodyAnsweredIsNeverDroppedQuietly(HeldCardsBase):
+    """19 Dec: steps of a thread went unanswered for 25 minutes each; the owner never saw a prompt and the thread never
+    ran them. The step is held: the orchestrator hears of it at once, and when the run is over the user gets it in
+    "needs you" with the exact command and the rule that matched; one no kind of which stays the user's alone the
+    orchestrator may approve in its own name."""
+
+    def test_the_held_step_keeps_the_command_and_the_rule(self) -> None:
+        self.time_out(KEY)
+        held = self.t["heldAsk"]
+        self.assertEqual(held["command"], KEY)
+        self.assertIn(KEY, held["q"])
+        self.assertIn("change-credentials", held["classes"])
+        self.assertEqual(held["userAlone"], ["change-credentials"])
+        self.assertTrue(held["rule"])
+        d = store.recent_decisions("T1", n=9)[-1]
+        self.assertEqual(d["decision"], "card-unanswered")
+        self.assertEqual(d["held"]["userAlone"], ["change-credentials"])
+
+    def test_the_orchestrator_hears_of_it_at_once(self) -> None:
+        self.time_out(KEY)
+        [ev] = store.state["orchEvents"]["pending"]
+        self.assertEqual((ev["thread"], ev["decision"]), ("T1", "ask-user"))
+        self.assertIn("held for the user", ev["line"])
+        self.assertIn("cat ~/.ssh", ev["line"])
+
+    def test_when_the_run_ends_the_user_gets_it_in_needs_you(self) -> None:
+        self.time_out(KEY)
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertEqual(self.engine_calls, [], "the board asks it itself")
+        self.assertEqual(self.t["status"], "need")
+        self.assertIn(KEY, self.t["needs"])
+        self.assertIn("got no answer on its card", self.t["needs"])
+        self.assertIn("change-credentials", self.t["askedClasses"])
+        self.assertEqual(self.t["options"][0]["label"], "yes, go ahead")
+        self.assertNotIn("heldAsk", self.t)
+
+    def test_a_kind_that_is_not_the_users_alone_the_orchestrator_may_approve(self) -> None:
+        step = "gh release create v1.0 --notes done"       # publishing: the user's under the policy, not theirs alone
+        self.time_out(step)
+        self.assertEqual(self.t["heldAsk"]["userAlone"], [])
+        self.assertIn("held for an approval", store.state["orchEvents"]["pending"][0]["line"])
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        asked = list(self.t["askedClasses"])
+        self.assertIn("publish", asked)
+        with store.lock:
+            self.assertEqual(grants.approve_held(self.t, "Yes, go ahead.", "ORCH"), (asked, []))
+        self.assertEqual(grants.approved_by(self.t, "publish"), "ORCH")
+        self.assertEqual(grants.current(self.t).get("publish"), "user")
+        self.assertNotIn("publish", (self.t.get("goAheads") or {}).get("user", {}))
+
+    def test_a_step_that_is_the_users_alone_the_orchestrator_may_not(self) -> None:
+        self.time_out(KEY)
+        self.end_run_and_decide()
+        with store.lock:
+            self.assertEqual(grants.approve_held(self.t, "Yes, go ahead.", "ORCH")[0], [])
+        self.assertIn("change-credentials", self.t["askedClasses"])
+
+
+RELEASE = "gh release create v1.0 --notes done"       # publishing: the user's under the policy, not theirs alone
+
+
+class EachCardStandsOnItsOwn(HeldCardsBase):
+    """T1506 review: every unanswered card keeps its own command and the rule that matched it, through messages that
+    come in between; and an approver's yes binds to the held step it answers, never to another step of its kind."""
+
+    def two_cards(self) -> list[dict[str, Any]]:
+        self.time_out(KEY)
+        self.time_out(RELEASE)
+        return list(self.t["heldAsk"]["cards"])
+
+    def user_writes(self, text: str, ago: int = 300) -> None:
+        store.state["messages"].append({"id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text,
+                                        "at": stamp(ago), "state": "answered", "principal": "user"})
+
+    def test_a_second_card_never_overwrites_the_first(self) -> None:
+        first, second = self.two_cards()
+        self.assertEqual((first["command"], second["command"]), (KEY, RELEASE))
+        self.assertIn("change-credentials", first["classes"])
+        self.assertIn("publish", second["classes"])
+        self.assertNotIn("publish", first["classes"])
+        self.assertTrue(first["rule"] and second["rule"])
+        self.assertNotEqual(first["rule"], second["rule"], "each card keeps the rule that matched it")
+        self.assertEqual((first["userAlone"], second["userAlone"]), (["change-credentials"], []))
+
+    def test_the_question_names_each_command_with_its_rule(self) -> None:
+        first, second = self.two_cards()
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        needs = self.t["needs"]
+        self.assertIn(f"`{KEY}` (rule: {first['rule'][:60]}", needs)
+        self.assertIn(f"`{RELEASE}` (rule: {second['rule'][:60]}", needs)
+        self.assertEqual(set(self.t["askedClasses"]), {*first["classes"], *second["classes"]})
+        self.assertEqual([c["command"] for c in self.t["askedStep"]["cards"]], [KEY, RELEASE])
+
+    def test_a_message_in_between_does_not_drop_the_cards(self) -> None:
+        self.two_cards()
+        self.user_writes("How is it going?", ago=0)             # after the cards were held
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertIn(KEY, self.t["needs"])
+        self.assertIn(RELEASE, self.t["needs"])
+
+    def test_a_no_to_one_card_keeps_the_other(self) -> None:
+        self.two_cards()
+        with store.lock:
+            grants.card_refused(self.t, ["publish"], RELEASE, "r1")
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertIn(KEY, self.t["needs"])
+        self.assertNotIn(RELEASE, self.t["needs"])
+        self.assertNotIn("publish", self.t["askedClasses"])
+
+    def test_a_card_the_user_has_since_approved_is_not_asked_again(self) -> None:
+        self.time_out(RELEASE)
+        with store.lock:
+            self.t["goAheads"] = {"user": {"publish": {"at": store.now(), "why": "their yes"}}}
+        self.assertNotEqual(self.end_run_and_decide(), "ask-user")
+        self.assertNotIn(RELEASE, self.t.get("needs") or "")
+
+    def test_a_review_turn_keeps_the_held_cards_for_the_next_decision(self) -> None:
+        self.two_cards()
+        stalled = mock.patch.object(decisions.brakes, "stalled", return_value="no progress in 3 runs")
+        reviewed = mock.patch.object(decisions, "approach_reviewed", return_value=False)
+        with stalled, reviewed:
+            self.end_run_and_decide()
+        self.assertEqual([c["command"] for c in self.t["heldAsk"]["cards"]], [KEY, RELEASE])
+
+    def test_an_approval_quoting_another_step_approves_nothing(self) -> None:
+        self.time_out(RELEASE)
+        self.end_run_and_decide()
+        asked = list(self.t["askedClasses"])
+        with store.lock:
+            stale = "Yes, go ahead (09:00): run `gh release create v0.9 --notes old`"
+            self.assertEqual(grants.approve_held(self.t, stale, "ORCH"), ([], []))
+        self.assertEqual(self.t["askedClasses"], asked, "the question stays asked")
+        self.assertNotIn("approved", self.t.get("goAheads") or {})
+
+    def test_an_approval_lets_through_the_held_command_only(self) -> None:
+        self.time_out(RELEASE)
+        self.end_run_and_decide()
+        button = self.t["options"][0]["text"]
+        with store.lock:
+            self.assertEqual(grants.approve_held(self.t, button, "supervisor:desktop")[0], ["publish"])
+        self.assertEqual(self.t["goAheads"]["approved"]["publish"]["commands"], [RELEASE])
+        self.assertEqual(grants.current(self.t, command=RELEASE).get("publish"), "user")
+        self.assertIsNone(grants.current(self.t, command="gh release create v2.0 --notes other").get("publish"))
+        held_run = policy.command_verdict(RELEASE, str(TMP), grants.current(self.t, command=RELEASE), set())
+        other = "gh release create v2.0 --notes other"
+        other_run = policy.command_verdict(other, str(TMP), grants.current(self.t, command=other), set())
+        self.assertEqual(held_run.action, "allow")
+        self.assertEqual(other_run.action, "user")
 
 
 if __name__ == "__main__":
