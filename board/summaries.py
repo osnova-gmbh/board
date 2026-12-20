@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import agents, buttons, continuity, engines, events, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, continuity, engines, events, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -180,7 +180,7 @@ def uncomplete_if_open(msg, at_start=False):
             # the same check as the decision's: the agent's own lines (goal reached, nothing left, nothing asked), then
             # open work in its text and in its note. Nothing the engine wrote switches it off. Only what the agent
             # itself asks becomes a question; a note that says "your call" by itself never does.
-            found = textrules.not_finished(answer, note)
+            found = assessments.not_finished(tid, answer, note)
             ask = textrules.asks_user(answer) if found else ""
         if not found:
             return
@@ -191,7 +191,7 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+        gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
         if gap:
             t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
                                  "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
@@ -266,7 +266,7 @@ def recheck_made_up_questions() -> None:
                            and m.get("state") in status.LATER_TURN for m in msgs[msgs.index(last) + 1:]):
                 continue                              # a newer turn is waiting or has run: its own result decides
             answer = last.get("answer") or ""
-            found = textrules.not_finished(answer, textrules.note_of(last))
+            found = assessments.not_finished(tid, answer, textrules.note_of(last))
             if not found:
                 continue
             t["options"] = [o for o in (t.get("options") or []) if (o.get("label") or "").strip().lower() != "move to done"]

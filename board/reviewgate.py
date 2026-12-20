@@ -895,7 +895,12 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         return {"review": kind, "level": "deep", "why": d["why"], "mode": d["mode"],
                 **({"recheck": d["recheck"]} if d.get("recheck") else {}), "assessment": a}
     # A pass (including one borrowed from another thread) is not evidence that checks finished.
-    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or a["checks_pending"]):
+    # A documented adverse assessment result is not a pending implementation
+    # check. Measured code/CI and all reviews above keep their existing gates.
+    from . import assessments
+    report = last_work(tid) or {}
+    assessment = assessments.delivered(tid, str(report.get("answer") or ""), textrules.note_of(report))
+    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or (a["checks_pending"] and not assessment)):
         return {"checks_required": "Checks have not been confirmed green. Run or wait for the checks, "
                                   "resolve failures and report the final results.", "assessment": a}
     return {"assessment": a}

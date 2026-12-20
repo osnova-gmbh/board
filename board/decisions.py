@@ -9,7 +9,7 @@ from . import fence
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
-from . import classifier
+from . import assessments, classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -76,7 +76,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
     # the board's own check comes first: an answer that is not finished can't be decided complete, whatever the reason
-    open_now = textrules.not_finished(*own_report(tid, msg))
+    open_now = assessments.not_finished(tid, *own_report(tid, msg))
     kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
     # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
@@ -424,7 +424,7 @@ def wait_for_note(msg: Message, secs: float | None = None) -> None:
     picks up the fix" landed after the decision, and the thread was offered as done). Any other answer is decided at
     once: complete is not available for it anyway. A note that takes longer is still checked when it lands
     (summaries.uncomplete_if_open)."""
-    if textrules.not_finished(msg.get("answer") or ""):
+    if assessments.not_finished(str(msg.get("thread") or ""), msg.get("answer") or ""):
         return
     end = time.time() + (NOTE_WAIT_SECS if secs is None else secs)
     while msg.get("summarizing") and time.time() < end:
@@ -657,7 +657,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                         # parked twice with nobody to wait for: the agent settles what its report lists, once; after
                         # that the thread rests, and its row says that only the report keeps it open
                         d = cast(Decision, {**last, "ground": ON_REPORT}) if sent_on_before(tid, msgs, decs) else \
-                            sent_on(last, textrules.waits_note(msg.get("answer") or "", textrules.not_finished(msg.get("answer") or "")))
+                            sent_on(last, textrules.waits_note(msg.get("answer") or "", assessments.not_finished(str(msg.get("thread") or ""), msg.get("answer") or "")))
                     elif brakes.norm_kind(last.get("decision")) == "ask-user":
                         if str(still).startswith(SAID_YES):
                             d = cast(Decision, {"decision": "continue", "classes": last.get("classes", ""),
@@ -815,7 +815,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     if useronly.legacy() or msg.get("review") or msg.get("reviewThread"):
         return "", ""
     answer = msg.get("answer") or ""
-    found = textrules.not_finished(answer, textrules.note_of(msg))
+    found = assessments.not_finished(tid, answer, textrules.note_of(msg))
     if not found:
         return "", ""
     item = textrules.waits_note(answer, found)
@@ -827,7 +827,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     runs_before = [m for m in brakes.answered_runs(tid, msgs) if m is not msg and m.get("id") != msg.get("id")]
     prev = runs_before[-1] if runs_before else None
     if prev and msg.get("by_orch"):
-        pfound = textrules.not_finished(prev.get("answer") or "", textrules.note_of(prev))
+        pfound = assessments.not_finished(tid, prev.get("answer") or "", textrules.note_of(prev))
         if pfound and norm_item(textrules.waits_note(prev.get("answer") or "", pfound)) == norm_item(item):
             return item, "it was sent on and came back with the same open item"
     return "", ""
@@ -1536,19 +1536,19 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     left = has_non_empty_left(t, answer, summ)
     if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
-    gap = textrules.verification_gap(answer, note)
+    gap = assessments.verification_gap(tid, answer, note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
-    unrun = textrules.unrun_check(answer, note)
+    unrun = assessments.unrun_check(tid, answer, note)
     if unrun:
         return "unverified", f"unrun check: {unrun}"
-    unfinished = textrules.not_finished(answer, note)
+    unfinished = assessments.not_finished(tid, answer, note)
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
     pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
     if pr_code:
         return pr_code, pr_why
-    if not has_live_verification_proof(answer, note):
+    if not assessments.delivered(tid, answer, note) and not has_live_verification_proof(answer, note):
         return "unverified", "report does not prove live execution or verification"
     return "", ""
 
@@ -1696,7 +1696,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "complete":
         answer, note = own_report(tid, msg)
     auto_delay = auto_accept_delay_seconds() if t.get("kind") not in ("probe", "review") else None
-    unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
+    unfinished = assessments.not_finished(tid, answer, note) if kind == "complete" else ""
     if kind == "complete" and textrules.only_restart_left(answer, note):
         # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
         reason += " · only a board restart is left: it loads on the next restart"
@@ -1738,7 +1738,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             d["options"] = own
     # a check the report says was not run, after the user asked for that run: the thread is not finished, whatever the
     # lines say. Sent on once; when it comes back the same, the user sees it parked with the report's own words.
-    unrun = textrules.unrun_check(answer, note) if kind == "complete" else ""
+    unrun = assessments.unrun_check(tid, answer, note) if kind == "complete" else ""
     if unrun:
         with store.lock:
             asked = textrules.asked_live_run([str(m.get("text") or "") for m in store.state["messages"]
@@ -1754,7 +1754,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                            "in your own folder and with the keys already on this PC, and report what it returned. If it cannot "
                            "run, say why and what you tried instead.")
                 d["unparked"], d["options"] = True, []
-    gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+    gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
     with store.lock:
         dependency = wait_conds(tid, d) if kind == "park" and gap else []
     if gap and kind in ("complete", "park", "continue") and not dependency:
@@ -1886,7 +1886,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             " ".join([ask, *[str(o.get("text") or "") for o in d.get("options") or []]])))
             or (kind == "park" and ground is not None and ground.get("on") == "report")):
         entry.update(decision="handed-over", proposed=proposed, handed_over=kind)
-        item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
+        item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, assessments.not_finished(tid, answer, note)) \
             or ask or reason
         with store.lock:
             if not fresh():
@@ -2385,7 +2385,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
         if guard_code in ("active_probe", "user_pending"):
             continue
-        if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not textrules.verification_gap(answer, note) and not textrules.unrun_check(answer, note):
+        if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not assessments.verification_gap(tid, answer, note) and not assessments.unrun_check(tid, answer, note):
             # Never bounce an already-merged PR thread back into a pointless continue loop; leave orange Accept for the user.
             continue
         if guard_code and last_msg and refused_again(tid, t_snap, last_msg, list(store.state["messages"])):
@@ -2559,11 +2559,11 @@ def mark_complete_if_ready(
             return {"changed": False, "complete": False, "auto_accepted": False}
 
         if pr_merged and not pr_verified and not ld_complete:
-            unfinished = textrules.not_finished(answer, note) if answer else ""
+            unfinished = assessments.not_finished(tid, answer, note) if answer else ""
             if not t.get("claimsDone") or (unfinished and not _left_only_pr_merge(unfinished, merged_ref)):
                 return {"changed": False, "complete": False, "auto_accepted": False}
         elif not pr_merged and answer:
-            unfinished = textrules.not_finished(answer, note)
+            unfinished = assessments.not_finished(tid, answer, note)
             if unfinished:
                 return {"changed": False, "complete": False, "auto_accepted": False}
 
