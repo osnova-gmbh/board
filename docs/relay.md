@@ -80,6 +80,22 @@ relayed continue does not lift a hold the user set. Reopening a thread, bulk acc
 below stay the page's. An unsigned caller, a bad or used signature and an agent run presenting a signature are refused
 as on any other route.
 
+### Approving a held step in its own name
+
+When the board held a step back and asked about it (the thread's `askedClasses`: a held instruction, or a permission card
+nobody answered in time), the orchestrator's run (`ORCH`) or a verified relay may answer it with a yes through
+`/api/send`, as the user would. The yes approves the step's kinds in the approver's own name (`grants.approve_held`):
+
+* recorded as theirs, never the user's: `goAheads.approved[<class>] = {by, at, step}` on the thread, `heldApproved: {by,
+  classes}` on the message (the page shows "approved the held step in its own name: …"), and a `held-approved` entry in
+  the decision log with `by` (`ORCH` or `supervisor:<via>`), `class`, `classes` and `step`;
+* the board's command check then lets the step's commands through as it would on the user's yes; a no from the user
+  takes it back;
+* never for a kind that stays the user's alone (`grants.USER_ALONE`): production, pushing or merging to the main branch,
+  rewriting shared history, skipping checks, credentials and secrets, money, deleting data, this PC's setup, and what only the user
+  has or decides. Such a yes is refused (403, `userOnly`), logged as `held-approval-refused`, and the question stays
+  asked.
+
 ### What stays the page's
 
 Only the user's click does these, relayed or not: merges and their go-aheads, permission cards and grants, policy and
