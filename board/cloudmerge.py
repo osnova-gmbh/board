@@ -347,22 +347,22 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                 _handoff(info_out, "independent approval required, review limit reached")
         duplicate = False
         if not res["ok"]:
-            key = [repo.lower(), pr, sha.lower(), res["reason"]]
+            notice_key = [repo.lower(), pr, sha.lower(), res["reason"]]
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if t is None:
                     continue
                 notices = t.setdefault("mergeRefusals", [])
-                duplicate = key in notices
+                duplicate = notice_key in notices
                 if not duplicate:
-                    notices.append(key)
+                    notices.append(notice_key)
             if notice := info_out.get("mergeHandoff"):
                 if duplicate:
                     continue
                 events.record_event(tid, "handoff", f"{repo}#{pr} at {sha} refused: {notice}", "soon")
                 continue
             if not duplicate:
-                reserved.append(key)
+                reserved.append(notice_key)
         # Each new request still passes every live gate. An unchanged refusal
         # on the same head cannot send the agent around indefinitely.
         with store.lock:
@@ -407,9 +407,9 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
         # A hold can block admission. Let a later request deliver the missing feedback.
         with store.lock:
             notices = (store.state["threads"].get(tid) or {}).get("mergeRefusals", [])
-            for key in reserved:
-                if key in notices:
-                    notices.remove(key)
+            for notice_key in reserved:
+                if notice_key in notices:
+                    notices.remove(notice_key)
 
 
 def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
