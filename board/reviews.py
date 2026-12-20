@@ -466,6 +466,27 @@ FINDING = re.compile(r"(\d+)\. \[(critical|high|medium|low)\] [^\s:]+:[1-9]\d* F
 CLOSING_TAIL = re.compile(r"(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):(\s.*)?", re.I)
 
 
+# the condensed cloud log gives a reply on one line (its line breaks become spaces). A review reply is the reviewer's
+# explanation, then the block: split it again before the last VERDICT line, each numbered finding and each closing line
+# after the block. T1443's review (20 Dec): with explanation first the old restore, which only handled replies that
+# started with "VERDICT:", left the line whole and the verdict was lost.
+_FLAT_VERDICT = re.compile(r"(?:^| +)(?=VERDICT: (?:approve|changes-needed|blocked)(?: |$))")
+_FLAT_ROW = re.compile(r" +(?=\d+\. \[(?:critical|high|medium|low)\] )", re.I)
+_FLAT_CLOSING = re.compile(r" +(?=(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE): )")
+
+
+def unflatten_review(text: str) -> str:
+    """A one-line review reply with its line breaks put back around the final block; any other text as it is."""
+    if not text or "\n" in text:
+        return text
+    cuts = list(_FLAT_VERDICT.finditer(text))
+    if not cuts:
+        return text
+    head, tail = text[:cuts[-1].start()].rstrip(), text[cuts[-1].end():]
+    tail = _FLAT_CLOSING.sub("\n", _FLAT_ROW.sub("\n", tail))
+    return f"{head}\n{tail}" if head else tail
+
+
 def verdict_block(answer: str) -> dict[str, str]:
     """Only the final unquoted block can authorize a pass. Every change is mandatory. The board's closing lines after
     it and blank lines inside it are left out; any other text after it voids it."""

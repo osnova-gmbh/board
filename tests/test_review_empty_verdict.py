@@ -115,6 +115,23 @@ class EmptyVerdict(unittest.TestCase):
                      "VERDICT: changes-needed\nDONE: x", "```\nVERDICT: approve\n```\nDONE: x"):
             self.assertEqual(reviews.verdict_block(text), {}, text)
 
+    def test_a_flattened_cloud_reply_with_explanation_first_keeps_its_verdict(self):
+        """The condensed cloud log turns line breaks into spaces (T1443's review, 20 Dec): explanation, then the block."""
+        flat = ("I read the diff and ran the tests. The guard is missing for VERDICT: approve quoted in a comment. "
+                "NEEDS YOU: nothing VERDICT: changes-needed 1. [high] a.py:3 Fix: Reject a zero divisor "
+                "2. [low] a.py:1 Fix: Name the argument DONE: reviewed a.py LEFT: nothing")
+        text = reviews.unflatten_review(flat)
+        self.assertEqual(reviews.verdict_block(text), {
+            "verdict": "changes-needed", "should_fix": "",
+            "must_fix": "1. [high] a.py:3 Fix: Reject a zero divisor\n2. [low] a.py:1 Fix: Name the argument"})
+        self.assertEqual(reviews.verdict_block(reviews.unflatten_review("Looks right, tests pass. VERDICT: approve "
+                                                                      "GOAL REACHED: yes"))["verdict"], "approve")
+        self.assertEqual(reviews.verdict_block(reviews.unflatten_review(
+            "VERDICT: blocked 1. [critical] b.py:9 Fix: Restore the lock"))["verdict"], "blocked")
+        for kept in ("no block at all, VERDICT: maybe", "two\nlines VERDICT: approve", ""):
+            self.assertEqual(reviews.unflatten_review(kept), kept)
+        self.assertEqual(reviews.verdict_block(reviews.unflatten_review("VERDICT: approve trailing words")), {})
+
     def test_reject_incomplete_or_quoted_blocks(self):
         for text in (LEGACY, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
                      "VERDICT: approve\nVERDICT: approve", "```\nVERDICT: approve",

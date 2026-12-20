@@ -1644,9 +1644,9 @@ def _read_run(
         need_cloud_probe = not clean_answer
         if not need_cloud_probe and (quota.level(src_cloud_snap) == "red" or t_snap.get("redHandover")):
             need_cloud_probe = True          # a Red cloud thread hands over at this turn boundary (quota.red_handover)
-    # The condensed cloud log flattens line breaks. Restore only numbered review rows.
-    if is_cloud_thread and msg.get("review") and final and "\n" not in final and final.startswith("VERDICT: "):
-        final = re.sub(r" +(?=\d+\. \[)", "\n", final)
+    # The condensed cloud log flattens line breaks: put them back around the review's final block.
+    if is_cloud_thread and msg.get("review") and final:
+        final = reviews.unflatten_review(final)
     review_error = bool(msg.get("review") and (errored or (
         re.search(r"(?i)running-environment limit|\[WinError 5\] Access is denied|hit your usage limit", final or "")
         and not reviews.verdict_block(final or ""))))
