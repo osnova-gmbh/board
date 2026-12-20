@@ -198,6 +198,91 @@ class CloudMerge(BoardCase):
         self.assertEqual(t["retry"]["lastFailure"], "merge-refused")
         self.assertEqual(sum(e["decision"] == "handoff" for e in self.store.state["orchEvents"]["pending"]), 1)
 
+    def test_sweep_admits_one_review_per_pr_head_and_kind(self):
+        from board import pr_sweep, quiet, reviewgate
+        # Keep admitted messages queued without launching an external agent.
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
+        repo = "osnova-gmbh/board"
+        t = self.store.state["threads"]["T9"]
+        t.update(cwd="", size="large", reviewOk={})
+        messages = self.store.state["messages"]
+        messages.append(dict(id="work", thread="T9", state="answered", text="work",
+                             answer="Changed board/policy.py", at=self.store.now()))
+        self.assertEqual(reviewgate.gate("T9", t)["review"], "quality")
+        for head in (self.sha, self.base):
+            for _ in range(3):
+                self.assertFalse(pr_sweep.queue(repo, str(self.repo), dict(number=12, headRefOid=head), "T9"))
+        self.assertEqual([m["recoveryHead"] for m in messages[1:]], [self.sha, self.base])
+        messages[1]["state"] = "answered"
+        seen = reviewgate.seen_of("work", dict(repo=repo, pr="12", head=self.sha))
+        reviewgate.record("T9", t, "quality", "stop", "fix it", seen)
+        pr_sweep._queue_review("T9", repo, 12, self.sha, "quality")
+        # A newer verdict can replace the parent's snapshot. The child retains the old one.
+        self.store.state["threads"]["R"] = dict(reviewSeen=seen, reviewKind="quality", reviewVerdict="stop", reviewDone=True)
+        reviewgate.record("T9", t, "quality", "ok", "", dict(seen, head=self.base))
+        pr_sweep._queue_review("T9", repo, 12, self.sha, "quality")
+        pr_sweep._queue_review("T9", repo, 13, self.sha, "quality")
+        pr_sweep._queue_review("T9", repo, 12, self.sha, "security")
+        self.assertEqual([(m["recoveryPr"], m["review"]) for m in messages[3:]],
+                         [(13, "quality"), (12, "security")])
+
+    def test_merge_and_sweep_share_the_same_review_request(self):
+        from board import pr_sweep, quiet
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
+        self.store.state["threads"]["T9"].pop("reviewOk")
+        repo = "osnova-gmbh/board"
+        for _ in range(2):
+            self.cm._work("T9", [(repo, 12, self.sha)])
+            pr_sweep._queue_review("T9", repo, 12, self.sha, "quality")
+        self.assertEqual([m.get("review") for m in self.store.state["messages"]], ["quality"])
+        self.assertFalse(self.mutations)
+
+    def test_unusable_review_pass_hands_off_once_without_landing(self):
+        from board import events
+        quality = self.store.state["threads"]["T9"]["reviewOk"]["quality"]
+        quality["verdict"] = "ok"
+        for _ in range(2):
+            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["handoff"])
+        self.assertFalse(self.store.state["messages"])
+        self.assertFalse(self.mutations)
+
+    def test_merge_handoffs_survive_consumption_and_allow_changed_head_or_reason(self):
+        from board import events
+        repo = "osnova-gmbh/board"
+        self.pr["statusCheckRollup"] = []
+        pending = events.events_box()["pending"]
+        for change in ({}, {"headRefOid": self.base}, {"state": "MERGED"},
+                       {"state": "OPEN", "headRefName": "feat/other"}, {"headRefName": "feat/mine"}):
+            self.pr.update(change)
+            if change.get("headRefName") == "feat/mine":
+                self.write_policy(admin=False)
+            reqs = [(repo, 12, self.pr["headRefOid"])]
+            self.cm._work("T9", reqs)
+            self.assertEqual(len(pending), 1, change)
+            self.assertEqual(pending.pop()["decision"], "handoff")
+            self.cm._work("T9", reqs)
+            self.assertFalse(pending)
+        self.store.flush()
+        self.assertEqual(len(self.store.load()["threads"]["T9"]["mergeRefusals"]), 5)
+        self.assertFalse(self.store.state["messages"])
+        self.assertFalse(self.mutations)
+
+    def test_failed_checks_prompt_once_and_green_can_still_land(self):
+        reqs = [("osnova-gmbh/board", 12, self.sha)]
+        self.pr["statusCheckRollup"][0]["conclusion"] = "FAILURE"
+        self.cm._work("T9", reqs)
+        self.cm._work("T9", reqs)
+        messages = self.store.state["messages"]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Fix that", messages[0]["text"])
+        self.pr["statusCheckRollup"][0]["conclusion"] = "SUCCESS"
+        self.cm._work("T9", reqs)
+        self.assertEqual(len(self.mutations), 1)
+        self.assertIn("board merged", messages[-1]["text"])
+
     def test_actual_worker_enqueues_one_durable_outcome(self):
         msg = {"id": "finished", "thread": "T9", "state": "answered", "text": "work", "at": self.store.now(),
                "answer": f"DONE: work\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"}

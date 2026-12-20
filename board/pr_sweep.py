@@ -249,6 +249,41 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
                                   on_created=lease.bind, eligible=eligible, msg_flags={"auto": True, "by_orch": True})
 
 
+def _queue_review(tid, repo, number, head, kind, level="deep"):
+    """Return whether a saved verdict prevented admission, so merge requests can flag stale approvals."""
+    existing_verdict = False
+
+    def matches(seen):
+        return any(str(src.get("repo")).lower() == repo.lower() and str(src.get("pr")) == str(number)
+                   and src.get("head") == head for src in [seen, *seen.get("src", [])])
+
+    def eligible():
+        nonlocal existing_verdict
+        # Admission runs under store.lock. A failed launch or empty verdict can still be retried.
+        t = store.state["threads"].get(tid)
+        if not t or reviewgate.empty_exhausted(t, kind, head):
+            return False
+        if any(m.get("recoveryHead") == head and m.get("recoveryPr") == number
+               and m.get("recoveryRepo") == repo and m.get("review") == kind
+               and m.get("state") in ("queued", "running") for m in store.state["messages"]):
+            return False
+        verdict = matches(t.get("reviewOk", {}).get(kind, {})) or matches(t.get("reviewFix", {}).get(kind, {}).get("seen", {}))
+        for child in store.state["threads"].values():
+            if child.get("reviewKind") != kind or not matches(child.get("reviewSeen") or {}):
+                continue
+            if child.get("reviewVerdict"):
+                verdict = True
+            elif not child.get("reviewDone") and child.get("status") != "done":
+                return False
+        existing_verdict = verdict
+        return not verdict
+
+    threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
+                    auto=True, review=kind, reviewLevel=level, recoveryHead=head, recoveryPr=number,
+                    recoveryRepo=repo, eligible=eligible)
+    return existing_verdict
+
+
 def queue(repo, cwd, p, tid, *, default_branch=""):
     """The sweep's authority is scoped to an own repo and its configured target branch, never a branch claim."""
     number, head = p["number"], p["headRefOid"]
@@ -268,19 +303,11 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         if reviewgate.empty_exhausted(t, "quality", head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
             return False
         if t.get("adoptedPr") and t.get("sweepReview") != head:
-            msg = threads.enqueue(tid, f"Independently review https://github.com/{repo}/pull/{number} at {head}.",
-                                  auto=True, review="quality", reviewLevel="deep", recoveryHead=head, recoveryPr=number,
-                                  recoveryRepo=repo)
-            if msg and msg.get("reviewThread"):
-                with store.lock:
-                    store.state["threads"][tid]["sweepReview"] = head
+            _queue_review(tid, repo, number, head, "quality")
         return False
     gate = reviewgate.gate(tid, t) if tid else {}
-    if gate.get("review") and reviewgate.empty_exhausted(t, gate["review"], head):
-        return False
     if gate.get("review"):
-        threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
-                        auto=True, review=gate["review"], reviewLevel=gate.get("level") or "deep", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+        _queue_review(tid, repo, number, head, gate["review"], gate.get("level") or "deep")
         return False
     if gate.get("stop"):
         return False

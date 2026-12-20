@@ -14,8 +14,8 @@ the configured merge or queue request here with this PC's gh login:
   - policy.pr_check says "green" for that exact head: every check passed, and the head contains the current base
     or is apart from it (no file it changes changed on the base since it branched), the check the board applies to
     agents' own admin merges.
-It refuses with the reason otherwise. Either way the thread gets a message with the outcome: the merge commit and how
-to watch main's run for it through REST (the cloud can read GitHub through REST), or the reason and what to do."""
+The thread gets the merge commit and instructions to watch the target branch, or a fixable refusal.
+External blockers go to the orchestrator once per PR, head and reason."""
 from urllib.parse import quote
 import os
 import re
@@ -25,7 +25,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import mergequeue, ownbranches, policy, retries, status, store
+from . import events, mergequeue, ownbranches, policy, retries, status, store
 
 REQUEST = re.compile(
     r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
@@ -77,6 +77,12 @@ def _ends_sentence(before: str) -> bool:
     return before.count("`") % 2 == 0 and AFTER_SENTENCE.search(before) is not None
 
 
+def _handoff(pr_info: dict | None, notice: str) -> None:
+    """Keep instructions and remote branch names out of orchestrator events."""
+    if pr_info is not None:
+        pr_info["mergeHandoff"] = notice
+
+
 def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = None) -> tuple[str, str]:
     """('', the landing mode) when the thread's pull request may be merged now, else (the reason, '')."""
     with store.lock:
@@ -89,6 +95,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     pol = policy.load()
     rules = [r for r in policy.rules_for(cwd, repo, pol) if "admin-merge" in r["allow"]]
     if not rules and policy.repo_identity(cwd) != repo.lower():
+        _handoff(pr_info, "no admin-merge rule")
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
@@ -103,6 +110,9 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return f"the board could not read the default branch of {repo} from GitHub; ask again in a minute", ""
     target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd)
     base = str(info.get("baseRefName") or "")
+    if info.get("state") == "MERGED":
+        _handoff(pr_info, "already merged")
+        return f"pull request #{pr} is not open (it is merged)", ""
     if base != target:
         if target != default:
             return (f"pull request #{pr} goes into {base or '(unknown)'}, not into {target}: the board "
@@ -127,10 +137,12 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     else:
         owned = branch in ownbranches.of(tid)
     if ownbranches.claimed_elsewhere(tid, branch):
+        _handoff(pr_info, "branch claimed by another thread")
         return (f"pull request #{pr} is not this thread's own: another thread already claims {branch}. "
                 "Leave that branch and its ownership records intact. Push the task commits to a fresh "
                 "feature branch from this thread and open a new pull request."), ""
     if native and not owned:
+        _handoff(pr_info, "not this thread’s own PR")
         return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
                 f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "
                 "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
@@ -138,6 +150,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
                 "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
                 "and matching command completion."), ""
     if not owned:
+        _handoff(pr_info, "not this thread’s own PR")
         return unowned, ""
     from . import measurements, pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, target)
@@ -164,12 +177,15 @@ def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
     if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
         return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
+        _handoff(pr_info, "no admin-merge rule")
         return f"{repo} has no admin-merge rule and ordinary landing eligibility was not verified", ""
     if pr_info is not None:
         pr_info.update(info, ordinary=ordinary)
         # An active queue check can itself be pending. Only acknowledge it, never issue a new command.
         if state == "pending" and mergequeue.is_trunk_mode(mode) and mergequeue.trunk_running(info, sha):
             return "", mode
+    if state == "pending":
+        _handoff(pr_info, "checks pending or absent, wait for green")
     if state in policy.MERGE_REFUSED:
         return policy.MERGE_REFUSED[state].format(base=base or "main").replace("The board refuses this merge: ", ""), ""
     if state == "moved":
@@ -308,6 +324,7 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
     from . import threads                       # (threads imports runs, which imports this module)
     parts = []
     exhausted = []
+    reserved = []
     for repo, pr, sha in reqs:
         info_out: dict[str, Any] = {}
         try:
@@ -315,15 +332,37 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
         if res.get("review"):
-            from . import reviewgate
+            from . import pr_sweep, reviewgate
             with store.lock:
-                t = store.state["threads"].get(tid) or {}
-                can_start = (not t.get("waitingReview") and not reviewgate.empty_exhausted(t, "quality", sha)
-                             and reviewgate.starts(t) < reviewgate.MAX_REVIEWS)
-            if can_start and threads.enqueue(tid, f"Independently review {repo}#{pr} at {sha} before landing.",
-                                             auto=True, review="quality", reviewLevel="deep", recoveryHead=sha,
-                                             recoveryPr=pr, recoveryRepo=repo.lower()):
+                current = store.state["threads"].get(tid) or {}
+                if current.get("waitingReview"):
+                    continue
+                can_start = (not reviewgate.empty_exhausted(current, "quality", sha)
+                             and reviewgate.starts(current) < reviewgate.MAX_REVIEWS)
+            if can_start:
+                if not pr_sweep._queue_review(tid, repo.lower(), pr, sha, "quality"):
+                    continue
+                _handoff(info_out, "saved review does not provide independent approval for this thread")
+            else:
+                _handoff(info_out, "independent approval required, review limit reached")
+        duplicate = False
+        if not res["ok"]:
+            key = [repo.lower(), pr, sha.lower(), res["reason"]]
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if t is None:
+                    continue
+                notices = t.setdefault("mergeRefusals", [])
+                duplicate = key in notices
+                if not duplicate:
+                    notices.append(key)
+            if notice := info_out.get("mergeHandoff"):
+                if duplicate:
+                    continue
+                events.record_event(tid, "handoff", f"{repo}#{pr} at {sha} refused: {notice}", "soon")
                 continue
+            if not duplicate:
+                reserved.append(key)
         # Each new request still passes every live gate. An unchanged refusal
         # on the same head cannot send the agent around indefinitely.
         with store.lock:
@@ -351,7 +390,8 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                     continue
                 retries.record(t, key, "merge-refused", n + 1, store.now())
         branch = str(info_out.get("baseRefName") or "main")
-        parts.append(reply_text(repo, pr, sha, res, branch=branch))
+        if not duplicate:
+            parts.append(reply_text(repo, pr, sha, res, branch=branch))
     if exhausted:
         with store.lock:
             latest = next((m for m in reversed(store.state["messages"])
@@ -363,8 +403,13 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                                 "merge retries exhausted")
         limits.flush_rest_events()
         store.save_and_push()
-    if parts:
-        threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
+    if parts and not threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True):
+        # A hold can block admission. Let a later request deliver the missing feedback.
+        with store.lock:
+            notices = (store.state["threads"].get(tid) or {}).get("mergeRefusals", [])
+            for key in reserved:
+                if key in notices:
+                    notices.remove(key)
 
 
 def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
