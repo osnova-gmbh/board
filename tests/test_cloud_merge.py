@@ -14,7 +14,9 @@ from test_real_http_lifecycle import BoardCase
 class CloudMerge(BoardCase):
     def setUp(self):
         super().setUp()
-        from board import cloudmerge, config, ghcalls, ownbranches
+        from board import cloudmerge, config, ghcalls, measurements, ownbranches
+        # Merge telemetry writes to the disposable ledger on a worker thread.
+        self.addCleanup(measurements._pending.join)
         self.cm, self.config, self.ghcalls, self.own = cloudmerge, config, ghcalls, ownbranches
         self.repo = self.data / "repo"
         self.repo.mkdir()
