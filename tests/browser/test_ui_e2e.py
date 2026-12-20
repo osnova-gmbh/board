@@ -1976,12 +1976,17 @@ assert store.load() == store.state
 @pytest.mark.parametrize("width", [1440, 390])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_thread_view_and_latest_message(tmp_path, width, theme):
+    from continuity.stand_in import make_claude
+
     build(tmp_path)
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
     path = tmp_path / "state.json"
     state = json.loads(path.read_text())
     ids = ("T509", "T541", "T512", "T508", "ORCH", "T1")
     state["threads"] = {tid: state["threads"][tid] for tid in ids}
     state["permissions"] = []
+    state["threads"]["T1"].update(engine="claude", driver="board", cwd=str(tmp_path))
     state["messages"] = [m for m in state["messages"] if m["thread"] in ids]
     # Startup clears stale runs. A recent answer awaiting its summary is working.
     next(m for m in reversed(state["messages"]) if m["thread"] == "T541")["answeredAt"] = time.strftime(
@@ -1990,15 +1995,19 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
     state["threads"]["T508"]["snoozeUntil"] = "2999-01-01T00:00:00Z"
     state["messages"] = [m for m in state["messages"] if m["thread"] != "T1"]
     for i in range(65):
-        state["messages"].append(dict(id=f"long{i:02}", thread="T1", state="answered",
-                                      at=f"2026-01-01T12:{i // 60:02}:{i % 60:02}Z", text=f"Question {i}",
+        stamp = f"2026-01-01T12:{i // 60:02}:{i % 60:02}Z"
+        state["messages"].append(dict(id=f"long{i:02}", thread="T1", state="answered", principal="user",
+                                      at=stamp, answeredAt=stamp, text=f"Question {i}",
                                       title=f"Result {i}", subtitle="Export checked", summary="Totals match",
                                       answer=f"Answer {i} " + "Detailed report. " * 250))
     path.write_text(json.dumps(state))
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"), settings={"agents": "claude"},
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Network.enable")
         page.goto("/#T509")
         threads = page.request.get("/api/state").json()["threads"]
         assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "paused", "waiting", "done"]
@@ -2007,6 +2016,12 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         toggle = page.locator("#panel-view")
         conv = page.locator("#conv")
         card = page.locator('.scr-scroll[data-tid="T1"]')
+
+        def reload_from_table():
+            if width == 390:
+                page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+                expect(page.locator(".panel")).not_to_be_in_viewport()
+            page.reload()
 
         def bottom():
             expect(conv).to_contain_text("Question 45")
@@ -2054,12 +2069,19 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 page.locator('[data-scr-open="T1"]').click()
                 expect(toggle).to_have_attribute("aria-pressed", "true")
                 expect(card).to_have_js_property("scrollTop", 0)
-                page.reload()
+                reload_from_table()
+                expect(toggle).to_have_attribute("aria-pressed", "true")
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
+                expect(card.locator(".scr-h")).to_be_in_viewport(ratio=1)
+                expect(card).to_have_js_property("scrollTop", 0)
+                capture(page, [], f"reload-screens-{width}-{theme}.png", "screens")
                 toggle.click()
         bottom()
-        page.reload()
+        reload_from_table()
+        expect(toggle).to_have_attribute("aria-pressed", "false")
         bottom()
+        expect(conv.locator('[data-mid="long64"] .sum-title')).to_be_in_viewport(ratio=1)
+        capture(page, [], f"reload-chat-{width}-{theme}.png", "chat")
         expect(conv.locator(".screen.done")).to_have_count(1)
         assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "need"}).ok
         expect(conv.locator(".screen.done")).to_have_count(0)
@@ -2082,6 +2104,19 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator"))
         page.evaluate("location.hash = 'T1'")
         bottom()
+        # Send outside the page so only the real Board stream can deliver the new turn.
+        frames = []
+        cdp.on("Network.eventSourceMessageReceived", lambda event: frames.append(event["data"]))
+        response = page.request.post("/api/send", headers={"Origin": url},
+                                     data={"thread": "T1", "text": "Check the latest invoice"})
+        assert response.ok
+        mid = response.json()["id"]
+        answer = conv.locator(f'[data-mid="{mid}"]')
+        expect(answer).to_contain_text("The agent finished its step.", timeout=15000)
+        assert any(mid in frame and "Check the latest invoice" in frame for frame in frames)
+        bottom()
+        expect(answer).to_be_in_viewport(ratio=1)
+        capture(page, [], f"new-message-{width}-{theme}.png", "chat")
         browser.close()
 
 
