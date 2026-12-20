@@ -1912,3 +1912,26 @@ class FailingWithAnUnknownEnding(Base):
         self.run_ends(third, UNKNOWN)
         self.assertEqual(self.t["engine"], "claude")
         self.assertEqual(self.t["failStreak"]["n"], 1)
+
+
+class OrchestratorOnAnEngineKnownOut(Base):
+    """The orchestrator whose engine is already known to be out moves by its own order before its run starts: no
+    failed start on that engine first."""
+
+    def test_it_moves_before_the_start(self):
+        orch = self.thread("ORCH", run="idle")
+        with store.lock:
+            continuity.mark_out({"engine": "claude", "kind": "limit", "when": "resets in 3h",
+                                 "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 3600))})
+        msg = self.message("ORCH", "What is open?", state="queued")
+        held, first = runs.engine_known_out("ORCH", msg)
+        self.assertEqual((held, first), (False, msg))
+        self.assertEqual(orch["engine"], "codex")
+        self.assertEqual(msg["failoverFrom"], "claude")
+        self.assertIn("failover", self.decisions("ORCH"))
+
+    def test_an_engine_that_is_in_starts_as_it_is(self):
+        orch = self.thread("ORCH", run="idle")
+        msg = self.message("ORCH", "What is open?", state="queued")
+        self.assertEqual(runs.engine_known_out("ORCH", msg), (False, None))
+        self.assertEqual(orch["engine"], "claude")
