@@ -100,6 +100,21 @@ class EmptyVerdict(unittest.TestCase):
         self.assertNotIn("reviewEmpty", t)
         self.assertEqual(t["gateStarts"], 2)                     # refunded as before
 
+    def test_the_boards_own_closing_lines_after_the_block_keep_the_verdict(self):
+        """Real Claude reviews (20 Dec, tests/review_resolution_e2e.py) follow the board's rules and close with DONE/LEFT/...
+        after the block, or leave a blank line before the first finding: both are verdicts."""
+        approve = ("Nothing is wrong that I can point to.\n\nVERDICT: approve\n\nDONE: Reviewed calc.py\nLEFT: No tests\n"
+                   "NEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality\nOPTION: Add tests | Add unit tests for div.")
+        self.assertEqual(reviews.verdict_block(approve)["verdict"], "approve")
+        blocked = ("I couldn't review the change.\n\nNEEDS YOU: shell access\n\nVERDICT: blocked\n\n"
+                   "1. [high] /tmp/work/calc.py:1 Fix: Allow read-only git commands and re-run the review.\nDONE: nothing")
+        self.assertEqual(reviews.verdict_block(blocked),
+                         {"verdict": "blocked", "must_fix": "1. [high] /tmp/work/calc.py:1 Fix: Allow read-only git commands and re-run the review.",
+                          "should_fix": ""})
+        for text in ("VERDICT: approve\nDONE: x\nanything else", "VERDICT: approve\nLooks fine.\nDONE: x",
+                     "VERDICT: changes-needed\nDONE: x", "```\nVERDICT: approve\n```\nDONE: x"):
+            self.assertEqual(reviews.verdict_block(text), {}, text)
+
     def test_reject_incomplete_or_quoted_blocks(self):
         for text in (LEGACY, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
                      "VERDICT: approve\nVERDICT: approve", "```\nVERDICT: approve",
