@@ -172,6 +172,15 @@ def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
     return "", mode
 
 
+def approved(t, repo, pr, sha):
+    """Match the actual independent quality snapshot, including multi-PR reviews."""
+    seen = (t.get("reviewOk") or {}).get("quality") or {}
+    return (seen.get("verdict") == "approve" and not t.get("waitingReview") and not t.get("reviewPending")
+            and not t.get("reviewFix")
+            and any(src.get("kind") == "pr" and str(src.get("repo")).lower() == repo.lower()
+                    and str(src.get("pr")) == str(pr) and src.get("head") == sha for src in seen.get("src", [])))
+
+
 def request(tid: str, repo: str, pr: int, sha: str, *, _info_out: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check one request and land or enqueue its verified head."""
     sha = sha.lower()
@@ -183,7 +192,14 @@ def request(tid: str, repo: str, pr: int, sha: str, *, _info_out: dict[str, Any]
         if why:
             return {"ok": False, "reason": why, "commit": ""}
         with store.lock:
-            cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
+            current = store.state["threads"].get(tid) or {}
+            if not approved(current, repo, pr, sha):
+                pending = current.get("reviewPending") or {}
+                if pending:
+                    items = ", ".join(f"{r}.{n}" for r, numbers in pending.items() for n in numbers)
+                    return {"ok": False, "reason": f"answer each finding with RESOLUTION <id>: fixed <sha> or unfixed <why> ({items})", "commit": ""}
+                return {"ok": False, "reason": "an independent approval is required on this head", "commit": "", "review": True}
+            cwd = str(current.get("cwd") or "")
         return land_verified(tid, repo, pr, sha, cwd, mode, info)
 
 
@@ -289,9 +305,20 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
             res = request(tid, repo, pr, sha, _info_out=info_out)
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
+        if res.get("review"):
+            from . import reviewgate
+            with store.lock:
+                t = store.state["threads"].get(tid) or {}
+                can_start = (not t.get("waitingReview") and not reviewgate.empty_exhausted(t, "quality", sha)
+                             and reviewgate.starts(t) < reviewgate.MAX_REVIEWS)
+            if can_start and threads.enqueue(tid, f"Independently review {repo}#{pr} at {sha} before landing.",
+                                             auto=True, review="quality", reviewLevel="deep", recoveryHead=sha,
+                                             recoveryPr=pr, recoveryRepo=repo.lower()):
+                continue
         branch = str(info_out.get("baseRefName") or "main")
         parts.append(reply_text(repo, pr, sha, res, branch=branch))
-    threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
+    if parts:
+        threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
 
 
 def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
