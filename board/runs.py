@@ -277,6 +277,17 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
     ORCH, reviews and probes are left out: their own fallbacks run on the failed run."""
     with store.lock:
         t = store.state["threads"].get(tid)
+        if t and tid == "ORCH" and not t.get("cloud") and continuity.enabled() \
+                and continuity.is_out(continuity.engine_of(t)):
+            # the orchestrator on an engine known to be out moves by its own order before the start, not after a
+            # failed run (19 Dec: it kept starting on an exhausted engine and failing)
+            eng = continuity.engine_of(t)
+            acc = (store.state.get("accounts") or {}).get(continuity.account(eng)) or {}
+            kind = str(acc.get("kind") or "limit")
+            sig = {"engine": eng, "kind": kind if kind in continuity.KINDS else "limit",
+                   "when": str(acc.get("when") or ""), "until": continuity.back_at(eng)}
+            if continuity.failover(tid, t, msg, sig):
+                return False, msg
         if not t or tid == "ORCH" or msg.get("review") or t.get("kind") in ("probe", "review"):
             return False, None
         if not continuity.is_out(continuity.engine_of(t)):
