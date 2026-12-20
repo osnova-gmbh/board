@@ -352,7 +352,8 @@ def _decide(rid: str) -> None:
     info: dict[str, Any] = {}
     if not over:
         try:
-            text, info = decider.ENGINE(prompt, cwd)
+            with decider.step_check():                  # on Claude: no tools, no prompt cache (decider.step_check)
+                text, info = decider.ENGINE(prompt, cwd)
         except Exception as e:
             text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
         info = info or {}
@@ -364,7 +365,8 @@ def _decide(rid: str) -> None:
                 store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
                                     "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
                                     **brakes.cost_fields(info), "inputs": inputs})
-            text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
+            with decider.step_check():
+                text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
     d = parse_step(text)
     reason = d["reason"] or ""
     with store.lock:
