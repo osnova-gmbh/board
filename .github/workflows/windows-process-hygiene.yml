@@ -1,0 +1,33 @@
+name: Windows process hygiene
+on:
+  push:
+    branches: [t1415-process-hygiene]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Create a detached worktree with a space in its name
+        run: git -c core.fsmonitor=false -c core.hooksPath=NUL worktree add --detach ".worktrees/live trial" HEAD
+      - name: Use a trusted runner whose own path contains .worktrees
+        working-directory: .worktrees/live trial
+        run: uv sync --locked --python 3.11
+      - name: Run real Board servers and three independent pytest controllers
+        run: '& ".worktrees/live trial/.venv/Scripts/python.exe" .github/scripts/windows_process_trial.py'
+      - name: Verify detached path cleanup, runner trust and occupied path protection
+        working-directory: .worktrees/live trial
+        run: uv run --locked python -m pytest -v tests/test_windows_staging_verify.py tests/test_stray_servers.py tests/test_pytest_slots.py
+      - name: Remove trial worktree
+        if: always()
+        run: |
+          git -c core.fsmonitor=false -c core.hooksPath=NUL worktree remove --force ".worktrees/live trial"
+          if ($LASTEXITCODE -ne 0 -or (Test-Path ".worktrees/live trial")) { throw "Trial worktree left behind" }
