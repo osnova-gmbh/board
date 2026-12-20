@@ -90,6 +90,15 @@ findings visible, and receive the full assessment assignment/report in data fenc
   real HTTP/SQLite, real Git runtime/settings mutations, the actual acceptance
   timer, stale notes, unlabelled prose, unsupported/hypothetical evidence, quoted
   trial requirements and a requirement beyond the old 3,000-character task limit.
+- The complete local Python gate on application head `3343f9b5` passed **3,645
+  tests, 1,203 subtests**, with five existing skips, plus all six static gates.
+  The first full browser phase passed 84 cases and hit two navigation/screenshot
+  timeouts under three workers; the browser phase is retried serially without
+  source or timeout changes. CI's full UI gate passed on that same application head.
+- CI additionally found that the new module needed an entry in the existing
+  architecture inventory. `assessments` belongs to orchestration (it consumes
+  authority/core helpers and is consumed by decisions/summaries). Registering it
+  changes only test inventory and this record; application source stays identical.
 - Assessment, runtime/settings mutation, stale-note and bridge tests: 33 passed,
   22 subtests passed before the additional acceptance-timer regression.
 - The first broad gate used its default six workers on this four-CPU instance:
