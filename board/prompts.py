@@ -253,7 +253,9 @@ def prompt_for(tid, t):
         repo = policy.repo_rules_text(cwd)
     except OSError:
         repo = ""
-    parts = [own, repo, pr_target_rule(cwd), cloud_rule(tid, t), batches.prompt_rule(tid, t), followups.prompt_rule(tid, t)]
+    from . import local_worktree                  # here, not above: it imports cloud, which asks this module
+    parts = [own, repo, pr_target_rule(cwd), local_worktree.prompt_rule(t), cloud_rule(tid, t),
+             batches.prompt_rule(tid, t), followups.prompt_rule(tid, t)]
     return "\n\n".join(p for p in parts if p)
 
 
