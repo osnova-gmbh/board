@@ -1327,7 +1327,7 @@ class ReHome(Base):
         self.assertEqual(len(back), 1, self.sent)
         self.assertTrue(all(t["now"].startswith("next run on claude at ") for t in moved))
 
-    def test_what_stays_where_it_is(self):
+    def test_held_done_and_non_cloud_repair_threads_stay_where_they_are(self):
         held, _ = self.codex_ran_out("THELD")
         held["held"] = True
         adopted, _ = self.codex_ran_out("TPR")

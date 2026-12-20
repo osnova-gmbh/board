@@ -98,7 +98,10 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
   finds the account working again clears the entry.
 - **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
-  If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
+  A thread also skips accounts in its own unexpired failover records, unless a successful run has since cleared
+  that account's board-wide outage. `clear()` stamps those records with `clearedAt`; the saved state retains this
+  proof across restarts. A missing account entry alone does not clear a thread's record. While an account is still
+  out, its exclusions remain in force. If no engine is left, the thread waits for the earliest reset (`limits.hold`).
 - **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
   run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
   engine's cost for the thread and for the day. Reaching a cap counts as a `quota` for that engine. Caps are in USD
@@ -252,8 +255,9 @@ so threads waited for their own engine's reset, days away, and nothing looked at
 - **Which threads:** idle, not done, not held by the user, with a message waiting to run (a usage-limit wait, a
   queued message, or a last run that ended on an account notice), whose engine is out until later than another engine
   of the user's order is in or back. The target follows `next_engine`'s rules: `cloud_only` for cloud threads (never
-  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. adoptedPr
-  threads stay on Codex. A reset within `wait_minutes` is waited for instead.
+  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. Cloud
+  PR repair threads (`adoptedPr`) move between subscription clouds under the same rules, both after a run and when
+  idle; non-cloud PR repair threads stay where they are. A reset within `wait_minutes` is waited for instead.
 - **The `limit`:** the old engine's wait is cleared (it belongs to that account). The message is queued again and
   starts at once when the new engine is in; when the new engine is still out but back sooner, the message waits until
   that engine's `accounts[...].until + MARGIN_SECS`. `threads.change_engine` drops a foreign-account `limit` the same
