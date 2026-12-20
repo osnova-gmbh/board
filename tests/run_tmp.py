@@ -3,6 +3,38 @@ import os
 import pathlib
 import shutil
 import tempfile
+import errno
+import time
+
+
+def acquire_slot(folder: pathlib.Path):
+    """Keep one of two OS locks until exit. A killed controller frees its slot too."""
+    folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        for index in range(2):
+            handle = (folder / f"pytest-{index}.lock").open("a+b")
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return handle
+            except OSError as exc:
+                handle.close()
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+        time.sleep(0.25)
+
+
+# Shared across worktrees and Board data directories. Workers and nested test
+# runs inherit the controller's reservation, even if Windows job setup failed.
+if os.name == "nt" and not os.environ.get("BOARD_PYTEST_CONTROLLER"):
+    _slot = acquire_slot(pathlib.Path.home() / ".board" / "test-slots")
+    os.environ["BOARD_PYTEST_CONTROLLER"] = str(os.getpid())
+
 
 # Everything a test run puts in the temp folder goes into one folder of its own, removed when the run ends (passed,
 # failed or interrupted): the module-level folders of the test files, every mkdtemp/TemporaryDirectory, and what a

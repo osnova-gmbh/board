@@ -391,7 +391,9 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertEqual(rec["passedCount"], 1)
         self.assertTrue(rec["worktreeCleaned"])
         # Trusted runner was NEVER inside the untrusted worktree.
-        self.assertNotIn(".worktrees", rec["command"][0])
+        runner = pathlib.Path(rec["command"][0]).resolve()
+        self.assertFalse(runner.is_relative_to(self.staging_repo.resolve() / ".worktrees"))
+        self.assertEqual(list((self.staging_repo / ".worktrees").glob("wv-*")), [])
         # External symlink target survived untouched and stayed read-only (never chmod'd or deleted!).
         self.assertTrue(outside_file.is_file())
         self.assertEqual(outside_file.read_text(encoding="utf-8"), "do-not-chmod-or-delete\n")
@@ -786,8 +788,10 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         sha = self._push_cloud_branch(branch, {"scripts/check.cmd": "echo check\n"})
         occupied = self.staging_repo / ".worktrees" / "wv-T9-known"
         occupied.mkdir(parents=True)
+        self.addCleanup(occupied.rmdir)
         marker = occupied / "keep"
         marker.write_bytes(b"preserve")
+        self.addCleanup(marker.unlink, missing_ok=True)
         result = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha, run_id="known")
         self.assertEqual(result["status"], "refused")
         self.assertEqual(marker.read_bytes(), b"preserve")
