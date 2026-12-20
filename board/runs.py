@@ -1636,8 +1636,8 @@ def _read_run(
     # Probe subscription cloud availability and cloud guard/request files outside store.lock.
     cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
     from . import cloudturns, delivery
-    unresolved_codex = bool(cloud_run and cloud.provider(t_snap) == engines.CODEX
-                            and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t_snap)))
+    cloud_wait = cloudturns.reason(tid, t_snap) if cloud_run else ""
+    unresolved_codex = bool(cloud_wait)
     rejected_record = delivery.rejected(tid, t_snap, msg_snap) if unresolved_codex else None
     with store.lock:
         t = store.state["threads"][tid]
@@ -1650,7 +1650,7 @@ def _read_run(
         if unresolved:
             # A dead watcher can leave a plausible partial answer. It is not a terminal remote result.
             errored = True
-            final = "the run ended with an error: " + cloudturns.WAIT + ("\n\nPartial output:\n" + final if final else "")
+            final = "the run ended with an error: " + cloud_wait + ("\n\nPartial output:\n" + final if final else "")
 
         if expected:
             msg["skillReceipts"] = {name: turn.verified(name) for name in expected}
@@ -1871,7 +1871,7 @@ def _read_run(
                     available_cloud=cloud_ready)
         if unresolved and not closed:
             if not delivery.wait(tid, t, msg, record=rejected_record):
-                t["needs"] = cloudturns.WAIT
+                t["needs"] = cloud_wait
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":

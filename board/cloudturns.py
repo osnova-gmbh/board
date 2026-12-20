@@ -17,6 +17,7 @@ from typing import Any, TypeGuard
 from . import config, db as board_db
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
+NO_SESSION = "Cloud launch interrupted: no session ID received. Waiting for the observation window to expire."
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
         "Submission is blocked until a supported observer verifies a matching remote result.")
 
@@ -506,6 +507,9 @@ def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
         return ""
     path = guard(tid)
     if has_guard(path):
+        record = get_guard(path)
+        if record and not record.get("session") and not thread.get("cloudSid"):
+            return NO_SESSION
         return WAIT
     if message and seen(path, message):
         return "Cloud request already collected/retired or replay history unavailable: submission of this Board message is blocked."
@@ -631,7 +635,7 @@ def request_info(tid: str) -> dict[str, Any]:
         version = guard_version(path)
         row = _store_for(path).get_active_cloud_guard(path.name)
         if row is not None:
-            out.update(available=True, version=version)
+            out.update(available=True, version=version, created_at=row["created_at"])
             try:
                 record = json.loads(row["payload_json"])
             except ValueError:
@@ -703,8 +707,8 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
     mids = {str(m["id"]) for m in messages if m.get("id")}
     if record.get("message"):
         mids.add(str(record["message"]))
-    if by not in ("user", "decision engine") and not by.startswith("supervisor:"):
-        return "only the page, a verified relay or the decision engine (stale requests) abandons a cloud request"
+    if by != "user" and not by.startswith("supervisor:"):
+        return "only the page or a verified relay can manually abandon a cloud request"
     record.update(status="abandoned", remote_status="unknown", by=by, at=store.now(), reason=why,
                   previous_hold=t.get("hold"), blocked_messages=sorted(mids))
     # The audit and tombstones are durable in board.db BEFORE releasing admission protection.
