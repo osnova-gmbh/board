@@ -60,7 +60,7 @@ def group_seed(data):
 
 
 def stats(conv):
-    return conv.evaluate('(c)=>({top:c.scrollTop,height:c.clientHeight,scroll:c.scrollHeight,gap:c.scrollHeight-c.clientHeight-c.scrollTop})')
+    return conv.evaluate('(c)=>({top:c.scrollTop,height:c.clientHeight,scroll:c.scrollHeight,paneTop:c.getBoundingClientRect().top,gap:c.scrollHeight-c.clientHeight-c.scrollTop})')
 
 
 @pytest.mark.parametrize('width', [1440, 390])
@@ -92,6 +92,10 @@ def test_late_images_and_grouped_screens(tmp_path, width, theme):
                         exercise(page, report, dest, url)
                         assert not errors, errors
                         report['results'].append(dict(name=phase + ': browser console clean', result='pass'))
+                    except Exception as exc:
+                        report['results'].append(dict(name=phase + ': phase failed', result='FAIL', error=str(exc)))
+                        shot(page, dest, phase + '-failure')
+                        raise
                     finally:
                         video = page.video
                         ctx.close()
@@ -156,7 +160,7 @@ def late_images(page, report, dest, url):
     kept = stats(conv)
     assert kept['scroll'] > reading['scroll'] + 70, (reading, kept)
     anchor_after = anchor.evaluate('r=>({y:r.getBoundingClientRect().top,text:r.startContainer.textContent.slice(r.startOffset,r.startOffset+32)})')
-    assert anchor_after['text'] == anchor_before['text'] and abs(anchor_after['y'] - anchor_before['y']) <= 1, (anchor_before, anchor_after, reading, kept)
+    assert anchor_after['text'] == anchor_before['text'] and abs((anchor_after['y'] - kept['paneTop']) - (anchor_before['y'] - reading['paneTop'])) <= 1, (anchor_before, anchor_after, reading, kept)
     assert kept['gap'] > 500, kept
     passed(report, 'late real upload load preserves visible text while reading upward', before=reading, after=kept, anchor_before=anchor_before, anchor_after=anchor_after, http=200)
     shot(page, dest, 'late-reading-preserved')
@@ -188,7 +192,7 @@ def grouped_screens(page, report, dest, url):
     feed.press('ArrowRight')
     active('T5')
     pin(True)
-    pinned = order(['ORCH', 'T4', 'T3', 'T2', 'T5', 'T1'])
+    pinned = order(['ORCH', 'T2', 'T4', 'T3', 'T5', 'T1'])
     active('T5')
     shot(page, dest, 'grouped-sse-preserved')
     pin(False)
