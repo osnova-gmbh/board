@@ -900,11 +900,13 @@ class RunActivity:
             return
         if ty == "board.finished":
             self.finished_at = time.monotonic()
-        # board.alive is bounded by the provider session's idle window. Relay
-        # accounting and polling must neither clear a wait nor buy more time.
+        if ty == "board.alive":
+            # A successful read clears a read failure even when it yielded no provider events.
+            self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""
+            return
         if ev.get("board_note") or ev.get("source") == "board-usage":
             return
-        if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed", "board.alive")):
+        if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed")):
             return
         if not replay:
             self.progress += 1
