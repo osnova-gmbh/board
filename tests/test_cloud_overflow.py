@@ -61,7 +61,9 @@ class Overflow(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.planned: list[list[str]] = []
-        for p in (mock.patch.object(runs, "spawn", self.spawn), mock.patch.object(store, "save_and_push"),
+        # the stand-in claude: Claude cloud counts as available on this PC (CI has no claude program)
+        claude = stand_in.make_claude(TMP / "bin")
+        for p in (mock.patch.object(config, "CLAUDE", claude), mock.patch.object(runs, "spawn", self.spawn), mock.patch.object(store, "save_and_push"),
                   mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next")):
             p.start()
             self.addCleanup(p.stop)
