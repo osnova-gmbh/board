@@ -518,9 +518,33 @@ def no_answer(req: dict[str, Any], why: str, waited: object = 0) -> dict[str, An
     _drop_file(req)
     if t and t.get("run") == "running" and t.get("status") == "need" and not waiting_cards(tid):
         t["status"] = "working"                      # back to work, unless another card of this thread still waits
+    held = None
+    if why == "time" and not ask_first and t is not None:
+        held = hold_unanswered(t, req, classes, took)
     return {"thread": tid, "decision": "card-unanswered" if why == "time" else "card-withdrawn", "source": "rule",
             "classes": classes, "reason": reason, "message": textrules.short(step_text(req, 400), 300),
+            **({"held": {"rule": held.get("rule", ""), "userAlone": held.get("userAlone", [])}} if held else {}),
             "inputs": {"run": str(req.get("run") or ""), "request": str(req.get("id") or "")}}
+
+
+def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], took: str) -> dict[str, Any]:
+    """A card nobody answered in time is never dropped quietly (19 Dec: steps of T587 went unanswered for 25 minutes
+    each, the owner never saw a prompt, and the thread never ran them): the step is held for an answer. When the run is
+    over the board asks it as its own question in "needs you", with the exact command and the rule that matched
+    (decisions.held_question); the orchestrator hears it as an event, and may approve it in its own name when no kind
+    of it stays the user's alone (grants.approve_held). Returns the held step. Under the lock."""
+    rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
+        ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
+    command = " ".join(step_text(req, 400).split())
+    old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
+    q = f"run `{textrules.short(command, 240)}`"
+    held = {"q": q if not old else f"{old.get('q')}; then {q}", "at": (old or {}).get("at") or store.now(),
+            "why": f"its card got no answer in {took}; rule: {rule}" if not old else f"{old.get('why')} · {rule}",
+            "classes": list(dict.fromkeys([*((old or {}).get("classes") or []), *classes])),
+            "card": True, "rule": rule, "command": command,
+            "userAlone": [c for c in classes if c in grants.USER_ALONE]}
+    t["heldAsk"] = held
+    return held
 
 
 def run_ended(tid: str) -> None:
