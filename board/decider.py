@@ -1,4 +1,6 @@
 """Calling the decision engine: one read-only Codex or Claude run, with retries and the Claude fallback."""
+import contextlib
+import contextvars
 import os
 import time
 import subprocess
@@ -79,9 +81,24 @@ def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return codex.ENGINE.ask(prompt, cwd, effort=effort())
 
 
+# set while a step check (board/steps.py) asks the engine: on Claude it then gets no tools and no prompt cache
+_step = contextvars.ContextVar("decider_step", default=False)
+
+
+@contextlib.contextmanager
+def step_check():
+    """The engine calls made inside are step checks (one command or tool call to allow or refuse), not decisions."""
+    token = _step.set(True)
+    try:
+        yield
+    finally:
+        _step.reset(token)
+
+
 def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """The decider on Claude: read-only tools, no saved session, no MCP servers (board/engines/claude.py)."""
-    return claude.ENGINE.ask(prompt, cwd, effort=effort(), model=model_claude())
+    """The decider on Claude: read-only tools (none for a step check), no saved session, no MCP servers, the board's
+    short system prompt and the 5-minute cache (board/engines/claude.py)."""
+    return claude.ENGINE.ask(prompt, cwd, effort=effort(), model=model_claude(), step=_step.get())
 
 
 def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:

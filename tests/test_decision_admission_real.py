@@ -22,7 +22,7 @@ class DecisionAdmission(HTTPBoard):
         control.write_text(json.dumps({'dir': str(self.calls.parent)}), encoding='utf-8')
         (self.data / 'settings.json').write_text(json.dumps({'agents': 'claude', 'continuity': {}}), encoding='utf-8')
         script = self.data / 'provider.py'
-        script.write_text(f'''import importlib.util,json,pathlib,sys,time
+        script.write_text(f'''import importlib.util,json,os,pathlib,sys,time
 sys.stdin.reconfigure(encoding="utf-8")
 if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+1]=='json':
     text=sys.stdin.read()
@@ -30,7 +30,8 @@ if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+
         summary=json.dumps({{'title':'Checked result','subtitle':'Ready','summary':'Task: check the result.\\nDone.','open':'','buttons':[]}})
         print(json.dumps({{'result':summary,'is_error':False,'total_cost_usd':0.001}}),flush=True)
         sys.exit(0)
-    with open({str(self.prompts)!r},'a',encoding='utf-8') as f:f.write(json.dumps({{'text':text,'argv':sys.argv[1:]}})+'\\n')
+    env={{k:os.environ[k] for k in ('CLAUDE_CODE_PROMPT_CACHE_TTL','FORCE_PROMPT_CACHING_5M','DISABLE_PROMPT_CACHING','CLAUDE_CODE_DISABLE_CLAUDE_MDS') if k in os.environ}}
+    with open({str(self.prompts)!r},'a',encoding='utf-8') as f:f.write(json.dumps({{'text':text,'argv':sys.argv[1:],'env':env}})+'\\n')
     replies=pathlib.Path({str(self.reply_file)!r})
     queue=json.loads(replies.read_text(encoding='utf-8'))
     if not queue:raise RuntimeError('external model reply queue exhausted')
@@ -72,6 +73,9 @@ else:
         self.fail(f'decision admission did not reach expected state: {value}')
 
     def check_admission(self, expected):
+        self.decide_and_check(expected)
+
+    def decide_and_check(self, expected):
         decision = self.command(op='decide', thread='T5', message='previous-answer')['decision']
         self.assertEqual(decision, expected)
         if expected == 'rest':
@@ -104,6 +108,7 @@ else:
         for part in ('AUTHORITY', 'fixed the parser bug', 'LEFT: wire it into the CLI', 'Spent this hour', 'Earlier decisions'):
             self.assertIn(part, prompts[0]['text'])
         self.assertNotIn('OPTION: wire it', prompts[0]['text'])
+        self.call = prompts[0]
         self.request('/api/threads/hold', {'thread': 'T5', 'why': 'end admission test', 'stop': True})
         self.until(self.snapshot, lambda state: state['threads']['T5']['run'] != 'running')
 
@@ -113,6 +118,22 @@ class BudgetAllows(DecisionAdmission):
 
     def test_at_cap_the_real_decision_launches_one_child(self):
         self.check_admission('continue')
+
+
+    def test_decision_call_is_the_cheap_one_and_still_decides(self):
+        """The engine call the board really started: the board's short system prompt (not Claude Code's own), only the
+        read tools, the 5-minute prompt cache and no CLAUDE.md; its reply still parses into the decision that ran."""
+        self.check_admission('continue')
+        argv, env = self.call['argv'], self.call['env']
+        system = argv[argv.index('--system-prompt') + 1]
+        self.assertIn('Read, Grep and Glob', system)
+        self.assertLess(len(system), 1000)
+        self.assertEqual(argv[argv.index('--tools') + 1], 'Read,Grep,Glob')
+        self.assertEqual(argv[argv.index('--allowedTools') + 1], 'Read,Grep,Glob')
+        self.assertNotIn('--append-system-prompt', argv)
+        self.assertNotIn('--max-turns', argv)                 # a decision may read the folder over several turns
+        self.assertEqual(env, {'CLAUDE_CODE_PROMPT_CACHE_TTL': '5m', 'FORCE_PROMPT_CACHING_5M': '1',
+                               'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'})
 
 
 class BudgetRests(DecisionAdmission):

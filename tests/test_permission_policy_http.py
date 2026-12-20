@@ -60,7 +60,8 @@ if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+
     folder=pathlib.Path({str(self.prompts)!r}); folder.mkdir(exist_ok=True)
     record=folder/(str(time.time_ns())+'-'+str(os.getpid())+'.json')
     temporary=record.with_suffix('.tmp')
-    temporary.write_text(json.dumps({{'text':prompt,'argv':sys.argv[1:],'pid':os.getpid()}}),encoding='utf-8')
+    env={{k:os.environ[k] for k in ('CLAUDE_CODE_PROMPT_CACHE_TTL','FORCE_PROMPT_CACHING_5M','DISABLE_PROMPT_CACHING','CLAUDE_CODE_DISABLE_CLAUDE_MDS') if k in os.environ}}
+    temporary.write_text(json.dumps({{'text':prompt,'argv':sys.argv[1:],'pid':os.getpid(),'env':env}}),encoding='utf-8')
     temporary.replace(record)
     deadline=time.monotonic()+60
     while pathlib.Path({str(self.hold_file)!r}).exists():
@@ -437,6 +438,22 @@ print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2],
         entry = next(entry for entry in self.decisions() if entry.get('decision') == 'step')
         self.assertEqual((entry['verdict'], entry['classes']), ('allow', ['merge-pr']))
         self.assertFalse((self.data / 'decisions' / (second + '.json')).exists())
+
+    def test_step_check_runs_without_tools_or_prompt_cache_and_still_decides(self):
+        """A step check is one turn with everything in its message: no tools at all, no prompt cache (nothing reads
+        it again), the board's short system prompt, no CLAUDE.md; its STEP reply still decides the card."""
+        rid = self.ask(MERGE)
+        self.assertEqual(self.settled(rid, 'allowed')['by'], 'orchestrator')
+        self.assertTrue(self.answer(rid)['allow'])
+        [call] = self.model_calls()
+        argv = call['argv']
+        self.assertEqual(argv[argv.index('--tools') + 1], '')
+        self.assertEqual(argv[argv.index('--max-turns') + 1], '1')
+        self.assertNotIn('--allowedTools', argv)
+        self.assertEqual(argv[argv.index('--system-prompt') + 1], 'Answer only in the format the message asks for, with nothing before or after it.')
+        self.assertNotIn('--append-system-prompt', argv)
+        self.assertEqual(call['env'], {'DISABLE_PROMPT_CACHING': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'})
+        self.assertIn('STEP: allow | deny | user', call['text'])
 
     def test_production_is_user_card_and_orchestrator_cannot_answer_it(self):
         rid = self.ask(PROD)
