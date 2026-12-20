@@ -391,7 +391,10 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertEqual(rec["passedCount"], 1)
         self.assertTrue(rec["worktreeCleaned"])
         # Trusted runner was NEVER inside the untrusted worktree.
-        self.assertNotIn(".worktrees", rec["command"][0])
+        runner = pathlib.Path(rec["command"][0])
+        untrusted_root = (self.staging_repo / ".worktrees").resolve()
+        self.assertFalse(runner.absolute().is_relative_to(untrusted_root))
+        self.assertFalse(runner.resolve().is_relative_to(untrusted_root))
         # External symlink target survived untouched and stayed read-only (never chmod'd or deleted!).
         self.assertTrue(outside_file.is_file())
         self.assertEqual(outside_file.read_text(encoding="utf-8"), "do-not-chmod-or-delete\n")
