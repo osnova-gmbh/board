@@ -45,12 +45,24 @@ print(body.decode())
 
 
 def _install_fake_gh(tmp_path):
-    """Install a cross-platform fake gh executable (avoids WinError 193 from extensionless `gh` alongside `gh.cmd`)."""
+    """Install a real CLI process without a shell or virtual-environment redirector on Windows."""
     # The fixture only uses the standard library; skip site initialization for every CLI call.
     script = tmp_path / "gh_cli.py"
     script.write_text(GH, encoding="utf-8")
     if os.name == "nt":
-        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" -S "{script}" %*\n', encoding="utf-8")
+        import io
+        import zipfile
+
+        from distlib.scripts import ScriptMaker
+
+        # This CLI only needs stdlib: launching the base interpreter skips the
+        # Windows venv redirector. A native console launcher also avoids cmd.exe.
+        interpreter = getattr(sys, "_base_executable", None) or sys.executable
+        launcher = ScriptMaker(None, str(tmp_path))._get_launcher("t")
+        body = io.BytesIO()
+        with zipfile.ZipFile(body, "w") as archive:
+            archive.writestr("__main__.py", GH)
+        (tmp_path / "gh.exe").write_bytes(launcher + f'#!"{interpreter}" -S\n'.encode() + body.getvalue())
     else:
         gh = tmp_path / "gh"
         gh.write_text("#!/usr/bin/env -S python -S\n" + GH, encoding="utf-8")
