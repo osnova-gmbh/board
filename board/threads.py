@@ -492,7 +492,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
-               admission: tuple[store.BoardStore, int] | None = None, **extra: Any) -> str:
+               admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -502,11 +502,16 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
-    if not extra.get("cloud"):
+    if not cloud_launch:
         # Yellow/Red: a new thread starts on the next engine of the owner's order while its own is near its limit
         from . import quota
+        original = engine
         engine = quota.route(engine, "probe" if extra.get("kind") == "probe" else
-                             "review" if extra.get("kind") == "review" else "work")
+                             "review" if extra.get("kind") == "review" else "work", remote=bool(extra.get("cloud")))
+        if original != engine:
+            model = ""
+            if extra.get("cloud"):
+                extra["cloudProvider"] = engine
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:

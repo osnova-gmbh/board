@@ -369,3 +369,11 @@ permission guards, reset expiry, late answers and cost accounting. This behavior
   engine's own log for those.
 - **Sign-in failures.** A thread that moved because of a sign-in failure only notifies the orchestrator; signing
   in again is the user's.
+
+## Quota readings and Red handover
+
+With continuity enabled, the Board reads Claude stream events and Codex session files, app-server snapshots and updates. Idle refresh uses Codex app-server and Antigravity’s usage command. Set \`continuity.quota_probes\` to false to disable active quota reads. This is separate from the recovery calls controlled by \`continuity.probe_minutes\`. Set \`continuity.probe_openrouter\` to true only when Pi runs on the OpenRouter key in \`OPENROUTER_API_KEY\`. That opt-in reads the key budget over HTTPS. Local cost estimates do not determine subscription usage.
+
+The page route \`GET /api/quota\` exposes per-account windows, UTC resets, sample age information, source, confidence and probe failures. A missing reading means unknown. \`pctPerHour\` is the change in percentage points per hour between fresh observations of the same reset window. \`estMinutesToRed\` uses that rate only when positive. A stale sample cannot initiate Red handover. Failed refreshes wait one, five and then fifteen minutes between attempts.
+
+Cloud launches stay on available cloud subscriptions. Explicit environment and skill selections stay with their provider. A Red transfer requires the finished message in SQLite and the synced transcript for this run. Read-only threads stay in place. Local dirty work requires an owned branch, policy clearance and a successful commit with hooks. Cloud work requires the exact pushed revision and this turn’s handover trailer. A failed check keeps the original session.

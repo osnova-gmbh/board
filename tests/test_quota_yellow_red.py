@@ -25,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import agents, config, ownbranches, quota, reviews, runs, store, threads
+from board import agents, config, continuity, ownbranches, quota, reviews, runs, store, threads
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SETTINGS = {"enabled": True, "order": {"work": ["claude", "codex"], "review": ["claude", "codex"]}}
@@ -133,7 +133,74 @@ class OrchNote(Base):
         self.assertIn("subscription usage", orch.notes())
 
 
+    def test_burn_rate_requires_fresh_readings_in_one_window(self):
+        reset = epoch(3600)
+        def read(used, end):
+            quota.record("codex", [{"window": "300m", "used": used, "resets": end}])
+        read(80, reset)
+        store.state["quota"]["codex"]["300m"]["at"] = quota.continuity._stamp(epoch(-300))
+        read(85, reset)
+        w = quota.windows("codex")["300m"]
+        self.assertAlmostEqual(w["pctPerHour"], 60, delta=0.3)
+        self.assertAlmostEqual(w["estMinutesToRed"], 10, delta=0.1)
+        self.assertNotIn("pctPerHour", quota.windows("codex", epoch(950))["300m"])
+        read(97, reset + 3600)
+        self.assertNotIn("pctPerHour", quota.windows("codex")["300m"])
+        self.assertEqual(quota.level("codex", epoch(950)), "green")
+
+    def test_grouped_usage_preserves_each_provider_bucket(self):
+        # Usage fields from agy 1.2.6 output published in HarnessDesk/HarnessDesk#769.
+        groups = [
+            {"name": "Gemini Models", "buckets": [{"id": "gemini-weekly", "window": "weekly",
+                "remaining_fraction": 0, "reset_time": "2026-09-24T00:02:21Z"}]},
+            {"name": "Claude and GPT models", "buckets": [{"id": "3p-weekly", "window": "weekly",
+                "remaining_fraction": 1, "reset_time": "2026-09-25T05:22:58Z"}]},
+        ]
+        data = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}
+        rows = quota.agy_samples(data)
+        self.assertEqual([(r["window"], r["used"], continuity._stamp(r["resets"])) for r in rows], [
+            ("gemini-weekly", 100, "2026-09-24T00:02:21Z"), ("3p-weekly", 0, "2026-09-25T05:22:58Z")])
+        self.assertFalse(quota.agy_samples(dict(data, status="ERROR")))
+
+    def test_idle_probes_use_cli_results_and_back_off_on_failure(self):
+        import runpy
+        cli = runpy.run_path(str(HERE / "tests/fixtures/continuity/stand_in.py"))["make_python_cli"]
+        folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        script = folder / "usage.py"
+        script.write_text('import sys,json\n'
+                          'if sys.argv[1:] == ["usage","--json"]:\n'
+                          ' print(json.dumps({"limits":[{"name":"fast","remaining_fraction":0.16}]}))\n'
+                          'else:\n'
+                          ' for line in sys.stdin:\n'
+                          '  m=json.loads(line)\n'
+                          '  if "id" in m: print(json.dumps({"id":m["id"],"result":{"rateLimits":{"primary":'
+                          '{"usedPercent":97,"windowDurationMins":300}}}}),flush=True)\n', encoding="utf-8")
+        exe = cli(folder, script, name="quota-cli")
+        agents.find_codex = lambda: exe
+        prior = os.environ.get("BOARD_AGY")
+        self.addCleanup(os.environ.__setitem__, "BOARD_AGY", prior) if prior else self.addCleanup(os.environ.pop, "BOARD_AGY", None)
+        os.environ["BOARD_AGY"] = exe
+        quota._health.clear()
+        self.addCleanup(quota._health.clear)
+        quota.tick()
+        self.assertEqual(quota.level("codex"), "red")
+        self.assertEqual(quota.level("antigravity"), "yellow")
+        script.write_text("raise SystemExit(1)", encoding="utf-8")
+        quota._health.clear()
+        store.state["quota"] = {}
+        quota.tick()
+        quota.tick()
+        self.assertEqual(quota.view()["probes"]["codex"]["consecutiveFailures"], 1)
+
 class Yellow(Base):
+    def test_cloud_yellow_selects_an_available_subscription_and_drops_the_old_model(self):
+        quota.see("codex", codex_line(83))
+        tid = threads.new_thread("remote", "g", str(TMP), "go", engine="codex", model="codex-model",
+                                 cloud=True, cloudProvider="codex")
+        thread = store.state["threads"][tid]
+        self.assertEqual((thread["engine"], thread["cloudProvider"], thread["model"]), ("claude", "claude", ""))
+        self.assertTrue(thread["cloud"])
+
     def test_a_new_thread_starts_on_the_next_engine_while_its_own_is_yellow(self):
         quota.see("claude", claude_line(0.83))
         tid = threads.new_thread("yellow route", "g", str(TMP), "hello", engine="claude")
@@ -180,6 +247,10 @@ class Red(Base):
 
     def test_a_thread_on_a_red_engine_hands_over_at_its_turn_boundary(self):
         d = self.repo()
+        g = ["git", *config.GIT_SAFE, "-C", str(d)]
+        subprocess.run([*g, "add", "half.txt"], check=True)
+        subprocess.run([*g, "commit", "-qm", "tracked"], check=True)
+        (d / "half.txt").write_text("latest edit\n", encoding="utf-8")
         with store.lock:
             store.state["threads"]["T50"] = {"id": "T50", "engine": "claude", "cwd": str(d), "title": "red", "goal": "g",
                                              "status": "working", "run": "idle"}
@@ -197,8 +268,40 @@ class Red(Base):
         log = subprocess.run(["git", *config.GIT_SAFE, "-C", str(d), "show", "--stat", "--format=%s", "HEAD"],
                              capture_output=True, text=True, check=True).stdout
         self.assertIn("half.txt", log)
+        self.assertIn(wip, t["handoverNote"])
+        self.assertEqual(subprocess.check_output([*g, "show", f"{wip}:half.txt"], text=True), "latest edit\n")
         dec = [json.loads(x) for x in (TMP / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertTrue(any(x.get("decision") == "red-handover" and x.get("to") == "codex" for x in dec))
+
+    def test_unrecorded_turn_and_read_only_session_stay_on_the_original_engine(self):
+        d = self.repo()
+        ownbranches.record("T50", "git checkout -b work")
+        quota.see("claude", claude_line(0.97))
+        with store.lock:
+            t = store.state["threads"]["T50"] = {"id": "T50", "engine": "claude", "cwd": str(d), "status": "working"}
+            quota.finish_turn("T50", t, {"id": "missing", "state": "answered"}, "missing-run",
+                              available_cloud=None, wip_proof=None)
+            self.assertEqual(t["engine"], "claude")
+            t["mode"] = "plan"
+            self.assertEqual(quota.red_handover("T50", t), "")
+        self.assertTrue((d / "half.txt").exists())
+
+    def test_failed_local_commit_keeps_the_session_and_edit(self):
+        d = self.repo()
+        g = ["git", *config.GIT_SAFE, "-C", str(d)]
+        before = subprocess.check_output([*g, "rev-parse", "HEAD"])
+        subprocess.run([*g, "config", "commit.gpgSign", "true"], check=True)
+        subprocess.run([*g, "config", "gpg.program", str(d / "missing-signing-program")], check=True)
+        ownbranches.record("T50", "git checkout -b work")
+        quota.see("claude", claude_line(0.97))
+        with store.lock:
+            t = store.state["threads"]["T50"] = {"id": "T50", "engine": "claude", "cwd": str(d), "status": "working"}
+            self.assertEqual(quota.red_handover("T50", t, "m1"), "")
+            self.assertEqual(t["engine"], "claude")
+            self.assertNotIn("failovers", t)
+            self.assertNotIn("handoverNote", t)
+        self.assertEqual(subprocess.check_output([*g, "rev-parse", "HEAD"]), before)
+        self.assertEqual((d / "half.txt").read_text(encoding="utf-8"), "half done\n")
 
     def test_yellow_or_a_red_target_keeps_the_thread_where_it_is(self):
         with store.lock:

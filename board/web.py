@@ -2370,6 +2370,10 @@ class H(BaseHTTPRequestHandler):
                 if why:
                     return (400, {"error": why})
 
+                from . import quota
+                routed = quota.route(engine, remote=True)
+                if routed != engine and not cenv and not cskills:
+                    engine, model, pick = routed, "", None
                 said = body.get("cloud") is not None
 
                 def in_cloud(new: str) -> None:
@@ -2422,7 +2426,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
-                                     on_created=made, admission=(repository, seq), eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:

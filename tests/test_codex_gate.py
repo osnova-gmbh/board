@@ -199,6 +199,9 @@ for line in sys.stdin:
     meth, rid = m.get("method"), m.get("id")
     if meth == "initialize":
         send({"id": rid, "result": {}})
+    elif meth == "account/rateLimits/read":
+        send({"id": rid, "result": {"rateLimits": {"primary": {"usedPercent": 81, "resetsAt": 2000000000}}}})
+        send({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 92}}}})
     elif meth == "hooks/list":
         send({"id": rid, "result": {"data": [{"cwd": "x", "hooks": [
             {"key": "C:" + chr(92) + "<session-flags>" + chr(92) + "config.toml:pre_tool_use:0:0", "eventName": "preToolUse", "source": "sessionFlags",
@@ -257,6 +260,12 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
                 self.assertEqual(lines[-1]["type"], "board.finished")
                 with lock.open() as f:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_quota_snapshot_and_update_reach_the_board(self):
+        lines, _, done = self.run_runner(touch=True)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn({"type": "board.quota", "result": {"rateLimits": {"primary": {"usedPercent": 81, "resetsAt": 2000000000}}}}, lines)
+        self.assertIn({"type": "board.quota", "method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 92}}}}, lines)
 
     def test_the_gate_options_reach_the_app_server(self):
         _, argv, _ = self.run_runner(touch=True)

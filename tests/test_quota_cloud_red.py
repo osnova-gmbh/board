@@ -38,7 +38,7 @@ CODEX = stand_in.make_python_cli(BIN, CODEX_SCRIPT, name="codex-exec")
 CLAUDE = stand_in.make_claude(BIN)              # the cloud runner gets it in its config, as the board passes it
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import cloud, config, ownbranches, quota, runs, store
+from board import cloud, config, continuity, ownbranches, quota, runs, store
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 BRANCH = "t1407/cloud-work"
@@ -148,6 +148,7 @@ class CloudRed(unittest.TestCase):
         self.assertIn(BRANCH, push["text"])                  # the branch its session works on
         self.assertEqual(self.started, [push["id"]])          # the push turn starts next: nothing waits
         self.assertEqual(t["redHandover"]["to"], "codex")
+        pending = dict(t["redHandover"])
         asked = self.decisions("red-handover-push")[-1]
         self.assertEqual((asked["from"], asked["to"], asked["used"]), ("claude", "codex", 97.0))
 
@@ -179,13 +180,27 @@ class CloudRed(unittest.TestCase):
         self.assertIn(f"{BRANCH} is at {tip[:12]}", note)
         self.assertIn("left: the parser's error paths", note)
         self.assertIn(f"git fetch origin {BRANCH}", note)
+        self.assertIn(f"Board-Handover: {pending['token']}", git("log", "-1", "--format=%b", tip, cwd=self.remote))
+        self.assertNotIn(pending["token"], note)
+        # Even the correct remote tip and reported SHA cannot satisfy a different pending turn.
+        other = dict(t, redHandover=dict(pending, token="another-turn"))
+        self.assertIn("another turn", quota.verify_wip("T5", other, f"WIP-SHA: {tip}")["error"])
 
     def test_a_hand_over_whose_commit_never_reached_origin_keeps_the_session(self):
+        self.failed_push(stale=False)
+
+    def test_an_old_hand_over_on_origin_cannot_prove_a_new_push(self):
+        self.failed_push(stale=True)
+
+    def failed_push(self, *, stale: bool):
         quota.see("claude", red_line())
         first = {"id": "m1", "thread": "T5", "text": "build the parser", "at": store.now(), "state": "running",
                  "mergeAsked": True}
         self.turn(first, "r1")
         push = next(m for m in store.state["messages"] if m.get("redHandover"))
+        if stale:
+            git("commit", "--allow-empty", "-m", "wip: hand-over to codex", "-m", "old unrelated note", cwd=self.session_repo)
+            git("push", "origin", f"HEAD:{BRANCH}", cwd=self.session_repo)
         self.control(skip_push=True)                         # the session commits but never pushes
         before = git("rev-parse", f"refs/heads/{BRANCH}", cwd=self.remote)
         self.turn(push, "r2")
@@ -195,7 +210,27 @@ class CloudRed(unittest.TestCase):
         self.assertNotIn("redHandover", t)
         self.assertFalse([f for f in t.get("failovers") or [] if f.get("kind") == "red"])
         kept = self.decisions("red-handover-unverified")[-1]
-        self.assertIn("is not the hand-over commit", kept["reason"])
+        self.assertIn("hand-over", kept["reason"])
+        self.assertNotEqual(before, git("rev-parse", "HEAD", cwd=self.session_repo))
+        self.assertIn("half-finished parser change", git("show", "HEAD:work.txt", cwd=self.session_repo))
+        self.assertNotIn("half-finished parser change", git("show", f"{before}:work.txt", cwd=self.remote))
+        self.assertNotIn("handoverNote", t)
+
+    def test_destination_out_during_push_keeps_original_session_and_remote_work(self):
+        quota.see("claude", red_line())
+        self.turn({"id": "m1", "thread": "T5", "text": "build the parser", "at": store.now(),
+                   "state": "running", "mergeAsked": True}, "r1")
+        t = store.state["threads"]["T5"]
+        push = next(m for m in store.state["messages"] if m.get("redHandover"))
+        with store.lock:
+            continuity.mark_out({"engine": t["redHandover"]["to"], "kind": "limit",
+                                 "until": continuity._stamp(time.time() + 3600)})
+        self.turn(push, "r2")
+        self.assertIn("half-finished parser change", git("show", f"{BRANCH}:work.txt", cwd=self.remote))
+        self.assertIn("left: the parser's error paths", git("log", "-1", "--format=%b", BRANCH, cwd=self.remote))
+        self.assertEqual((t["cloudProvider"], t.get("cloudSid")), ("claude", "session_abc"))
+        self.assertNotIn("redHandover", t)
+        self.assertFalse(t.get("handoverNote"))
 
     def test_no_eligible_successor_keeps_the_session_and_its_work_goes_on(self):
         quota.see("claude", red_line())

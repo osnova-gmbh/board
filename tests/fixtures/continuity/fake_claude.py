@@ -321,11 +321,12 @@ def plan_turn(c, sid, text, start):
     if handover:                                  # the board's Red hand-over turn: one commit with its note, then the push
         ev.append([t + 1.2, "tool_use Bash", json.dumps({"command": f'git commit --allow-empty -m "{handover.group(1)}"'})])
         ev.append([t + 1.3, "tool_result", "[" + (c.get("branch") or "e2e/cloud-work") + " 1a2b3c4] " + handover.group(1)])
-    if c.get("repo"):
-        real_git(c, text, handover)
+    revision = real_git(c, text, handover) if c.get("repo") else ""
     ev.append([t + 1.5, "tool_use Bash", json.dumps({"command": f"git push origin {c.get('branch') or 'e2e/cloud-work'}"})])
     ev.append([t + 1.6, "tool_result", "pushed"])
     done = "Done in the cloud session." + (f" Ticked for {slow.group(1)} s." if slow else "")
+    if handover and revision:
+        done = f"WIP-SHA: {revision}"
     long = re.search(r"FAKE-LONG (\d+)", text)
     if long:
         done = long_answer(int(long.group(1)))
@@ -347,20 +348,22 @@ def real_git(c, text, handover):
     branch = (handover.group(2) if handover else "") or c.get("branch") or "e2e/cloud-work"
 
     def git(*args):
-        subprocess.run(["git", "-C", repo, "-c", "user.name=cloud", "-c", "user.email=cloud@example.invalid", *args],
-                       check=True, capture_output=True, text=True)
+        return subprocess.run(["git", "-C", repo, "-c", "user.name=cloud", "-c", "user.email=cloud@example.invalid", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
     git("checkout", "-q", "-B", branch)
     work = pathlib.Path(repo) / "work.txt"
     with open(work, "a", encoding="utf-8") as f:
         f.write("half-finished parser change\n" if handover else "turn: " + text[:40] + "\n")
     git("add", "-A")
     if handover:
+        trailer = re.search(r"Board-Handover: [0-9a-f]+", text).group()
         git("commit", "-q", "--allow-empty", "-m", handover.group(1), "-m",
-            "done: the tokenizer\nleft: the parser's error paths\nnext: run tests/test_parser.py")
+            "done: the tokenizer\nleft: the parser's error paths\nnext: run tests/test_parser.py", "-m", trailer)
     else:
         git("commit", "-q", "-m", "work: " + text[:40])
     if not c.get("skip_push"):
         git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
+    return git("rev-parse", "HEAD")
 
 
 def condensed(text, kind="assistant"):

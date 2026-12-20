@@ -665,13 +665,13 @@ def _git(cwd: str, *args: str, timeout: float = 20) -> tuple[int, str]:
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
-    return p.returncode, (p.stdout or "").strip()
+    return p.returncode, (p.stdout or "").rstrip("\r\n")
 
 
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
 
 
-def wip_commit(tid: str, t: Thread, why: str) -> str:
+def wip_commit(tid: str, t: Thread, why: str, *, run_hooks: bool = False) -> str:
     """The run was cut off mid-change: its work in progress is committed on the thread's own branch (never main,
     master, staging or a release branch, never a branch the thread didn't make), naming only the files git lists as
     changed. Returns the commit's short sha, or '' when nothing was committed."""
@@ -681,21 +681,43 @@ def wip_commit(tid: str, t: Thread, why: str) -> str:
     rc, branch = _git(cwd, "branch", "--show-current")
     if rc or not branch or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
         return ""
-    rc, status = _git(cwd, "status", "--porcelain", "--untracked-files=all")
+    # NUL-delimited paths preserve leading spaces, tabs and quotes. A rename is a deletion plus an addition.
+    rc, status = _git(cwd, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
     if rc or not status:
         return ""
-    files = []
-    for line in status.splitlines():
-        path = line[3:]
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        files.append(path.strip().strip('"'))
-    if not files or _git(cwd, "add", "--", *files)[0]:
+    entries = [entry for entry in status.split("\0") if entry]
+    if any("U" in entry[:2] or entry[:2] in ("AA", "DD") for entry in entries):
+        return ""  # never stage an unresolved merge
+    files = [":(top,literal)" + entry[3:] for entry in entries if entry[:2] != "D "]
+    if files and _git(cwd, "add", "--", *files)[0]:
         return ""
     title = " ".join(str(t.get("title") or "work in progress").split())[:60]
-    if _git(cwd, "commit", "--no-verify", "-q", "-m", f"wip: {title} (cut off: {why})", timeout=60)[0]:
+    options = [] if run_hooks else ["--no-verify"]
+    if _git(cwd, "commit", *options, "-q", "-m", f"wip: {title} (cut off: {why})", timeout=60)[0]:
         return ""
     return _git(cwd, "rev-parse", "--short", "HEAD")[1]
+
+
+def red_wip(tid: str, t: Thread, why: str) -> str | None:
+    """Return a saved revision, '' for no work to save, or None to block a Red transfer. Outside store.lock."""
+    cwd = str(t.get("cwd") or "")
+    if not cwd:
+        return ""
+    folder = pathlib.Path(cwd).resolve()
+    if not folder.is_dir():
+        return None
+    if not any((parent / ".git").exists() for parent in (folder, *folder.parents)):
+        return ""  # plain folders share their files directly
+    rc, status = _git(cwd, "status", "--porcelain", "--untracked-files=all")
+    if rc or not status:
+        return None if rc else ""
+    from . import policy
+    if agents.read_only(t) or any(policy.command_verdict(cmd, cwd).action not in ("allow", "none", "pass")
+                                  for cmd in ("git add -A", "git commit -m wip")):
+        return None
+    sha = wip_commit(tid, t, why, run_hooks=True)
+    rc, remaining = _git(cwd, "status", "--porcelain", "--untracked-files=all")
+    return sha if sha and not rc and not remaining else None
 
 
 TRANSCRIPT_MAX = 2_000_000         # bytes per thread; older lines are dropped from the front
