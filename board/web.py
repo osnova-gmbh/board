@@ -810,6 +810,10 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+        elif url.path == "/api/quota":
+            # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
+            from . import quota
+            self._json(200, quota.view())
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls
