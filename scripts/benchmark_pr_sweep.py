@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import importlib.util
 import os
+import pstats
 from pathlib import Path
 import statistics
 import subprocess
@@ -46,6 +48,40 @@ def measure(repo: Path, report: Path, *, parallel: bool = False) -> dict[str, fl
     return {"target_s": float(target[0].attrib["time"]), "passed": len(cases)}
 
 
+def profile_scenario(folder: Path) -> list[dict[str, str | int | float]]:
+    """Profile a separate execution so profiling overhead never enters the timing comparison."""
+    stats_file = folder / "scenario.prof"
+    source = (ROOT / TEST_FILE).read_text(encoding="utf-8")
+    source = source.replace(
+        "        _run_owned_and_modes_scenario()",
+        "        import cProfile\n"
+        "        profiler = cProfile.Profile()\n"
+        "        profiler.runcall(_run_owned_and_modes_scenario)\n"
+        f"        profiler.dump_stats({str(stats_file)!r})",
+    )
+    with tempfile.NamedTemporaryFile(prefix="_sweep_profile_", suffix=".py", dir=ROOT / "tests", delete=False) as stream:
+        diagnostic = Path(stream.name)
+    try:
+        diagnostic.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("sweep_profile", diagnostic)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Cannot load the diagnostic scenario")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        work = folder / "diagnostic"
+        work.mkdir()
+        module.test_sweep_owned_idle_parked_checks_and_modes(work)
+        stats = pstats.Stats(str(stats_file))
+        rows = [
+            {"function": f"{Path(file).name}:{name}", "calls": nc,
+             "self_s": round(tt, 3), "cumulative_s": round(ct, 3)}
+            for (file, _line, name), (_cc, nc, tt, ct, _callers) in stats.stats.items()
+        ]
+        return sorted(rows, key=lambda row: float(row["cumulative_s"]), reverse=True)[:30]
+    finally:
+        diagnostic.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="Baseline commit/ref containing the unchanged test")
@@ -69,6 +105,7 @@ def main() -> None:
             before = [measure(baseline, folder / f"before-{i}.xml")["target_s"] for i in range(3)]
             after = [measure(ROOT, folder / f"after-{i}.xml")["target_s"] for i in range(3)]
             parallel = [measure(ROOT, folder / f"parallel-{i}.xml", parallel=True) for i in range(5)]
+            profile = profile_scenario(folder)
         finally:
             git("worktree", "remove", "--force", str(baseline))
 
@@ -84,6 +121,7 @@ def main() -> None:
         "speedup": round(speedup, 3),
         "parallel_runs": parallel,
         "parallel_workers": 4,
+        "profile": profile,
         "passed": speedup >= 2,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
