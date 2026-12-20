@@ -2479,8 +2479,11 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     out = []
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
+                or t.get("startWhen") or t.get("waitFor") \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t):
-            continue                         # a cloud-blocked thread goes on only by its cloud observer or the user
+            continue                         # a thread that waits to start, or on a condition, has its queue waiting on
+                                             # that, not on nothing; a cloud-blocked thread goes on only by its cloud
+                                             # observer or the user
         queued = queued_by_tid.get(tid)
         if not queued:
             continue

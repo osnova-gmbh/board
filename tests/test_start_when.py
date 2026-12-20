@@ -132,6 +132,22 @@ class Create(Base):
         self.assertEqual(call("/api/send", {"thread": tid, "text": "go on"})[0], 409)
         self.assertEqual(self.started, [])
 
+    def test_a_queued_message_does_not_start_a_waiting_thread(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        t = store.state["threads"][tid]
+        msg = next(m for m in store.state["messages"] if m["thread"] == tid)
+        # The first message starts as "pending", so the sweep never saw this case: a turn already queued when the
+        # thread waits. The sweep must leave it too, until every condition holds. Its own age must not exempt it, so
+        # it is old enough for the sweep to pick a queued message up.
+        msg["state"] = "queued"
+        msg["at"] = stamp(3600)
+        t["updated"] = stamp(3600)
+        runs.sweep_queue()
+        self.assertEqual(self.started, [])
+        self.assertEqual(msg["state"], "queued")
+        self.assertNotIn("limit", t)
+        self.assertEqual(t["status"], "need")
+
     def test_bad_conditions_are_refused(self):
         for bad in ([], [{}], [{"pr": "nope"}], [{"thread": "T99"}], [{"at": "tomorrow"}],
                     [{"thread": "T02", "is": "maybe"}], [{"pr": "a/b#1", "at": "2026-01-01"}],
