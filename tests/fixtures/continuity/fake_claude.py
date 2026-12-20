@@ -15,7 +15,8 @@ What a call does when the account is in:
   --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call(s) it asks for (one JSON input per
       line: the shared read broker asks for several in one run), against a simulated cloud session (create, list_runs,
       get_run_log); every call is a "cloud-helper" record, with the helper run's id as "batch". Control "drop_read":
-      {"session", "after", "times"} leaves out `times` get_run_log calls for that session after the first `after`
+      {"session", "after", "times"} leaves out `times` get_run_log calls for that session after the first `after`; several calls come as one message of parallel tool_use
+      blocks
   --cloud <session> (cloud_runner.py's send): the message goes into the simulated session, which works on it as above
 The simulated session's log reads like the real get_run_log: each event on one line (its white space one space each),
 cut with "… [+N chars]" after as many characters as the real one keeps for its kind (LOG_CUTS: assistant text 2,000,
@@ -419,15 +420,18 @@ def helper_call(c):
             return
         out({"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "toolu_search", "content": [{"type": "text", "text": "RemoteTrigger loaded"}]}]}})
+    # several calls go out as one assistant message of parallel tool_use blocks, their results in one user message (as
+    # the broker asks for them); one call as before
+    uses, results = [], []
     for n, inp in enumerate(reversed(inputs) if len(inputs) > 1 else inputs):
         if dropped(c, inp):
             continue
         tid = f"toolu_fake{n}" if len(inputs) > 1 else "toolu_fake"
-        body = remote_answer(c, inp)
-        out({"type": "assistant", "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "id": tid, "name": "RemoteTrigger", "input": inp}]}})
-        out({"type": "user", "message": {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": body}]}]}})
+        uses.append({"type": "tool_use", "id": tid, "name": "RemoteTrigger", "input": inp})
+        results.append({"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": remote_answer(c, inp)}]})
+    if uses:
+        out({"type": "assistant", "message": {"role": "assistant", "content": uses}})
+        out({"type": "user", "message": {"role": "user", "content": results}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.0})
 
 

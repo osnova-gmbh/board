@@ -67,8 +67,13 @@ How (the route a board thread proved on 11 Dec 2026):
           (`cloud_runner.py --broker <folder>`); it batches up to BATCH_MAX pending requests into ONE helper run that
           makes one RemoteTrigger call each, maps every answer back by the call's own input, and exits after
           BROKER_IDLE seconds without requests. A request whose call the helper left out gets an error, and the run's
-          usual retry takes it. Creates and sends stay the run's own. A session with no event of its own for
-          QUIET_AFTER is read every QUIET_POLL seconds instead of every `poll`.
+          usual retry takes it. Creates and sends stay the run's own. Every run's session is still read every `poll`
+          (never less often while quiet): a session that ended, failed or was archived shows up in the next round's
+          batch, at the price of one more call in a shared helper run, not one more helper run.
+          No model-free route: Claude Code documents no read of a cloud session's log or status outside a model turn
+          (`claude -p --cloud <id>` only queues a message, `--teleport` takes the session over, the routines HTTP API
+          only fires a run, local transcripts under ~/.claude/projects hold no cloud run and their format is internal),
+          so the one shared helper stays the reader.
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
@@ -141,8 +146,6 @@ ACCOUNT_OUT = re.compile(r"(?i)(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,
 # session_... is archived and cannot accept new messages"} and "Error: failed to send message to cloud session ..."
 ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept new messages", re.I)
 ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # quiet this long: not working any more
-QUIET_AFTER = float(os.environ.get("BOARD_CLOUD_QUIET_S") or 5 * 60)   # no own event this long: read less often
-QUIET_POLL = float(os.environ.get("BOARD_CLOUD_QUIET_POLL_S") or 180)  # how often such a quiet session is read
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
@@ -585,7 +588,10 @@ def read(cfg, inp):
     raise NotMade(str(got.get("error") or "the shared cloud reader gave no answer"), str(got.get("said") or ""))
 
 
-BATCH_ASK = ("Call the RemoteTrigger tool once for each of the {n} inputs below, one JSON object per line, with exactly "
+# all calls in ONE assistant message, as parallel tool calls: every further turn re-reads the whole context (cache
+# reads), so a batch costs about as many turns as one read, not one turn per read
+BATCH_ASK = ("Call the RemoteTrigger tool once for each of the {n} inputs below, all of them in one single message as "
+             "parallel tool calls, one JSON object per line, with exactly "
              "that input each time (skip none, call none twice; copy each unchanged, add or drop no field):\n{lines}\nIf RemoteTrigger is not "
              "loaded yet, first load it with ToolSearch (query \"select:RemoteTrigger\"). Then reply with the single word done. Do nothing else.")
 
@@ -1354,13 +1360,10 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     tool_seq = 0
     started, busy = False, 0                     # the task began (the session answered or called a tool); refusals
     checked = not sent                          # the message's own user event: how much of it the session got
-    quiet = False                               # the session's own newest event is older than QUIET_AFTER
     while True:
         poll = cfg.get("poll", 45)
-        if failed:
-            time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)))
-        else:
-            time.sleep(max(poll, QUIET_POLL) if quiet else poll)
+        # never slower while the session is quiet: an end, a failure or an archived session is seen in the next round
+        time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
         except (RuntimeError, subprocess.TimeoutExpired) as e:
@@ -1433,9 +1436,6 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 finish(answer, error="is_error=true" in text, incomplete=incomplete)
         if working(since, lines):
             emit({"type": "board.alive", "session": sid})
-        # a session quiet for a while is read less often (every read is a helper's tokens); one at work, as often as
-        # cfg["poll"]. The message's own time counts as its newest event, so a fresh task is read at the usual pace
-        quiet = not working(since, [x for x in lines if not x[1].startswith(("env[", "user"))], QUIET_AFTER)
 
 
 def attach_point(cfg, sid):

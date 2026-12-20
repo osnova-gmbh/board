@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -43,9 +44,9 @@ class SharedReads(unittest.TestCase):
         (run / "data").mkdir()
         return run, claude, c
 
-    def start(self, run, claude, sid, now, env=None):
+    def start(self, run, claude, sid, now, env=None, since=70):
         cfg = {"claude": str(claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
-               "text": "Continue where you stopped.", "session": sid, "poll": 1, "attach_since": iso(now - 70),
+               "text": "Continue where you stopped.", "session": sid, "poll": 1, "attach_since": iso(now - since),
                "launch_file": str(run / "data" / "cloud-launches.json")}
         path = run / f"run-{sid}.json"
         path.write_text(json.dumps(cfg), encoding="utf-8")
@@ -143,6 +144,80 @@ class SharedReads(unittest.TestCase):
         self.assertNotEqual(second["pid"], first["pid"])
         self.assertTrue(cloud_runner.pid_alive(second["pid"]))
         self.assertTrue(self.wait_gone(run, second["pid"]))
+
+    def test_one_helper_run_reads_every_run_of_a_round(self):
+        run, claude, c = self.board()
+        now = time.time()
+        sids = [f"session_round{k}" for k in range(6)]
+        for sid in sids:
+            fake_claude.save_session(c, sid, {"events": working_session(sid, now, 12)})
+        procs = [self.start(run, claude, sid, now, {"BOARD_CLOUD_BATCH_WAIT_S": "2"}) for sid in sids]
+        results = [self.finish(p) for p in procs]
+        for sid, (events, raw) in zip(sids, results, strict=True):
+            self.assertIn(f"DONE: {sid} finished", events[-1]["result"], raw[-2000:])
+        batches: dict = {}
+        for r in self.helper_records(run):
+            if r["action"] == "get_run_log":
+                batches.setdefault(r["batch"], set()).add(json.loads(r["text"] if "text" in r else "{}").get("session_id"))
+        full = [b for b, got in batches.items() if set(sids) <= got]
+        print(f"\none round: {len(batches)} helper runs, {len(full)} of them read all {len(sids)} sessions at once")
+        self.assertTrue(full, f"no helper run read every run's session at once: {sorted(map(len, batches.values()))}")
+        # the helper is asked for every call in one message, as parallel tool calls
+        self.assertIn("one single message as parallel tool calls", cloud_runner.BATCH_ASK)
+
+    def test_a_session_that_fails_or_ends_after_a_quiet_spell_is_noticed_in_the_next_round(self):
+        run, claude, c = self.board()
+        now = time.time()
+        quiet = {   # no event of their own for 7 minutes, then the end comes 4 s after the runner attached
+            "session_quietfail": [[now - 500, "user", "do the task"], [now - 420, "assistant", "Waiting on CI."],
+                                  [now + 4, "result", "error_during_execution is_error=true — the sandbox died"]],
+            "session_quietdone": [[now - 500, "user", "do the task"], [now - 420, "assistant", "Waiting on CI."],
+                                  [now + 4, "assistant", "DONE: session_quietdone finished"],
+                                  [now + 4.5, "result", "success is_error=false — DONE: session_quietdone finished"]],
+        }
+        for sid, events in quiet.items():
+            fake_claude.save_session(c, sid, {"events": events})
+        procs = {sid: self.start(run, claude, sid, now, since=600) for sid in quiet}
+        got = {sid: self.finish(p) for sid, p in procs.items()}
+        took = time.time() - now
+        fail, done = got["session_quietfail"][0], got["session_quietdone"][0]
+        self.assertEqual(fail[-1]["type"], "result", got["session_quietfail"][1][-2000:])
+        self.assertTrue(fail[-1]["is_error"], fail[-1])
+        self.assertFalse(done[-1]["is_error"], done[-1])
+        self.assertIn("DONE: session_quietdone finished", done[-1]["result"])
+        # poll is 1 s: both ends are seen within a round or two of their arrival, never a slower "quiet" pace later
+        self.assertLess(took, 40, f"the ends were noticed only after {took:.0f} s")
+
+    def test_runs_keep_working_when_the_broker_is_killed(self):
+        run, claude, c = self.board()
+        now = time.time()
+        sids = [f"session_crash{k}" for k in range(3)]
+        for sid in sids:
+            fake_claude.save_session(c, sid, {"events": working_session(sid, now, 14)})
+        procs = [self.start(run, claude, sid, now) for sid in sids]
+        end = time.time() + 30
+        first = None
+        while time.time() < end and not first:
+            first = self.lock(run)
+            time.sleep(0.2)
+        self.assertIsNotNone(first, "no broker started")
+        time.sleep(3)                                  # the runs are mid-watch, reads in flight
+        os.kill(int(first["pid"]), signal.SIGTERM)     # dies at once, its lock and claimed reads left behind
+        later = None
+        end = time.time() + 30
+        while time.time() < end:                       # the waiting runs start a new broker, which takes the lock
+            got = self.lock(run)
+            if got and got["pid"] != first["pid"]:
+                later = got
+                break
+            time.sleep(0.2)
+        self.assertIsNotNone(later, "no new broker took over after the kill")
+        results = [self.finish(p) for p in procs]
+        for sid, (events, raw) in zip(sids, results, strict=True):
+            self.assertEqual(events[-1]["type"], "result", raw[-2000:])
+            self.assertIn(f"DONE: {sid} finished", events[-1]["result"])
+        self.assertFalse(cloud_runner.pid_alive(first["pid"]))
+        self.assertTrue(self.wait_gone(run, later["pid"]))
 
     def test_a_lock_left_by_a_dead_broker_is_taken_over(self):
         run, claude, c = self.board()
