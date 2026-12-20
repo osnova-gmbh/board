@@ -1,78 +1,118 @@
-# Windows nightly gap: T14 checkpoint
+# Windows nightly gap: T14 evidence and handoff
 
-Main run [50573651567](https://github.com/osnova-gmbh/board/actions/runs/50573651567)
-at cd27a76c failed 16 tests. All are covered on main 28555e6b and staging:
+## Current status
 
-- Receipt path, outside-home path, and restart-log selection: commit 9009bcb7,
-  merged in PR #1181. The restart fixture selects the current run's log, and
-  preserves real process/locked-log assertions.
-- Thirteen cloud-helper cases: #1181's listener identity checks plus 1be378d7,
-  merged in PR #1208, which launches the actual Windows listener directly.
-- PR #1174 is still open, CONFLICTING/DIRTY at ccb1881c. Its three changed
-  files already have equivalent or stronger repairs; its Windows PR job was
-  skipped. Do not repair, close, merge or otherwise alter this Board Main PR.
+The repair code is Windows-verified, but the task is **open, not merge-ready**.
+The separate Windows staging helper has not passed. No task PR is open.
+Main's latest full Windows nightly remains failed at run 50616383736.
 
-#1208's exact head 0176e480 passed full Windows run 50592659195:
-4,601 passed, 30 skipped, 6 xfailed, 5,403 subtests passed.
+## Revision-qualified verification
 
-A fresh current-main full Windows run was requested and watched in the foreground:
-[50616383736](https://github.com/osnova-gmbh/board/actions/runs/50616383736),
-head 28555e6bd8d0f69985bf79edf41c85cb43f633a7. It failed with 4,613 passes,
-30 skips, 6 xfails and 5,403 passing subtests. None of the original 16 recurred.
-Two remaining failures:
+- Main [50616383736](https://github.com/osnova-gmbh/board/actions/runs/50616383736),
+  head `28555e6bd8d0f69985bf79edf41c85cb43f633a7`: 2 failed, 4,613 passed,
+  30 skipped, 6 xfailed, 5,403 passing subtests. The failures were the new-commit
+  decision test's reader teardown and the privacy containment probe's ordinary-file setup.
+- Repair branch [50620500761](https://github.com/osnova-gmbh/board/actions/runs/50620500761),
+  exact head `505f0d504d5901794c7c776b18462fc3e3b8ed87`: **SUCCESS**, 4,616 passed,
+  30 skipped, 6 xfailed, 5,403 passing subtests. The full `windows-latest` job
+  (156196840442) completed in 26m17s; pytest took 25m39s. Its SHA and conclusion
+  were checked through the GitHub API, its decoded job log supplied the totals,
+  and the run was watched to completion in foreground. The user independently
+  confirmed this hosted pass.
+- The complete affected Linux gate passed on that repair: Ruff, pinned native
+  and win32 mypy, test quality, and 27 tests across the four files below.
+- Restoring only the old force-kill operation made the new real-process cleanup
+  regression fail with `failed != stopped`; corrected source was restored.
+- A real directory alias reproduced MANIFEST_ESCAPE with an unresolved fixture
+  root; canonicalization accepted the ordinary file while escape checks remained.
 
-1. `test_privacy_v6_containment.py::test_symlink_file_and_directory_escapes_are_rejected_and_the_canary_is_untouched`:
-   ordinary-file setup raises MANIFEST_ESCAPE. The fixture did not canonicalize
-   TEMP before comparing resolved targets with the root. A real directory alias
-   reproduces the mismatch on Linux; canonicalization accepts the ordinary file.
-   This branch resolves the temporary fixture base, preserving escape rejection
-   and untouched-canary assertions. Native Windows confirmation is pending.
-2. `test_done_check_refused_twice.py::RefusedTwice::test_new_commit_between_reports_allows_the_engine_to_continue`:
-   cleanup finds a live read_run thread. No reader stack was in the failure.
-   This branch adds live stack diagnostics without changing cleanup timeouts or
-   weakening the leak assertion. Root cause and native verification remain pending.
+This evidence-document update does not alter the Windows-tested code. The hosted
+pass belongs to the exact SHA above; it is not asserted as a run of a later
+commit. Check `git diff 505f0d504d5901794c7c776b18462fc3e3b8ed87 HEAD` before
+using this equivalence: only this document should differ.
 
-The later historical staging stats failure in 50589491533 did not recur on the
-fresh main run; all six stats KPI tests also passed locally.
+## Full local diff review
 
-Ownership: checked open PRs and changed paths before edits. #912 does not modify
-real_decisions.py or these two failing test files. The privacy probe came from
-merged #1177. No open repair of these two files was found. No other branch, PR,
-held thread, production code, privacy payload or authentication manifest changed.
+The branch changes only this document and three test/helper files:
 
-Initial local checks on unchanged main: six static gates, native/win32 mypy;
-31 relevant behavioral tests plus 28 subtests passed, nine Windows-only skips.
-The task worktree is under the configured cloud workspace because this machine
-cannot create the old provider's /home/board path.
+- `test_privacy_v6_containment.py` resolves the temporary base before constructing
+  package roots. Production contained() compares resolved paths; this matches
+  its caller contract without changing production containment. File/directory
+  symlink rejection, hard-link/inventory checks and untouched-canary assertions
+  remain intact. The test's pre-existing Windows privilege skip is unchanged.
+- `real_decisions.py` uses production stop_run before waiting for fixture-owned
+  processes, so teardown is cancellation rather than an artificial provider
+  crash. The original process wait bound and reader join bound are retained;
+  timeout cleanup still force-kills and reaps a live process. A lingering reader
+  still fails, now with its actual stack. No Board runtime or retry policy changes.
+- `test_decision_run_cleanup.py` starts a real continuation, waits for the external
+  provider to receive it, runs cleanup, and checks process exit, stopped state,
+  and no autoContinue. It temporarily clears RESTARTING after the explicit cleanup
+  probe so the inherited independent HTTP/disk tearDown checks can run; normal
+  registered cleanup still executes afterward.
 
-This is an unfinished Windows handoff, not merge readiness or passing-main proof.
-Do not open a PR until the Windows receipt has been inspected and remaining
-reader leakage is resolved or attributed with evidence.
+This is the implementing agent's full-diff review, not independent code signoff.
+T15 supplied an independent approach review; independent full-diff signoff is
+still requested from T15. It should inspect all four changed paths and these
+revision-qualified results, including the remaining helper and main gates.
 
-## Follow-up to order 77laa6sh
+## Existing repairs and integration overlap
 
-Current main remains 28555e6b; staging advanced to 95b4766d only through unrelated
-cloud-build status changes. Neither target has a new repair for these failures.
-A fresh query of every open PR's changed paths found no overlap with
-real_decisions.py, the two failing test files, or test_decision_run_cleanup.py.
-The original #1174 overlap remains covered and untouched.
+Original main run [50573651567](https://github.com/osnova-gmbh/board/actions/runs/50573651567)
+failed 16 tests at cd27a76c. All are already covered on main and staging:
 
-The fixture's force-kill left the live continuation message in `running` state.
-The reader therefore processed cleanup as a provider crash, including the
-failure/retry path, while the fixture was waiting for reader shutdown. Teardown
-now calls production stop_run first. It still waits for the real process,
-force-kills in the timeout fallback, joins owned Board readers and fails with a
-live stack if one remains. No timeout or containment assertion is relaxed.
+- Receipt path, outside-home path and current restart-log selection: 9009bcb7 in #1181.
+- Thirteen cloud-helper cases: #1181's listener identity checks plus 1be378d7 in #1208.
+- #1208's head 0176e480 passed Windows run 50592659195 (4,601 passed).
+- #1174 is Board Main's open conflicting repair, already covered by those changes.
+  It is untouched; do not duplicate or take over its repair.
 
-A new regression starts a real continuation through the decision engine, waits
-for its external provider, invokes cleanup and verifies process exit, stopped
-message state and absence of autoContinue. It passed locally. Restoring only the
-old force-kill operation made it fail with `failed != stopped`; the corrected
-source was restored. The previous 26-test affected gate also passed with the
-cancellation change. A final gate including the new regression runs before push.
+At this checkpoint main is 28555e6b and staging is 95b4766d. Their only file
+changes relative to each other are unrelated cloud-build status fixes. Neither
+contains the T14 repairs. All open PR changed-path lists were checked: none
+changes the T14 helper, containment probe or new cleanup regression. The earlier
+staging stats failure in 50589491533 did not recur in the fresh main or hosted
+repair runs; its six local KPI tests also passed.
 
-This confirms the artificial-crash cleanup defect, but does not yet prove the
-Windows reader leak is eliminated. No WINDOWS VERIFY RECEIPT was received for
-the earlier checkpoint. The next native run must cover both original failing
-files plus the cleanup regression and decision-routing consumers. Main's full
-nightly remains red at run 50616383736 until a repair is verified and promoted.
+## Separate staging helper: blocked connection, concrete escalation
+
+Receipts wv-66c4b416 (4c2a706c), wv-1b6ab311 and wv-5b792330 (505f0d50) were
+REFUSED on Linux because the helper was disabled/unconfigured. Each ran zero
+tests. These are not Windows failures and are not passing helper receipts.
+Hosted Windows Actions does not replace the required separate staging receipt.
+
+The Board host reports an online Windows Tailscale peer named `laptop`. This
+cloud session has no BOARD_URL, BOARD_REMOTE_CONFIG, remote.json, relay driver
+identity/key, SSH host mapping, Tailscale client, local Board settings, or Board
+runtime port. The cloud environment declares no outbound identity bindings.
+The documented relay/API requires an authorized user/orchestrator connection;
+a peer name alone supplies neither an endpoint nor authority. No peer service
+was probed, settings changed, controls bypassed or Linux request repeated.
+
+**Escalation to Board Main / connection owner:** supply an already authorized
+Windows Board endpoint/transport on laptop, with the existing T14 repository and
+branch ownership binding. If none exists, the user must authorize/provide that
+connection. Do not copy credentials from the PC, create a binding by inference,
+enable non-Windows verification, or mutate running Main to manufacture a receipt.
+
+On the authorized Windows Board, after the owning thread is idle and open,
+invoke `POST /api/threads/win-verify` with its existing authenticated
+user/orchestrator route. Use repo `osnova-gmbh/board`, branch
+`fix/windows-nightly-gap`, the full current pushed head SHA, mode `targeted`,
+notify `true`, and these tests:
+
+- `tests/test_done_check_refused_twice.py`
+- `tests/test_privacy_v6_containment.py`
+- `tests/test_decision_run_cleanup.py`
+- `tests/test_decision_routing_real.py`
+
+Require a native Windows receipt pinned to that SHA, selected test results and
+worktree cleanup confirmation. Preserve the isolated staging-clone, ownership,
+containment and Main-protection checks. If T14 is not bound on that Windows
+Board, report the missing mapping rather than adopting it automatically.
+
+After independent full-diff review and a passing separate helper receipt, open
+one PR against staging, wait for that exact head's checks, and use Board's merge
+handoff if eligible. Main promotion remains Board Main's responsibility. Watch
+the promoted main commit's full Windows nightly through completion before
+claiming the original goal reached. Until then keep T14 open.
