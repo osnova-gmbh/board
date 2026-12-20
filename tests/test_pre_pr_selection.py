@@ -249,16 +249,26 @@ def test_tightened_selection_cuts_benign_test_counts_and_wall_clock(tmp_path: pa
     repo = _setup_board_like_repo(tmp_path)
     merge_base = _git(repo, "rev-parse", "origin/main").stdout.strip()
 
-    # Warm separate mypy caches once and confirm working tree stays clean.
-    warm_proc, cold_dt = _run_check(repo)
-    assert warm_proc.returncode == 0, warm_proc.stdout + warm_proc.stderr
-    assert (repo / ".mypy_cache" / "native").is_dir()
-    assert (repo / ".mypy_cache" / "win32").is_dir()
+    # Confirm a warm run reuses the separate mypy caches without thrashing, and that the cold run leaves the tree
+    # clean. Cold and warm wall-clock are noisy on a busy PC, so measure a cache-cleared cold run and the warm run
+    # right after it, up to three times, and take the fastest of each side under the same load: a genuinely reused
+    # cache still wins, while one unlucky sample (a slow warm, or a lucky quick cold) can no longer decide it.
+    cold_dt: float | None = None
+    warm_dt: float | None = None
+    for _ in range(3):
+        shutil.rmtree(repo / ".mypy_cache", ignore_errors=True)
+        cold_proc, one_cold = _run_check(repo)
+        assert cold_proc.returncode == 0, cold_proc.stdout + cold_proc.stderr
+        assert (repo / ".mypy_cache" / "native").is_dir()
+        assert (repo / ".mypy_cache" / "win32").is_dir()
+        cold_dt = one_cold if cold_dt is None else min(cold_dt, one_cold)
+        warm_proc, one_warm = _run_check(repo)
+        assert warm_proc.returncode == 0, warm_proc.stdout + warm_proc.stderr
+        warm_dt = one_warm if warm_dt is None else min(warm_dt, one_warm)
+        if warm_dt < cold_dt:
+            break
     assert pre_pr_check.working_tree_clean(repo)
-
-    # Confirm second uncached run reuses warm separate caches without thrashing.
-    warm2_proc, warm_dt = _run_check(repo)
-    assert warm2_proc.returncode == 0, warm2_proc.stdout + warm2_proc.stderr
+    assert cold_dt is not None and warm_dt is not None
     assert warm_dt < cold_dt, f"Expected warm separate mypy caches ({warm_dt:.2f}s) faster than cold ({cold_dt:.2f}s)"
 
     # T952 cache artifacts (.coverage, test-results/, playwright-report/, *.pyc) must keep tree clean and hit --cached.
