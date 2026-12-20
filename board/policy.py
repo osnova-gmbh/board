@@ -1126,7 +1126,9 @@ def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
     gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
     out: list[str] = []
     for g in go_aheads:
-        by = "the user" if g.get("by") == "user" else "the orchestrator"
+        who = str(g.get("by") or "")
+        by = ("the user" if who == "user" else f"supervisor {who.removeprefix('supervisor:')}" if who.startswith("supervisor:")
+              else "the orchestrator")
         title = str(g.get("title") or "").strip()
         if title and by:
             out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
@@ -1196,7 +1198,9 @@ MAIN_BRANCH = re.compile(r"(?i)^(main|master|trunk|default)$")
 PROD_BRANCH = re.compile(r"(?i)^(production|prod|prd|live|gh-pages)$|^(prod|production)[/-]")
 # a release branch is shared like the main branch, but nothing runs from it by itself: what makes a release
 # production is where it goes (5 Dec: a push to release/0.3.29 of a library was read as a change to production)
-RELEASE_BRANCH = re.compile(r"(?i)^(release|releases)$|^(release|releases)[/-]")
+# the release branch: release, releases, release/<anything>, release-<version> (release-1.2, release-v3). A branch named
+# release-<topic> (release-prov-task2) is a feature branch about a release, not the shared release branch
+RELEASE_BRANCH = re.compile(r"(?i)^(release|releases)$|^(release|releases)/|^(release|releases)[-_]v?\d")
 TEST_BRANCH = re.compile(r"(?i)^(staging|stage|stg|preview|dev|develop|development|test|testing|qa|uat)$|^(staging|stage|preview)[/-]")
 LOCAL_HOST = re.compile(r"(?i)^(localhost|127(\.\d+){3}|\[?::1\]?|0\.0\.0\.0|host\.docker\.internal|[\w.-]+\.(localhost|test|local|"
                         r"internal|lan)|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2})$")
@@ -3227,6 +3231,55 @@ KEY_OPTION = re.compile(r"(?i)(?:^|\s)(?:-i|-F|--identity-file|--private-key|--k
 KEY_MOUNT_RO = re.compile(r"(?i)(?:^|\s)(?:-v|--volume)(?:\s+|=)[\"']?[^\s\"']+:[^\s\"':]+:(?:[a-z,]*,)?ro(?:,[a-z]*)*[\"']?(?=\s|$)|"
                           r"(?:^|\s)--mount(?:\s+|=)[\"']?[^\s\"']*\b(?:readonly|ro=true|ro)\b[^\s\"']*[\"']?(?=\s|$)")
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"}
+GREPS = {"grep", "egrep", "fgrep"}                 # the searchers whose operands are read the grep way (_grep_files)
+GREP_VALUE_OPTS = {"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--regexp", "--file", "--max-count", "--after-context",
+                   "--before-context", "--context", "--directories", "--devices", "--label", "--include", "--exclude",
+                   "--exclude-dir"}
+
+
+def _grep_files(args: list[str]) -> list[str] | None:
+    """The files a grep call reads: its operands after the pattern (all of them when -e or -f gives the pattern), and
+    a pattern file (-f). None for a recursive grep: it reads every file under its operands (or the folder it runs in),
+    a key file among them."""
+    files: list[str] = []
+    positional: list[str] = []
+    by_option = recursive = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            positional += args[i + 1:]
+            break
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            recursive |= name in ("--recursive", "--dereference-recursive")
+            if name in GREP_VALUE_OPTS:
+                if not eq:
+                    value = args[i + 1] if i + 1 < len(args) else ""
+                    i += 1
+                by_option |= name in ("--regexp", "--file")
+                if name == "--file":
+                    files.append(value)
+        elif a.startswith("-") and len(a) > 1:
+            # short flags, perhaps bundled (-iE, -rn); the first one that takes a value takes the rest of the word,
+            # or the next word when it ends the bundle (-e PATTERN, -A3, -ie PATTERN)
+            for k, ch in enumerate(a[1:], 1):
+                if ch in "rR":
+                    recursive = True
+                if ch in "efmABCdD":
+                    value = a[k + 1:]
+                    if not value:
+                        value = args[i + 1] if i + 1 < len(args) else ""
+                        i += 1
+                    by_option |= ch in "ef"
+                    if ch == "f":
+                        files.append(value)
+                    break
+        else:
+            positional.append(a)
+        i += 1
+    files += positional if by_option else positional[1:]
+    return None if recursive else files
 LISTERS = {"ls", "dir", "get-childitem", "gci", "test-path", "stat", "file", "du", "wc", "test", "[", "[[", "get-item",
            "get-acl", "cygpath", "realpath", "readlink", "dirname", "basename", "resolve-path"}     # paths, not content
 WRITERS = {"echo", "printf", "write-output"}     # text of their own: a key's path in it is no key
@@ -3378,6 +3431,12 @@ def _key_part(piece: str, command: str) -> str:
     if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or SEARCH_NAMES_ONLY.search(" " + rest)
                               or not _value_keys(rest, search=True)):
         return "use-credentials"                         # grep -q, grep Host ~/.ssh/config
+    grep_files = _grep_files(words[1:]) if prog in GREPS else None
+    if grep_files is not None and not any(_value_keys(f, search=True) for f in grep_files):
+        # the key file's name is only the pattern: grep reads its input or other files, never the key file
+        # (19 Dec, T587: `ls -a board | grep -E "^\.env$"` checked that no .env was in a copy and was carded as reading
+        # out credentials)
+        return "use-credentials"
     if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
         return "use-credentials"                         # reading a public key or a host key
     return "change-credentials"
