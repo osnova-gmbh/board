@@ -15,7 +15,9 @@ import pytest
 from test_cloud_helper import HERE, Stage
 
 IDLE = 6
-QUIET = 3
+# runs.tail polls for exit every ten 0.2 s sleeps and confirms it a second later.
+# Allow scheduling slack after the final result, still well below the 12 s tool gap.
+QUIET = 5
 PERIOD = 14
 POLL = 0.25
 
