@@ -1,4 +1,4 @@
-"""The shipped chat labels actual running relay and agent messages by their real provenance."""
+"""Exercise signed supervisor actions and the sender labels shown in chat."""
 import os
 import sys
 from pathlib import Path
@@ -7,6 +7,35 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_relay_live import RelayBoard
+
+
+class RelayReopen(RelayBoard):
+    def prepare_seed(self, seed):
+        super().prepare_seed(seed)
+        seed['threads']['T5']['status'] = 'done'
+        seed['threads']['T6']['status'] = 'done'
+        seed['messages'].append({'id': 'old', 'thread': 'T6', 'text': 'old follow-up',
+                                 'state': 'queued', 'principal': 'board'})
+
+    def test_reopen_moves_one_card_without_starting_work(self):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 1440, 'height': 900})
+                page.goto(self.origin)
+                page.locator('[data-f="done"]').click()
+                expect(page.locator('#n-done')).to_have_text('2')
+                expect(page.locator('#rows [data-t="T5"]')).to_be_visible()
+                code, out = self.call('--via', 'codex', 'reopen', 'T5')
+                self.assertEqual(code, 0, out)
+                expect(page.locator('#n-done')).to_have_text('1')
+                expect(page.locator('#rows [data-t="T6"]')).to_be_visible()
+                page.locator('[data-f="need"]').click()
+                expect(page.locator('#rows [data-t="T5"]')).to_be_visible()
+                expect(page.locator('#n-working')).to_have_text('0')
+                self.assertFalse(self.calls.exists())
+            finally:
+                browser.close()
 
 
 class RelayProvenance(RelayBoard):
