@@ -16,7 +16,7 @@ from functools import wraps
 from typing import Any
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import local_worktree, quiet, skills_check, winverify
+from . import local_worktree, quiet, quota, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -270,6 +270,17 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
     ORCH, reviews and probes are left out: their own fallbacks run on the failed run."""
     with store.lock:
         t = store.state["threads"].get(tid)
+        if t and tid == "ORCH" and not t.get("cloud") and continuity.enabled() \
+                and continuity.is_out(continuity.engine_of(t)):
+            # the orchestrator on an engine known to be out moves by its own order before the start, not after a
+            # failed run (19 Dec: it kept starting on an exhausted engine and failing)
+            eng = continuity.engine_of(t)
+            acc = (store.state.get("accounts") or {}).get(continuity.account(eng)) or {}
+            kind = str(acc.get("kind") or "limit")
+            sig = {"engine": eng, "kind": kind if kind in continuity.KINDS else "limit",
+                   "when": str(acc.get("when") or ""), "until": continuity.back_at(eng)}
+            if continuity.failover(tid, t, msg, sig):
+                return False, msg
         if not t or tid == "ORCH" or msg.get("review") or t.get("kind") in ("probe", "review"):
             return False, None
         if not continuity.is_out(continuity.engine_of(t)):
@@ -1360,6 +1371,8 @@ def _read_run(
                 turn.see(ev)
             act.see(ev)
             tokens.see(ev)                               # the tokens it used, for the run ledger
+            if not quiet:
+                quota.see(_start_eng, ev)                # the account's usage windows, when the line names them (Yellow/Red)
             classifier.see(ev, refused)
             if not told and ev.get("type") == "system" and ev.get("subtype") == "init":
                 if not quiet:
@@ -1669,6 +1682,11 @@ def _read_run(
             # on "Session not found: ab3ac6ad-…"); the next engine of the user's order starts it fresh with a hand-over
             lost = continuity.session_lost(final)
             account = {"engine": eng, **lost} if lost else {}
+        if not account and errored and not unresolved and msg.get("state") != "stopped" and not msg.get("stalled") \
+                and not msg.get("review"):
+            # an error ending no signature knows is still a failure of this engine: the second in a row hands the
+            # thread to the next engine of its order (18-19 Dec: such endings were taken as ORCH's answers, 95 times)
+            account = continuity.repeated_failure(tid, t, eng, str(msg.get("id") or ""))
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if store.is_committed_finished(msg):
             store.preserve_finished(msg)
@@ -1712,6 +1730,8 @@ def _read_run(
             msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+            if not cloud_run:      # codex exec writes its usage windows only into its session file (token_count)
+                quota.record(eng, quota.codex_session(agents.codex_session_file(codex_sid)), "codex-session")
             # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.
             title = str(t.get("title") or "").strip() or tid
             if (t.get("runId") == run_id and (msg.get("review") or t.get("codex_sid") == codex_sid)
@@ -1801,6 +1821,10 @@ def _read_run(
                     msg["account"] = account["kind"]
                 elif not msg.get("limit"):
                     continuity.note_unclassified(tid, eng, final or " | ".join(continuity.log_errors(t.get("log"))[:3]))
+                    if not msg.get("review"):
+                        account = continuity.repeated_failure(tid, t, eng, str(msg.get("id") or ""))
+                        if account:
+                            msg["account"] = account["kind"]
         elif msg.get("review"):
             # after an independent review: fix what it found, or go on; the thread's earlier next steps stay
             kind = msg["review"]
@@ -1857,8 +1881,13 @@ def _read_run(
         if msg.get("state") == "answered":
             t.pop("chainExhausted", None)    # an engine works for it again: the next failure may fail over again
             t.pop("outageResumes", None)     # (and the next outage gets its own restarts)
+            if (t.get("failStreak") or {}).get("run") != msg.get("id"):
+                t.pop("failStreak", None)    # (and its failures in a row start counting again; an error ending
+                                             # taken as an answer is the one just counted, not a success)
             gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
             continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
+            if current and not closed and not moved and not msg.get("review"):
+                quota.red_handover(tid, t, str(msg.get("id") or ""))   # Red: the next turn runs on the next engine
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
                                continuity.SESSION)
