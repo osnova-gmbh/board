@@ -18,7 +18,7 @@ class StrayServers(BoardCase):
         rows = [process(10), process(11, f'node "{script}"', name="node.exe"), process(12, parent=15),
                 process(13, f'python other.py "{script}"'), process(14, f'python -c "{script}"'),
                 {"pid": 15}, process(16, name="other.exe"), process(17, f'python "{root}\\server.py"'),
-                process(18), process(19, f'python "{script}.old"'), process(20)]
+                process(18), process(19, f'python "{script}.old"'), process(20), process(22, parent=23), {"pid": 23, "born": 2300}]
         stopped = []
 
         def terminate(pid, born):
@@ -32,7 +32,7 @@ class StrayServers(BoardCase):
         with patch.object(servers.sys, "platform", "win32"):
             servers.scan()
         _, raw = self.request("/api/update")
-        self.assertEqual(json.loads(raw)["strayServers"], [10, 11, 18, 20])
+        self.assertEqual(json.loads(raw)["strayServers"], [10, 11, 18, 20, 22])
         path = "/api/stray-servers/stop"
         self.request(path, {}, auth=False, expected=403)
         self.request(path, {}, expected=403)
