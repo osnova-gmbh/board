@@ -551,6 +551,11 @@ def _start_run(tid, msg):
     agent_exe = ""                                 # the agent program a runner starts (checked before it does)
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
+    # Claude's plan falls back to a fresh session if the saved transcript disappeared.
+    # Check before composing the message, outside store.lock.
+    if (tid == "ORCH" and cloud_thread is None and engines.engine_of(t) == engines.CLAUDE
+            and t.get("ccid") and not agents.claude_transcript(t["ccid"])):
+        orch.reset_view()
     text = (orch.notes(run_id) if tid == "ORCH" else "") + opening(tid, msg)
     if cloud_thread is not None:
         try:
