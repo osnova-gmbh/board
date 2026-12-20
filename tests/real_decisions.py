@@ -54,11 +54,18 @@ provider.main()
 
     def close_actual_runs(self):
         self.quiet.RESTARTING.set()
-        processes = list(self.store.procs.values())
-        for proc in processes:
-            self.runs.kill_tree(proc)
-        for proc in processes:
-            proc.wait(timeout=10)
+        processes = dict(self.store.procs)
+        # Tear down as cancellation, not a provider crash. Killing an otherwise running
+        # message makes read_run enter failure/retry handling while the fixture closes.
+        for tid in processes:
+            self.runs.stop_run(tid)
+        for proc in processes.values():
+            try:
+                proc.wait(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    self.runs.kill_tree(proc)
+                    proc.wait(timeout=10)
         owned = [thread for thread in threading.enumerate() if thread not in self.before_threads
                  and thread is not threading.current_thread()
                  and getattr(getattr(thread, '_target', None), '__module__', '').startswith('board.')]

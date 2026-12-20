@@ -48,3 +48,31 @@ cannot create the old provider's /home/board path.
 This is an unfinished Windows handoff, not merge readiness or passing-main proof.
 Do not open a PR until the Windows receipt has been inspected and remaining
 reader leakage is resolved or attributed with evidence.
+
+## Follow-up to order 77laa6sh
+
+Current main remains 28555e6b; staging advanced to 95b4766d only through unrelated
+cloud-build status changes. Neither target has a new repair for these failures.
+A fresh query of every open PR's changed paths found no overlap with
+real_decisions.py, the two failing test files, or test_decision_run_cleanup.py.
+The original #1174 overlap remains covered and untouched.
+
+The fixture's force-kill left the live continuation message in `running` state.
+The reader therefore processed cleanup as a provider crash, including the
+failure/retry path, while the fixture was waiting for reader shutdown. Teardown
+now calls production stop_run first. It still waits for the real process,
+force-kills in the timeout fallback, joins owned Board readers and fails with a
+live stack if one remains. No timeout or containment assertion is relaxed.
+
+A new regression starts a real continuation through the decision engine, waits
+for its external provider, invokes cleanup and verifies process exit, stopped
+message state and absence of autoContinue. It passed locally. Restoring only the
+old force-kill operation made it fail with `failed != stopped`; the corrected
+source was restored. The previous 26-test affected gate also passed with the
+cancellation change. A final gate including the new regression runs before push.
+
+This confirms the artificial-crash cleanup defect, but does not yet prove the
+Windows reader leak is eliminated. No WINDOWS VERIFY RECEIPT was received for
+the earlier checkpoint. The next native run must cover both original failing
+files plus the cleanup regression and decision-routing consumers. Main's full
+nightly remains red at run 50616383736 until a repair is verified and promoted.
