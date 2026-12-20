@@ -322,6 +322,24 @@ class Server(unittest.TestCase):
         finally:
             runs.start_run = saved_run
 
+    def test_resume_held_also_resumes_system_held_threads(self):
+        saved_run = runs.start_run
+        started = []
+        runs.start_run = lambda tid, m: started.append(tid)
+        try:
+            with store.lock:
+                store.state["threads"]["T1"]["hold"] = {"by": "user", "why": "stopped", "stop": True}
+                store.state["threads"]["T2"]["hold"] = {"by": "orchestrator", "why": "waits for the judge"}
+                store.state["threads"]["T3"]["hold"] = {"by": "board", "why": "paused by the board"}
+            st, res = self.req("POST", "/api/resume-held", {"threads": ["T1", "T2", "T3"]})
+            self.assertEqual(st, 200)
+            self.assertEqual(set(res["resumed"]), {"T1", "T2", "T3"})
+            with store.lock:
+                for tid in ("T1", "T2", "T3"):
+                    self.assertNotIn("hold", store.state["threads"][tid], tid)
+        finally:
+            runs.start_run = saved_run
+
 
 class PanelLine(unittest.TestCase):
     def test_a_redraw_keeps_what_a_click_did(self):
