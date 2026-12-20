@@ -55,8 +55,10 @@ The reviewer was stopped and all recorded final runs use an independent reposito
 assignment, not from titles, research labels, agent assertions or quoted examples.
 It requires an explicit read-only audit/assessment/review and permission for adverse
 results. Operational instructions (including quoted requests), substantive later
-user instructions, operational report claims and recorded branch ownership deny
-the exception. Unknown/mixed wording retains the old operational guards.
+user instructions and operational report claims deny the exception. Branch
+ownership locates the work to measure; a branch holding only delivered documentation
+does not itself establish an operational change. Unknown/mixed wording retains
+the old operational guards.
 
 Concrete performed evidence in the report is required; a summary cannot mint it.
 Ordinary prose and measured test output work without a special Evidence label;
@@ -68,10 +70,13 @@ of arbitrary claims and task-specific citations remains the decision engine's jo
 as for the existing operational text guards; this is not artifact attestation.
 
 Every decision/startup/late-summary path uses the same policy. Guarded acceptance
-also measures actual Git work: non-document changes and CI state restore the
+also measures actual Git work: non-document changes and non-green CI state restore the
 original operational guards even when there is no ownership record or reported
 change. A real runtime.py edit and a real board-settings.json edit are negative
-tests. The review gate retains measured-code/CI and independent-review requirements;
+tests. The same measurement protects manual proposals when auto-accept is off.
+A real report branch is a positive case; green documentation CI does not turn an
+assessment finding into an unfinished implementation check. The review gate retains
+measured-code/non-green-CI and independent-review requirements;
 only an assessment subject's inferred pending-check label ceases to be a veto.
 Default manual acceptance, pending user messages, active probes, permission cards,
 user holds and already-closed threads retain their existing handling.
@@ -86,7 +91,8 @@ findings visible, and receive the full assessment assignment/report in data fenc
 
 ## Validation and boundaries
 
-- Final assessment regressions: **12 passed, 23 subtests passed**. These include
+- Final assessment regressions: **13 passed, 23 subtests passed**, plus five architecture
+  tests. These include
   real HTTP/SQLite, real Git runtime/settings mutations, the actual acceptance
   timer, stale notes, unlabelled prose, unsupported/hypothetical evidence, quoted
   trial requirements and a requirement beyond the old 3,000-character task limit.
@@ -95,6 +101,10 @@ findings visible, and receive the full assessment assignment/report in data fenc
   The first full browser phase passed 84 cases and hit two navigation/screenshot
   timeouts under three workers; the browser phase is retried serially without
   source or timeout changes. CI's full UI gate passed on that same application head.
+- The serial browser phase subsequently passed **86 tests** with the original
+  timeouts. Its attempted cache receipt was correctly rejected because follow-up
+  changes occurred during that run; it is not represented as a complete gate
+  receipt for a later head. Fresh CI checks bind the final commit.
 - CI additionally found that the new module needed an entry in the existing
   architecture inventory. `assessments` belongs to orchestration (it consumes
   authority/core helpers and is consumed by decisions/summaries). Registering it

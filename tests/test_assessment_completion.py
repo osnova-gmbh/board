@@ -153,15 +153,61 @@ class AssessmentCompletion(StateCase):
         self.answered(answer='', text='Now fix the installer and run a live queue trial.', principal='user')
         self.assertFalse(self.assessments.permitted('T1', OFFLINE))
 
-    def test_operational_claim_or_recorded_branch_retains_strict_verification(self):
+    def test_operational_claim_retains_strict_verification(self):
         t, _ = self.report()
         changed = OFFLINE + '\nPatched runtime.py to change dispatch.'
         self.assertFalse(self.assessments.permitted('T1', changed))
         self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, changed)[0], 'unverified')
+
+    def test_document_only_report_branch_is_delivered_while_code_and_bad_ci_stay_blocked(self):
+        reviewgate = importlib.import_module('board.reviewgate')
         ownbranches = importlib.import_module('board.ownbranches')
-        ownbranches.record('T1', 'git switch -c fix/installer')
-        self.assertFalse(self.assessments.permitted('T1', OFFLINE))
+        t, msg = self.report()
+        repo = self.data / 'report-repo'
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(['git', *self.config.GIT_SAFE, '-C', str(repo), *args],
+                                           text=True, stderr=subprocess.DEVNULL).strip()
+        git('init', '-b', 'main')
+        (repo / 'runtime.py').write_text('COUNT = 1\n')
+        git('add', '.')
+        git('-c', 'user.name=Board Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'baseline')
+        git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
+        git('switch', '-c', 'assessment-report')
+        ownbranches.record('T1', 'git switch -c assessment-report')
+        (repo / 'report.md').write_text(OFFLINE)
+        git('add', 'report.md')
+        git('-c', 'user.name=Board Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'assessment report')
+        t.update(cwd=str(repo), worktreePath=str(repo))
+        measure = reviewgate.work_of('T1', t)
+        self.assertEqual(measure['paths'], ['report.md'])
+        self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, OFFLINE), ('', ''))
+        # CI metadata is a sanitized external receipt, not a replaced GitHub client.
+        green = reviewgate.judge({**measure, 'ci': 'green'}, OFFLINE)
+        self.assertFalse(reviewgate.pending_checks(green, assessment=True))
+        self.assertTrue(reviewgate.pending_checks(reviewgate.judge({**measure, 'ci': 'red'}, OFFLINE), assessment=True))
+        result = self.engine_decisions.apply_decision('T1', t, msg, self.textrules.parse_summary(OFFLINE),
+            self.textrules.parse_decision('DECISION: complete\nREASON: requested assessment delivered'), self.store.now())
+        self.assertEqual(result, 'complete')
+        live, saved = self.readback()
+        self.assertTrue(live['complete'])
+        self.assertEqual(len(saved['messages']), 1)
+        (repo / 'runtime.py').write_text('COUNT = 2\n')
         self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, OFFLINE)[0], 'unverified')
+        code = reviewgate.judge({**reviewgate.work_of('T1', t), 'ci': 'green'}, OFFLINE)
+        self.assertTrue(reviewgate.pending_checks(code, assessment=True))
+        # The default manual policy must measure actual operations too. A good
+        # source audit cannot cover for new code with mock-only runtime proof.
+        mocked = ('Evidence: executed source audit; observed 25 matched files.\npytest: 76 passed.\n'
+                  'Finding: The tests only use FakeRequest and stubbed handlers.' + CLOSING)
+        msg = self.answered(answer=mocked, text='Continue assessment', principal='board', by_orch=True)
+        t['complete'] = False  # a new work turn starts without the earlier completion proposal
+        t['waitingWinVerify'] = 'isolated-helper'
+        result = self.engine_decisions.apply_decision('T1', t, msg, self.textrules.parse_summary(mocked),
+            self.textrules.parse_decision('DECISION: complete\nREASON: assessment delivered'), self.store.now())
+        self.assertEqual(result, 'continue')
+        self.assertFalse(t.get('complete'))
+        self.assertIn('verification', t['lastDecision']['reason'])
 
     def test_measured_runtime_and_settings_edits_require_operational_proof_without_branch_record(self):
         t, _msg = self.report()

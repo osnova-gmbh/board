@@ -6,7 +6,7 @@ thread title, research flag or agent scope assertion can create this exception.
 """
 import re
 
-from . import grants, ownbranches, store, textrules
+from . import grants, store, textrules
 
 READ_ONLY = re.compile(r"(?i)\bread[ -]only\s+(?:[\w-]+\s+){0,3}(?:audit|assessment|review)\b")
 ADVERSE_ALLOWED = re.compile(
@@ -85,7 +85,7 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
         if ACTION.search(positive) or REQUIRED_TRIAL.search(positive):
             return False
     report = _positive_clauses(_plain(answer + "\n" + note))
-    return not bool(CHANGED.search(report) or READY.search(report) or ownbranches.of(tid))
+    return not bool(CHANGED.search(report) or READY.search(report))
 
 
 def evidence(answer: str) -> bool:

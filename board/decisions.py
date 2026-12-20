@@ -1530,7 +1530,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
 
 
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
-                                summ: Summary | None = None, *, pr_merged_ref: str = "") -> tuple[str, str]:
+                                summ: Summary | None = None, *, pr_merged_ref: str = "", check_pr: bool = True) -> tuple[str, str]:
     """Check all hard guards outside store.lock; return ('', '') when safe to accept."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
@@ -1550,7 +1550,7 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         # A read-only brief or empty ownership record cannot erase actual edits.
         measure = reviewgate.work_of(tid, t)
         paths = measure.get("paths") or []
-        measured_operations = bool(measure.get("ci") or (measure.get("files") and not paths)
+        measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
                                    or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
         assessment = not measured_operations
     gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
@@ -1562,9 +1562,10 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, answer, note)
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
-    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
-    if pr_code:
-        return pr_code, pr_why
+    if check_pr:
+        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
+        if pr_code:
+            return pr_code, pr_why
     if not assessment and not has_live_verification_proof(answer, note):
         return "unverified", "report does not prove live execution or verification"
     return "", ""
@@ -1781,10 +1782,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                    "mock-only tests do not establish completion. Report commands, outputs and remaining blockers. "
                    "Do not dismiss the trial as outside scope. Admission: " + gap)
         d["unparked"], d["options"] = True, []
-    if kind == "complete" and auto_delay is not None:
+    if kind == "complete" and (auto_delay is not None or assessments.delivered(tid, answer, note)):
         # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
         # completions back to continue BEFORE ORCH wastes time on them. Active probes defer auto-accept without bouncing.
-        guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
+        # A scoped assessment's exception must also measure actual work before
+        # offering manual acceptance, even when automatic closure is disabled.
+        guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ, check_pr=auto_delay is not None)
         if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"

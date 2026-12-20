@@ -873,6 +873,13 @@ def covered(tid: str, kind: str, a: dict[str, Any]) -> str:
     return ""
 
 
+def pending_checks(a: dict[str, Any], assessment: bool = False) -> bool:
+    """Whether work still needs green checks; a green report PR is no operational change."""
+    ci = str(a["measure"].get("ci") or "")
+    return not a["green"] and bool(a["code_files"] or (ci and (ci != "green" or not assessment))
+                                 or (a["checks_pending"] and not assessment))
+
+
 def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What stands before "accept as done": {"review": kind, "level": "deep", "why": ..., "recheck": {...}?} for the
     next review due, {"checks_required": instruction} when check evidence is missing, {"stop": why} when MAX_REVIEWS gated reviews already started, or {} when nothing does. Always
@@ -900,7 +907,7 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     from . import assessments
     report = last_work(tid) or {}
     assessment = assessments.delivered(tid, str(report.get("answer") or ""), textrules.note_of(report))
-    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or (a["checks_pending"] and not assessment)):
+    if pending_checks(a, assessment):
         return {"checks_required": "Checks have not been confirmed green. Run or wait for the checks, "
                                   "resolve failures and report the final results.", "assessment": a}
     return {"assessment": a}
