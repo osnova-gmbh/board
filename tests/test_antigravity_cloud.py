@@ -513,5 +513,22 @@ for line in sys.stdin:
         self.assertEqual(ownbranches.saved_push_evidence(tid_strict, "osnova-gmbh/board", "feat-missing-flag"), {})
 
 
+    def test_a_completed_command_with_a_failing_exit_code_is_not_a_successful_push(self) -> None:
+        tool_updates: list[dict[str, object]] = [
+            {"sessionUpdate": "tool_call", "toolCallId": "call-rejected", "status": "in_progress",
+             "rawInput": {"CommandLine": "git push -u origin feat-agy-rejected"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "call-rejected", "status": "completed",
+             "rawOutput": {"exitCode": 1, "output": "! [remote rejected]"}},
+            {"sessionUpdate": "tool_call", "toolCallId": "call-pushed", "status": "in_progress",
+             "rawInput": {"CommandLine": "git push -u origin feat-agy-pushed"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "call-pushed", "status": "completed",
+             "rawOutput": {"exitCode": 0}},
+        ]
+        rc, _ = self.run_fake(tool_updates=tool_updates)
+        self.assertEqual(rc, 0)
+        results = {block["tool_use_id"]: block["is_error"] for ev in self.events if ev.get("type") == "user"
+                   for block in ev["message"]["content"] if block.get("type") == "tool_result"}
+        self.assertEqual(results, {"call-rejected": True, "call-pushed": False})
+
 if __name__ == "__main__":
     unittest.main()

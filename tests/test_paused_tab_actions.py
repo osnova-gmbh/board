@@ -48,7 +48,7 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
         runs.stop_run = lambda tid: self.stopped.append(tid)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
         self.port = self.httpd.server_address[1]
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
 
     def tearDown(self):
@@ -161,7 +161,7 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
         self.assertEqual(state["threads"]["T_S1"]["tab"], "paused")
         self.assertEqual(state["threads"]["T_S1"]["hold"]["by"], "user")
 
-    def test_resume_held_resumes_only_unsnoozed_user_holds_in_paused(self):
+    def test_resume_held_resumes_unsnoozed_user_and_system_holds_in_paused(self):
         future = "2099-01-01T00:00:00Z"
         with store.lock:
             store.state["threads"].update({
@@ -177,11 +177,17 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
 
         st, res = self.req("POST", "/api/resume-held", {})
         self.assertEqual(st, 200)
-        self.assertEqual(res["resumed"], ["T_U"])
+        self.assertEqual(res["resumed"], ["T_U"])      # no list (Settings): only the user's own holds
         with store.lock:
-            self.assertIsNone(holds.hold_of(store.state["threads"]["T_U"]))
             self.assertEqual(holds.hold_of(store.state["threads"]["T_O"])["by"], "orchestrator")
             self.assertTrue(store.state["threads"]["T_P"].get("held"))
+        st, res = self.req("POST", "/api/resume-held", {"threads": ["T_O", "T_P", "T_Z"]})
+        self.assertEqual(st, 200)
+        self.assertEqual(set(res["resumed"]), {"T_O", "T_P"})
+        with store.lock:
+            self.assertIsNone(holds.hold_of(store.state["threads"]["T_U"]))
+            self.assertIsNone(holds.hold_of(store.state["threads"]["T_O"]))
+            self.assertFalse(store.state["threads"]["T_P"].get("held"))
             self.assertEqual(holds.hold_of(store.state["threads"]["T_Z"])["by"], "user")
 
     def test_start_waiting_starts_startwhen_and_wakes_snoozed_without_forcing_slot_or_waitfor(self):

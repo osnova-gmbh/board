@@ -877,7 +877,7 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What stands before "accept as done": {"review": kind, "level": "deep", "why": ..., "recheck": {...}?} for the
     next review due, {"checks_required": instruction} when check evidence is missing, {"stop": why} when MAX_REVIEWS gated reviews already started, or {} when nothing does. Always
     with the assessment. Quality comes first; security only once quality passed or was not needed."""
-    if tid == "ORCH" or t.get("kind") in ("review", "probe") or not setting_on() or engines.caps(engines.engine_of(t)).synthetic:
+    if tid == "ORCH" or t.get("kind") in ("review", "probe") or not setting_on():
         return {}
     a = assess(tid, t)
     for kind in KINDS:

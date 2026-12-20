@@ -665,13 +665,14 @@
       const w=String(lim.why||"").toLowerCase();
       const contBrake=lim.rest==="brake"&&w.includes("continues")&&(w.includes("brake")||w.includes("in a row")||w.includes("without you"));
       if(!contBrake) return "waiting";
+      if(Date.parse(lim.until||"")>Date.now()) return "waiting";   // the brake's rest still runs: the board goes on by itself
     }
     return "need";
   };
   let stopConfirmOpen=false;
   const needAcceptable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
   const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!snoozed(t));
   const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
   function primaryActionSpec(tab){
     if(tab==="need"){

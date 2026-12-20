@@ -145,7 +145,7 @@ class Capture(http.server.BaseHTTPRequestHandler):
 class RelayCli(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Capture)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
         self.data = pathlib.Path(tempfile.mkdtemp(prefix="relay-data-"))
         (self.data / "runtime").mkdir()

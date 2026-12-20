@@ -6,7 +6,62 @@ local setting (continuity on, another engine order) never changes a result, and 
 A test that needs a setting sets config.SETTINGS_FILE or config.setting itself."""
 import os
 import pathlib
+import subprocess
 import tempfile
+
+# Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
+# program it starts a window of its own (19 Dec: dozens popped up on the owner's desktop during test runs). A hidden
+# console (CREATE_NO_WINDOW) is shared by the child's own children, so nothing shows. A call that chose flags keeps them.
+if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_init(self, *args, **kw):
+        if len(args) < 13 and not kw.get("creationflags"):   # creationflags is Popen's 13th positional argument
+            kw["creationflags"] = 0x08000000                # CREATE_NO_WINDOW
+        _popen_init(self, *args, **kw)
+    subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
+    subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
+
+# Windows: the test run and everything it starts (xdist workers, test boards, runners, helpers) sit in one job that
+# Windows closes when the run's process ends, however it ends: a run that is killed or whose shell went away leaves
+# nothing behind (19 Dec: Board servers and a 6-worker suite outlived their launchers by hours). Made once, by the
+# outermost pytest; its children inherit the job (BOARD_TEST_JOB tells nested runs it exists).
+_TEST_JOB = None
+if os.name == "nt" and not os.environ.get("BOARD_TEST_JOB"):
+    import ctypes
+    from ctypes import wintypes
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateJobObjectW.restype = wintypes.HANDLE
+    _k32.GetCurrentProcess.restype = wintypes.HANDLE
+    _k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _job = _k32.CreateJobObjectW(None, None)
+    _info = _Extended()
+    _info.BasicLimitInformation.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if _job and _k32.SetInformationJobObject(_job, 9, ctypes.byref(_info), ctypes.sizeof(_info)) \
+            and _k32.AssignProcessToJobObject(_job, _k32.GetCurrentProcess()):
+        _TEST_JOB = _job                                      # kept open for the life of the run, never closed here
+        os.environ["BOARD_TEST_JOB"] = "1"
+
+# First, before any mkdtemp below and before pytest imports the test files (each makes a module-level folder): every
+# temp folder of the run goes into the one folder run_tmp makes and removes when the run ends, however it was started.
+try:
+    import run_tmp  # noqa: F401 (the import is the point)
+except ImportError:         # a scratch suite that copies only this conftest (test_git_env_isolation, test_suite_runs_to_its_summary)
+    pass
 
 # Git hooks (pre-push, pre-commit) export variables that point git at the repository being pushed. A test that runs
 # `git init` or `git config user.name test` in a temporary folder then writes into that real repository instead: the
@@ -17,6 +72,11 @@ for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     os.environ.pop(_k, None)
 
 os.environ.setdefault("BOARD_POLICY", "strict")
+# the suite's many cloud runs start their sessions 0.25 s apart, not the live board's one by one (cloud_runner.LAUNCH_GAP)
+os.environ.setdefault("BOARD_CLOUD_LAUNCH_GAP", "0.25")
+# tests of other things see the relaunch unpaced: no 20 s between rounds (the pacing test sets app.RELAUNCH_*)
+os.environ.setdefault("BOARD_RELAUNCH_GAP_S", "0")
+os.environ.setdefault("BOARD_RELAUNCH_PER_ROUND", "1000")   # (and every cut-off thread in one round)
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
@@ -77,18 +137,19 @@ def pytest_make_collect_report(collector):
 
 @pytest.fixture(autouse=True)
 def _restore_gate_environment():
-    # In-process calls to pi_gate and policy_hook set these for the permission bridge.
-    # A leaked test port can make ordinary command arguments look like board access.
-    keys = ("BOARD_HOME", "BOARD_DATA", "BOARD_DIR", "BOARD_THREAD", "BOARD_RUN", "BOARD_PORT", "BOARD_CARD_WAIT")
-    before = {key: os.environ.get(key) for key in keys}
+    # In-process calls to pi_gate and policy_hook set BOARD_* for the permission bridge, and tests set GH_REPO, proxies,
+    # PATH and more. A leaked test port can make ordinary command arguments look like board access. The whole
+    # environment is put back after each test, not a list of keys.
+    before = dict(os.environ)
     try:
         yield
     finally:
-        for key, value in before.items():
-            if value is None:
+        if dict(os.environ) != before:
+            for key in [k for k in os.environ if k not in before]:
                 os.environ.pop(key, None)
-            elif os.environ.get(key) != value:
-                os.environ[key] = value
+            for key, value in before.items():
+                if os.environ.get(key) != value:
+                    os.environ[key] = value
         for leaked in (_NONE / "board-settings.json", _NONE / "authority.md"):
             if leaked.exists():
                 leaked.unlink(missing_ok=True)

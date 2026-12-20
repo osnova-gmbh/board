@@ -231,7 +231,7 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
         port = sock.getsockname()[1]
     assert port != 7820
 
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "default_where": "local", **engine_settings}), encoding="utf-8")
+    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "default_where": "local", **engine_settings}), encoding="utf-8")
     (data / "policy.json").write_text(json.dumps({"preset": "hands-off"}), encoding="utf-8")
     (data / "authority.md").write_text("Test authority", encoding="utf-8")
 

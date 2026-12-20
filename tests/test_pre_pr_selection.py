@@ -563,9 +563,111 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
     kind_comment, _ = pre_pr_check._python_change_summary(cfg_src, cfg_src + "\n# trailing comment\n")
     assert kind_comment == "non_functional"
     payload_src = (ROOT / "board" / "payload.py").read_text(encoding="utf-8")
-    if "The live updates:" in payload_src:
-        kind_payload_doc, _ = pre_pr_check._python_change_summary(
-            payload_src,
-            payload_src.replace("The live updates:", "The current live updates:", 1),
-        )
-        assert kind_payload_doc == "non_functional"
+    # The T952 evidence edit: fail loudly if the docstring text moves instead of silently skipping the check.
+    assert "The live updates:" in payload_src, "board/payload.py no longer has the T952 'The live updates:' docstring"
+    kind_payload_doc, _ = pre_pr_check._python_change_summary(
+        payload_src,
+        payload_src.replace("The live updates:", "The current live updates:", 1),
+    )
+    assert kind_payload_doc == "non_functional"
+
+
+@pytest.mark.parametrize("rel", ["eslint.config.mjs", "package.json", "package-lock.json", "static/board.js"])
+def test_lint_config_or_npm_manifest_edit_alone_still_runs_js_checks(rel: str) -> None:
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+const changed = 1;\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
+    assert "node --check static/board.js" in labels, labels
+    assert not any(label.startswith("mypy") or label == "ruff" for label in labels), labels
+
+
+def test_docs_only_edit_runs_no_js_checks() -> None:
+    rel = "docs/engines.md"
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+A note.\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
+    assert "node --check static/board.js" not in labels, labels
+
+
+def _js_repo(tmp_path: pathlib.Path, *, with_eslint: bool) -> pathlib.Path:
+    root = tmp_path / "repo"
+    (root / "static").mkdir(parents=True)
+    shutil.copyfile(ROOT / "static" / "board.js", root / "static" / "board.js")
+    shutil.copyfile(ROOT / "eslint.config.mjs", root / "eslint.config.mjs")
+    if with_eslint:
+        fake = root / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+        fake.parent.mkdir(parents=True)
+        fake.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+    return root
+
+
+def _config_only_discovery() -> object:
+    rel = "eslint.config.mjs"
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+export const strict = true;\n"
+    return pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+
+
+def test_eslint_step_selected_with_installed_eslint_for_config_only_edit(tmp_path: pathlib.Path) -> None:
+    root = _js_repo(tmp_path, with_eslint=True)
+    res = _config_only_discovery()
+    steps = {label: cmd for label, cmd, _env in pre_pr_check._static_check_steps(root, "HEAD", "2.5.0", discovery=res)}
+    assert "eslint static/board.js" in steps, sorted(steps)
+    assert pathlib.Path(steps["eslint static/board.js"][0]).parent == root / "node_modules" / ".bin"
+    assert steps["eslint static/board.js"][1:] == ["static/board.js"]
+    assert pre_pr_check.eslint_missing_note(root, res) is None
+    # The fake binary really runs as the selected step would.
+    proc = subprocess.run(steps["eslint static/board.js"], cwd=root, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("rel", ["eslint.config.mjs", "package.json", "package-lock.json", "static/board.js"])
+def test_eslint_missing_note_fires_whenever_eslint_step_is_selected(tmp_path: pathlib.Path, rel: str) -> None:
+    root = _js_repo(tmp_path, with_eslint=False)
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+const changed = 1;\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    note = pre_pr_check.eslint_missing_note(root, res)
+    assert note is not None and rel in note and "not installed" in note, note
+    docs = pre_pr_check.discover_affected_tests(
+        ROOT, "HEAD", changed=["docs/engines.md"],
+        diff="diff --git a/docs/engines.md b/docs/engines.md\n--- a/docs/engines.md\n+++ b/docs/engines.md\n@@ -1,1 +1,2 @@\n+x\n",
+    )
+    assert pre_pr_check.eslint_missing_note(root, docs) is None
+
+
+@pytest.mark.parametrize("with_eslint", [False, True])
+def test_real_run_prints_eslint_missing_note_for_config_only_edit(tmp_path: pathlib.Path, with_eslint: bool) -> None:
+    """Run the real script on a git repository whose only change is eslint.config.mjs and read what it prints."""
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", str(origin), str(repo))
+    (repo / "scripts").mkdir()
+    shutil.copyfile(ROOT / "scripts" / "pre_pr_check.py", repo / "scripts" / "pre_pr_check.py")
+    (repo / "static").mkdir()
+    (repo / "static" / "board.js").write_text("const answer = 42;\nexport { answer };\n", encoding="utf-8")
+    (repo / "eslint.config.mjs").write_text("export default [];\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    _git(repo, "checkout", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "push", "-u", "origin", "main")
+    _git(repo, "checkout", "-b", "feature")
+    if with_eslint:
+        fake = repo / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+        fake.parent.mkdir(parents=True)
+        fake.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+    (repo / "eslint.config.mjs").write_text("export default [{ rules: {} }];\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "lint config only")
+
+    proc, _dt = _run_check(repo, "--base", "origin/main")
+    out = proc.stdout + proc.stderr
+    note = "ESLint step selected (eslint.config.mjs) but local node_modules/.bin/eslint is not installed"
+    if with_eslint:
+        assert note not in out, out
+        assert "==> eslint static/board.js" in out, out
+    else:
+        assert note in out, out
+        assert "==> eslint static/board.js" not in out, out
+    assert "node --check static/board.js" in out, out
