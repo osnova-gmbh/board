@@ -208,13 +208,21 @@ class EmptyVerdict(unittest.TestCase):
             store.state["threads"][rid]["reviewDone"] = True
             self.assertIsNone(reviews.running_review("T1", "quality"))
 
-    def test_the_cloud_review_prompt_asks_for_the_lines_first_and_short(self):
+    def test_cloud_review_instructions_allow_a_short_explanation_before_the_block(self):
         rid = self.review(2, done=False)
         store.state["threads"][rid].update(cloud=True, cwd=str(TMP))
         with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
             prompt = reviews.review_prompt(rid, {"id": "m"}, "quality")
         self.assertIn("2000 characters", prompt)
         self.assertIn("under 1500 characters", prompt)
+        self.assertNotIn("Return only the final block", prompt)
+        self.assertIn("End any text before the verdict with a period.", prompt)
+        finding = "1. [high] a.py:1 Fix: Reject empty inputs"
+        for block in ("VERDICT: approve", "VERDICT: changes-needed\n" + finding):
+            reply = "I ran the input tests.\n" + block
+            restored = reviews.restore_cloud_review(reply.replace("\n", " "))
+            self.assertEqual(restored, reply)
+            self.assertEqual(reviews.verdict_block(restored), reviews.verdict_block(block))
         store.state["threads"][rid]["cloud"] = False
         with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
             self.assertNotIn("2000 characters", reviews.review_prompt(rid, {"id": "m"}, "quality"))
