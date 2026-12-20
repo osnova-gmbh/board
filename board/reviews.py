@@ -276,6 +276,16 @@ def local_review_folder(t, seen):
 LOCAL_REVIEW = "Review the local changes in the original worktree."
 
 
+def reusable_pass(t, msg, kind):
+    """A completed child can belong to a different parent or predate explicit approvals."""
+    if (t.get("reviewFix") or {}).get(kind):
+        return False
+    if kind != "quality" or not msg.get("recoveryHead"):
+        return True
+    from . import cloudmerge
+    return cloudmerge.approved(t, msg["recoveryRepo"], msg["recoveryPr"], msg["recoveryHead"])
+
+
 def spawn_review(tid, msg, kind):
     """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
@@ -350,7 +360,7 @@ def spawn_review(tid, msg, kind):
         if rt and rt.get("reviewExhausted"):
             msg.update(state="answered", reviewThread=child, answeredAt=store.now(),
                        answer=f"Reviewer engines exhausted in {child}. Retry that review.")
-        elif rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
+        elif rt and rt.get("reviewPassed") and reusable_pass(t, msg, kind):
             msg.update(state="answered", answeredAt=store.now(), reviewThread=child, answer=f"{kind} already passed in {child}.")
         elif rt and (rt.get("reviewReturning") or (not rt.get("reviewDone") and rt.get("status") != "done")):
             attach(child)
@@ -541,7 +551,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     _deliver_summary(parent, rtid, kind, s, answer, failed)
 
 
-def _deliver_summary(parent, rtid, kind, s, answer, failed):
+def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
     """Apply a validated verdict or forward a later probe's advisory findings."""
     with store.lock:
         rt = store.state["threads"].get(rtid)
@@ -552,6 +562,12 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed):
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
+        if probe and verdict in ("approve", "ok", "concerns") and textrules.is_none(must):
+            # A probe cannot approve a PR, replace a verdict or clear outstanding fixes.
+            if not review_findings(s, answer) and (kind in (pt.get("reviewOk") or {}) or kind in (pt.get("reviewFix") or {})):
+                return
+            if verdict == "approve":
+                verdict = "ok"
         cause = ""
         if not failed and rt is not None and not VERDICTS.match(verdict):
             # an answer with no VERDICT line (a reply the cloud log cut short, or one that left the lines out) is no
@@ -811,9 +827,10 @@ def forward_findings(rtid, text, source=""):
         s = {**s, "verdict": "concerns" if found else "ok", "must_fix": found or "nothing", "needs": ""}
     store.log_decision({"thread": rtid, "decision": "review-forwarded", "to": parent, "from": source or rtid,
                         "message": textrules.short(text, 300)})
-    if s.get("verdict") in ("approve", "changes-needed", "blocked"):
+    verdict = (s.get("verdict") or "").lower()
+    if verdict in ("approve", "changes-needed", "blocked"):
         s = review_summary(text or "")
-    _deliver_summary(parent, rtid, kind, s, text or "", False)
+    _deliver_summary(parent, rtid, kind, s, text or "", False, probe=bool(source and source != rtid))
     return parent
 
 
