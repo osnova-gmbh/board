@@ -304,7 +304,8 @@ class PermissionCards(unittest.TestCase):
         threads, perms = {}, []
         for i, (tid, (tool, inp, classes, _, _)) in enumerate(cases.items()):
             cwd = self.repo(tid)
-            if "file_path" in inp and not pathlib.PureWindowsPath(inp["file_path"]).root:
+            if "file_path" in inp and not (pathlib.Path(inp["file_path"]).is_absolute()
+                                           or pathlib.PureWindowsPath(inp["file_path"]).root):
                 inp = {"file_path": cwd + "/" + inp["file_path"]}
             threads[tid] = {"id": tid, "title": tid, "status": "need", "run": "running", "runId": f"r{i}",
                             "branch": "fix/parser",

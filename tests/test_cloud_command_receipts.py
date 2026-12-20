@@ -193,7 +193,10 @@ def test_relay_reports_each_remote_command_bound_to_the_thread_folder(world):
     pushes = [e["item"] for e in events if e.get("item", {}).get("type") == "command_execution"
               and "push" in e["item"]["command"]]
     assert [p["command"] for p in pushes] == ["git push -u origin feat/cloud-shape"] * 2
-    assert all("cwd" not in p and Path(p["remote_cwd"]) == world["tmp"] / "workspace-shape" / REPO for p in pushes)
+    for push in pushes:
+        assert "cwd" not in push
+        assert Path(push["remote_cwd"]) == world["tmp"] / "workspace-shape" / REPO
+        assert Path(push["remote_cwd"]).as_posix().endswith("org/repo")
     assert all(p["shell_command"].startswith("/bin/bash -lc ") for p in pushes)
     assert pushes[-1]["exit_code"] == 0
     # The push really reached the origin.
