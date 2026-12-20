@@ -1669,6 +1669,9 @@ def _read_run(
             errored = True
             final = "the run ended with an error: " + cloudturns.WAIT + ("\n\nPartial output:\n" + final if final else "")
 
+        # A stopped/failed snapshot may already be saving before its committed-ID
+        # index is published. Preserve its identity before changing completion fields.
+        store.preserve_finished(msg)
         if expected:
             msg["skillReceipts"] = {name: turn.verified(name) for name in expected}
         if current:
@@ -1703,8 +1706,6 @@ def _read_run(
             # thread to the next engine of its order (18-19 Dec: such endings were taken as ORCH's answers, 95 times)
             account = continuity.repeated_failure(tid, t, eng, str(msg.get("id") or ""))
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
-        if store.is_committed_finished(msg):
-            store.preserve_finished(msg)
         # Pop toCloud BEFORE marking msg finished so a committed finished row is never mutated later.
         to_cloud = bool(msg.pop("toCloud", None) if not store.message_finished(msg) else msg.get("toCloud"))
         if msg.get("state") == "stopped":
