@@ -185,8 +185,7 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     # standalone bridge independent of imports from the writable checkout.
     inp = args.get("input")
     guard = os.environ.get("BOARD_GIT_SAFE")
-    if args.get("tool_name") == "Bash" and isinstance(inp, dict) and isinstance(inp.get("command"), str):
-        command = inp.get("command")
+    if args.get("tool_name") == "Bash" and isinstance(inp, dict) and isinstance(command := inp.get("command"), str):
         status = r"git status(?: (?:-s|-b|-sb|-uno|--short|--branch|--porcelain(?:=v1)?))*"
         log = r"git log(?: (?:--oneline|--decorate|--all|--graph|-n?[0-9]+|-n [0-9]+|HEAD))*"
         guarded = command

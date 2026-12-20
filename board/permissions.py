@@ -302,8 +302,8 @@ def _simple_read(part: str, folder: str) -> bool:
     # a single SELECT, with no functions except count(*), extensions or dot commands.
     # -readonly alone still executes ~/.sqliterc. Match the exact hardened
     # invocation returned by the bridge, including the empty init file.
-    prefix = f"sqlite3 -batch -safe -init {os.devnull} -readonly "
-    sql = re.fullmatch(re.escape(prefix) + r"""([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
+    sql_prefix = f"sqlite3 -batch -safe -init {os.devnull} -readonly "
+    sql = re.fullmatch(re.escape(sql_prefix) + r"""([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
                        r"""(?: +limit +[0-9]+)?;?)\2""", part, re.I | re.ASCII)
     if sql:
         return (_local_name(folder, sql[1]) and not is_secret_path((pathlib.Path(folder) / sql[1]).resolve()))
