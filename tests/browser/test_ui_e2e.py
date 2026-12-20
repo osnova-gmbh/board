@@ -2021,6 +2021,9 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 page.locator(f'#rows [data-t="{tid}"]').focus()
                 page.keyboard.press("Enter")
             elif how == "hash":
+                if screens and width == 390:
+                    # Start down at the table, with the panel heading off screen.
+                    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
                 page.evaluate(f"location.hash = '{tid}'")
             else:
                 page.locator(f'#rows [data-t="{tid}"] .row-name').click()
@@ -2039,6 +2042,8 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 select(tid, screens, ("click", "keyboard", "hash")[n % 3])
             if screens:
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
+                expect(card.locator(".scr-h")).to_be_in_viewport(ratio=1)
+                capture(page, [], f"thread-hash-{width}-{theme}.png", "screens")
                 expect(card.locator(".scr-sub")).to_have_text("Export checked")
                 expect(card.locator(".scr-body")).to_contain_text("Totals match")
                 expect(card.locator(".scr-fulltext")).to_contain_text("Answer 64")

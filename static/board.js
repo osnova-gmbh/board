@@ -2063,7 +2063,11 @@
     const h=decodeURIComponent(location.hash.slice(1));
     return Object.values(S.threads).find(t=>t.uuid===h.toLowerCase())?.id||h;
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); } }
+  // The phone table can leave the entire panel above the viewport even with a fresh card.
+  function revealPhonePanel(behavior="auto"){
+    if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior});
+  }
+  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -2098,7 +2102,7 @@
     const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; stopConfirmOpen=false; scrPin=null; scrFresh=true; render(); revealPhoneTab(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
-      if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
+      revealPhonePanel("smooth");
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
