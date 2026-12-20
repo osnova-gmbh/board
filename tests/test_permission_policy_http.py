@@ -9,9 +9,32 @@ import sqlite3
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from fixtures.continuity.stand_in import FAKE, make_python_cli
 from http_board import HTTPBoard, scratch_dir
+
+
+def working_bash():
+    """A bash that can run here. On Windows PATH often lists the WSL launcher (System32\\bash.exe) before Git's
+    bash; with no distribution installed it exits 1 for every script. Claude's Bash tool uses Git Bash there."""
+    candidates = []
+    git = shutil.which('git')
+    if git:
+        root = Path(git).resolve().parent.parent
+        candidates += [root / 'usr' / 'bin' / 'bash.exe', root / 'bin' / 'bash.exe']
+    candidates += [Path(found) for found in (shutil.which('bash'),) if found]
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and subprocess.run([str(candidate), '-c', 'exit 0'], capture_output=True,
+                                                      timeout=30).returncode == 0:
+                return str(candidate)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+BASH = working_bash()
 
 MERGE = 'gh pr merge 12 --merge'
 PROD = 'az containerapp update -n invoice-processor -g rg --image registry.example/app:2'
@@ -191,7 +214,7 @@ for line in sys.stdin:
             self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator', command)
         self.assertEqual(len(self.model_calls()), 7)
 
-    @unittest.skipUnless(shutil.which('sqlite3') and shutil.which('bash'), 'requires the SQLite and Bash CLIs')
+    @unittest.skipUnless(shutil.which('sqlite3') and BASH, 'requires the SQLite and Bash CLIs')
     def test_real_sqlite_does_not_run_the_users_startup_script(self):
         with sqlite3.connect(self.repo / 'state.db') as db:
             db.execute('create table tasks(id integer)')
@@ -202,22 +225,22 @@ for line in sys.stdin:
         guarded = self.guarded(self.bridge('T5'), read)
         env = dict(self.env, HOME=str(self.repo), USERPROFILE=str(self.repo))
         def execute(command):
-            return subprocess.check_output(['bash', '-c', command], cwd=self.repo, env=env, text=True, timeout=10).strip()
+            return subprocess.check_output([BASH, '-c', command], cwd=self.repo, env=env, text=True, timeout=10).strip()
         self.assertIn('INIT_RAN', execute(read.replace("sqlite3 ", "sqlite3 -init .sqliterc ")))
         self.assertEqual(execute(guarded), '1')
 
-    @unittest.skipUnless(shutil.which('bash') and shutil.which('curl'), 'requires Bash and curl')
+    @unittest.skipUnless(BASH and shutil.which('curl'), 'requires Bash and curl')
     def test_orch_bridge_writes_one_new_payload_and_contacts_this_board(self):
         bridge = self.bridge('ORCH')
         payload = '{"thread":"T5","text":"please continue"}'
         write = self.guarded(bridge, f"printf '%s' '{payload}' > orch-send-123.json")
         # A later redirect in the same shell must still be able to overwrite a file.
         follow = '; echo before > follow; echo after > follow'
-        subprocess.run(['bash', '-c', 'set +C; ' + write + follow], cwd=self.repo, check=True, timeout=10)
+        subprocess.run([BASH, '-c', 'set +C; ' + write + follow], cwd=self.repo, check=True, timeout=10)
         self.assertEqual((self.repo / 'follow').read_text(encoding='utf-8').strip(), 'after')
         path = self.repo / 'orch-send-123.json'
         self.assertEqual(path.read_text(encoding='utf-8'), payload)
-        self.assertNotEqual(subprocess.run(['bash', '-c', write], cwd=self.repo, timeout=10).returncode, 0)
+        self.assertNotEqual(subprocess.run([BASH, '-c', write], cwd=self.repo, timeout=10).returncode, 0)
         send = self.guarded(bridge, f'curl -s {self.origin}/api/send -H "Origin: {self.origin}" '
                                     f"-H 'Content-Type: application/json' --data-binary '{payload}'")
         # A swap after approval cannot affect the approved transfer.
@@ -226,15 +249,15 @@ for line in sys.stdin:
         self.assertIn("--noproxy '*'", send)
         health = self.guarded(bridge, f'curl -s {self.origin}/api/health')
         (self.repo / '.curlrc').write_text('output = diverted\n', encoding='utf-8')
-        result = subprocess.check_output(['bash', '-c', health], cwd=self.repo, text=True, timeout=10,
+        result = subprocess.check_output([BASH, '-c', health], cwd=self.repo, text=True, timeout=10,
                                          env=dict(self.env, CURL_HOME=str(self.repo)))
         self.assertIsInstance(json.loads(result), dict)
         sender = self.process("""
 import subprocess, sys
 print("ready")
 input()
-print(subprocess.check_output(["bash", "-c", sys.argv[1]], cwd=sys.argv[2], timeout=10, text=True))
-""", send, str(self.repo))
+print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2], timeout=10, text=True))
+""", send, str(self.repo), BASH)
         self.assertEqual(self.line(sender).strip(), 'ready')
         self.command(op='register', thread='ORCH', pid=sender.pid, run='r1')
         sender.stdin.write('send\n')
