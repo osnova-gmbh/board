@@ -6,6 +6,7 @@ no merge command is executed. Board evidence lives on disposable disk.
 import importlib
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -27,7 +28,7 @@ def test_pi_trunk_ownership_in_separate_worktrees():
 
 def trial(folder):
     sys.path.insert(0, str(ROOT))
-    from board import agents, config, ownbranches, peers, permissions, store, web
+    from board import agents, config, ownbranches, peers, permissions, policy, store, web
 
     base = Path(folder)
     repo = base / "repo"
@@ -59,7 +60,10 @@ from pathlib import Path
 args = sys.argv[1:]
 with open(os.environ['PI_TRIAL_GITHUB']) as f: data = json.load(f)
 with open(os.environ['PI_TRIAL_CALLS'], 'a') as f: f.write(json.dumps(args) + '\\n')
-if args[:2] == ['pr', 'view']: print(json.dumps(data['view']))
+if args[:2] == ['pr', 'view']:
+    view = dict(data['view'])
+    if 'statusCheckRollup' in args[-1] and 'check_head' in data: view['headRefOid'] = data['check_head']
+    print(json.dumps(view))
 elif args[:1] == ['api'] and '/compare/' in args[1]: print(json.dumps(data['compare']))
 else: sys.exit('read-only trial: forbidden gh invocation ' + repr(args))
 ''')
@@ -67,18 +71,63 @@ else: sys.exit('read-only trial: forbidden gh invocation ' + repr(args))
     os.environ.update(PATH=str(bindir) + os.pathsep + os.environ['PATH'], PI_TRIAL_GITHUB=str(fixture),
                       PI_TRIAL_CALLS=str(base / "gh-calls.jsonl"))
     config.LOGS.mkdir(parents=True, exist_ok=True)
-    launch = {"ev": "start", "thread": "Ttrial", "run": "r-current", "repo": name, "cwd": str(feature)}
+    launch = {"ev": "start", "thread": "Ttrial", "run": "r-current", "repo": name, "cwd": str(repo)}
     usage = config.DATA / "usage.jsonl"
     usage.write_text(json.dumps(launch) + "\n")
-    command = "git push origin " + branch
+    # Native Pi RPC events travel through the real runner. The bash tool actually
+    # pushes to a disposable bare mirror via a test-only global transport mapping.
+    bare = base / 'origin.git'
+    git(repo, 'init', '--bare', '-b', 'staging', str(bare))
+    global_config = base / 'gitconfig'
+    global_config.write_text(f'[url "{bare.as_posix()}"]\n insteadOf = https://github.com/{name}.git\n')
+    push_argv = ['git', *config.GIT_SAFE, '-C', str(feature), 'push', 'origin', branch]
+    command = shlex.join(push_argv)
+    fixture_pi = base / 'pi_rpc.py'
+    fixture_pi.write_text("""
+import json, os, subprocess, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get('type') != 'prompt': continue
+    argv = json.loads(os.environ['PI_TRIAL_PUSH'])
+    command = os.environ['PI_TRIAL_COMMAND']
+    mode = os.environ.get('PI_TRIAL_NATIVE_STATUS', 'valid')
+    start = {'type': 'tool_execution_start', 'toolCallId': 'push1', 'toolName': 'bash', 'args': {'command': command}}
+    print(json.dumps(start), flush=True)
+    if mode == 'duplicate': print(json.dumps(start), flush=True)
+    result = subprocess.run(argv, capture_output=True, text=True)
+    end = {'type': 'tool_execution_end', 'toolCallId': 'push1', 'toolName': 'bash', 'isError': result.returncode != 0,
+           'result': {'content': [{'type': 'text', 'text': result.stdout + result.stderr}]}}
+    if mode == 'missing-success': end.pop('isError')
+    if mode == 'error': end['isError'] = True
+    if mode == 'wrong-tool': end['toolName'] = 'read'
+    if mode == 'orphan': end['toolCallId'] = 'other-id'
+    print(json.dumps(end), flush=True)
+    print(json.dumps({'type': 'agent_settled'}), flush=True)
+""")
+    run_dir = base / 'pi-run'
+    (run_dir / 'steer').mkdir(parents=True)
+    run_config = run_dir / 'run.json'
+    run_config.write_text(json.dumps({'engine': 'pi', 'argv': [sys.executable, str(fixture_pi)], 'cwd': str(repo),
+                                      'text': 'push the trial branch', 'steer_dir': str(run_dir / 'steer'), 'stop_file': str(run_dir / 'stop')}))
+    def native_receipt(mode='valid'):
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'steer_runner.py'), str(run_config)], capture_output=True,
+                                text=True, timeout=15, env={**os.environ, 'GIT_CONFIG_GLOBAL': str(global_config),
+                                'GIT_CONFIG_NOSYSTEM': '1', 'PI_TRIAL_PUSH': json.dumps(push_argv), 'PI_TRIAL_COMMAND': command,
+                                'PI_TRIAL_NATIVE_STATUS': mode})
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    receipt = native_receipt()
+    events = [json.loads(line) for line in receipt.splitlines()]
+    assert git(bare, 'rev-parse', 'refs/heads/' + branch) == head
     log = config.LOGS / "Ttrial-r-current.jsonl"
-    events = [
-        {"type": "item.started", "item": {"id": "push1", "type": "command_execution", "command": command, "cwd": str(feature)}},
-        {"type": "item.completed", "item": {"id": "push1", "type": "command_execution", "command": command,
-                                                "cwd": str(feature), "status": "completed", "exit_code": 0}},
-    ]
-    log.write_text("".join(json.dumps(ev) + "\n" for ev in events))
-    ownbranches.record_pushed("Ttrial", command)
+    log.write_text(receipt)
+    tracker = ownbranches.PushTracker('Ttrial')
+    for event in events:
+        if event.get('type') == 'item.started':
+            ownbranches.record('Ttrial', command)
+        tracker.see(event)
+    assert branch in ownbranches.pushed_of('Ttrial')
     t = dict(id="Ttrial", engine="pi", run="running", runId="r-current", cwd=str(repo),
              pid=os.getpid(), pidStarted=peers.started(os.getpid()), status="working")
     store.state.update(threads={"Ttrial": t}, permissions=[], messages=[])
@@ -129,13 +178,24 @@ else: sys.exit('read-only trial: forbidden gh invocation ' + repr(args))
         for path in legacy['rules']['sha']:
             legacy['rules']['sha'][path] = hashlib.sha256((baseline / path).read_bytes()).hexdigest()
         run("staging-reproduction", True, active_gate=legacy)
+        assert policy.command_verdict(trunk, str(repo), own_branches=[branch]).action == 'refuse'
         run("current-thread-run-repo-from-another-worktree", False)
+        for mode in ('missing-success', 'error', 'wrong-tool', 'orphan', 'duplicate'):
+            log.write_text(native_receipt(mode))
+            run('native-pi-' + mode, True)
+        log.write_text(receipt)
         usage.unlink()
         run("missing-launch-even-with-caller-branch-list", True,
             call_extra={"own_branches": [branch], "trunk_owner": True, "repo": name})
         usage.write_text(json.dumps(launch) + "\n")
-        log.write_text(json.dumps(events[0]) + "\n")
+        log.write_text("".join(json.dumps(ev) + "\n" for ev in events if ev.get("type") != "item.completed"))
         run("missing-successful-push", True)
+        forged = json.loads(json.dumps(events))
+        for event in forged:
+            if event.get('type') == 'item.completed' and event.get('item', {}).get('id') == 'push1':
+                event['item']['command'] = 'git push origin colleague/foreign'
+        log.write_text(''.join(json.dumps(event) + '\n' for event in forged))
+        run("forged-completion-command", True)
         log.write_text("".join(json.dumps(ev) + "\n" for ev in events))
         usage.write_text(json.dumps({**launch, "run": "r-old"}) + "\n")
         run("stale-evidence-run", True)
@@ -145,10 +205,17 @@ else: sys.exit('read-only trial: forbidden gh invocation ' + repr(args))
         run("foreign-thread-evidence", True)
         usage.write_text(json.dumps({**launch, "repo": "other/repo"}) + "\n")
         run("foreign-repository-evidence", True)
+        usage.write_text(json.dumps({**launch, "backfilled": True}) + "\n")
+        run("backfilled-launch", True)
         usage.write_text(json.dumps(launch) + "\n")
         t['runId'] = 'r-next'
         run("stale-hook-run", True)
         t['runId'] = 'r-current'
+        store.state['threads']['Tforeign'] = dict(run='running', runId='r-foreign', cwd=str(repo))
+        foreign_gate = json.loads(json.dumps(gate))
+        foreign_gate['rules'].update(thread='Tforeign', run='r-foreign')
+        run("forged-foreign-thread-hook", True, active_gate=foreign_gate)
+        store.state['threads'].pop('Tforeign')
         ownbranches.record("Tforeign", "git switch -c " + branch)
         run("conflicting-thread-claim", True)
         (config.DATA / 'own-branches' / 'Tforeign.json').unlink()
@@ -166,6 +233,9 @@ else: sys.exit('read-only trial: forbidden gh invocation ' + repr(args))
         fixture.write_text(json.dumps({"view": view, "compare": {"behind_by": 0}}))
         run("invalid-head", True)
         view['headRefOid'] = head
+        view['statusCheckRollup'][0]['conclusion'] = 'SUCCESS'
+        fixture.write_text(json.dumps({"view": view, "compare": {"behind_by": 0}, "check_head": 'b' * 40}))
+        run("head-moved-between-reads", True)
         view['mergeable'] = 'CONFLICTING'
         fixture.write_text(json.dumps({"view": view, "compare": {"behind_by": 1}}))
         run("behind-conflicting-base", True)

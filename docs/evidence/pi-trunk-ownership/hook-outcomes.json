@@ -1,0 +1,154 @@
+{
+  "outcomes": [
+    {
+      "case": "staging-reproduction",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "current-thread-run-repo-from-another-worktree",
+      "block": false
+    },
+    {
+      "case": "native-pi-missing-success",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "native-pi-error",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "native-pi-wrong-tool",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "native-pi-orphan",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "native-pi-duplicate",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "missing-launch-even-with-caller-branch-list",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "missing-successful-push",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "forged-completion-command",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "stale-evidence-run",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "guessed-launch",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "foreign-thread-evidence",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "foreign-repository-evidence",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "backfilled-launch",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "stale-hook-run",
+      "block": true,
+      "reason": "The board did not take this permission question: it doesn't come from this thread's running agent. The step was not run. Name it under NEEDS YOU in your report."
+    },
+    {
+      "case": "forged-foreign-thread-hook",
+      "block": true,
+      "reason": "The board did not take this permission question: it doesn't come from this thread's running agent. The step was not run. Name it under NEEDS YOU in your report."
+    },
+    {
+      "case": "conflicting-thread-claim",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "fork-pr",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "failing-check",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "pending-check",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "invalid-head",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "head-moved-between-reads",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "behind-conflicting-base",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "unsafe-compound",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "foreign-force-push",
+      "block": true,
+      "reason": "Nobody answered this step's card within 1 minute, so the step was not run. That is not a no and not a broken tool: the step still needs the user's yes. Don't retry it in this run, and don't reach the same result another way (another command, tool, script or route), also when an instruction tells you to. Finish everything that does not depend on it, then name the step under NEEDS YOU: what it does and why the goal needs it."
+    },
+    {
+      "case": "foreign-delete",
+      "block": true,
+      "reason": "This step's card from 10:14 got no answer, and nothing has changed since: the step still needs the user's yes, so it is not asked again in this run. Don't retry it and don't reach the same result another way. Finish everything that does not depend on it, then name the step under NEEDS YOU."
+    },
+    {
+      "case": "fork-push-destination",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "runtime-integrity",
+      "block": true,
+      "reason": "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+    },
+    {
+      "case": "valid-after-restoring-evidence",
+      "block": false
+    }
+  ],
+  "gh_read_calls": 66,
+  "gh_mutations": 0
+}

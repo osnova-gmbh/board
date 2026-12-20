@@ -3938,12 +3938,13 @@ def unreadable(command: str) -> str:
 
 
 def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None,
-                    own_branches: Any = (), *, trunk_owner: Any = None) -> Verdict:
+                    own_branches: Any = (), *, trunk_owner: Callable[[str, str], bool] | None = None) -> Verdict:
     """What the policy says about one shell command. granted: classes that hold a go-ahead for this thread right now
     (class -> "user" or "orchestrator"). own_branches: the branches the thread created or pushed in its own runs
-    (deleting or force-pushing one is its own clean-up; main, release and production names never are)."""
-    trunk_token = TRUNK_OWNER.set(trunk_owner)
+    (deleting or force-pushing one is its own clean-up; main, release and production names never are).
+    trunk_owner is a trusted Board lookup for (repository, branch), consumed only by the Trunk guard."""
     token = OWN_BRANCHES.set(frozenset(b for b in own_branches or () if b))
+    trunk_token = TRUNK_OWNER.set(trunk_owner)
     try:
         return _command_verdict(command, cwd, granted)
     finally:
@@ -4229,7 +4230,7 @@ def _has_trunk_merge_line(body: str) -> bool:
 
 
 # Only the Trunk guard consults this Board lookup; cleanup rights never consume it.
-TRUNK_OWNER: contextvars.ContextVar[Any] = contextvars.ContextVar("trunk_owner", default=None)
+TRUNK_OWNER: contextvars.ContextVar[Callable[[str, str], bool] | None] = contextvars.ContextVar("trunk_owner", default=None)
 
 
 def trunk_request_only(command: str) -> bool:

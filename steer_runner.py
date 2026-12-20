@@ -211,6 +211,7 @@ class PiAdapter(Adapter):
         self.ended_at = None
         self.final = None
         self.cost = 0.0                              # the run's cost in USD: Pi gives it per assistant message
+        self.command_tools = {}                     # native Pi tool id -> literal bash command awaiting completion
         self.compact = ""                            # the "compact" button: compact with this prompt, then end
         threading.Thread(target=self._settle_watch, daemon=True).start()
 
@@ -321,9 +322,22 @@ class PiAdapter(Adapter):
                     self.final = text
                     emit({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
         elif ty == "tool_execution_start":
-            a = ev.get("args") or {}
-            emit({"type": "item.started", "item": {"type": "command_execution",
-                                                   "command": a.get("command") or ev.get("toolName") or "tool"}})
+            a = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+            command, iid = a.get("command"), ev.get("toolCallId")
+            if ev.get("toolName") == "bash" and isinstance(command, str) and isinstance(iid, str) and iid:
+                self.command_tools[iid] = command
+                emit({"type": "item.started", "item": {"id": iid, "type": "command_execution", "command": command}})
+            else:
+                emit({"type": "item.started", "item": {"type": "command_execution",
+                                                       "command": command or ev.get("toolName") or "tool"}})
+        elif ty == "tool_execution_end":
+            iid = ev.get("toolCallId")
+            command = self.command_tools.pop(iid, None) if isinstance(iid, str) else None
+            if command is not None:
+                # Explicit native success only. Missing/error results never prove a push.
+                ok = ev.get("toolName") == "bash" and ev.get("isError") is False
+                emit({"type": "item.completed", "item": {"id": iid, "type": "command_execution", "command": command,
+                                                         "status": "completed" if ok else "failed", "exit_code": 0 if ok else 1}})
         elif ty in ("agent_end", "agent_settled"):
             with self.lock:
                 if ty == "agent_settled" and not self.undelivered:

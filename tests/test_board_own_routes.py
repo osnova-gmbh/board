@@ -18,7 +18,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import config, policy, web
 
-PERMISSION_BRIDGE = ("/api/perm/ask", "/api/perm/peek")      # asked by the bridge and the hook, never by a shell command
+PERMISSION_BRIDGE = ("/api/perm/ask", "/api/perm/peek", "/api/perm/trunk-ownership")      # asked by the bridge and the hook, never by a shell command
 
 
 class OwnRoutes(unittest.TestCase):
