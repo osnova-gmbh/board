@@ -36,6 +36,7 @@ only the first N characters of every message that goes into the session. Every m
 in <dir>/inbox-<session>.jsonl, whole.
 """
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -396,6 +397,17 @@ def trigger_answer(c, inp, direct=False):
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         return 200, json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]}), None
     if action == "get_run_log":
+        if c.get("log_port"):
+            conn = http.client.HTTPConnection("127.0.0.1", c["log_port"], timeout=5)
+            try:
+                conn.request("GET", "/" + inp["session_id"])
+                response = conn.getresponse()
+                body = response.read().decode()
+                if response.status != 200:
+                    return response.status, body, None
+                return 200, json.dumps({"next_cursor": None}), body
+            finally:
+                conn.close()
         lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
