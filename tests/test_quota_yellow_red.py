@@ -180,6 +180,10 @@ class Red(Base):
 
     def test_a_thread_on_a_red_engine_hands_over_at_its_turn_boundary(self):
         d = self.repo()
+        g = ["git", *config.GIT_SAFE, "-C", str(d)]
+        subprocess.run([*g, "add", "half.txt"], check=True)
+        subprocess.run([*g, "commit", "-qm", "tracked"], check=True)
+        (d / "half.txt").write_text("latest edit\n", encoding="utf-8")
         with store.lock:
             store.state["threads"]["T50"] = {"id": "T50", "engine": "claude", "cwd": str(d), "title": "red", "goal": "g",
                                              "status": "working", "run": "idle"}
@@ -197,8 +201,27 @@ class Red(Base):
         log = subprocess.run(["git", *config.GIT_SAFE, "-C", str(d), "show", "--stat", "--format=%s", "HEAD"],
                              capture_output=True, text=True, check=True).stdout
         self.assertIn("half.txt", log)
+        self.assertIn(wip, t["handoverNote"])
+        self.assertEqual(subprocess.check_output([*g, "show", f"{wip}:half.txt"], text=True), "latest edit\n")
         dec = [json.loads(x) for x in (TMP / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertTrue(any(x.get("decision") == "red-handover" and x.get("to") == "codex" for x in dec))
+
+    def test_failed_local_commit_keeps_the_session_and_edit(self):
+        d = self.repo()
+        g = ["git", *config.GIT_SAFE, "-C", str(d)]
+        before = subprocess.check_output([*g, "rev-parse", "HEAD"])
+        subprocess.run([*g, "config", "commit.gpgSign", "true"], check=True)
+        subprocess.run([*g, "config", "gpg.program", str(d / "missing-signing-program")], check=True)
+        ownbranches.record("T50", "git checkout -b work")
+        quota.see("claude", claude_line(0.97))
+        with store.lock:
+            t = store.state["threads"]["T50"] = {"id": "T50", "engine": "claude", "cwd": str(d), "status": "working"}
+            self.assertEqual(quota.red_handover("T50", t, "m1"), "")
+            self.assertEqual(t["engine"], "claude")
+            self.assertNotIn("failovers", t)
+            self.assertNotIn("handoverNote", t)
+        self.assertEqual(subprocess.check_output([*g, "rev-parse", "HEAD"]), before)
+        self.assertEqual((d / "half.txt").read_text(encoding="utf-8"), "half done\n")
 
     def test_yellow_or_a_red_target_keeps_the_thread_where_it_is(self):
         with store.lock:

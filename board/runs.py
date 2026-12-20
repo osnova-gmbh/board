@@ -1659,7 +1659,7 @@ def _read_run(
     # The end of a Red hand-over push turn: origin must hold its commit before the thread may leave the session
     # (git fetch, outside store.lock: quota.verify_wip)
     red_pending = t_snap.get("redHandover") if is_cloud_thread else None
-    wip_proof = quota.verify_wip(tid, t_snap) if isinstance(red_pending, dict) and red_pending.get("msg") == msg.get("id") \
+    wip_proof = quota.verify_wip(tid, t_snap, final or "") if isinstance(red_pending, dict) and red_pending.get("msg") == msg.get("id") \
         else None
     overflow_repo = cloudoverflow.repo_of(t_snap) if need_cloud_probe else ""      # (git: outside the lock)
     from . import cloudturns, delivery

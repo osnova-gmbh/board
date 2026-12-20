@@ -19,6 +19,7 @@ it (docs/research/quota-telemetry-throttling.md, section 7, phases 1, 3 and 4).
 Settings (board-settings.json "continuity"): "yellow": 80, "red": 95 (percent of a window), "quota": false turns all of
 this off. Only with continuity enabled does anything move; the readings are kept either way (GET /api/quota)."""
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -247,9 +248,10 @@ WIP_SUBJECT = "wip: hand-over to {new}"
 WIP_PUSH = ("(board: this subscription is close to its usage limit, so the thread moves to {new} after this turn. "
             "Before anything else, save the work for {new} in exactly one commit and push it: git add -A, then "
             "git commit --allow-empty with the subject line \"" + WIP_SUBJECT + "\" and, as its body, a short hand-over "
-            "note for {new} (what is done, what is left, what to do next, anything half-finished), then git push origin "
+            "note for {new} (done, left, next, half-finished), ending with a separate trailer line "
+            '"Board-Handover: {token}". Then git push origin '
             "HEAD:{branch}. The board checks that commit on origin before {new} starts; without it the thread stays here. "
-            "Do no other work in this turn. Reply with the branch name and the commit sha you pushed.)")
+            "Do no other work in this turn. Reply with a line WIP-SHA: followed by a space and the full git rev-parse HEAD hash.)")
 NOTE_MAX = 2000                       # characters of the session's hand-over note carried into the next engine's note
 
 
@@ -294,7 +296,7 @@ def _window_facts(old: str) -> tuple[float, str]:
     return used, resets
 
 
-def verify_wip(tid: str, t: Thread) -> dict[str, Any]:
+def verify_wip(tid: str, t: Thread, answer: str) -> dict[str, Any]:
     """The proof a cloud session's hand-over push landed, read from origin itself (the cloud runner reports no exit
     status, so the session's word is not enough): the branch is fetched in the thread's folder and its tip must be the
     hand-over commit (subject WIP_SUBJECT) with a note in its body. {"sha", "subject", "note", "branch"}, or
@@ -316,19 +318,32 @@ def verify_wip(tid: str, t: Thread) -> dict[str, Any]:
             return 1, type(e).__name__
         return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip()
 
-    rc, out = git("fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}")
+    token = pending.get("token")
+    hashes = re.findall(r"(?m)^WIP-SHA: ([0-9a-f]{40}|[0-9a-f]{64})[ \t]*$", answer)
+    if not token or len(hashes) != 1:
+        return {"error": "missing or ambiguous hand-over revision", "branch": branch}
+    expected = hashes[0]
+    ref = f"refs/heads/{branch}"
+    rc, out = git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref)
     if rc:
         return {"error": f"git fetch origin {branch} failed: {out[:200]}", "branch": branch}
-    rc, out = git("log", "-1", "--format=%H%x00%s%x00%b", "FETCH_HEAD")
+    # FETCH_HEAD is shared by concurrent fetches. Read the immutable object and check this exact remote ref.
+    rc, out = git("ls-remote", "--refs", "origin", ref)
+    if rc or out != f"{expected}\t{ref}":
+        return {"error": "origin does not point to this turn's hand-over revision", "branch": branch}
+    rc, out = git("log", "-1", "--format=%H%x00%s%x00%b", expected)
     if rc or out.count("\0") < 2:
         return {"error": f"no commit on origin/{branch}", "branch": branch}
     sha, subject, body = out.split("\0", 2)
     if subject.strip() != WIP_SUBJECT.format(new=new):
         return {"error": f"the tip of origin/{branch} is not the hand-over commit ({subject.strip()[:80]!r})",
                 "branch": branch, "sha": sha}
-    if not body.strip():
+    note, _, trailer = body.strip().rpartition("\n")
+    if sha != expected or trailer != f"Board-Handover: {token}":
+        return {"error": "hand-over commit belongs to another turn", "branch": branch}
+    if not note.strip():
         return {"error": f"the hand-over commit {sha[:12]} on origin/{branch} carries no note", "branch": branch, "sha": sha}
-    return {"sha": sha, "subject": subject.strip(), "note": body.strip()[:NOTE_MAX], "branch": branch}
+    return {"sha": sha, "subject": subject.strip(), "token": token, "note": note.strip()[:NOTE_MAX], "branch": branch}
 
 
 def red_handover(tid: str, t: Thread, msg_id: str = "", *,
@@ -363,11 +378,12 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
     used, resets = _window_facts(old)
     if from_cloud:
         branch = _session_branch(tid, t) or f"wip/{tid.lower()}-handover"   # always one the board can check
+        token = uuid.uuid4().hex
         push = {"id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "state": "queued", "now": True,
                 "principal": "board", "redHandover": True,
-                "text": WIP_PUSH.format(new=new, branch=branch)}
+                "text": WIP_PUSH.format(new=new, branch=branch, token=token)}
         store.state["messages"].append(push)
-        t["redHandover"] = {"from": old, "to": new, "msg": push["id"], "at": store.now(), "after": msg_id,
+        t["redHandover"] = {"token": token, "from": old, "to": new, "msg": push["id"], "at": store.now(), "after": msg_id,
                             "used": round(used, 1), "resets": resets, **({"branch": branch} if branch else {})}
         t["now"] = f"{old} near its limit: its session pushes its work, then {new} takes over"
         store.log_decision({"thread": tid, "decision": "red-handover-push", "from": old, "to": new, "source": "rule",
@@ -377,7 +393,18 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
                                       f"its work in one turn, then {new} takes the thread"})
         return ""
     why = "usage near its limit (Red)"
-    wip = continuity.wip_commit(tid, t, why)
+    snapshot = dict(t)
+    store.lock.release()
+    try:
+        wip = continuity.red_wip(tid, snapshot, why)
+    finally:
+        store.lock.acquire()
+    if store.state["threads"].get(tid) is not t or t != snapshot or tid in store.procs:
+        return ""
+    if wip is None:
+        store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
+                            "source": "rule", "reason": "local work could not be saved, keeping the current session"})
+        return ""
     t.pop(continuity.SIDS.get(new, ""), None)
     t["engine"], t["model"] = new, ("" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
     t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, wip)
@@ -402,7 +429,8 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
     old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
     if not new or new == old or new not in cloud.PROVIDERS:
         return ""
-    if not proof.get("sha") or proof.get("error"):
+    if (not proof.get("sha") or proof.get("error") or not pending.get("token")
+            or proof.get("token") != pending["token"] or pending.get("msg") != msg_id):
         t["now"] = f"{old} near its limit: its hand-over commit is not on origin, so it stays on its session"
         store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
                             "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
