@@ -87,7 +87,7 @@ nobody answered in time), the orchestrator's run (`ORCH`) or a verified relay ma
 `/api/send`, as the user would. The yes approves the step's kinds in the approver's own name (`grants.approve_held`):
 
 * recorded as theirs, never the user's: `goAheads.approved[<class>] = {by, at, step}` on the thread, `heldApproved: {by,
-  classes}` on the message (the page shows "approved the held step in its own name: …"), and a `held-approved` entry in
+  classes}` on the message (visible supervisor messages show the approver, internal ORCH prompts stay hidden), and a `held-approved` entry in
   the decision log with `by` (`ORCH` or `supervisor:<via>`), `class`, `classes` and `step`;
 * the board's command check then lets the step's commands through as it would on the user's yes; a no from the user
   takes it back;

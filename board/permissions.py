@@ -144,7 +144,7 @@ FORBIDDEN_CHARS = set("()[]{}$@`;&|<>\n\r")
 # git runs programs named in a repository's config even for reads: core.fsmonitor (status, diff, ls-files), an external
 # diff or textconv (diff, log, show), gpg (signatures), aliases, submodules' own configs. The thread's agent can write
 # that config, and Claude's Bash tool keeps its working folder between calls, so the board can't know which repository a
-# `git status` runs in. So git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
+# `git status` runs in. So bare git commands are never auto-allowed here: they get a card (unless Claude's own mode allows them).
 # The decision engine gets its git facts from git_facts() instead, which switches all of that off.
 NEVER_AUTO = {"git"}
 
@@ -289,6 +289,172 @@ def safe_command(cmd, cwd=None):
                 return False
         return True
     return False
+
+
+def _local_name(folder: str, word: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", word) and ".." not in word
+                and paths_inside(folder, [word]))
+
+
+def _simple_read(part: str, folder: str) -> bool:
+    # Split only a deliberately small Bash grammar. Quoting is supported solely for
+    # a single SELECT, with no functions except count(*), extensions or dot commands.
+    # -readonly alone still executes ~/.sqliterc. Match the exact hardened
+    # invocation returned by the bridge, including the empty init file.
+    sql_prefix = f"sqlite3 -batch -safe -init {os.devnull} -readonly "
+    sql = re.fullmatch(re.escape(sql_prefix) + r"""([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
+                       r"""(?: +limit +[0-9]+)?;?)\2""", part, re.I | re.ASCII)
+    if sql:
+        return (_local_name(folder, sql[1]) and not is_secret_path((pathlib.Path(folder) / sql[1]).resolve()))
+    if not re.fullmatch(r"[a-zA-Z0-9_.,:/= +\-]+", part):
+        return False
+    words = part.split()
+    if words[:2] == ["mkdir", "-p"]:
+        return len(words) == 3 and _local_name(folder, words[2])
+    if words[:1] == ["git"]:
+        # Only the hardened argv submitted by the bridge. Bare git can execute
+        # repository-configured helpers, even for status (see NEVER_AUTO).
+        prefix = ["git", *config.GIT_SAFE]
+        tail = words[len(prefix):]
+        if words[:len(prefix)] != prefix:
+            return False
+        # Even with GIT_SAFE, status can execute a clean filter from .gitattributes.
+        return (tail[:4] == ["log", "--no-ext-diff", "--no-textconv", "--no-show-signature"]
+                and all(re.fullmatch(r"--oneline|--decorate|--all|--graph|-n?\d+|-n|\d+|HEAD", w) for w in tail[4:]))
+    return words[0] in {"cat", "head", "tail", "wc", "pwd", "ls", "grep", "rg", "gh"} and safe_command(part, folder)
+
+
+def _new_order_path(folder: str, name: str) -> bool:
+    # Plain, dedicated payload names only. Do not follow links or overwrite existing files.
+    if not re.fullmatch(r"(?:order|orch-send)(?:-[A-Za-z0-9_-]{1,64})?\.json", name):
+        return False
+    path = pathlib.Path(folder) / name
+    if policy.file_verdict("Write", {"file_path": str(path)}, folder, str(config.DATA)).action != "allow":
+        return False
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _order_json(value: str) -> bool:
+    try:
+        body = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(body, dict) and set(body) == {"thread", "text"}
+            and isinstance(body["thread"], str) and bool(re.fullmatch(r"T[0-9]+", body["thread"]))
+            and isinstance(body["text"], str) and bool(body["text"].strip()))
+
+
+def _order_write(command: str, folder: str) -> bool:
+    # Fixed format, quoted literal and noclobber. No interpolation or arbitrary redirection.
+    match = re.fullmatch(r"\(set -C && printf '%s' '([^'\r\n]+)' > ([A-Za-z0-9_.-]+)\)", command)
+    return bool(match and _order_json(match[1]) and _new_order_path(folder, match[2]))
+
+
+def _board_call(command: str) -> bool:
+    # One literal URL, no second transfer, config, proxy, redirect or output options.
+    # shlex alone would erase the distinction between quoted JSON and Bash
+    # brace expansion. Accept only complete literal tokens, never interpolation.
+    literal = r"""(?:[a-zA-Z0-9_@./:-]+|'[^']*'|"(?:[^"\\]|\\["\\])*")"""
+    if (re.search(r"[\x00-\x1f$`]", command)
+            or not re.fullmatch(rf"curl(?: +{literal})+", command)):
+        return False
+    args = shlex.split(command)
+    # Disable ~/.curlrc and ambient proxies before any other options.
+    if args[:4] != ["curl", "-q", "--noproxy", "*"]:
+        return False
+    origin = f"http://127.0.0.1:{config.PORT}"
+    route = ""
+    data = post = False
+    it = iter(args[4:])
+    for arg in it:
+        if not route and arg.startswith(origin + "/api/"):
+            route = arg.removeprefix(origin + "/api/")
+            if route not in ("health", "send"):
+                return False
+        elif arg in ("-s", "-sS", "-fsS", "--silent", "--show-error", "--fail"):
+            continue
+        elif arg in ("-X", "--request") and next(it, "") == "POST":
+            post = True
+        elif arg in ("-H", "--header") and next(it, "") in ("Origin: " + origin, "Content-Type: application/json"):
+            continue
+        elif arg in ("-d", "--data", "--data-binary", "--data-raw") and not data:
+            # curl opens @file at execution, after our permission check. Only
+            # literal JSON binds the approved bytes to the actual transfer.
+            data = _order_json(next(it, ""))
+            if not data:
+                return False
+        else:
+            return False
+    if route == "health":
+        return not post and not data
+    return data and route == "send"
+
+
+# Under store.lock. Only the latest run per thread, bounded by the step decision cap.
+# Normalize whitespace between literal words only. Preserve every operand and flag.
+_run_steps: dict[str, tuple[str, set[tuple[str, tuple[str, ...]]]]] = {}
+
+
+def _command_shape(req: dict[str, Any]) -> tuple[str, ...]:
+    inp = req.get("input")
+    if req.get("tool") != "Bash" or not isinstance(inp, dict) or set(inp) - {"command", "description", "timeout"}:
+        return ()
+    command = inp.get("command")
+    if not isinstance(command, str) or not re.fullmatch(r"[a-zA-Z0-9_. +/=-]{1,2048}", command):
+        return ()
+    words = tuple(command.split())
+    # The bridge cannot bind a future invocation to the same executable,
+    # scripts, dependencies or config. Never retain such approvals, even for
+    # identical argv. These Bash builtins only inspect names or shell state.
+    if words in (("pwd", "-P"), ("pwd", "-L"), ("jobs", "-p")):
+        return words
+    if (len(words) == 3 and words[:2] in (("type", "-t"), ("command", "-v"))
+            and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", words[2])):
+        return words
+    return ()
+
+
+def remember_step(t: dict[str, Any], req: dict[str, Any]) -> None:
+    tid, run = str(req.get("thread") or ""), str(req.get("run") or "")
+    shape = _command_shape(req)
+    if not tid or not run or run != t.get("runId") or not shape:
+        return
+    if tid not in _run_steps or _run_steps[tid][0] != run:
+        _run_steps[tid] = (run, set())
+    _run_steps[tid][1].add((str(req.get("cwd") or t.get("cwd") or ""), shape))
+
+
+def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -> str:
+    # _route checks current refusals, secrets and command classes before every lookup.
+    if req["tool"] != "Bash" or not cwd or policy.tier("flagged-step") == policy.U:
+        return ""
+    memo = _run_steps.get(str(req.get("thread")))
+    if memo and memo[0] == req.get("run") == t.get("runId") and (cwd, _command_shape(req)) in memo[1]:
+        return "the orchestrator already allowed this command in this run"
+    if cwd != t.get("cwd"):
+        return ""
+    if req.get("thread") == t.get("id") == "ORCH":
+        if _board_call(command):
+            return "ORCH calling this Board’s local API"
+        if _order_write(command, cwd):
+            return "ORCH creating a Board send payload"
+    parts = re.split(r"&&|\||;(?=\s|$)", command)
+    if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
+        return "read-only commands or directory creation with mkdir -p"
+    return ""
+
+
+def _log_rule(req: dict[str, Any], more: dict[str, Any]) -> None:
+    if more.get("by") == "rule" and req.get("tool") in ("Bash", "PowerShell"):
+        store.log_decision({"thread": req["thread"], "decision": "step", "verdict": "allow", "source": "rule",
+                            "reason": more.get("why", "standing shell permission or safe command"),
+                            "inputs": {"run": req.get("run"), "request": req["id"]}})
 
 
 def auto_allow(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
@@ -716,6 +882,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
                                         "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
         # A standing shell permission does not cover an unclassified extra step.
+        if not v.classes and (why := _step_rule(t, req, command, cwd)):
+            return "allow", {"by": "rule", "why": why}
         if not v.classes and auto_allow(t, req):
             return "allow", {"by": "rule"}
     elif auto_allow(t, req):
@@ -1027,6 +1195,7 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             store.state["permissions"].append(req)
             if t:
                 t["status"] = "need"
+    _log_rule(req, more)
     store.save_and_push()
     return what
 
@@ -1067,6 +1236,7 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
         store.state["permissions"].append(req)
         engine_step_ran(req)
         went_through(t, req)
+    _log_rule(req, more)
     store.save_and_push()
     return {"allow": True, "why": str(more.get("why") or "")}
 
