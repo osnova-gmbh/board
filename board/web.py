@@ -105,7 +105,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
 # the board's own GitHub call counts and limits (board/ghcalls.py); and non-sensitive server health (/api/health).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health", "/api/quota"}
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
