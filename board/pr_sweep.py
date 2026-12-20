@@ -242,30 +242,38 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
 
 
 def _queue_review(tid, repo, number, head, kind, level="deep"):
-    """Use the saved review snapshot, even when the gate measured a different worktree."""
+    """Return whether a saved verdict prevented admission, so merge requests can flag stale approvals."""
+    existing_verdict = False
+
     def matches(seen):
         return any(str(src.get("repo")).lower() == repo.lower() and str(src.get("pr")) == str(number)
                    and src.get("head") == head for src in [seen, *seen.get("src", [])])
 
     def eligible():
+        nonlocal existing_verdict
         # Admission runs under store.lock. A failed launch or empty verdict can still be retried.
         t = store.state["threads"].get(tid)
         if not t or reviewgate.empty_exhausted(t, kind, head):
             return False
-        if matches(t.get("reviewOk", {}).get(kind, {})) or matches(t.get("reviewFix", {}).get(kind, {}).get("seen", {})):
+        if any(m.get("recoveryHead") == head and m.get("recoveryPr") == number
+               and m.get("recoveryRepo") == repo and m.get("review") == kind
+               and m.get("state") in ("queued", "running") for m in store.state["messages"]):
             return False
+        verdict = matches(t.get("reviewOk", {}).get(kind, {})) or matches(t.get("reviewFix", {}).get(kind, {}).get("seen", {}))
         for child in store.state["threads"].values():
             if child.get("reviewKind") != kind or not matches(child.get("reviewSeen") or {}):
                 continue
-            if child.get("reviewVerdict") or (not child.get("reviewDone") and child.get("status") != "done"):
+            if child.get("reviewVerdict"):
+                verdict = True
+            elif not child.get("reviewDone") and child.get("status") != "done":
                 return False
-        return not any(m.get("recoveryHead") == head and m.get("recoveryPr") == number
-                       and m.get("recoveryRepo") == repo and m.get("review") == kind
-                       and m.get("state") in ("queued", "running") for m in store.state["messages"])
+        existing_verdict = verdict
+        return not verdict
 
     threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
                     auto=True, review=kind, reviewLevel=level, recoveryHead=head, recoveryPr=number,
                     recoveryRepo=repo, eligible=eligible)
+    return existing_verdict
 
 
 def queue(repo, cwd, p, tid, *, default_branch=""):

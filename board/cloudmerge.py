@@ -330,9 +330,11 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
                 can_start = (not reviewgate.empty_exhausted(current, "quality", sha)
                              and reviewgate.starts(current) < reviewgate.MAX_REVIEWS)
             if can_start:
-                pr_sweep._queue_review(tid, repo.lower(), pr, sha, "quality")
-                continue
-            _handoff(info_out, "independent approval required, review limit reached")
+                if not pr_sweep._queue_review(tid, repo.lower(), pr, sha, "quality"):
+                    continue
+                _handoff(info_out, "saved review does not provide independent approval for this thread")
+            else:
+                _handoff(info_out, "independent approval required, review limit reached")
         if not res["ok"]:
             key = [repo.lower(), pr, sha.lower(), res["reason"]]
             with store.lock:

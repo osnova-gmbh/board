@@ -225,6 +225,16 @@ class CloudMerge(BoardCase):
         self.assertEqual([m.get("review") for m in self.store.state["messages"]], ["quality"])
         self.assertFalse(self.mutations)
 
+    def test_unusable_review_pass_hands_off_once_without_landing(self):
+        from board import events
+        quality = self.store.state["threads"]["T9"]["reviewOk"]["quality"]
+        quality["verdict"] = "ok"
+        for _ in range(2):
+            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
+        self.assertEqual([e["decision"] for e in events.events_box()["pending"]], ["handoff"])
+        self.assertFalse(self.store.state["messages"])
+        self.assertFalse(self.mutations)
+
     def test_merge_handoffs_survive_consumption_and_allow_changed_head_or_reason(self):
         from board import events
         repo = "osnova-gmbh/board"
