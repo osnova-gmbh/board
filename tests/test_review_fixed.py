@@ -30,9 +30,11 @@ class ReviewFixed(unittest.TestCase):
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
 
-    def run_message(self, tid, **flags):
+    def run_message(self, tid, pending=None, answer="Fixed both.\nDONE: fixed", **flags):
         t = {"id": tid, "title": "x", "engine": "claude", "run": "idle", "status": "idle", "cwd": str(TMP),
              "options": [], "effort": "high"}
+        if pending:
+            t["reviewPending"] = pending
         store.state["threads"][tid] = t
         msg = {"id": "m-" + tid, "thread": tid, "text": "fix the findings", "state": "queued", "at": store.now(), **flags}
         store.state["messages"].append(msg)
@@ -43,7 +45,7 @@ class ReviewFixed(unittest.TestCase):
                 mock.patch.object(store, "save_and_push"):
             runs.start_run(tid, msg)
         lines = [{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"},
-                 {"type": "result", "is_error": False, "result": "Fixed both.\nDONE: fixed", "total_cost_usd": 0.5,
+                 {"type": "result", "is_error": False, "result": answer, "total_cost_usd": 0.5,
                   "num_turns": 7, "modelUsage": {"claude-sonnet-5-5": {"costUSD": 0.5}},
                   "model_usage_since_last_result": {"claude-sonnet-5-5": {"costUSD": 0.5}}}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
@@ -66,6 +68,20 @@ class ReviewFixed(unittest.TestCase):
         # the run's own spend and turns are in the ledger
         r = usage.load()[0][t["runId"]]
         self.assertEqual((r["spend"], r["agentTurns"]), (0.5, 7))
+
+    def test_incomplete_response_does_not_claim_a_fix(self):
+        t, msg = self.run_message("T1", reviewFix="T9", pending={"T9": ["1", "2"]},
+                                  answer="RESOLUTION T9.1: fixed abcdef1")
+        self.assertEqual(t["reviewPending"], {"T9": ["2"]})
+        self.assertEqual(msg["state"], "failed")
+        self.assertEqual(self.logged("review-fixed"), [])
+
+    def test_complete_response_with_reason_is_recorded(self):
+        t, msg = self.run_message("T1", reviewFix="T9", pending={"T9": ["1", "2"]},
+                                  answer="RESOLUTION T9.1: fixed abcdef1\nRESOLUTION T9.2: unfixed outside the task")
+        self.assertFalse(t["reviewPending"])
+        self.assertEqual(msg["state"], "answered")
+        self.assertEqual(self.logged("review-fixed")[0]["from"], "T9")
 
     def test_an_ordinary_run_logs_nothing(self):
         self.run_message("T2")
