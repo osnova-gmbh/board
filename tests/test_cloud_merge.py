@@ -4,6 +4,7 @@ import os
 import subprocess
 import stat
 import sys
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -505,7 +506,29 @@ class CloudMerge(BoardCase):
         """cloudobserve applies a finished Codex cloud turn's history; cloudmerge's real worker verifies the persisted
         native push evidence and merges the pinned head through the gh process, while an unrelated finished message
         that changed in memory stays isolated."""
-        from board import cloudobserve, cloudturns
+        from board import cloudobserve, cloudturns, summaries
+        # Observe real threads without replacing their work. Seeing `pr merge` in
+        # the process log is earlier than completion: attribution, summary and
+        # merge feedback can still write BOARD_DATA during fixture teardown.
+        workers = []
+        real_thread = threading.Thread
+        targets = {self.cm._work, self.cm._attribute_references, summaries.summarize_then_settle}
+
+        def tracked_thread(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            if kwargs.get("target") in targets:
+                workers.append(worker)
+            return worker
+
+        def join_workers():
+            for worker in workers:
+                worker.join(timeout=30)
+                self.assertFalse(worker.is_alive(), f"cloud worker did not finish: {worker.name}")
+
+        self.enterContext(patch.object(threading, "Thread", tracked_thread))
+        # LIFO cleanup: drain writers before the telemetry queue, module and
+        # environment restoration, and removal of the disposable directory.
+        self.addCleanup(join_workers)
         self.persist_native_push_evidence()
         now_iso = self.store.now()
         other_msg = {"id": "m_other", "thread": "T_OTHER", "state": "answered", "answeredAt": now_iso, "answer": "Original answer"}
@@ -525,9 +548,7 @@ class CloudMerge(BoardCase):
         with patch.object(self.store, "background", True):
             cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
         self.assertFalse(cloudturns.has_guard("T9"))
-        deadline = time.monotonic() + 10
-        while not self.mutations and time.monotonic() < deadline:
-            time.sleep(0.05)
+        join_workers()
         self.assertEqual(self.mutations, [["pr", "merge", "12", "-R", "osnova-gmbh/board", "--admin", "--merge",
                                           "--match-head-commit", self.sha]])
         persisted = self.store.load()
