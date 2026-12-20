@@ -9,13 +9,13 @@ import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continuity-recovery-"))
 os.environ["BOARD_DATA"] = str(TMP)
-os.environ["BOARD_SETTINGS"] = str(TMP / "settings.json")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import config, continuity, store
 
 assert config.DATA == TMP
+config.SETTINGS_FILE = TMP / "settings.json"
 
 
 def stamp(ahead=0):
