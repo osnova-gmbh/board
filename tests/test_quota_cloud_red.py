@@ -30,8 +30,9 @@ BIN = TMP / "bin"
 CODEX_SCRIPT = TMP / "fake_codex.py"
 CODEX_SCRIPT.write_text("import sys\nprint('Usage: codex exec [--cloud] [--json]') if '--help' in sys.argv else None\n",
                         encoding="utf-8")
-CODEX = os.environ["BOARD_CODEX_CLOUD"] = stand_in.make_python_cli(BIN, CODEX_SCRIPT, name="codex-exec")
-CLAUDE = os.environ["BOARD_CLAUDE"] = stand_in.make_claude(BIN)   # (kept here: other files in a worker set their own)
+# set in the environment only while a test of this file runs: other files in the same worker read these too
+CODEX = stand_in.make_python_cli(BIN, CODEX_SCRIPT, name="codex-exec")
+CLAUDE = stand_in.make_claude(BIN)              # the cloud runner gets it in its config, as the board passes it
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import cloud, config, ownbranches, quota, runs, store
@@ -50,8 +51,8 @@ class CloudRed(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
         self.ctl = self.dir / "ctl.json"
-        self._env = {k: os.environ.get(k) for k in ("BOARD_CLAUDE", "BOARD_CODEX_CLOUD")}
-        os.environ.update(BOARD_CLAUDE=CLAUDE, BOARD_CODEX_CLOUD=CODEX)
+        self._env = {k: os.environ.get(k) for k in ("BOARD_CODEX_CLOUD",)}
+        os.environ["BOARD_CODEX_CLOUD"] = CODEX
         self.ctl.write_text(json.dumps({"dir": str(self.dir / "fake"), "branch": BRANCH}), encoding="utf-8")
         self._setting = config.setting
         config.setting = lambda k, d=None: dict(SETTINGS) if k == "continuity" else self._setting(k, d)
@@ -102,7 +103,7 @@ class CloudRed(unittest.TestCase):
         return [d for d in map(json.loads, lines) if d.get("decision") == kind and d.get("thread") == "T5"]
 
     def test_a_red_cloud_thread_pushes_its_work_then_moves_to_the_next_provider(self):
-        self.assertEqual(cloud.available_providers() >= {"claude", "codex"}, True)
+        self.assertIn("codex", cloud.available_providers())      # the successor runs here; the Red one may not
         quota.see("claude", red_line())                      # the account's usage, read from one of its runs
         self.assertEqual(quota.level("claude"), "red")
         first = {"id": "m1", "thread": "T5", "text": "build the parser", "at": store.now(), "state": "running",
