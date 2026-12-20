@@ -299,6 +299,8 @@ class UpdateBoardTest(unittest.TestCase):
 
     def test_stopped_board_with_a_recorded_run_is_started_and_the_thread_is_checked(self):
         self.make_venv()
+        self.start_server()      # a real board writes its own schema into board.db first; then it is stopped again
+        self.stop_server()
         agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"])     # a stand-in agent process the board may act on
         self.addCleanup(agent.kill)
         self.seed_db("running", pid=agent.pid)
