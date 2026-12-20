@@ -1857,7 +1857,7 @@ class ParkedOnStart(Checked):
         self.assertTrue(cloudturns.has_guard("T1"))                         # never retired here
         self.assertNotIn("parkedRecovered", self.t)
 
-    def test_a_chain_exhausted_on_a_refused_model_is_left_asking(self):
+    def test_a_legacy_exhausted_model_question_is_handed_off_once(self):
         from board import parked
         self.t.update(cloud=False, needs="Every engine in your work order failed. Retry it, or move it to done?",
                       chainExhausted={"at": store.now(), "msg": self.msg["id"],
@@ -1865,8 +1865,11 @@ class ParkedOnStart(Checked):
                                              "refused on codex"})
         self.t.pop("cloudProvider")
         self.msg["account"] = "model"
+        self.assertEqual(parked.recover(start=False), ["T1"])
         self.assertEqual(parked.recover(start=False), [])
-        self.assertTrue(self.t.get("chainExhausted"))
+        self.assertEqual(self.t["retry"]["exhausted"], "failover")
+        self.assertFalse(self.t["needs"])
+        self.assertEqual(self.decisions().count("handoff"), 1)
 
 
 if __name__ == "__main__":
