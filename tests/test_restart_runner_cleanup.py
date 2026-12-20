@@ -66,10 +66,11 @@ def start_runner(case):
 
     def running():
         t = case.state()["threads"]["C1"]
-        if t.get("pid") and list((case.data / "logs").glob("C1-*.jsonl")):
-            log = next((case.data / "logs").glob("C1-*.jsonl"))
-            if "tick 1" in log.read_text(encoding="utf-8"):
-                return t
+        # The board can first answer a message of its own (a short verification run), so C1 can have several run logs
+        # in any name order; the runner under test is the one that is still ticking.
+        if t.get("pid") and any("tick 1" in log.read_text(encoding="utf-8", errors="replace")
+                                for log in (case.data / "logs").glob("C1-*.jsonl")):
+            return t
         return None
 
     thread = case.wait_for(running, 120, "the real test runner's first output")
