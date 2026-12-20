@@ -5,6 +5,7 @@ from http_board import HTTPBoard
 
 
 ROUTES = [
+    ("board view", "/api/orch/view", {}),
     ("hold", "/api/threads/hold", {"thread": "T5", "why": "probe"}),
     ("release", "/api/threads/release", {"thread": "T5"}),
     ("wait", "/api/threads/wait", {"thread": "T5", "cancel": True}),
@@ -43,6 +44,12 @@ class EveryRouteRefusesWhoItCantName(HTTPBoard):
             self.assertEqual(self.snapshot(), before)
         self.assertTrue(any(e["decision"] == "agent-refused" and "other than the orchestrator" in e["message"]
                             for e in self.decisions()))
+
+    def test_orchestrator_can_fetch_a_full_view(self):
+        result = self.post_as(self.caller("ORCH"), "/api/orch/view", {})
+        self.assertIn("- T5:", result["view"])
+        self.assertIn("- T6:", result["view"])
+        self.assertIn("<<UNTRUSTED", result["view"])
 
     def test_orchestrator_and_browser_can_rename_and_group_threads(self):
         proc = self.caller("ORCH")
