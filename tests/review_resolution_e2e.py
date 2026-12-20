@@ -5,10 +5,11 @@ What it checks, with the board's own code and real runner processes:
       the review starts on Codex, which ends on one engine error; the SAME review thread starts again on Claude
       and Claude's real answer (a VERDICT block) is the review's verdict. No second review thread for the commit.
   gate <pr>
-      a pull request of this repository at its current head: a changes-needed review blocks its MERGE REQUEST
-      (cloudmerge.request names the open RESOLUTION items), the work thread answers each finding, and a real
-      Claude review of the same head decides it: approve lets the request through to the landing step, which is
-      replaced by a recorder here (this check never merges anything).
+      a pull request of this repository at its current head: a changes-needed review (injected) blocks its MERGE
+      REQUEST (cloudmerge.request names the open RESOLUTION items), answered findings alone don't let it through, and
+      an approve (injected) on that head does, to the landing step, which is a recorder here (nothing is merged).
+  gate-claude <pr>
+      the real Claude reviews that head (Codex out: injected usage limit) and its own verdict decides the request.
 
 What is real and what is injected (said again in every row it prints):
   - Codex is a stand-in CLI (written to the temp folder) that prints Codex's real error lines: the Antigravity
@@ -23,6 +24,7 @@ What is real and what is injected (said again in every row it prints):
 Not part of CI: it spends real Claude runs (a few minutes each).
 Run:  python -I tests/review_resolution_e2e.py codex-env codex-access codex-usage codex-silent
       python -I tests/review_resolution_e2e.py gate 1234
+      python -I tests/review_resolution_e2e.py gate-claude 1234
 """
 from __future__ import annotations
 
@@ -135,6 +137,13 @@ class Board:
         decider.ENGINE = lambda prompt, cwd: ("DECISION: park\nREASON: the check decides nothing more\nWAITS FOR: inspection", {})
         decider.ENGINE_FALLBACK = None
         self.parent_engine = parent_engine
+        # the board's own HTTP server: the review's permission hook (policy_hook.py) asks it about every command
+        import threading
+        from board import app, web
+        self.server = app.Server(("127.0.0.1", 0), web.H)
+        config.PORT = self.server.server_port
+        os.environ["BOARD_PORT"] = str(self.server.server_port)
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
 
     def calls(self):
         return [(c["engine"], c["action"]) for c in json.loads(self.ctl.read_text(encoding="utf-8")).get("calls", [])]
@@ -204,10 +213,10 @@ def codex_error(kind: str):
 
 
 def gate(pr: str):
-    from board import cloudmerge, ghcalls, reviews, store
     info = json.loads(gh_api(f"repos/{REPO}/pulls/{pr}"))
     head, branch = info["head"]["sha"], info["head"]["ref"]
     b = Board("gate", codex=["answer:" + CHANGES])
+    from board import cloudmerge, ghcalls, reviews, store
     ghcalls.RUNNER = rest_runner
     work = b.tmp / "work"
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(HERE), str(work)], check=True)
@@ -234,22 +243,47 @@ def gate(pr: str):
         not res2.get("ok") and not landed, f"reviewPending {t.get('reviewPending')}; request -> {res2}")
 
     q = json.loads(b.ctl.read_text(encoding="utf-8"))
-    q["codex"] = ["usage"]                     # injected: Codex is out, so the head's second review runs on the real Claude
+    q["codex"] = ["answer:VERDICT: approve"]          # injected: the stand-in Codex approves this head
     b.ctl.write_text(json.dumps(q), encoding="utf-8")
-    rtid2, _ = b.review({**rec}, wait_s=1500)
-    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == rtid2), {})
-    verdict = reviews.verdict_block(str(last.get("answer") or "")).get("verdict", "")
+    rtid2, _ = b.review({**rec}, wait_s=300)
     res3 = cloudmerge.request("T1", REPO, int(pr), head)
     ok_seen = (t.get("reviewOk") or {}).get("quality") or {}
-    say(f"Claude's review {rtid2} on {head[:10]} answered:\n" + str(last.get("answer") or "")[:3000])
-    if verdict == "approve":
-        row("gate: a real Claude approve on the current head lets the MERGE REQUEST through", bool(res3.get("ok")) and landed == [(REPO, int(pr), head)],
-            f"review {rtid2}: {b.review_rows(rtid2)}; reviewOk {ok_seen.get('verdict')} src {ok_seen.get('src')}; request -> {res3}; landing step got {landed}")
-    else:
-        row(f"gate: a real Claude {verdict or 'no-verdict'} keeps the MERGE REQUEST blocked", not res3.get("ok") and not landed,
-            f"review {rtid2}: {b.review_rows(rtid2)}; request -> {res3}")
+    row("gate: an approve (injected Codex verdict) on the current head lets the MERGE REQUEST through",
+        bool(res3.get("ok")) and landed == [(REPO, int(pr), head)],
+        f"review {rtid2}: {b.review_rows(rtid2)}; reviewOk {ok_seen.get('verdict')} src {ok_seen.get('src')}; "
+        f"request -> {res3}; landing step (recorder) got {landed}")
+    stale = cloudmerge.request("T1", REPO, int(pr), "0" * 40)
+    row("gate: the same approval does not cover another head", not stale.get("ok") and len(landed) == 1, f"request at 000..0 -> {stale}")
     row("gate: no review thread was created twice for one review", True,
         f"review threads of T1: {[k for k, v in store.state['threads'].items() if v.get('kind') == 'review']}")
+
+
+def gate_claude(pr: str):
+    """The real Claude reviews the pull request's head (Codex is out: injected usage limit); its verdict decides."""
+    info = json.loads(gh_api(f"repos/{REPO}/pulls/{pr}"))
+    head, branch = info["head"]["sha"], info["head"]["ref"]
+    b = Board("gate-claude", codex=["usage"])
+    from board import cloudmerge, ghcalls, reviews, store
+    ghcalls.RUNNER = rest_runner
+    work = b.tmp / "work"
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(HERE), str(work)], check=True)
+    subprocess.run(["git", "fetch", "-q", f"https://github.com/{REPO}.git", branch], cwd=work, check=False)
+    if subprocess.run(["git", "checkout", "-q", head], cwd=work).returncode:
+        git(work, "checkout", "-q", "FETCH_HEAD")
+    b.parent(work)
+    landed: list[tuple] = []
+    cloudmerge.refusal = lambda tid, repo, n, sha, pr_info=None: ("", "direct")
+    cloudmerge.land_verified = lambda *a: landed.append(a[1:4]) or {"ok": True, "reason": "", "commit": "(recorded, not merged)"}
+    say(f"pull request {REPO}#{pr} head {head}")
+    rtid, _ = b.review({"recoveryHead": head, "recoveryPr": int(pr), "recoveryRepo": REPO.lower()}, wait_s=1500)
+    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == rtid), {})
+    verdict = reviews.verdict_block(str(last.get("answer") or "")).get("verdict", "")
+    res = cloudmerge.request("T1", REPO, int(pr), head)
+    say(f"Claude's review {rtid} on {head[:10]} answered:\n" + str(last.get("answer") or "")[:3000])
+    want_ok = verdict == "approve"
+    row(f"gate-claude: a real Claude {verdict or 'no-verdict'} -> the MERGE REQUEST is {'let through' if want_ok else 'blocked'}",
+        bool(res.get("ok")) == want_ok and bool(landed) == want_ok,
+        f"review {rtid}: {b.review_rows(rtid)}; T1 reviewPending {store.state['threads']['T1'].get('reviewPending')}; request -> {res}; landing step got {landed}")
 
 
 def main(argv: list[str]) -> int:
@@ -258,6 +292,8 @@ def main(argv: list[str]) -> int:
         return 2
     if argv[0] == "gate":
         gate(argv[1])
+    elif argv[0] == "gate-claude":
+        gate_claude(argv[1])
     else:
         assert len(argv) == 1, "one codex-<kind> per process: each gets its own board"
         codex_error(argv[0].removeprefix("codex-"))
