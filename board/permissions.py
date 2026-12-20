@@ -701,14 +701,15 @@ def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], 
     of it stays the user's alone (grants.approve_held). Returns the held step. Under the lock."""
     rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
         ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
-    command = " ".join(step_text(req, 400).split())
+    command = step_text(req)
     old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
-    q = f"run `{textrules.short(command, 240)}`"
+    q = f"run `{command}`"
+    combined = list(dict.fromkeys([*((old or {}).get("classes") or []), *classes]))
     held = {"q": q if not old else f"{old.get('q')}; then {q}", "at": (old or {}).get("at") or store.now(),
             "why": f"its card got no answer in {took}; rule: {rule}" if not old else f"{old.get('why')} · {rule}",
-            "classes": list(dict.fromkeys([*((old or {}).get("classes") or []), *classes])),
+            "classes": combined,
             "card": True, "rule": rule, "command": command,
-            "userAlone": [c for c in classes if c in grants.USER_ALONE]}
+            "userAlone": [c for c in combined if c in grants.USER_ALONE]}
     t["heldAsk"] = held
     return held
 

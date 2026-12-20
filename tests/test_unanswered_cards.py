@@ -474,6 +474,16 @@ class ACardNobodyAnsweredIsNeverDroppedQuietly(Base):
         store.state["messages"].append(m)
         return decisions.decide_next("T1", m, textrules.parse_summary(m["answer"]))
 
+    def test_combined_question_shows_every_command_and_keeps_owner_restrictions(self):
+        long_command = PROD + " --revision-suffix " + "x" * 430 + "-end"
+        self.time_out(long_command)
+        self.time_out("gh release create v1.0 --notes done")
+        self.assertIn("production", self.t["heldAsk"]["userAlone"])
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertIn(long_command, self.t["needs"])
+        self.assertIn("gh release create v1.0 --notes done", self.t["needs"])
+        self.assertIn("publish", self.t["askedClasses"])
+
     def test_the_held_step_keeps_the_command_and_the_rule(self):
         self.time_out(KEY)
         held = self.t["heldAsk"]
