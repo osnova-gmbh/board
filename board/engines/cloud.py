@@ -59,6 +59,10 @@ class Cloud:
         if not known:
             text = start + text
         cfg = cloud.run_config(tid, t, text)
+        # Creation can be interrupted before there is a session to attach to.
+        # Only the replacement runner inherits the interrupted operation's budget.
+        if ctx.message.get("resumed") or ctx.message.get("attachSince"):
+            cfg["relay_retry"] = dict(t.get("retry", {}).get("relay", {}))
         if known and ctx.message.get("attachSince"):
             cfg["attach_since"] = ctx.message["attachSince"]          # after a restart: look before sending
         if known:

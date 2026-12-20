@@ -401,7 +401,8 @@ class CloudReadAtTheLimit(Watchdog):
         act = runs.RunActivity()
         said = "You've hit your weekly limit · resets in 2h"           # a reset 2 hours from the failed read
         fails = {k: [self.unread(wall0 + k * 60, said)] for k in range(1, 121, 10)}   # every 10 min while limited
-        after = {k: [{"type": "board.alive", "session": "session_1"}] for k in range(125, 200, 1)}
+        after = {k: [{"type": "assistant", "message": {"content": [{"type": "text", "text": str(k)}]}}]
+                 for k in range(125, 200)}
         self.assertEqual(self.run_with(act, 200, {**fails, **after}, wall0), "")
         self.assertEqual(self.ended, [])
         self.assertNotIn("stalled", self.msg)
@@ -435,6 +436,7 @@ class CloudReadAtTheLimit(Watchdog):
         act.see(self.unread(1_000_000.0, "Credit balance is too low"))           # the account's credits are spent
         self.assertEqual(act.limit_until, 1_000_000.0 + 6 * 3600)
         act.see({"type": "board.alive", "session": "session_1"})
+        self.assertEqual(act.progress, 0)
         self.assertEqual((act.unreadable, act.limit_until), (False, 0.0))
 
 
