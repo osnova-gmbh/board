@@ -80,6 +80,8 @@ def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path:
         "T903": ("Live runtime check passed." + closing, "Live runtime check was not performed.", False),
         "T904": ("Live runtime check passed." + closing, "> Live verification was skipped.", False),
         "T905": (audit.replace("LEFT: nothing", "LEFT: Required live verification is not done"), "", False),
+        "T907": ("I never ran the live queue trial." + closing, "", False),
+        "T908": ("I tested exclusively with mocks." + closing, "", False),
         "T906": (audit.replace("GOAL REACHED: yes", "GOAL REACHED: no"), "", False),
     }
     # T903/T904 are synthetic ambiguous/stale notes, not supplied packet fields.

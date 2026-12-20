@@ -246,6 +246,22 @@ class CloudMerge(BoardCase):
             self.assertIn(text, reason)
         self.assertFalse(self.mutations)
 
+    def test_conflicting_claim_takes_priority_over_missing_native_push_evidence(self):
+        self.own.record("T7", "git switch -c feat/mine")
+        self.own.record_pushed("T7", "git push origin feat/mine")
+        records = [self.own._file(tid) for tid in ("T7", "T9")]
+        before = [path.read_bytes() for path in records]
+        for engine in ("codex", "antigravity"):
+            with self.subTest(engine=engine):
+                self.store.state["threads"]["T9"].update(engine=engine, cloudToolEvents=False)
+                result = self.request_merge()
+                self.assertFalse(result["ok"])
+                self.assertIn("another thread already claims feat/mine", result["reason"])
+                self.assertIn("fresh feature branch", result["reason"])
+                self.assertNotIn("no matching saved", result["reason"])
+                self.assertEqual([path.read_bytes() for path in records], before)
+        self.assertFalse(self.mutations)
+
     def test_protected_and_shared_branches_refuse_even_with_persisted_claims(self):
         record = self.own._file('T9')
         for branch in ('main', 'master', 'staging', 'production', 'prod', 'release', 'release/1', 'release-1'):

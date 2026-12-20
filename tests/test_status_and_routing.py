@@ -343,15 +343,24 @@ class OneAcceptButton(Base):
         self.assertEqual(t["lastDecision"]["kind"], "continue")
         self.assertIn("Execute the live end-to-end verification", store.state["messages"][-1]["text"])
 
-    def test_complete_rejected_for_only_fake_request_tests(self):
+    def check_verification_continues(self, admission):
         t = store.state["threads"]["T1"]
-        answer = DONE_ANSWER + "\nThe new tests only use FakeRequest and stubbed handlers."
+        answer = DONE_ANSWER + "\n" + admission
         m = self.msg(answer=answer)
         decisions.apply_decision("T1", t, m, textrules.parse_summary(answer),
                                  textrules.parse_decision("DECISION: complete\nREASON: goal reached"), store.now())
         self.assertFalse(t.get("complete", False))
         self.assertEqual(t["lastDecision"]["kind"], "continue")
         self.assertIn("SQLite database", store.state["messages"][-1]["text"])
+
+    def test_never_ran_live_trial_requires_continuation(self):
+        self.check_verification_continues("I never ran the live queue trial.")
+
+    def test_exclusively_mocked_checks_require_continuation(self):
+        self.check_verification_continues("I tested exclusively with mocks.")
+
+    def test_complete_rejected_for_only_fake_request_tests(self):
+        self.check_verification_continues("The new tests only use FakeRequest and stubbed handlers.")
 
     def test_late_summary_with_missing_trial_withdraws_complete_and_continues(self):
         t = store.state["threads"]["T1"]

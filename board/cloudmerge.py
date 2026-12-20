@@ -116,22 +116,29 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"the head of pull request #{pr} is {str(info.get('headRefOid'))[:10]}, not {sha[:10]}: it moved; "
                 "wait for green on the new head and ask again with its sha"), ""
     branch = str(info.get("headRefName") or "")
+    unowned = (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one "
+               "this thread made and pushed")
+    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not branch:
+        return unowned, ""
     from . import cloud
     native = cloud.provider(t) in ("codex", "antigravity")
     if native:
         owned = ownbranches.verify_cloud(tid, t, repo, pr, info, "")
     else:
         owned = branch in ownbranches.of(tid)
-    if native and not owned and info.get("isCrossRepository") is False and not PROTECTED.match(branch):
+    if ownbranches.claimed_elsewhere(tid, branch):
+        return (f"pull request #{pr} is not this thread's own: another thread already claims {branch}. "
+                "Leave that branch and its ownership records intact. Push the task commits to a fresh "
+                "feature branch from this thread and open a new pull request."), ""
+    if native and not owned:
         return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
                 f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "
                 "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
                 "carrying the task commits (local execution requires the user's choice); do not replay commands or "
                 "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
                 "and matching command completion."), ""
-    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
-        return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
-                "thread made and pushed"), ""
+    if not owned:
+        return unowned, ""
     from . import measurements, pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, target)
     measurements.emit_pr_observation(repo, pr, thread=tid, episode_id=str(t.get("episodeId") or tid), info=info, source="GitHub")

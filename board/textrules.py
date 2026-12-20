@@ -1017,10 +1017,16 @@ def usage_limit_at(text: str) -> str:
 
 
 LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:tests?|trials?|verification|checks?|runs?|verifying|merging)\b|\blive queue trial\b")
-VERIFY_SKIPPED = re.compile(r"(?i)\b(?:skip(?:ped)?|defer(?:red)?|outside scope|out of scope|not required|not needed|neither|did not|not run|not performed|not executed)\b")
+VERIFY_SKIPPED = re.compile(
+    r"(?i)\b(?:never\s+(?:ran|run|performed|executed|tested|tried|verified|started|completed)|"
+    r"skip(?:ped)?|defer(?:red)?|outside scope|out of scope|not required|not needed|neither|did not|not run|not performed|not executed)\b"
+)
 MOCK_ONLY = re.compile(
     r"(?i)\b(?:tests?|coverage)\s+(?:(?:are|is|was|were|use|uses|used|rely on|consist of)\s+)?"
-    r"(?:only|solely|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
+    r"(?:only|solely|exclusively|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
+    r"|(?<!not )(?<!never )(?<!n't )\b(?:tested|testing|verified|validated)\s+"
+    r"(?:only|solely|exclusively)\s+(?:with|using|against|on)\s+"
+    r"(?:mocks?|mocked\s+\w+|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
     r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
 
 
@@ -1034,8 +1040,7 @@ def verification_gap(answer: str, summary: str = "") -> str:
     for sentence in re.split(r"(?<=[.!?])\s+|\n", answer + "\n" + summary):
         if re.search(r"(?i)\b(?:no|neither) (?:live |real )?(?:verification|tests?|checks?|trials?) (?:was |were )?(?:skipped|deferred)\b", sentence):
             continue
-        if re.search(r"(?i)\bnot (?:skipped|deferred)\b", sentence):
-            continue
+        sentence = re.sub(r"(?i)\b(?:not|never) (?:skipped|deferred)\b", "", sentence)
         if RULE_STATEMENT.search(sentence):
             continue
         if (LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence)) or MOCK_ONLY.search(sentence):
