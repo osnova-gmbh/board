@@ -38,7 +38,7 @@ _jobs_lock = threading.Lock()
 _mark: dict[str, str] = {}           # data folder -> this board's part of the mark
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _held_dll(name: str) -> Any:
     """A Windows DLL whose calls keep the GIL (stdcall like ctypes.WinDLL, the Python API flag like ctypes.PyDLL).
 

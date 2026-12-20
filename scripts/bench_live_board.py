@@ -16,6 +16,7 @@ It prints one line per measurement (median / p95 / max in ms) and, with --json, 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
@@ -210,7 +211,7 @@ class Board:
                 if not chunk:
                     break
                 buf += chunk
-                head, sep, rest = buf.partition(b"\r\n\r\n")
+                _head, sep, rest = buf.partition(b"\r\n\r\n")
                 if sep and b"\n\n" in rest:
                     return (time.perf_counter() - t) * 1e3, len(rest)
             raise RuntimeError("events stream closed before its first frame")
@@ -230,7 +231,7 @@ class Board:
 def stats(samples: list[float]) -> dict[str, float]:
     s = sorted(samples)
     return {"n": len(s), "median": round(statistics.median(s), 1),
-            "p95": round(s[min(len(s) - 1, int(round(0.95 * (len(s) - 1))))], 1), "max": round(s[-1], 1)}
+            "p95": round(s[min(len(s) - 1, round(0.95 * (len(s) - 1)))], 1), "max": round(s[-1], 1)}
 
 
 def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
@@ -262,19 +263,17 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
 
     def load() -> None:
         while not stop.is_set():
-            try:
-                board.get("/api/state")
-            except Exception:
-                pass
+            board.get("/api/state")
 
-    workers = [threading.Thread(target=load, daemon=True) for _ in range(2)]
-    for w in workers:
-        w.start()
-    time.sleep(0.2)
-    out["health_under_load"] = stats([board.get("/api/health", auth=False)[2] for _ in range(30)])
-    stop.set()
-    for w in workers:
-        w.join(60)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workers = [pool.submit(load) for _ in range(2)]
+        try:
+            time.sleep(0.2)
+            out["health_under_load"] = stats([board.get("/api/health", auth=False)[2] for _ in range(30)])
+        finally:
+            stop.set()
+        for worker in workers:
+            worker.result()
     sends = []
     for k in range(min(rounds, 5)):
         tid = f"T{1000 + k:04d}"

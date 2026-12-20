@@ -20,7 +20,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import bench_live_board as bench  # noqa: E402
+import bench_live_board as bench
 
 HEALTH_MS = 50.0
 PAGE_MS = 500.0

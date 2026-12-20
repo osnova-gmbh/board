@@ -169,7 +169,7 @@ def test_startup_order(board_state):
           patch.object(app.selfupdate, "mark_start"), patch.object(app.relay, "key"), patch.object(config, "copy_examples", return_value=[]),
           patch.object(app.threads, "ensure_orch", return_value=False), patch.object(app.intake, "recover_at_start"),
           patch.object(app.summaries, "recheck_complete_at_start"), patch.object(store, "save_and_push", side_effect=lambda: order.append("save")),
-          patch.object(threading, "Thread", side_effect=thread), pytest.raises(StopIteration)):
+          patch.object(app, "warm_request_paths"), patch.object(threading, "Thread", side_effect=thread), pytest.raises(StopIteration)):
         app.main()
     assert order == ["save", "summary"]
 
