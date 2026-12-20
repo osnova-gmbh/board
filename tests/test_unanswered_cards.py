@@ -479,6 +479,16 @@ class ACardNobodyAnsweredIsNeverDroppedQuietly(HeldCardsBase):
     "needs you" with the exact command and the rule that matched; one no kind of which stays the user's alone the
     orchestrator may approve in its own name."""
 
+    def test_combined_question_shows_every_command_and_keeps_owner_restrictions(self) -> None:
+        long_command = PROD + " --revision-suffix " + "x" * 430 + "-end"
+        self.time_out(long_command)
+        self.time_out("gh release create v1.0 --notes done")
+        self.assertIn("production", self.t["heldAsk"]["userAlone"])
+        self.assertEqual(self.end_run_and_decide(), "ask-user")
+        self.assertIn(long_command, self.t["needs"])
+        self.assertIn("gh release create v1.0 --notes done", self.t["needs"])
+        self.assertIn("publish", self.t["askedClasses"])
+
     def test_the_held_step_keeps_the_command_and_the_rule(self) -> None:
         self.time_out(KEY)
         held = self.t["heldAsk"]

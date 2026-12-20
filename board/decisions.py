@@ -668,9 +668,9 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                         d = cast(Decision, {**last, "ground": ON_REPORT}) if sent_on_before(tid, msgs, decs) else \
                             sent_on(last, textrules.waits_note(msg.get("answer") or "", assessments.not_finished(str(msg.get("thread") or ""), msg.get("answer") or "")))
                     elif brakes.norm_kind(last.get("decision")) == "ask-user":
-                        if str(still).startswith(SAID_YES):
+                        if str(still).startswith((SAID_YES, HELD_YES)):
                             d = cast(Decision, {"decision": "continue", "classes": last.get("classes", ""),
-                                "reason": str(still), "message": "Your existing approval covers further steps of these "
+                                "reason": str(still), "message": "The existing approval covers further steps of these "
                                 "kinds toward this thread's goal. Resolve the next step and check the result: "
                                 + str(last.get("ask_user") or "Continue the current goal.")})
                         else:
@@ -951,6 +951,9 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     # spent once a run acted on it, and then the question goes to the user
     have = grants.untouched(t)
     if (not again or all(c not in grants.PER_STEP for c in steps)) and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
+        sources = {g["class"]: g["by"] for g in grants.describe(t, onward=True)}
+        if any(sources[c] != "user" for c in steps):
+            return HELD_YES + ", ".join(f"{c} by {sources[c]}" for c in steps)
         return (SAID_YES + ", ".join(steps) + ") and that yes covers further steps of that kind in this thread: send the "
                 "agent on with the step")
     no = refused_now(t, theirs)
@@ -960,6 +963,7 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
 
 
 SAID_NO = "the user was asked this during the run that just ended and said no: "
+HELD_YES = "existing approvals cover these steps: "
 SAID_YES = "the user already said yes to this ("
 HELD = "one part of the instruction reads as sending the agent to a step the policy keeps for the user"
 NO_REASON = "the reply named a decision and gave no reason for it"
@@ -1047,6 +1051,11 @@ def returned_note(d: Decision, why: str) -> str:
             "Their no stands until they write to this thread again; asking a second time is not allowed. Decide now:",
             "continue with an instruction for everything else that is left (it must not send the agent to the refused",
             "step, in any form), or park and say in WAITS FOR that the thread waits for their go-ahead for that step."])
+    if why.startswith(HELD_YES):
+        return ("YOUR LAST REPLY WAS NOT SENT. The board gave it back: " + why +
+                ". Continue within that scope and name each class and its actual approver. "
+                "Do not attribute an agent's approval to the user. Ask again for a different kind of step "
+                "or if the user's words rule it out.")
     if why.startswith(SAID_YES):
         return "\n".join([
             "YOUR LAST REPLY WAS NOT SENT. You wanted to ask the user: " + textrules.short(d.get("ask_user") or d.get("reason"), 400),
@@ -1190,6 +1199,8 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
     cards = permissions.held_cards(held)
     raw_question = str(held.get("q") or "")
     prose = "" if held.get("card") or not raw_question.strip() else raw_question
+    if not cards and not held.get("card"):
+        prose = " ".join(prose.split())
     card_steps = [f"run `{c['command']}`" for c in cards]
     step = "; then ".join([*([prose] if prose else []), *card_steps])
     stamp = time.strftime("%H:%M")
@@ -1205,7 +1216,7 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
         ask = ((f"The orchestrator's next step needs your yes: {prose}. " if prose else "")
                + f"These steps got no answer on their cards: {listed}. Go ahead?")
     else:
-        ask = f"The orchestrator's next step needs your yes: {step} Go ahead?"
+        ask = f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?"
     prose_kinds = [c for c in held.get("classes") or [] if c in policy.BY_ID] if prose else []
     asked = list(dict.fromkeys([*prose_kinds, *(k for c in cards for k in c.get("classes") or [] if k in policy.BY_ID)]))
     return cast(Decision, {
