@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="490" font-family="dm-sans,sans-serif" fill="#181a18" font-size="15"><text x="10" y="23">Option A / Desktop 1440</text><g transform="translate(0 36)"><rect width="1440" height="204" fill="#faf9f5"/>
+    <text x="16" y="34" font-family="newsreader" font-size="26">board</text>
+    <text x="16" y="128">needs you      4       working      2       done</text>
+    <text x="16" y="176"><tspan font-family="jetbrains-mono">T83</tspan>     Review staging changes</text>
+    <g class="line"><rect y="52" width="1440" height="46" fill="#f3f1ea"/>
+    <text x="16" y="80">2 stray servers   ·   4012, 6820</text>
+    <g class="stop" tabindex="0" role="button" transform="translate(1350 57)">
+    <rect width="74" height="36" rx="8" fill="#2f4f3e"/><text fill="white" x="13" y="23">Stop all</text></g></g></g><text x="10" y="268">Phone 390</text><g transform="translate(0 280)"><rect width="390" height="204" fill="#faf9f5"/>
+    <text x="16" y="34" font-family="newsreader" font-size="26">board</text>
+    <text x="16" y="128">needs you      4       working      2       done</text>
+    <text x="16" y="176"><tspan font-family="jetbrains-mono">T83</tspan>     Review staging changes</text>
+    <g class="line"><rect y="52" width="390" height="46" fill="#f3f1ea"/>
+    <text x="16" y="80">2 stray servers   ·   4012, 6820</text>
+    <g class="stop" tabindex="0" role="button" transform="translate(300 57)">
+    <rect width="74" height="36" rx="8" fill="#2f4f3e"/><text fill="white" x="13" y="23">Stop all</text></g></g></g></svg>
