@@ -129,7 +129,7 @@ def test_runs_keep_working_when_the_shared_helper_dies_under_them(stage):
 def test_http_read_failures_report_unread_until_the_session_recovers(stage):
     sid = "session_recover"
     now = time.time()
-    statuses = []
+    statuses: list[int] = []
 
     class Log(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
