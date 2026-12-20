@@ -14,6 +14,8 @@ ASKED_FOR = {
     'push': ('push-feature', f"The orchestrator's next step needs your yes: {FEATURE_PUSH} Go ahead?"),
     'merge': ('merge-pr', "The orchestrator's next step needs your yes: gh pr merge 12 --merge into main Go ahead?"),
     'keys': ('change-credentials', "The orchestrator's next step needs your yes: rotate the deploy token Go ahead?"),
+    'deletion': ('delete-data', 'Delete the customer database?'),
+    'payment': ('spend-big', 'Pay the invoice?'),
 }
 
 
@@ -158,3 +160,13 @@ class HeldStepApprovals(RelayBoard):
         self.caller('T5')
         result = self.relayed('/api/send', {'thread': 'T5', 'text': 'Yes, go ahead.'}, expected=403)
         self.assert_still_the_users(result, 'change-credentials', 'supervisor:' + VIA)
+
+    def test_orchestrators_yes_does_not_clear_deletion(self):
+        self.caller('T5')
+        result = self.orch_says('Yes, go ahead.', expected=403)
+        self.assert_still_the_users(result, 'delete-data', 'ORCH')
+
+    def test_supervisors_yes_does_not_clear_payment(self):
+        self.caller('T5')
+        result = self.relayed('/api/send', {'thread': 'T5', 'text': 'Yes, go ahead.'}, expected=403)
+        self.assert_still_the_users(result, 'spend-big', 'supervisor:' + VIA)

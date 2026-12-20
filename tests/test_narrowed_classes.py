@@ -60,7 +60,7 @@ class KeyFileNamedOnlyAsAPattern(Base):
                          [("use-credentials", 'grep -E "^\\.env$"')])
 
     def test_reading_or_writing_the_key_file_still_is(self):
-        for command in ("grep KEY .env", "grep -e TOKEN board/.env", "cat board/.env", 'grep -r "\\.env" .',
+        for command in ("grep KEY .env", "grep --color KEY .env", "grep -e TOKEN board/.env", "cat board/.env", 'grep -r "\\.env" .',
                         'cat board/.env | grep -E "^\\.env$"', "echo x > .env", "grep -f .env notes.txt"):
             with self.subTest(command=command):
                 action, classes = self.verdict(command)
@@ -98,7 +98,7 @@ class LiveCheckOfALocalServer(Base):
 class WhatStaysTheUsersAlone(Base):
     def test_production_main_credentials_and_money_are_never_an_approvers(self):
         for c in ("production", "push-default", "merge-pr", "use-credentials", "create-credentials",
-                  "change-credentials", "spend-small", "spend-big"):
+                  "change-credentials", "spend-small", "spend-big", "delete-data"):
             with self.subTest(cls=c):
                 self.assertIn(c, grants.USER_ALONE)
                 t = {"askedClasses": [c], "needs": "a step"}

@@ -23,7 +23,7 @@ A class the policy gives to the orchestrator or to the user needs a go-ahead bef
                        kinds, and is recorded as the approver's, never as the user's (goAheads["approved"], the
                        decision log's "held-approved"). Never for a kind that stays the user's alone (USER_ALONE:
                        production, merging or pushing to the main branch, rewriting shared history or skipping its
-                       checks, credentials, money, this PC's setup, and what only the user has or decides).
+                       checks, credentials, money, deleting data, this PC's setup, and what only the user has or decides).
 Runs are told apart by the run id the board gives each one (thread["runId"], the same id the permission bridge sends).
 The board checks every shell command of an agent against these (permissions.py, through the command hook), and every
 instruction the board itself writes before it is sent (decisions.py, threads.py).
@@ -52,7 +52,7 @@ PER_STEP = ("production", "rewrite-history", "spend-small", "spend-big", "real-p
 # merges and pushes to the main branch (and what reaches it another way: rewriting shared history, skipping its checks),
 # credentials and secrets, money; this PC's own setup and security settings, and what only the user has or decides
 USER_ALONE = ("production", "push-default", "merge-pr", "rewrite-history", "skip-checks",
-              "use-credentials", "create-credentials", "change-credentials", "spend-small", "spend-big",
+              "use-credentials", "create-credentials", "change-credentials", "spend-small", "spend-big", "delete-data",
               "machine-setup", "only-you", "thread-settings", "goal-change", "close-thread")
 # classes that are about the board or the thread's direction, not about a step an agent takes
 NOT_STEPS = ("only-you", "close-thread", "thread-settings", "goal-change", "start-thread")

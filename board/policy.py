@@ -3234,7 +3234,7 @@ SEARCHERS = {"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"}
 GREPS = {"grep", "egrep", "fgrep"}                 # the searchers whose operands are read the grep way (_grep_files)
 GREP_VALUE_OPTS = {"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--regexp", "--file", "--max-count", "--after-context",
                    "--before-context", "--context", "--directories", "--devices", "--label", "--include", "--exclude",
-                   "--exclude-dir", "--color", "--colour"}
+                   "--exclude-dir"}
 
 
 def _grep_files(args: list[str]) -> list[str] | None:
