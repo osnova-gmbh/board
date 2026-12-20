@@ -97,11 +97,13 @@ class ScriptSyntaxTest(unittest.TestCase):
 
 @unittest.skipUnless(RUNNABLE, "needs git and sh (linux, macOS) or PowerShell (Windows)")
 class UpdateBoardTest(unittest.TestCase):
-    def setUp(self):
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
-        self.tmp = tmp
-        # the origin holds one commit of the files under test (tracked files, minus what a running board never reads)
-        seed = tmp / "seed"
+    @classmethod
+    def setUpClass(cls):
+        # the origin holds one commit of the files under test (tracked files, minus what a running board never reads); built
+        # once, then copied (hard links) for each test
+        cls.template_dir = tempfile.TemporaryDirectory(prefix="update-board-template-")
+        cls.addClassCleanup(cls.template_dir.cleanup)
+        seed = Path(cls.template_dir.name) / "seed"
         seed.mkdir()
         skip = ("tests/", "docs/", "board-skills/", "patches/", ".github/", ".worktrees/")
         for name in git(ROOT, "ls-files").splitlines():
@@ -113,11 +115,18 @@ class UpdateBoardTest(unittest.TestCase):
         git(seed, "init", "-q", "-b", "main")
         git(seed, "add", "-A")
         git(seed, "commit", "-q", "-m", "files under test")
-        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(tmp / "origin.git")], check=True)
+        cls.template = Path(cls.template_dir.name) / "origin.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(cls.template)], check=True)
+
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
+        self.tmp = tmp
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.template), str(tmp / "origin.git")], check=True)
         subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(tmp / "board")], check=True)
         self.clone = tmp / "board"
         self.pusher = tmp / "pusher"
-        subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(self.pusher)], check=True)
+        subprocess.run(["git", "clone", "-q", "--no-checkout", str(tmp / "origin.git"), str(self.pusher)], check=True)
+        git(self.pusher, "reset", "-q")      # index = HEAD without a working tree: a commit here changes only what the test writes
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -257,6 +266,12 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("rolled back", done.stderr)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
+
+    @unittest.skipIf(WINDOWS, "SIGTERM is how update-board.sh stops the board; Windows ends a process without a signal")
+    def test_sigterm_stops_the_board_through_its_normal_exit(self):
+        self.start_server()
+        self.server.terminate()
+        self.assertEqual(self.server.wait(timeout=30), 0)      # exit status 0, not -15: the exit-time save ran
 
     def test_unreadable_database_with_a_running_board_is_not_touched(self):
         self.start_server()
