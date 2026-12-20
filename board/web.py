@@ -105,7 +105,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
 # the board's own GitHub call counts and limits (board/ghcalls.py); and non-sensitive server health (/api/health).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health", "/api/quota"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
@@ -801,6 +801,10 @@ class H(BaseHTTPRequestHandler):
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
             self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+        elif url.path == "/api/quota":
+            # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
+            from . import quota
+            self._json(200, quota.view())
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls

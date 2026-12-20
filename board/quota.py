@@ -1,0 +1,295 @@
+"""Yellow/Red: each subscription's real usage and reset, read where the provider says it, and what the board does with
+it (docs/research/quota-telemetry-throttling.md, section 7, phases 1, 3 and 4).
+
+  see(engine, ev)          a line of a run's stream: Claude's rate_limit_event (utilization 0..1, resetsAt, status,
+                           unifiedWindows), Codex's token_count (rate_limits.primary/secondary used_percent) and its
+                           app-server account/rateLimits/updated (usedPercent, windowDurationMins, resetsAt) are kept
+                           per account and window in store.state["quota"]
+  codex_session(path)      the last token_count of a Codex session file (~/.codex/sessions), after a codex exec run
+  level(engine)            "green", "yellow" (about 80 % of a window used, or Claude's allowed_warning) or "red"
+                           (about 95 %, or rejected). A window whose reset has passed counts no more
+  route(engine, kind)      the engine a NEW thread or review goes to: the given one unless it is Yellow or Red and an
+                           engine of the owner's order for that kind is greener; never "none" (total work never slows:
+                           when every engine is Yellow, the work still starts)
+  prefer(candidates)       the same for a list of review candidates: the greenest ones, in their order
+  red_handover(tid, t)     at a turn boundary (the run just answered) a thread on a Red engine moves to the next engine
+                           of the owner's order that is not Red: work in progress committed on its branch, a
+                           hand-over note for its next message (continuity.wip_commit, continuity.handover_note)
+
+Settings (board-settings.json "continuity"): "yellow": 80, "red": 95 (percent of a window), "quota": false turns all of
+this off. Only with continuity enabled does anything move; the readings are kept either way (GET /api/quota)."""
+import json
+import time
+from typing import Any
+
+from . import agents, continuity, store
+from .shapes import Thread
+
+YELLOW, RED = 80.0, 95.0
+MARGIN_SECS = 90                      # a window counts this long past its reset, then it is gone
+LEVELS = ("green", "yellow", "red")
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v) if v is not None and v != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _epoch(v: Any) -> float:
+    """A reset as Unix seconds: epoch seconds (or milliseconds), or an ISO stamp; 0 when none."""
+    n = _num(v)
+    if n is not None:
+        return n / 1000 if n > 1e12 else n
+    return continuity._secs(str(v)) if isinstance(v, str) and v else 0.0
+
+
+def thresholds() -> tuple[float, float]:
+    s = continuity.settings()
+    y, r = _num(s.get("yellow")), _num(s.get("red"))
+    y = y if y is not None and 0 < y <= 100 else YELLOW
+    r = r if r is not None and y < r <= 100 else max(RED, y)
+    return y, r
+
+
+def on() -> bool:
+    """Whether the controller moves work: continuity is on and "quota" isn't set to false."""
+    return continuity.enabled() and continuity.settings().get("quota", True) is not False
+
+
+# ---- reading ---------------------------------------------------------------------------------------------------------
+
+def _claude(ev: dict[str, Any]) -> list[dict[str, Any]]:
+    info = ev.get("rate_limit_info") or ev.get("rateLimitInfo") or {}
+    if not isinstance(info, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    status = str(info.get("status") or "")
+    wins = info.get("unifiedWindows") or info.get("unified_windows") or {}
+    if isinstance(wins, dict):
+        for name, w in wins.items():
+            if isinstance(w, dict) and _num(w.get("utilization")) is not None:
+                out.append({"window": str(name), "used": _num(w.get("utilization")) * 100,  # type: ignore[operator]
+                            "resets": _epoch(w.get("resetsAt") or w.get("resets_at"))})
+    name = str(info.get("rateLimitType") or info.get("rate_limit_type") or "")
+    util = _num(info.get("utilization"))
+    resets = _epoch(info.get("resetsAt") or info.get("resets_at"))
+    if util is not None or status in ("allowed_warning", "rejected"):
+        win = name or "unified"
+        out = [w for w in out if w["window"] != win]
+        out.append({"window": win, "used": (util * 100) if util is not None else None, "resets": resets, "status": status})
+    return out
+
+
+def _codex_windows(rl: Any, camel: bool) -> list[dict[str, Any]]:
+    if not isinstance(rl, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for slot in ("primary", "secondary"):
+        w = rl.get(slot)
+        if not isinstance(w, dict):
+            continue
+        used = _num(w.get("usedPercent" if camel else "used_percent"))
+        if used is None:
+            continue
+        mins = w.get("windowDurationMins" if camel else "window_minutes")
+        resets = _epoch(w.get("resetsAt" if camel else "resets_at"))
+        if not resets and _num(w.get("resets_in_seconds")) is not None:
+            resets = time.time() + float(w["resets_in_seconds"])
+        out.append({"window": f"{int(mins)}m" if _num(mins) else slot, "used": used, "resets": resets})
+    return out
+
+
+def samples(ev: Any) -> list[dict[str, Any]]:
+    """The usage windows a stream line names: [{"window", "used" (percent or None), "resets" (epoch), "status"?}]."""
+    if not isinstance(ev, dict):
+        return []
+    if ev.get("type") == "rate_limit_event":
+        return _claude(ev)
+    p = ev.get("payload") if ev.get("type") == "event_msg" else ev
+    if isinstance(p, dict) and p.get("type") == "token_count":
+        return _codex_windows(p.get("rate_limits"), camel=False)
+    if ev.get("method") == "account/rateLimits/updated" or "rateLimits" in (ev.get("result") or {}):
+        body = ev.get("params") or ev.get("result") or {}
+        by_id = body.get("rateLimitsByLimitId") if isinstance(body, dict) else None
+        rl = (by_id or {}).get("codex") if isinstance(by_id, dict) else None
+        return _codex_windows(rl or (body.get("rateLimits") if isinstance(body, dict) else None), camel=True)
+    return []
+
+
+def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
+    """Keeps the windows read for the engine's account (the newest reading of each window). Under the lock."""
+    acc = continuity.account(engine)
+    if not acc or not got:
+        return
+    box = store.state.setdefault("quota", {}).setdefault(acc, {})
+    now = store.now()
+    for w in got:
+        box[str(w["window"])] = {"used": w.get("used"), "resets": continuity._stamp(w["resets"]) if w.get("resets") else "",
+                                 "status": w.get("status", ""), "at": now, "source": source}
+
+
+def see(engine: str, ev: Any, source: str = "stream") -> int:
+    """A line of a run's stream: its usage windows are kept. The number of windows read."""
+    got = samples(ev)
+    if got:
+        with store.lock:
+            record(engine, got, source)
+    return len(got)
+
+
+def codex_session(path: str) -> list[dict[str, Any]]:
+    """The windows of the last token_count in a Codex session file; [] when it has none."""
+    last: list[dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"token_count"' not in line or "rate_limits" not in line:
+                    continue
+                try:
+                    got = samples(json.loads(line))
+                except ValueError:
+                    continue
+                last = got or last
+    except OSError:
+        return []
+    return last
+
+
+# ---- judging ---------------------------------------------------------------------------------------------------------
+
+def windows(engine: str, now: float | None = None) -> dict[str, dict[str, Any]]:
+    """The account's windows that still count (their reset hasn't passed). Under the lock."""
+    now = time.time() if now is None else now
+    box = (store.state.get("quota") or {}).get(continuity.account(engine)) or {}
+    live: dict[str, dict[str, Any]] = {}
+    for name, w in box.items():
+        if not isinstance(w, dict):
+            continue
+        r = continuity._secs(str(w.get("resets") or ""))
+        if r and now > r + MARGIN_SECS:
+            continue                               # the window reset: what it said is over
+        live[str(name)] = w
+    return live
+
+
+def level(engine: str, now: float | None = None) -> str:
+    """green, yellow or red for the engine's account, from its most used window."""
+    y, r = thresholds()
+    worst = 0
+    for w in windows(engine, now).values():
+        used = _num(w.get("used"))
+        status = str(w.get("status") or "")
+        lv = 0
+        if used is not None:
+            lv = 2 if used >= r else 1 if used >= y else 0
+        if status == "allowed_warning":
+            lv = max(lv, 1)
+        elif status == "rejected":
+            lv = 2
+        worst = max(worst, lv)
+    return LEVELS[worst]
+
+
+def rank(engine: str, now: float | None = None) -> int:
+    lv = LEVELS.index(level(engine, now))
+    return 3 if continuity.is_out(engine) else lv
+
+
+def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "") -> str:
+    """The engine new work goes to: `engine` while it is green; else the first engine of the owner's order for `kind`
+    (after it, then from the start) that is greener, can run here, isn't out and is within its cost cap. `engine`
+    itself when none is greener: the work never waits for a reset because of Yellow."""
+    if not on() or not engine:
+        return engine
+    mine = rank(engine)
+    if mine == 0:
+        return engine
+    o = continuity.order(kind)
+    if engine not in o:
+        return engine
+    at = o.index(engine)
+    ro = agents.read_only(t) if t is not None else False
+    best, best_rank = engine, mine
+    for e in o[at + 1:] + o[:at]:
+        if e == engine or continuity.account(e) == continuity.account(engine):
+            continue
+        if ro and e not in continuity.READ_ONLY_ENGINES:
+            continue
+        if agents.engine_missing(e) or continuity.over_cap(e, tid):
+            continue
+        if t is not None and continuity.model_unavailable(e, continuity.model_for(e, t)):
+            continue
+        r = rank(e)
+        if r < best_rank:
+            best, best_rank = e, r
+            if r == 0:
+                break
+    return best
+
+
+def prefer(candidates: list[str]) -> list[str]:
+    """Review candidates without the Yellow and Red ones while a greener one is among them (their order kept)."""
+    if not on() or not candidates:
+        return candidates
+    ranks = {e: rank(e) for e in candidates}
+    least = min(ranks.values())
+    return [e for e in candidates if ranks[e] == least]
+
+
+def red_handover(tid: str, t: Thread, msg_id: str = "") -> str:
+    """The run just answered and the thread's engine is Red: before the account hits the wall, the thread moves to
+    the next engine of the owner's order that is not Red (work in progress committed, a hand-over note for its next
+    message). The new engine, or '' when it stays. Under the lock."""
+    if not on() or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
+        return ""
+    if t.get("cloud"):
+        return ""                                  # a cloud session's provider is switched by its own failover path
+    old = str(t.get("engine") or "claude")
+    if level(old) != "red":
+        return ""
+    kind = continuity.kind_of(tid, t)
+    o = continuity.order(kind)
+    if old not in o:
+        return ""
+    at = o.index(old)
+    ro = agents.read_only(t)
+    new = ""
+    for e in o[at + 1:] + o[:at]:
+        if continuity.account(e) == continuity.account(old) or continuity.is_out(e) or level(e) == "red":
+            continue
+        if ro and e not in continuity.READ_ONLY_ENGINES:
+            continue
+        if agents.engine_missing(e) or continuity.over_cap(e, tid) or continuity.model_unavailable(e, continuity.model_for(e, t)):
+            continue
+        new = e
+        break
+    if not new:
+        return ""
+    why = "usage near its limit (Red)"
+    wip = continuity.wip_commit(tid, t, why)
+    t.pop(continuity.SIDS.get(new, ""), None)
+    t["engine"], t["model"] = new, ("" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
+    t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, wip)
+    used = max((_num(w.get("used")) or 0.0 for w in windows(old).values()), default=0.0)
+    resets = min((str(w.get("resets") or "") for w in windows(old).values() if w.get("resets")), default="")
+    moved = {"from": old, "to": new, "why": why, "kind": "red", "until": resets, "at": store.now(),
+             "msg": msg_id, **({"wip": wip} if wip else {})}
+    t.setdefault("failovers", []).append(moved)
+    t["movedFrom"] = moved
+    t["now"] = continuity.row_note(t)
+    store.log_decision({"thread": tid, "decision": "red-handover", "from": old, "to": new, "source": "rule",
+                        "used": round(used, 1), "resets": resets, **({"wip": wip} if wip else {}),
+                        "reason": f"{old} is at {used:.0f}% of a usage window; {new} takes the thread at this turn "
+                                  "boundary, before the account hits its limit"})
+    return new
+
+
+def view() -> dict[str, Any]:
+    """GET /api/quota: per account, its level and the windows that still count."""
+    y, r = thresholds()
+    with store.lock:
+        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
+        out = {a: {"level": "out" if continuity.is_out(a) else level(a), "windows": windows(a)} for a in accs}
+    return {"yellow": y, "red": r, "enforce": on(), "accounts": out}
