@@ -2,10 +2,11 @@
 # Sets up a fresh Ubuntu 24.04 server to run a board as a systemd service (docs/vps.md). Run it as root on the server;
 # it is safe to run again (it updates what is there). Copy it over first (piped in, apt and npm would eat the script):
 #   scp deploy/linux/setup-server.sh root@<server>: && ssh root@<server> BOARD_BRANCH=main bash setup-server.sh
-# What it does: system packages (git, gh, Node 22, Tailscale, build tools), a `board` user without sudo, uv, Claude
-# Code and Codex for that user, the board's checkout in /home/board/board (BOARD_BRANCH, default main), its data in
-# /home/board/board-data, the board.service unit, and the board-relay command. It signs nothing in: the owner signs
-# in to Tailscale, GitHub, Claude and Codex afterwards (docs/vps.md, "Sign-ins").
+# What it does: system packages (git, gh, Node 22, Tailscale, Azure CLI, hcloud, build tools), a `board` user without
+# sudo, uv, Claude Code, Codex and Antigravity for that user, the board's checkout in /home/board/board (BOARD_BRANCH,
+# default main), its data in /home/board/board-data, the board.service unit, and the board-relay command. It signs
+# nothing in: the owner signs in to Tailscale, GitHub, Claude, Codex, Antigravity, Azure and Hetzner afterwards
+# (docs/vps.md, "Sign-ins").
 set -euo pipefail
 
 BOARD_REPO=${BOARD_REPO:-https://github.com/osnova-gmbh/board.git}
@@ -25,7 +26,7 @@ apt-get update -q
 apt-get install -y -q ca-certificates curl gnupg git jq build-essential python3 python3-venv ripgrep tmux unzip \
     unattended-upgrades fail2ban
 install -d -m 0755 /etc/apt/keyrings
-# GitHub CLI, Node.js 22 and Tailscale from their own apt repositories (signed keys, no piped install scripts)
+# GitHub CLI, Node.js 22, Tailscale and the Azure CLI from their own apt repositories (signed keys, no piped scripts)
 curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
     > /etc/apt/sources.list.d/github-cli.list
@@ -35,9 +36,22 @@ echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.co
 curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${VERSION_CODENAME:-noble}.noarmor.gpg" -o /etc/apt/keyrings/tailscale.gpg
 echo "deb [signed-by=/etc/apt/keyrings/tailscale.gpg] https://pkgs.tailscale.com/stable/ubuntu ${VERSION_CODENAME:-noble} main" \
     > /etc/apt/sources.list.d/tailscale.list
+curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor --yes -o /etc/apt/keyrings/microsoft.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli/ ${VERSION_CODENAME:-noble} main" \
+    > /etc/apt/sources.list.d/azure-cli.list
 apt-get update -q
-apt-get install -y -q gh nodejs tailscale
+apt-get install -y -q gh nodejs tailscale azure-cli
 systemctl enable --now tailscaled
+# hcloud (so the board can make more servers): the release archive, checked against its published checksums
+arch=$(dpkg --print-architecture)
+tmp=$(mktemp -d)
+curl -fsSL -o "$tmp/hcloud.tar.gz" "https://github.com/hetznercloud/cli/releases/latest/download/hcloud-linux-$arch.tar.gz"
+curl -fsSL -o "$tmp/checksums.txt" "https://github.com/hetznercloud/cli/releases/latest/download/checksums.txt"
+want=$(awk -v f="hcloud-linux-$arch.tar.gz" '$2 == f {print $1}' "$tmp/checksums.txt")
+[ -n "$want" ] && [ "$(sha256sum "$tmp/hcloud.tar.gz" | cut -d' ' -f1)" = "$want" ] || { echo "hcloud checksum mismatch" >&2; exit 1; }
+tar -xzf "$tmp/hcloud.tar.gz" -C "$tmp" hcloud
+install -m 0755 "$tmp/hcloud" /usr/local/bin/hcloud
+rm -rf "$tmp"
 # security updates install themselves; the server reboots for them at 04:00 when one needs it (the board comes back)
 cat > /etc/apt/apt.conf.d/52board-unattended <<'EOF'
 Unattended-Upgrade::Automatic-Reboot "true";
@@ -67,10 +81,13 @@ EOF
 
 as_board() { sudo -u "$U" -H bash -lc "$1"; }
 
-step "uv, Claude Code and Codex for $U"
+step "uv, Claude Code, Codex and Antigravity for $U"
 as_board 'grep -q npm-global ~/.profile || printf "%s\n" "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$PATH\"" >> ~/.profile'
 as_board 'command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh'
 as_board 'npm config set prefix ~/.npm-global && npm install -g --no-fund --no-audit @anthropic-ai/claude-code@latest @openai/codex@latest'
+# Antigravity's own installer (antigravity.google) puts agy in ~/.local/bin
+as_board 'command -v agy >/dev/null || curl -fsSL https://antigravity.google/cli/install.sh | bash'
+as_board 'for c in claude codex agy hcloud az gh; do printf "%s: " "$c"; command -v "$c" || echo missing; done'
 as_board 'git config --global user.name >/dev/null || git config --global user.name "Board on $(hostname)"'
 as_board 'git config --global user.email >/dev/null || git config --global user.email "board@$(hostname).invalid"'
 
@@ -105,5 +122,5 @@ cat <<EOF
 Next (docs/vps.md):
   1. tailscale up                 the owner signs the server in to their tailnet (a link to open)
   2. bash ~board/board/deploy/linux/enable-tailnet.sh     page and app at https://<server>.<tailnet>.ts.net
-  3. as $U: gh auth login, claude, codex login --device-auth   (the owner signs in; nobody else sees the codes)
+  3. as $U: gh, claude, codex, agy, az and hcloud sign-ins (docs/vps.md: the owner signs in; nobody else sees the codes)
 EOF
