@@ -2,7 +2,6 @@
 step decisions, and the decision engine's replies under the user's policy. No engine and no command is ever run.
 Run:  python -I tests\\test_policy_flow.py
 """
-import io
 import json
 import os
 import pathlib
@@ -599,36 +598,19 @@ class OrchSeesTheBoardsStates(Base):
 
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return ""
-
-    def __init__(self, path, body):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body):
-    r = FakeRequest(path, body)
-    r.do_POST()
-    return r.out
+    return _post(path, body)
 
 
 def agent_post(path, body):
     """The same call without the page's cookie: how the orchestrator's curl and every agent reach the board."""
-    r = FakeRequest(path, body)
-    r.headers = {k: v for k, v in r.headers.items() if k != "Cookie"}
-    r.do_POST()
-    return r.out
+    return _post(path, body, cookie=False)
 
 
 class NewThreads(Base):

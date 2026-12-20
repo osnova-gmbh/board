@@ -2,8 +2,6 @@
 engine other than Claude, a folder that is no git repository with a GitHub remote, or the board's own folder or data.
 The request's own "cloud" wins. No model and no cloud are called. Run:  python -I tests\\test_cloud_default.py
 """
-import io
-import json
 import os
 import pathlib
 import sys
@@ -31,40 +29,22 @@ def fake_git(cwd, *args):
     return "git@github.com:example-org/app.git" if pathlib.Path(cwd) == REPO and args[:2] == ("remote", "get-url") else ""
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def __init__(self, path, body, signed=False, agent=""):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile, self.who = path, io.BytesIO(raw), agent
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if signed:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
-
-    def _agent(self):
-        return self.who
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
-
-    def _refuse(self, code, why):
-        self.out = (code, {"error": why})
+_post = real_post.poster(web)
 
 
 def new(body, engine="claude", setting=None, **kw):
     """POST /api/threads/new as the orchestrator (or as kw says); the thread it made, and the answer."""
     settings = {} if setting is None else {"default_where": setting}
-    r = FakeRequest("/api/threads/new", {"first_message": "build it", "size": "small", **body},
-                    **({"agent": "ORCH"} | kw))
+    opts = {"agent": "ORCH"} | kw
     with mock.patch.object(runs, "start_run"), mock.patch.object(cloud, "_git", fake_git), \
             mock.patch.object(web.agents, "pick_engine", return_value=(engine, "", "")), \
             mock.patch.object(config, "setting", lambda name, default=None: settings.get(name, default)), \
             mock.patch.object(store, "save_and_push"):
-        r.do_POST()
-    code, out = r.out
+        code, out = _post("/api/threads/new", {"first_message": "build it", "size": "small", **body},
+                          cookie=bool(opts.get("signed", False)), agent=opts["agent"])
     assert code == 200, out
     return store.state["threads"][out["thread"]], out
 

@@ -3,8 +3,6 @@ move to the cloud" were sent "Resume ..." right after their reply), nothing the 
 thread, and the orchestrator's hold / release calls.
 Run:  python -I tests\\test_hold.py
 """
-import io
-import json
 import os
 import pathlib
 import sys
@@ -37,34 +35,22 @@ def stamp(ago_s=0):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def __init__(self, path, body, cookie=True, origin=None, agent=""):
-        raw = json.dumps({"via": "typed", **body}).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": origin or f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
-
-    def _agent(self):
-        return self._who
-
-    def _agent_refused(self, who, what):
-        pass
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def call(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, cookie=True, origin=None, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def call(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = {"via": "typed", **body}
+    return _post(path, body, cookie=bool(cookie), agent=agent, origin=o.get("origin") or True)
 
 
 class Base(unittest.TestCase):

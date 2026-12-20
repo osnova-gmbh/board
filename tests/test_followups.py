@@ -3,7 +3,6 @@ of recommended actions; when it finishes the board keeps the digest on the threa
 every action sorted into "starts" or "the user's choice"; a thread made as a follow-up is linked to its action.
 Run:  python -I tests\\test_followups.py
 """
-import io
 import json
 import os
 import pathlib
@@ -43,31 +42,14 @@ GOAL REACHED: yes
 """
 
 
-class FakeRequest(web.H):
-    def __init__(self, path, body, cookie=False, agent="ORCH"):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return self._who
-
-    def _agent_refused(self, who, what):
-        pass
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def orch_call(path, body):
-    r = FakeRequest(path, body)
-    r.do_POST()
-    return r.out
+    return _post(path, body, agent="ORCH")
 
 
 class Base(unittest.TestCase):
@@ -264,18 +246,14 @@ class Record(Base):
         {"id": "2", "title": "second", "goal": "deploy it to production", "after": ["1"]}]}
 
     def post(self, body, orch=True):
-        r = FakeRequest("/api/threads/follow-ups", body, agent="ORCH" if orch else "T77")
-        r.do_POST()
-        return r.out
+        return _post("/api/threads/follow-ups", body, agent="ORCH" if orch else "T77")
 
     def test_a_finished_thread_gets_its_digest_recorded_once(self):
         t = self.thread("T05", research=False, status="done")
         code, out = self.post({"thread": "T05", **self.DIGEST}, orch=False)
         self.assertEqual(code, 200, out)
         self.assertEqual([a["where"] for a in t["followups"]["actions"]], ["starts", "user"])
-        other = FakeRequest("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")
-        other.do_POST()
-        code = other.out[0]
+        code = _post("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")[0]
         self.assertEqual(code, 409)                                       # the first caller wins
         code, out = self.post({"thread": "T05", **self.DIGEST, "found": "changed"}, orch=True)
         self.assertEqual(code, 200)                                       # the orchestrator may change it
@@ -370,9 +348,7 @@ class Record(Base):
         self.assertEqual(self.post({"thread": "T05", **self.DIGEST}, orch=False)[0], 200)
         self.assertEqual(self.post({"thread": "T05", **self.DIGEST, "found": "again"}, orch=False)[0], 200)
         self.assertEqual(t["followups"]["found"], "again")
-        other = FakeRequest("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")
-        other.do_POST()
-        self.assertEqual(other.out[0], 409)
+        self.assertEqual(_post("/api/threads/follow-ups", {"thread": "T05", **self.DIGEST}, agent="T88")[0], 409)
 
     def test_a_missing_list_can_be_filled(self):
         t = self.thread(complete=True)

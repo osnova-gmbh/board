@@ -381,6 +381,56 @@ class CloudMerge(BoardCase):
         self.assertEqual((state, base), ("green", "main"))
         self.assertEqual([c for c in self.gh_calls()[before:] if isinstance(c, list) and c[:2] == ["pr", "view"]], [])
 
+    def persist_native_push_evidence(self, tid="T9", run="run1"):
+        """Saved launch row + the same run's log of the real commands, as the board keeps them for a native cloud run."""
+        import shlex
+        launch = {"ev": "start", "thread": tid, "run": run, "repo": "osnova-gmbh/board", "cwd": str(self.repo)}
+        (self.config.DATA / "usage.jsonl").write_text(json.dumps(launch) + "\n", encoding="utf-8")
+        events = []
+        for n, args in enumerate((["switch", "-c", "feat/mine"], ["push", "-u", "origin", "feat/mine"])):
+            command = shlex.join(["git", *self.config.GIT_SAFE, *args])
+            events.append({"type": "item.started", "item": {"id": f"cmd{n}", "type": "command_execution",
+                                                            "command": command, "cwd": str(self.repo)}})
+            events.append({"type": "item.completed", "item": {"id": f"cmd{n}", "type": "command_execution", "command": command,
+                                                              "cwd": str(self.repo), "exit_code": 0, "status": "completed",
+                                                              "aggregated_output": ""}})
+        self.config.LOGS.mkdir(parents=True, exist_ok=True)
+        (self.config.LOGS / f"{tid}-{run}.jsonl").write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+
+    def test_a_finished_native_cloud_turn_with_a_merge_request_merges_through_the_real_handler(self):
+        """cloudobserve applies a finished Codex cloud turn's history; cloudmerge's real worker verifies the persisted
+        native push evidence and merges the pinned head through the gh process, while an unrelated finished message
+        that changed in memory stays isolated."""
+        from board import cloudobserve, cloudturns
+        self.persist_native_push_evidence()
+        now_iso = self.store.now()
+        other_msg = {"id": "m_other", "thread": "T_OTHER", "state": "answered", "answeredAt": now_iso, "answer": "Original answer"}
+        target_msg = {"id": "m_obs", "thread": "T9", "state": "stopped", "answeredAt": now_iso, "answer": self.store.CUT_OFF_ANSWER}
+        self.store.state["threads"]["T_OTHER"] = {"id": "T_OTHER", "run": "idle", "status": "need"}
+        self.store.state["threads"]["T9"].update(engine="codex", cloudToolEvents=False, cloudSid="remote-session",
+                                                 cloudProvider="codex", runId="r_obs", cutOff="m_obs", run="idle", status="need")
+        self.store.state["messages"][:] = [other_msg, target_msg]
+        self.store.flush()
+        other_msg["answer"] = "Corrupted mutation"   # a non-isolated flush would raise FinishedMessageConflict
+        guard = cloudturns.guard("T9")
+        cloudturns.claim({"thread": "T9", "message": "m_obs", "run": "r_obs", "session": "s_obs", "request_guard": str(guard)})
+        cloudturns.receipt(guard, watcher_pid=1073741831, turn="turn_1")
+        final_answer = f"Done.\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"
+        history = {"session": "s_obs", "history": [{"turn": {"id": "turn_1", "status": "completed"}, "items": [{
+            "turnId": "turn_1", "item": {"type": "agentMessage", "phase": "final_answer", "text": final_answer}}]}]}
+        with patch.object(self.store, "background", True):
+            cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
+        self.assertFalse(cloudturns.has_guard("T9"))
+        deadline = time.monotonic() + 10
+        while not self.mutations and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.mutations, [["pr", "merge", "12", "-R", "osnova-gmbh/board", "--admin", "--merge",
+                                          "--match-head-commit", self.sha]])
+        persisted = self.store.load()
+        self.assertTrue(any(m.get("thread") == "T9" and m.get("state") == "answered" and m.get("answer") == final_answer
+                            for m in persisted["messages"]))
+        self.assertEqual([m.get("answer") for m in persisted["messages"] if m.get("thread") == "T_OTHER"], ["Original answer"])
+
     def test_missing_native_push_binding_gives_actionable_fail_closed_remedy(self):
         self.store.state['threads']['T9'].update(engine='codex', cloudToolEvents=False, cloudSid='remote-session')
         # A real local push and its generic ownership record cannot substitute

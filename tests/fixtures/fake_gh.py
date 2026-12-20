@@ -45,9 +45,15 @@ if args[:2] == ["pr", "merge"]:
         raise SystemExit(1)
     print("merged")
     raise SystemExit(0)
+if args[:2] == ["pr", "comment"] and state.get("comment_error"):
+    print(state["comment_error"])
+    raise SystemExit(1)
+if args[:2] == ["pr", "comment"] and state.get("comment_lag_url"):   # GitHub took it but does not show it yet
+    print(state["comment_lag_url"])
+    raise SystemExit(0)
 if args[:2] == ["pr", "comment"]:
     comments = state["pr"].setdefault("comments", [])
-    number = len(comments) + 1
+    number = state["comment_seq"] = int(state.get("comment_seq", len(comments))) + 1   # ids count posts, not what is listed
     url = f"https://github.com/osnova-gmbh/board/pull/{args[2]}#issuecomment-{number}"
     comments.append({"id": f"IC_{number}", "url": url, "author": {"login": "owner"}, "body": args[-1],
                      "createdAt": "2026-01-03T00:00:00Z"})

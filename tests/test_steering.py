@@ -27,28 +27,13 @@ sys.path.insert(0, str(HERE))
 import steer_runner
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+import real_post
 
-    def _agent(self):
-        return ""
-
-    def __init__(self, path, body):
-        raw = json.dumps({"via": "typed", **body}).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body):
-    r = FakeRequest(path, body)
-    r.do_POST()
-    return r.out
+    return _post(path, {"via": "typed", **body})
 
 
 class BoardSide(unittest.TestCase):
@@ -76,8 +61,22 @@ class BoardSide(unittest.TestCase):
             t.update(runner=True, runnerEngine=runner_engine or engine, steerDir=str(d), stopFile=str(d / "stop"))
         store.state["threads"][tid] = t
         store.state["messages"].append({"id": f"{tid}-run", "thread": tid, "text": "first", "state": "running"})
-        store.procs[tid] = type("P", (), {"pid": 1})()
+        # a real process stands for the run: the board finds who calls it by the socket owner's process tree, so this
+        # test process must not be the run (it is not: the run is its own child that does nothing)
+        run = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)"])
+        self.addCleanup(run.kill)
+        store.procs[tid] = run
         return t, d
+
+    def test_a_request_without_the_page_origin_or_session_never_reaches_steering(self):
+        """The real HTTP layer refuses it before the handler: nothing is queued, steered or stopped."""
+        _t, d = self.running("T1", "claude")
+        for kw in ({"origin": "http://evil.example"}, {"origin": False}):
+            with self.subTest(kw=kw):
+                code, out = _post.request("/api/send", {"via": "typed", "thread": "T1", "text": "sneaky", "by": "you"}, **kw)[:2]
+                self.assertEqual(code, 403, out)
+                self.assertFalse([m for m in store.state["messages"] if m.get("text") == "sneaky"])
+        self.assertEqual((self.killed, self.started, list(d.glob("*.json"))), ([], [], []))
 
     def test_send_to_a_busy_work_thread_waits_in_the_queue(self):
         # ORCH has its own immediate intake or auto-steering path. Work threads still require "send now".
