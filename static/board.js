@@ -469,6 +469,8 @@
     return "unknown sender";
   }
   const sender=m=>principalLabel(m.principal);
+  // a held step the orchestrator or a supervisor approved in its own name (never the user's yes): who approved it
+  const heldApprovedLine=m=>m.heldApproved&&m.heldApproved.by?`<div class="orch-why held-approved">approved the held step in its own name: ${esc(m.heldApproved.by==="ORCH"?"orchestrator":principalLabel(m.heldApproved.by))}${(m.heldApproved.classes||[]).length?" · "+esc(m.heldApproved.classes.join(", ")):""}</div>`:"";
   // who wrote an answer: the orchestrator in its own chat (and what it answered, when that was the threads' news)
   const answerBy=(t,m)=>!isOrch(t) ? (m.answerPrincipal?principalLabel(m.answerPrincipal):"agent") : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}`
     : m.orch_kind==="review-round"&&newsFrom(m).length ? `orchestrator · review round of ${newsFrom(m).join(", ")}`
@@ -960,7 +962,7 @@
           const sumHint=clip((m.orch_reason||bodyTxt).replace(/\s+/g," "),80);
           html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">${esc(sender(m))} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
         } else if(m.text)
-        html.push(`<div class="message user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+        html.push(`<div class="message user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}${heldApprovedLine(m)}<span class="st">${esc(st)}</span>${no}</div>`);
       }
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
