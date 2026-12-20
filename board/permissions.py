@@ -179,11 +179,12 @@ SAFE_OPTIONS: dict[str, dict[str, Any]] = {
     "wc": {"short": "lwcmL", "long": "lines words bytes chars max-line-length"},
     "which": {"short": "a", "long": "all"},
     "pwd": {},
-    "gh pr view": {"short": "Rqtcw", "long": "json jq template comments repo web"},
-    "gh pr list": {"short": "RqtsLBHAlSwda", "long": "json jq template state limit base head author label search repo web draft assignee"},
-    "gh pr checks": {"short": "Rqtiw", "long": "json jq template repo required watch interval fail-fast web"},
-    "gh run view": {"short": "Rqtjvaw", "long": "json jq template log log-failed job repo verbose attempt exit-status web"},
-    "gh run list": {"short": "RqtLwbseucaw", "long": "json jq template limit workflow branch status event user commit repo all created web"},
+    "gh pr view": {"short": "Rqtc", "long": "json jq template comments repo"},
+    "gh pr list": {"short": "RqtsLBHAlSda", "long": "json jq template state limit base head author label search repo draft assignee"},
+    "gh pr checks": {"short": "Rqti", "long": "json jq template repo required watch interval fail-fast"},
+    "gh run view": {"short": "Rqtjva", "long": "json jq template log log-failed job repo verbose attempt exit-status"},
+    # On run list, -w filters by workflow. On run view it opens a browser.
+    "gh run list": {"short": "RqtLwbseuca", "long": "json jq template limit workflow branch status event user commit repo all created"},
     "docker ps": {"short": "aqfnls", "long": "all quiet format filter no-trunc last latest size"},
     "docker network ls": {"short": "qf", "long": "quiet format filter no-trunc"},
     "docker volume ls": {"short": "qf", "long": "quiet format filter"},
@@ -197,6 +198,12 @@ SAFE_OPTIONS: dict[str, dict[str, Any]] = {
     "Get-Process": {_PS: "name id fileversioninfo"},
     "Test-Path": {_PS: "path literalpath pathtype isvalid filter include exclude olderthan newerthan"},
 }
+
+
+# Only these short options take an attached numeric argument. Other digits
+# must be literal flags in the command's own list (e.g. ls -1).
+_COUNT_FLAGS = {"head": "nc", "tail": "ncs", "grep": "ABCm", "rg": "ABCmjM",
+                "gh pr list": "L", "gh pr checks": "i", "gh run list": "L", "docker logs": "n"}
 
 
 def options_allowed(cmd: str, rest: list[str]) -> bool:
@@ -213,7 +220,7 @@ def options_allowed(cmd: str, rest: list[str]) -> bool:
     for w in rest:
         if w == "--":
             continue                                 # not an end of options (see above); harmless on its own
-        if not w.startswith("-") or w == "-" or (not ps and not words and re.fullmatch(r"-\d+", w)):
+        if not w.startswith("-") or w == "-" or (cmd in ("head", "tail") and re.fullmatch(r"-[0-9]+", w)):
             continue                                 # a path, a pattern, stdin, or a count (head -20)
         if ps:                                       # PowerShell: -Name or -Name:value, full names, any case
             if w[1:].split(":", 1)[0].lower() not in ps:
@@ -225,8 +232,11 @@ def options_allowed(cmd: str, rest: list[str]) -> bool:
             if w[2:].split("=", 1)[0] not in long_:
                 return False
         else:                                        # -nH, -A3, -n5: letters, optionally ending in a number
-            letters = re.sub(r"\d+$", "", w[1:])
-            if not letters or not set(letters) <= short:
+            letters = w[1:]
+            count = re.fullmatch(r"([a-zA-Z]+)[0-9]+", letters)
+            if count and count[1][-1] in _COUNT_FLAGS.get(cmd, ""):
+                letters = count[1]
+            if not set(letters) <= short:
                 return False
     return True
 
@@ -885,7 +895,7 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     return what, more
 
 
-def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _route(t: dict[str, Any] | None, req: dict[str, Any], *, guard_only: bool = False) -> tuple[str, dict[str, Any]]:
     tool, inp = req.get("tool"), req.get("input") or {}
     if t is None or not isinstance(tool, str) or not isinstance(inp, dict):
         return "card", {}
@@ -918,6 +928,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         cwd = str(req.get("cwd") or t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
         v = policy.command_verdict(command, cwd, grants.current(t, run, command=command), own)
+        if guard_only and v.classes:
+            return "card", {}                        # don't spend a grant on a speculative rewrite
         if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green
             #                                          (policy.MERGE_REFUSED), or a gh run watch that asks GitHub every 3 seconds
             by = "GitHub call check" if "gh-run-watch" in v.classes else "merge check"
@@ -957,6 +969,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         # A standing shell permission does not cover an unclassified extra step.
         if not v.classes and (why := _step_rule(t, req, command, cwd)):
             return "allow", {"by": "rule", "why": why}
+        if guard_only:
+            return "card", {}                        # standing shell access cannot justify a rewrite
         if not v.classes and auto_allow(t, req):
             return "allow", {"by": "rule"}
     elif auto_allow(t, req):
@@ -1298,9 +1312,19 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
         t = store.state["threads"].get(str(req.get("thread") or ""))
         if t is None or (memo is not None and not current_question(req)) or str(req.get("run") or "") != str(t.get("runId") or ""):
             return {"allow": False}                      # only the run that is going has a go-ahead to act on
+        # A bridge may propose a guarded Bash command. Book only a step-rule
+        # match. Otherwise the bridge asks normally about the original input.
+        original = raw.get("guardOriginal")
+        guarded = original is not None
         with policy.gh_memo(memo or {}):
-            what, more = route(t, req)
-        if what != "allow":
+            if guarded:
+                if (req["tool"] != "Bash" or not isinstance(original, str) or grants.refusal_of(t, original)
+                        or not isinstance(req["input"].get("command"), str) or not req["input"]["command"].strip()):
+                    return {"allow": False}
+                what, more = _route(t, req, guard_only=True)
+            else:
+                what, more = route(t, req)
+        if what != "allow" or (guarded and more.get("by") != "rule"):
             return {"allow": False}
         req.update(state="allowed", auto=True, by=more.get("by") or "policy", hook=True,
                    at=req.get("at") or store.now())
@@ -1311,7 +1335,7 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
         went_through(t, req)
     _log_rule(req, more)
     store.save_and_push()
-    return {"allow": True, "why": str(more.get("why") or "")}
+    return {"allow": True, "why": str(more.get("why") or ""), **({"guarded": True} if guarded else {})}
 
 
 def watch_permissions():

@@ -301,6 +301,55 @@ print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2],
         self.assertIn('change-credentials', card['policy']['classes'])
         self.assertEqual(len(self.model_calls()), 4)
 
+    def test_numeric_flags_are_specific_to_the_command(self):
+        for command in ('head -5 README.md | tail -n2', 'grep -A3 title README.md', 'ls -1'):
+            self.assert_rule(self.settled(self.ask(command), 'allowed')['id'])
+        self.assertFalse(self.model_calls())
+        for command in ('cat README.md && cat -123 README.md', 'cat -n123 README.md',
+                        'wc -12 README.md', 'gh pr view 12 -123'):
+            with self.subTest(command=command):
+                self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
+                self.assertIn(command, self.model_calls()[-1]['text'])
+
+    def test_run_list_workflow_filters_skip_the_engine(self):
+        for flag in ('--workflow', '-w'):
+            with self.subTest(flag=flag):
+                command = f'gh run list {flag} checks.yml'
+                rid = self.ask(command)
+                self.assertEqual(self.settled(rid, 'allowed')['by'], 'rule')
+                self.assert_rule(rid)
+        self.assertEqual(len(self.model_calls()), 0)
+
+    def test_browser_flags_are_not_read_only(self):
+        for option in ('pr view 12 --web', 'pr list -w', 'pr checks 12 --web=true',
+                       'run view 12 -vw', 'run list --web', 'pr view 12 -w'):
+            command = 'cat README.md && gh ' + option
+            with self.subTest(command=command):
+                self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
+                self.assertIn(command, self.model_calls()[-1]['text'])
+
+    @unittest.skipUnless(BASH, 'requires Bash')
+    def test_ineligible_bridge_commands_reach_review_and_execution_unchanged(self):
+        bridge = self.bridge('ORCH')
+        payload = '{"thread":"T5","text":"ok"}'
+        for name in ('package.json', 'order.json'):
+            (self.repo / name).write_text('{}', encoding='utf-8')
+        for command in (f"printf '%s' '{payload}' > package.json", f"printf '%s' '{payload}' > order.json",
+                        "printf '%s' '{}' > order-2.json", f'curl -s {self.origin}/api/send -d @order.json',
+                        'sqlite3 -readonly state.db "SELECT 1; DELETE FROM tasks"'):
+            with self.subTest(command=command):
+                bridge.stdin.write(command + '\n')
+                bridge.stdin.flush()
+                answer = json.loads(self.line(bridge))
+                self.assertEqual(answer['behavior'], 'allow')
+                updated = answer['updatedInput']['command']
+                self.assertEqual(updated, command)
+                self.assertIn(command, self.model_calls()[-1]['text'])
+                if command.startswith('printf'):
+                    subprocess.run([BASH, '-c', updated], cwd=self.repo, check=True, timeout=10)
+        for name in ('package.json', 'order.json'):
+            self.assertEqual((self.repo / name).read_text(encoding='utf-8'), payload)
+
     def test_unclassified_steps_use_rules_only_for_complete_safe_commands(self):
         for command in ('cat README.md && gh pr view 12 --json title | head -5', 'mkdir -p tmp/checks',
                         'cat README.md', 'gh pr view 12 --json title'):
