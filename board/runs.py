@@ -17,7 +17,7 @@ from typing import Any
 from . import retries
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import local_worktree, quiet, quota, skills_check, winverify
+from . import cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -483,6 +483,8 @@ def _start_run(tid, msg):
         return
     if first is not None and first is not msg:
         return start_run(tid, first)             # the re-home picked the thread's waiting message: that one goes first
+    # a Claude cloud thread needing a new session while Claude's cloud is full starts on Codex cloud instead
+    cloudoverflow.before_start(tid, msg)
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
     # which waits there)
     reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
@@ -1668,7 +1670,10 @@ def _read_run(
         need_cloud_probe = True
     # Probe subscription cloud availability and cloud guard/request files outside store.lock.
     cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
+    overflow_repo = cloudoverflow.repo_of(t_snap) if need_cloud_probe else ""      # (git: outside the lock)
     from . import cloudturns, delivery
+    if errored and cloud_run:
+        cloudoverflow.retire_failed_launch(tid, t_snap, final)     # an overflowed Codex launch that never reached Codex
     unresolved_codex = bool(cloud_run and cloud.provider(t_snap) == engines.CODEX
                             and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t_snap)))
     rejected_record = delivery.rejected(tid, t_snap, msg_snap) if unresolved_codex else None
@@ -1713,6 +1718,10 @@ def _read_run(
             # on "Session not found: ab3ac6ad-…"); the next engine of the user's order starts it fresh with a hand-over
             lost = continuity.session_lost(final)
             account = {"engine": eng, **lost} if lost else {}
+        if not account and errored and not unresolved and cloudoverflow.busy_refusal(t, final):
+            # Claude's cloud is full: no failure of the engine (never counted toward its failures in a row, never marks
+            # the account out); the other cloud takes it over (cloudoverflow.after_run, below) or the run is retried
+            account = {"engine": eng, "kind": cloudoverflow.BUSY_KIND}
         if not account and errored and not unresolved and msg.get("state") != "stopped" and not msg.get("stalled") \
                 and not msg.get("review"):
             # an error ending no signature knows is still a failure of this engine: the second in a row hands the
@@ -1902,6 +1911,9 @@ def _read_run(
         moved = bool(t.get("kind") != "review" and not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
+        if not closed and not moved and current and not unresolved and t.get("cloud"):
+            # its cloud refused the launch (Claude full, Codex unreachable or out): the other cloud takes it over
+            moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap)
         if not unresolved and not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
