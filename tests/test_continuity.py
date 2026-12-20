@@ -1868,3 +1868,47 @@ class ParkedOnStart(Checked):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+UNKNOWN = "Error: the backend refused the request (code 7, internal)."      # an ending no signature knows
+
+
+class FailingWithAnUnknownEnding(Base):
+    """Two failed runs in a row on one engine, whatever their ending says, hand the thread to the next engine of its
+    order (18-19 Dec: the orchestrator failed 95 runs in a row on an exhausted engine whose wording the board did not
+    know, and no orchestrator ran for 29 h)."""
+
+    def two_failures(self, tid, t):
+        first = self.message(tid, "What is open?")
+        self.run_ends(first, UNKNOWN, tid=tid)
+        self.assertEqual(t["engine"], "claude", "one failure is not enough to call an engine out")
+        self.assertEqual(self.started, [])
+        second = self.message(tid, "What is open now?")
+        self.run_ends(second, UNKNOWN, tid=tid)
+        return second
+
+    def test_the_orchestrator_moves_on_its_second_failure_in_a_row(self):
+        orch = self.thread("ORCH")
+        msg = self.two_failures("ORCH", orch)
+        self.assertEqual(orch["engine"], "codex")
+        self.assertEqual(self.started, [("ORCH", msg)])
+        self.assertTrue(continuity.is_out("claude"), "the next thread does not try it first either")
+        kinds = [d["decision"] for d in store.recent_decisions("ORCH", n=50)]
+        self.assertIn("engine-failing", kinds)
+        self.assertIn("failover", kinds)
+        self.assertIn("moved from claude to codex", continuity.row_note(orch))
+
+    def test_a_work_thread_moves_on_its_second_failure_in_a_row(self):
+        msg = self.two_failures("T1", self.t)
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertEqual(self.started, [("T1", msg)])
+
+    def test_an_answered_run_in_between_starts_the_count_again(self):
+        first = self.message()
+        self.run_ends(first, UNKNOWN)
+        ok = self.message(text="And now?")
+        self.run_ends(ok, "Parser fixed.\nDONE: parser fixed\nLEFT: nothing", is_error=False)
+        third = self.message(text="Next?")
+        self.run_ends(third, UNKNOWN)
+        self.assertEqual(self.t["engine"], "claude")
+        self.assertEqual(self.t["failStreak"]["n"], 1)
