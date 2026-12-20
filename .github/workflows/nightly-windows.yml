@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      staging_quota:
+        description: Run only the pinned staging quota and continuity tests
+        type: boolean
+        default: false
 
 concurrency:
   group: nightly-windows-${{ github.ref }}
@@ -14,6 +19,7 @@ permissions:
 
 jobs:
   tests:
+    if: github.event_name != 'workflow_dispatch' || !inputs.staging_quota
     name: tests (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 30
@@ -26,3 +32,50 @@ jobs:
           cache-suffix: nightly-windows
       - name: tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+
+  staging-quota:
+    if: github.event_name == 'workflow_dispatch' && inputs.staging_quota
+    name: Staging quota and continuity (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      STAGING_SHA: 1800da657ea8a2a9e079eadfa701c2f1710644ab
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.STAGING_SHA }}
+          persist-credentials: false
+      - name: Verify staging checkout
+        run: |
+          $actual = git rev-parse HEAD
+          Write-Host "Staging checkout $actual"
+          if ($actual -ne $env:STAGING_SHA) { throw "Unexpected staging revision" }
+      # Use the runner interpreter directly so helper PIDs match on Windows.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: staging-quota
+      - name: Install locked dependencies
+        run: |
+          uv export --locked --no-emit-project --output-file "$env:RUNNER_TEMP/board-requirements.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv pip install --python "$env:pythonLocation/python.exe" -r "$env:RUNNER_TEMP/board-requirements.txt"
+      - name: Test staging quota and continuity
+        run: >-
+          python -m pytest -v -ra -p no:cacheprovider
+          tests/test_continuity.py
+          tests/test_continuity_runner_process.py
+          tests/test_orch_discard.py
+          tests/test_orch_holds_and_steering.py
+          tests/test_orch_intake.py
+          tests/test_orch_lands_at_bottom.py
+          tests/test_orch_waiting_buttons.py
+          tests/test_t908_orch_autosteer_and_closing_format.py
+          tests/test_quota_live_board.py
+          tests/test_quota_yellow_red.py
+          tests/test_fixture_agent.py
+          tests/test_cloud_silence.py
