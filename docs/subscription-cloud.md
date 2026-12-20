@@ -16,6 +16,17 @@ The following work stays local:
 
 The orchestrator must declare PC dependencies before dispatch. The board cannot infer every hardware or file dependency from the folder alone. Existing local chats are not silently migrated.
 
+## Claude
+
+A Claude cloud thread runs in a Claude Code session on claude.ai. Its run on this PC (`cloud_runner.py`) puts the message in with `claude --cloud` and reads the session's log about every 45 seconds through Claude Code's `RemoteTrigger` tool.
+
+One process per board makes those reads for all its cloud runs (`cloud_helper.py`, kept by `board/cloudhelper.py`). It holds one `claude mcp serve` and calls the tool there directly: no Claude Code start, no model call and no start-up hooks per read. The board starts it with its first Claude cloud run, starts it again when it ends, and it ends with the board. Only a run that was given the same Claude Code as the helper asks it.
+
+- **Fallback.** A run that gets no answer from the helper makes the call the earlier way, with a short `claude -p` of its own. The one exception is a new session whose answer was lost: it is not made a second time, and the run ends with an error.
+- **Usage limit.** A read through the helper still works while the account is out, so it no longer tells. Before a new session is made, and when a session has shown nothing new for five minutes, the helper asks the account with one small model call, at most once in five minutes for all runs together. A limit notice there ends the run as before, and continuity moves the thread on.
+- **Silence.** The run writes a line only when its session shows something, or while the session's last event is under an hour old. A session silent for longer is closed by the run watchdog after its usual quiet time.
+- **Off switch.** `"cloud_helper": false` in `board-settings.json` makes every read start its own `claude -p` again.
+
 ## Codex
 
 Codex uses `exec --cloud --json`, or the equivalent standalone `codex-exec --cloud --json`. A saved ChatGPT login with Codex Cloud access is required.
