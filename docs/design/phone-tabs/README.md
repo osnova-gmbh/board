@@ -14,3 +14,5 @@ All three options keep the 1440 px toolbar unchanged.
 - [C](C.svg) uses three rows for wider targets and leaves less room for threads.
 
 The prototype simulates filter selection. Download the HTML and open it locally.
+
+Selected **A**. [Waiting after selection](after.png) shows the whole button and count.
