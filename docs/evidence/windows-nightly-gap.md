@@ -51,10 +51,20 @@ The branch changes only this document and three test/helper files:
   probe so the inherited independent HTTP/disk tearDown checks can run; normal
   registered cleanup still executes afterward.
 
-This is the implementing agent's full-diff review, not independent code signoff.
-T15 supplied an independent approach review; independent full-diff signoff is
-still requested from T15. It should inspect all four changed paths and these
-revision-qualified results, including the remaining helper and main gates.
+The summary above is the implementing agent's review. A separate read-only
+reviewer subsequently inspected the full diff at exact head
+`b7b7ad8e5c644deb9a7b9a1d8eec31960e114056` against main
+`28555e6bd8d0f69985bf79edf41c85cb43f633a7` and **approved the code diff with no
+actionable findings**. The review covered all four changed files, production
+stop_run/read_run cancellation and retry handling, fixture cleanup ordering,
+HTTP/disk checks, containment caller contracts and staging path separation.
+The reviewer made no edits or remote mutations and did not duplicate the tests.
+The parent independently reran the required gate: all static checks and 27
+affected Linux tests passed in 99.09s. This follow-up records the review only;
+the repair code remains identical to Windows-tested 505f0d50.
+
+Independent code approval is not merge readiness: the separate native Windows
+staging-helper receipt and a passing promoted main nightly remain required.
 
 ## Existing repairs and integration overlap
 
@@ -111,8 +121,7 @@ worktree cleanup confirmation. Preserve the isolated staging-clone, ownership,
 containment and Main-protection checks. If T14 is not bound on that Windows
 Board, report the missing mapping rather than adopting it automatically.
 
-After independent full-diff review and a passing separate helper receipt, open
-one PR against staging, wait for that exact head's checks, and use Board's merge
+After a passing separate helper receipt, open one PR against staging, wait for that exact head's checks, and use Board's merge
 handoff if eligible. Main promotion remains Board Main's responsibility. Watch
 the promoted main commit's full Windows nightly through completion before
 claiming the original goal reached. Until then keep T14 open.
