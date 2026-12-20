@@ -368,7 +368,9 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
                 deadline = time.monotonic() + 10.0
                 while time.monotonic() < deadline and not pathlib.Path({str(gh_release)!r}).exists():
                     time.sleep(0.02)
-            body = json.dumps({{"workflow_runs": scenario["workflow_runs"]}})
+            # The demo's failures do not belong to other watched repositories.
+            mine = any("nightly-demo/actions/runs" in a for a in args)
+            body = json.dumps({{"workflow_runs": scenario["workflow_runs"] if mine else []}})
             if "-i" in args:
                 print('HTTP/2 200\\ncontent-type: application/json\\n\\n' + body)
             else:
@@ -394,10 +396,13 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
 
     cfg = data / "board-settings.json"
     cfg.write_text(json.dumps({"ci_watch": True, "nightly_ci_autodispatch": True, "default_where": "local", "agents": "claude"}), encoding="utf-8")
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps({"own_orgs": ["osnova-gmbh"]}), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(
         BOARD_DATA=str(data),
         BOARD_SETTINGS=str(cfg),
+        BOARD_POLICY=str(policy_file),
         BOARD_CANARY="0",
         BOARD_NO_BROWSER="1",
         BOARD_CLAUDE=str(claude_bin),
