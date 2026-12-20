@@ -7,6 +7,7 @@ import pathlib
 import re
 import secrets
 import shlex
+import stat
 import subprocess
 import time
 import uuid
@@ -299,10 +300,13 @@ def _local_name(folder: str, word: str) -> bool:
 def _simple_read(part: str, folder: str) -> bool:
     # Split only a deliberately small Bash grammar. Quoting is supported solely for
     # a single SELECT, with no functions except count(*), extensions or dot commands.
-    sql = re.fullmatch(r"""sqlite3 -readonly ([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
+    # -readonly alone still executes ~/.sqliterc. Match the exact hardened
+    # invocation returned by the bridge, including the empty init file.
+    prefix = f"sqlite3 -batch -safe -init {os.devnull} -readonly "
+    sql = re.fullmatch(re.escape(prefix) + r"""([\w./-]+) (['"])(select +(?:\*|count\(\*\)|\w+(?:, *\w+)*) +from +\w+"""
                        r"""(?: +limit +[0-9]+)?;?)\2""", part, re.I | re.ASCII)
     if sql:
-        return _local_name(folder, sql[1])
+        return (_local_name(folder, sql[1]) and not is_secret_path((pathlib.Path(folder) / sql[1]).resolve()))
     if not re.fullmatch(r"[a-zA-Z0-9_.,:/= +\-]+", part):
         return False
     words = part.split()
@@ -323,6 +327,38 @@ def _simple_read(part: str, folder: str) -> bool:
     return words[0] in {"cat", "head", "tail", "wc", "pwd", "ls", "grep", "rg", "gh"} and safe_command(part, folder)
 
 
+def _order_path(folder: str, name: str, *, writing: bool) -> bool:
+    # Plain, dedicated payload names only. Do not follow links or overwrite existing files.
+    if not re.fullmatch(r"(?:order|orch-send)(?:-[A-Za-z0-9_-]{1,64})?\.json", name):
+        return False
+    path = pathlib.Path(folder) / name
+    if policy.file_verdict("Write", {"file_path": str(path)}, folder, str(config.DATA)).action != "allow":
+        return False
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return writing
+    except OSError:
+        return False
+    return not writing and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _order_json(value: str) -> bool:
+    try:
+        body = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(body, dict) and set(body) == {"thread", "text"}
+            and isinstance(body["thread"], str) and bool(re.fullmatch(r"T[0-9]+", body["thread"]))
+            and isinstance(body["text"], str) and bool(body["text"].strip()))
+
+
+def _order_write(command: str, folder: str) -> bool:
+    # Fixed format, quoted literal and noclobber. No interpolation or arbitrary redirection.
+    match = re.fullmatch(r"set -C; printf '%s' '([^'\r\n]+)' > ([A-Za-z0-9_.-]+)", command)
+    return bool(match and _order_json(match[1]) and _order_path(folder, match[2], writing=True))
+
+
 def _board_call(command: str, folder: str) -> bool:
     # One literal URL, no second transfer, config, proxy, redirect or output options.
     # shlex alone would erase the distinction between quoted JSON and Bash
@@ -331,15 +367,18 @@ def _board_call(command: str, folder: str) -> bool:
     if (re.search(r"[\x00-\x1f$`]", command)
             or not re.fullmatch(rf"curl(?: +{literal})+", command)):
         return False
-    args = shlex.split(command)[1:]
+    args = shlex.split(command)
+    # Disable ~/.curlrc and ambient proxies before any other options.
+    if args[:4] != ["curl", "-q", "--noproxy", "*"]:
+        return False
     origin = f"http://127.0.0.1:{config.PORT}"
     route = ""
     data = post = False
-    it = iter(args)
+    it = iter(args[4:])
     for arg in it:
         if not route and arg.startswith(origin + "/api/"):
             route = arg.removeprefix(origin + "/api/")
-            if not re.fullmatch(policy.OPEN_ROUTES, route):
+            if route not in ("health", "send"):
                 return False
         elif arg in ("-s", "-sS", "-fsS", "--silent", "--show-error", "--fail"):
             continue
@@ -349,44 +388,67 @@ def _board_call(command: str, folder: str) -> bool:
             continue
         elif arg in ("-d", "--data", "--data-binary", "--data-raw") and not data:
             value = next(it, "")
-            if value.startswith("@") and value.endswith(".json"):
-                data = arg != "--data-raw" and _local_name(folder, value[1:])
+            if value.startswith("@"):
+                data = arg != "--data-raw" and _order_path(folder, value[1:], writing=False)
             else:
-                try:
-                    data = isinstance(json.loads(value), dict)
-                except (ValueError, RecursionError):
-                    return False
+                data = _order_json(value)
+            if not data:
+                return False
         else:
             return False
     if route == "health":
         return not post and not data
-    return data and (route == "send" or route.startswith("threads/"))
+    return data and route == "send"
 
 
 # Under store.lock. Only the latest run per thread, bounded by the step decision cap.
-# Never generalize an approval to changed arguments, scripts, forced operations or a pipeline.
-_run_steps: dict[str, tuple[str, set[tuple[str, str]]]] = {}
+# Normalize whitespace between literal words only. Preserve every operand and flag.
+_run_steps: dict[str, tuple[str, set[tuple[str, tuple[str, ...]]]]] = {}
+
+
+def _command_shape(req: dict[str, Any]) -> tuple[str, ...]:
+    inp = req.get("input")
+    if req.get("tool") != "Bash" or not isinstance(inp, dict) or set(inp) - {"command", "description", "timeout"}:
+        return ()
+    command = inp.get("command")
+    if not isinstance(command, str) or not re.fullmatch(r"[a-zA-Z0-9_. +/=-]{1,2048}", command):
+        return ()
+    words = tuple(command.split())
+    if not words or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", words[0]):
+        return ()
+    # Forced operations, mutable network requests and unsafe shell/SQL invocations
+    # must be evaluated each time, even when the previous decision was allow.
+    if words[0] in {"git", "gh", "curl", "wget", "sqlite3", "rm", "mv", "cp", "sudo", "bash", "sh", "eval"}:
+        return ()
+    if any(w in ("--", "-f") or w.startswith(("--force", "/")) or ".." in w for w in words):
+        return ()
+    return words
 
 
 def remember_step(t: dict[str, Any], req: dict[str, Any]) -> None:
     tid, run = str(req.get("thread") or ""), str(req.get("run") or "")
-    command = (req.get("input") or {}).get("command")
-    if (not tid or not run or run != t.get("runId") or req.get("tool") != "Bash"
-            or command not in ("npm test", "npm run build", "pytest", "uv run pytest", "cargo test", "go test ./...")):
+    shape = _command_shape(req)
+    if not tid or not run or run != t.get("runId") or not shape:
         return
     if tid not in _run_steps or _run_steps[tid][0] != run:
         _run_steps[tid] = (run, set())
-    _run_steps[tid][1].add((str(req.get("cwd") or t.get("cwd") or ""), command))
+    _run_steps[tid][1].add((str(req.get("cwd") or t.get("cwd") or ""), shape))
 
 
 def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -> str:
-    if req["tool"] != "Bash" or not cwd or cwd != t.get("cwd") or policy.tier("flagged-step") == policy.U:
+    # _route checks current refusals, secrets and command classes before every lookup.
+    if req["tool"] != "Bash" or not cwd or policy.tier("flagged-step") == policy.U:
         return ""
     memo = _run_steps.get(str(req.get("thread")))
-    if memo and memo[0] == req.get("run") == t.get("runId") and (cwd, command) in memo[1]:
+    if memo and memo[0] == req.get("run") == t.get("runId") and (cwd, _command_shape(req)) in memo[1]:
         return "the orchestrator already allowed this command in this run"
-    if req.get("thread") == t.get("id") == "ORCH" and _board_call(command, cwd):
-        return "ORCH calling this Board’s local API"
+    if cwd != t.get("cwd"):
+        return ""
+    if req.get("thread") == t.get("id") == "ORCH":
+        if _board_call(command, cwd):
+            return "ORCH calling this Board’s local API"
+        if _order_write(command, cwd):
+            return "ORCH creating a Board send payload"
     parts = re.split(r"&&|\||;(?=\s|$)", command)
     if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
         return "read-only commands or directory creation with mkdir -p"
