@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sets up a fresh Ubuntu 24.04 server to run a board as a systemd service (docs/vps.md). Run it as root on the server;
-# it is safe to run again (it updates what is there). Copy it over first (piped in, apt and npm would eat the script):
-#   scp deploy/linux/setup-server.sh root@<server>: && ssh root@<server> BOARD_BRANCH=main bash setup-server.sh
+# Stage the reviewed deployment bundle under /root/board-deploy as described in docs/vps.md before every update.
+#   BOARD_BRANCH=main bash /root/board-deploy/setup-server.sh
 # What it does: system packages (git, gh, Node 22, Tailscale, Azure CLI, hcloud, build tools), a `board` user without
 # sudo, uv, Claude Code, Codex and Antigravity for that user, the board's checkout in /home/board/board (BOARD_BRANCH,
 # default main), its data in /home/board/board-data, the board.service unit, and the board-relay command. It signs
@@ -12,9 +12,17 @@ set -euo pipefail
 BOARD_REPO=${BOARD_REPO:-https://github.com/osnova-gmbh/board.git}
 BOARD_BRANCH=${BOARD_BRANCH:-main}
 U=board
-H=/home/$U
+D=/root/board-deploy
 
 [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
+# Only consume files from the administrator's verified bundle, even after the board checkout changes.
+cd "$D"
+for file in . setup-server.sh enable-tailnet.sh board.service board-relay hcloud-use-token; do
+    mode=$(stat -c %a "$file")
+    [[ ! -L "$file" && $(stat -c %u "$file") == 0 ]] && (( (8#$mode & 022) == 0 )) ||
+        { echo "unsafe deployment file: $file" >&2; exit 1; }
+done
+cd /
 . /etc/os-release
 [ "${VERSION_CODENAME:-}" = noble ] || echo "warning: made for Ubuntu 24.04 (noble), this is ${PRETTY_NAME:-unknown}" >&2
 
@@ -68,11 +76,11 @@ systemctl reload ssh || systemctl reload sshd || true
 
 step "the board's user ($U, no sudo)"
 id "$U" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$U"
-install -d -m 0700 -o "$U" -g "$U" "$H/.ssh"
-if [ -s /root/.ssh/authorized_keys ]; then          # the owner's key: for board-relay and the sign-ins
-    install -m 0600 -o "$U" -g "$U" /root/.ssh/authorized_keys "$H/.ssh/authorized_keys"
+# Only the unprivileged user writes below its home, including on repeat installs.
+sudo -u "$U" -H install -d -m 0700 /home/board/{.ssh,board-data,work}
+if [ -s /root/.ssh/authorized_keys ]; then
+    sudo -u "$U" -H sh -c 'umask 077; cat > "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys"' < /root/.ssh/authorized_keys
 fi
-install -d -m 0700 -o "$U" -g "$U" "$H/board-data" "$H/work"
 # the board's agents need more open files and processes than the default allows
 cat > /etc/security/limits.d/90-board.conf <<EOF
 $U soft nofile 65536
@@ -100,9 +108,9 @@ as_board 'cd ~/board && uv sync --no-dev -q && .venv/bin/python -c "import pydan
 step "service and relay command"
 install -d -m 0755 /etc/board
 [ -f /etc/board/board.env ] || printf '# BOARD_TAILNET_HOST and BOARD_TAILNET_USERS: written by deploy/linux/enable-tailnet.sh\n' > /etc/board/board.env
-install -m 0644 "$H/board/deploy/linux/board.service" /etc/systemd/system/board.service
-install -m 0755 "$H/board/deploy/linux/board-relay" /usr/local/bin/board-relay
-install -m 0755 "$H/board/deploy/linux/hcloud-use-token" /usr/local/bin/hcloud-use-token
+install -m 0644 "$D/board.service" /etc/systemd/system/board.service
+install -m 0755 "$D/board-relay" /usr/local/bin/board-relay
+install -m 0755 "$D/hcloud-use-token" /usr/local/bin/hcloud-use-token
 systemctl daemon-reload
 systemctl enable board >/dev/null
 systemctl restart board
@@ -122,6 +130,6 @@ cat <<EOF
 
 Next (docs/vps.md):
   1. tailscale up                 the owner signs the server in to their tailnet (a link to open)
-  2. bash ~board/board/deploy/linux/enable-tailnet.sh     page and app at https://<server>.<tailnet>.ts.net
+  2. bash /root/board-deploy/enable-tailnet.sh     page and app at https://<server>.<tailnet>.ts.net
   3. as $U: gh, claude, codex, agy, az and hcloud sign-ins (docs/vps.md: the owner signs in; nobody else sees the codes)
 EOF
