@@ -45,7 +45,7 @@ MUTATIONS = [
              'is_done = False', PAGE),
     Mutation("M12 unknown event", "board/orch.py", "events.EVENT_WORDS.get(str(e.get('decision', '')), str(e.get('decision') or 'event'))",
              "events.EVENT_WORDS[e['decision']]", "fuzz_invariants.py::test_flush_unknown_events"),
-    Mutation("M13 ignore origin", "board/web.py", 'if self.headers.get("Origin") not in ORIGINS:', 'if False:', "fuzz_invariants.py::test_http"),
+    Mutation("M13 ignore origin", "board/web.py", 'if not self._origin_ok():', 'if False:', "fuzz_invariants.py::test_http"),
     Mutation("M14 accept wrong cookie", "board/web.py", "bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())",
              "bool(got)", "fuzz_invariants.py::test_http"),
     Mutation("M15 outside reads", "board/permissions.py", 'return t == b or t.startswith(b.rstrip("\\\\/") + os.sep)', 'return True',
