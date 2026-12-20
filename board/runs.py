@@ -1656,6 +1656,11 @@ def _read_run(
         need_cloud_probe = True
     # Probe subscription cloud availability and cloud guard/request files outside store.lock.
     cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
+    # The end of a Red hand-over push turn: origin must hold its commit before the thread may leave the session
+    # (git fetch, outside store.lock: quota.verify_wip)
+    red_pending = t_snap.get("redHandover") if is_cloud_thread else None
+    wip_proof = quota.verify_wip(tid, t_snap) if isinstance(red_pending, dict) and red_pending.get("msg") == msg.get("id") \
+        else None
     overflow_repo = cloudoverflow.repo_of(t_snap) if need_cloud_probe else ""      # (git: outside the lock)
     from . import cloudturns, delivery
     if errored and cloud_run:
@@ -1922,7 +1927,7 @@ def _read_run(
             continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
             if current and not closed and not moved and not msg.get("review"):
                 quota.red_handover(tid, t, str(msg.get("id") or ""),   # Red: the next turn runs on the next engine
-                                   available_cloud=cloud_ready)
+                                   available_cloud=cloud_ready, wip_proof=wip_proof)
         if not moved and msg.get("account") == continuity.SESSION and not closed:
             continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
                                continuity.SESSION)

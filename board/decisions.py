@@ -569,12 +569,15 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
             if not current_turn(tid, t, msg, revision):
                 return "superseded"
             held = t.pop("heldAsk", None)   # a step the board held back for the user while the thread did the rest
-        if held and brakes.user_spoke_at(tid, msgs) > (held.get("at") or ""):
-            held = None                     # the user wrote since: their message decides, not the old question
         if held:
+            spoke = brakes.user_spoke_at(tid, msgs)
             with store.lock:
-                if grants.refusal_of(t, classes=[c for c in held.get("classes") or []]):
-                    held = None             # they said no to that kind of step on a card meanwhile: not asked again
+                # each unanswered card stands on its own through other messages; the orchestrator's own held step
+                # goes when the user wrote since (their message decides) or said no to its kind
+                held = permissions.still_held(t, held, spoke)
+        if stuck and held:
+            with store.lock:
+                t["heldAsk"] = held         # not asked this time: it stays held for the next decision
         if stuck:
             d, source = {"decision": "review", "review": "approach", "options": [], "notify": [],
                          "reason": stuck + ": a step back, an independent approach review (the orchestrator's call)"}, "rule"
@@ -1173,21 +1176,37 @@ def default_step(msg: Message, summ: Summary) -> tuple[str, str, str, str]:
 
 
 def held_question(held: dict[str, Any], t: Thread) -> Decision:
-    """The step the board held back, asked as one precise question with its own button (never "a decision")."""
-    step = " ".join((held.get("q") or "").split())
+    """The step the board held back, asked as one precise question with its own button (never "a decision"). Every
+    unanswered card it carries is named with its own command and the rule that matched."""
+    cards = permissions.held_cards(held)
+    prose = "" if held.get("card") else " ".join((held.get("q") or "").split())
+    card_steps = [f"run `{textrules.short(str(c['command']), 240)}`" for c in cards]
+    step = "; then ".join([*([prose] if prose else []), *card_steps])
     stamp = time.strftime("%H:%M")
     own = [dict(o, rec=False) for o in (t.get("options") or []) if o.get("label") and o.get("text")
            and not o.get("review")][:1]
     # a step whose permission card nobody answered in time (permissions.hold_unanswered): the exact command and the rule
-    ask = (f"The agent's step got no answer on its card ({textrules.short(held.get('rule'), 160)}): "
-           f"{textrules.short(step, 300)} Go ahead?" if held.get("card") else
-           f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?")
+    if len(cards) == 1 and not prose:
+        ask = (f"The agent's step got no answer on its card ({textrules.short(str(cards[0].get('rule') or ''), 160)}): "
+               f"{textrules.short(step, 300)} Go ahead?")
+    elif cards:
+        listed = "; ".join(f"{i}) {s} (rule: {textrules.short(str(c.get('rule') or ''), 120)})"
+                           for i, (s, c) in enumerate(zip(card_steps, cards, strict=True), 1))
+        ask = ((f"The orchestrator's next step needs your yes: {textrules.short(prose, 200)}. " if prose else "")
+               + f"These steps got no answer on their cards: {listed}. Go ahead?")
+    else:
+        ask = f"The orchestrator's next step needs your yes: {textrules.short(step, 200)} Go ahead?"
+    prose_kinds = [c for c in held.get("classes") or [] if c in policy.BY_ID] if prose else []
+    asked = list(dict.fromkeys([*prose_kinds, *(k for c in cards for k in c.get("classes") or [] if k in policy.BY_ID)]))
     return cast(Decision, {
         "decision": "ask-user", "notify": [],
         "reason": "the board held this step back: only you may approve it" + (f" ({textrules.short(held.get('why'), 120)})"
                                                                               if held.get("why") else ""),
         "ask_user": ask,
-        "asked": [c for c in held.get("classes") or [] if c in policy.BY_ID],
+        "asked": asked,
+        # the step this question is about: an approval binds to it (grants.approve_held)
+        "held_step": {"step": step, "prose": bool(prose), "classes": prose_kinds,
+                      "cards": [{"command": c["command"], "classes": list(c.get("classes") or [])} for c in cards]},
         "options": [{"label": "yes, go ahead", "text": f"Yes, go ahead ({stamp}): {step}"},
                     {"label": "not now", "text": f"Not now ({stamp}): leave this step for later and don't do it: {step}"},
                     *own]})
@@ -1907,7 +1926,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             entry["delivery"] = "queued"
         if kind == "continue":
             if pending_ask:
-                t["heldAsk"] = pending_ask
+                # the orchestrator's own held step, keeping the unanswered cards that still wait
+                t["heldAsk"] = permissions.with_cards(pending_ask, t.get("heldAsk"))
             if said_yes:
                 grants.user_said(t, policy.known(who), quote, store.state["messages"])
             raised = set(useronly.named_classes(answer))
@@ -1997,6 +2017,10 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                     t["askedClasses"] = asked_classes       # a plain yes from the user is the go-ahead for these
                 else:
                     t.pop("askedClasses", None)
+                if asked_classes and d.get("held_step"):
+                    t["askedStep"] = d["held_step"]          # the held step itself: an approver's yes binds to it
+                else:
+                    t.pop("askedStep", None)
                 # a standing approval can't unlock the user-only list, so it is only offered for other questions
                 if not textrules.is_none(t.get("asked")) and source != "brake" and not useronly.USER_ONLY.search(t["needs"] + " " + t.get("asked", "")):
                     opts = [*opts, {"label": "allow for this thread", "rec": False, "text": f"Allowed for this thread from now on: {t['needs']}"}]
