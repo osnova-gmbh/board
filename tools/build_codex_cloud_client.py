@@ -223,6 +223,9 @@ def main() -> None:
     if res["status"] == "rust-missing":
         print(res["reason"])
         return
+    if not res["ok"]:
+        print(f"Failed to build cloud-only client: {res['reason']}", file=sys.stderr)
+        raise SystemExit(1)
     print(f"Installed cloud-only client: {res['path']}")
     print("The local Codex executable and machine requirements file were not changed.")
 
