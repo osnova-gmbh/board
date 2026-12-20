@@ -1,0 +1,27 @@
+# Temporary verification workflow for thread T1423: runs only on this branch.
+name: T1423 Windows verify restart runner cleanup
+on:
+  push:
+    branches: [claude/t1423-win-verify-restart-cleanup]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: restart-runner-cleanup (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: pytest -vv -rs with isolated BOARD_DATA
+        shell: pwsh
+        run: |
+          $env:BOARD_DATA = Join-Path $env:RUNNER_TEMP "board-data-t1423"
+          New-Item -ItemType Directory -Force $env:BOARD_DATA | Out-Null
+          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip --with pyyaml python -m pytest tests/test_restart_runner_cleanup.py -vv -rs -p no:cacheprovider 2>&1 | Tee-Object -FilePath pytest-restart-runner-cleanup.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-restart-runner-cleanup
+          path: pytest-restart-runner-cleanup.log
