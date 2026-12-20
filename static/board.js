@@ -2063,7 +2063,8 @@
     const h=decodeURIComponent(location.hash.slice(1));
     return Object.values(S.threads).find(t=>t.uuid===h.toLowerCase())?.id||h;
   }
-  // The phone table can leave the entire panel above the viewport even with a fresh card.
+  // Native restoration can scroll back to the phone table even after the first render.
+  if(location.hash&&matchMedia("(max-width:820px)").matches) history.scrollRestoration="manual";
   function revealPhonePanel(behavior="auto"){
     if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior});
   }
@@ -2612,7 +2613,11 @@
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
       if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
-      if(first) render(); else renderSoon(); };
+      if(first){
+        render();
+        // Reload can restore the phone's document scroll down at the table.
+        if(sel&&hashThread()===sel) revealPhonePanel();
+      } else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
     es.onmessage=ev=>{ if(es===mine) holdWhilePressed(ev,land); };
