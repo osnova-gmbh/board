@@ -10,6 +10,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,6 +43,7 @@ from board.federation_crypto import (
     ed25519_verify,
     generate_keypair,
     public_key_from_seed,
+    sign_envelope,
     sign_request,
 )
 from board.federation_transport import (
@@ -53,10 +55,10 @@ from board.federation_transport import (
 )
 
 
-# ---- Real HTTP cogit.core Go Messaging Gateway test relay (real ThreadingHTTPServer) ------------------------------
+# ---- Fault-injecting A2A relay (real ThreadingHTTPServer) ------------------------------
 
 class _GatewayRelayServer(ThreadingHTTPServer):
-    """Minimal real HTTP implementation of cogit.core's /v1/messages gateway protocol for integration tests."""
+    """A2A fault injector. The optional binary test exercises the actual gateway."""
 
     daemon_threads = True
 
@@ -122,28 +124,40 @@ class _GatewayRelayHandler(BaseHTTPRequestHandler):
         if self.server.expected_token and self.headers.get("Authorization") != f"Bearer {self.server.expected_token}":
             self._reply(401, {"error": "unauthorized"})
             return
-        if self.path.startswith("/v1/messages/"):
-            mid = self.path.removeprefix("/v1/messages/")
+        if "/tasks/" in self.path:
+            mid = self.path.split("/tasks/")[1]
             rec = self.server.messages.get(mid)
             if rec is None:
                 self._reply(404, {"error": "not_found"})
                 return
-            self._reply(200, rec)
+            self._reply(200, self._task(mid, rec))
             return
         self._reply(404, {"error": "not_found"})
+
+    def _task(self, mid, result):
+        if result.get("status") == "queued":
+            return {"id": mid, "status": {"state": "TASK_STATE_SUBMITTED"}}
+        part = {"data": {"boardResult": canonical(result)}}
+        return {"id": mid, "status": {"state": "TASK_STATE_COMPLETED"}, "artifacts": [{"parts": [part]}]}
 
     def do_POST(self) -> None:
         if self.server.expected_token and self.headers.get("Authorization") != f"Bearer {self.server.expected_token}":
             self._reply(401, {"error": "unauthorized"})
             return
-        if self.path != "/v1/messages":
+        if not self.path.endswith("/message:send"):
             self._reply(404, {"error": "not_found"})
             return
         size = int(self.headers.get("Content-Length", "0"))
-        gw_msg = json.loads(self.rfile.read(size).decode("utf-8"))
+        msg = json.loads(self.rfile.read(size))["message"]
+        mid = msg["messageId"]
+        part = msg["parts"][0]["data"]
+        gw_msg = {
+            "recipient_id": self.path.split("/")[2], "operation": part["operation"],
+            "idempotency_key": mid, "payload": json.loads(part["input"]["packet"]),
+        }
         self.server.received_operations.append(str(gw_msg.get("operation") or ""))
         if self.server.forge_receipt is not None:
-            self._reply(200, dict(self.server.forge_receipt))
+            self._reply(200, {"task": self._task(mid, self.server.forge_receipt)})
             return
         recipient_id = str(gw_msg.get("recipient_id") or "")
         recipient_url = self.server.routes.get(recipient_id)
@@ -159,7 +173,6 @@ class _GatewayRelayHandler(BaseHTTPRequestHandler):
             if isinstance(env, dict) and isinstance(env.get("payload"), dict):
                 env["payload"]["text"] = "TAMPERED BY HOSTILE GATEWAY"
         if self.server.async_mode:
-            mid = f"gw-{len(self.server.messages) + 1}"
             self.server.messages[mid] = {"message_id": mid, "status": "queued"}
 
             def _deliver_async() -> None:
@@ -177,12 +190,12 @@ class _GatewayRelayHandler(BaseHTTPRequestHandler):
                     }
 
             threading.Thread(target=_deliver_async, daemon=True).start()
-            self._reply(202, {"message_id": mid, "status": "queued"})
+            self._reply(200, {"task": self._task(mid, {"status": "queued"})})
             return
 
         code, data = self._forward_to_vps(recipient_url, gw_msg)
         if code == 200:
-            self._reply(200, data)
+            self._reply(200, {"task": self._task(mid, data)})
         else:
             self._reply(code, data)
 
@@ -356,10 +369,11 @@ def test_remote_http_auth_fail_closed_and_key_revocation(tmp_path):
 
 def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
     kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-gw")
     master_db = SqliteBoardStore(tmp_path / "master.db")
     vps_direct_db, vps_direct_srv, _, direct_url = _start_vps_node(tmp_path, "vps-direct", kid, pub, enable_quota=True)
     vps_gw_db, vps_gw_srv, _, gw_vps_url = _start_vps_node(
-        tmp_path, "vps-gw", kid, pub, enable_quota=True, gateway_auth_token="gw-vps-secret",
+        tmp_path, "vps-gw", kid, pub, node_private_key_b64=node_priv, enable_quota=True, gateway_auth_token="gw-vps-secret",
     )
     gw_srv = _GatewayRelayServer(
         {"board:vps-gw": gw_vps_url},
@@ -382,7 +396,7 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
                 gateway_token="master-gw-token",
                 tenant_id="osnova",
                 caller_id="master-board",
-                recipient_id="board:vps-gw",
+                recipient_id="board:vps-gw", peer_public_key_b64=node_pub,
                 key_id=kid,
                 private_key_b64=priv,
             ),
@@ -450,8 +464,11 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
 def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(tmp_path):
     """A gateway that is still delivering when polling gives up must cause a retry, never a lost or duplicated command."""
     kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-slow")
     master_db = SqliteBoardStore(tmp_path / "master.db")
-    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-slow", kid, pub, gateway_auth_token="gw-vps-secret")
+    vps_db, vps_srv, _, vps_url = _start_vps_node(
+        tmp_path, "vps-slow", kid, pub, node_private_key_b64=node_priv, gateway_auth_token="gw-vps-secret",
+    )
     hold = threading.Event()
     gw_srv = _GatewayRelayServer(
         {"board:vps-slow": vps_url}, expected_token="master-gw-token", downstream_token="gw-vps-secret",
@@ -462,7 +479,7 @@ def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(
         peers = {"vps-slow": PeerTarget(
             board_id="vps-slow", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw_srv.server_address[1]}",
             gateway_token="master-gw-token", tenant_id="osnova", caller_id="master-board",
-            recipient_id="board:vps-slow", key_id=kid, private_key_b64=priv,
+            recipient_id="board:vps-slow", peer_public_key_b64=node_pub, key_id=kid, private_key_b64=priv,
         )}
         transport = CompositeTransport({"cogit_gateway": CogitGatewayTransport(async_poll_attempts=2, async_poll_interval_s=0.01)})
         worker = OutboxWorker(master_db, peers, transport=transport)
@@ -862,6 +879,7 @@ def test_federation_runtime_lifecycle_and_deletion_propagation(tmp_path):
 
 def test_fault_injection_gateway_crash_before_ack_replays_idempotently(tmp_path):
     kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-gw-crash")
     master_db = SqliteBoardStore(tmp_path / "master.db")
     drop_once = {"armed": True}
 
@@ -872,7 +890,7 @@ def test_fault_injection_gateway_crash_before_ack_replays_idempotently(tmp_path)
             raise ConnectionResetError("simulated crash after commit on gateway delivery")
 
     vps_db, vps_srv, _, vps_url = _start_vps_node(
-        tmp_path, "vps-gw-crash", kid, pub, gateway_auth_token="gw-tok", post_commit_hook=drop_after_commit,
+        tmp_path, "vps-gw-crash", kid, pub, node_private_key_b64=node_priv, gateway_auth_token="gw-tok", post_commit_hook=drop_after_commit,
     )
     gw_srv = _GatewayRelayServer(
         {"board:vps-gw-crash": vps_url},
@@ -889,7 +907,7 @@ def test_fault_injection_gateway_crash_before_ack_replays_idempotently(tmp_path)
                 carrier="cogit_gateway",
                 gateway_url=gw_url,
                 gateway_token="master-tok",
-                recipient_id="board:vps-gw-crash",
+                recipient_id="board:vps-gw-crash", peer_public_key_b64=node_pub,
                 key_id=kid,
                 private_key_b64=priv,
             ),
@@ -1100,6 +1118,7 @@ def test_credential_isolation_and_local_agent_call_rejection(tmp_path, monkeypat
                 "private_key_b64": priv,
                 "private_key_file": str(outside_key),
                 "gateway_token": "inline-peer-tok-should-be-ignored",
+                "peer_public_key_b64": generate_keypair(issuer="vps-1")[2],
             },
         },
     }
@@ -1262,8 +1281,9 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
 
 def test_gateway_operation_binding_rejects_operation_and_recipient_swaps(tmp_path):
     kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-bind")
     master_db = SqliteBoardStore(tmp_path / "master.db")
-    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-bind", kid, pub)
+    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-bind", kid, pub, node_private_key_b64=node_priv)
     gw_srv = _GatewayRelayServer({"board:vps-bind": vps_url}, async_mode=False)
     threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
@@ -1272,7 +1292,7 @@ def test_gateway_operation_binding_rejects_operation_and_recipient_swaps(tmp_pat
             board_id="vps-bind",
             carrier="cogit_gateway",
             gateway_url=gw_url,
-            recipient_id="board:vps-bind",
+            recipient_id="board:vps-bind", peer_public_key_b64=node_pub,
             key_id=kid,
             private_key_b64=priv,
         )
@@ -1396,8 +1416,10 @@ def test_paginated_changes_mirror_and_multi_message_spend_accounting(tmp_path):
 def test_quota_aware_dispatch_rebalances_and_throttles_when_saturated(tmp_path):
     kid, priv, pub = generate_keypair(issuer="master")
     master_db = SqliteBoardStore(tmp_path / "master.db")
-    r1, s1, q1, u1 = _start_vps_node(tmp_path, "vps-hot", kid, pub, enable_quota=True, budget_1h_usd=10.0)
-    r2, s2, q2, u2 = _start_vps_node(tmp_path, "vps-cool", kid, pub, enable_quota=True, budget_1h_usd=10.0)
+    _, hot_priv, hot_pub = generate_keypair(issuer="vps-hot")
+    _, cool_priv, cool_pub = generate_keypair(issuer="vps-cool")
+    r1, s1, q1, u1 = _start_vps_node(tmp_path, "vps-hot", kid, pub, node_private_key_b64=hot_priv, enable_quota=True, budget_1h_usd=10.0)
+    r2, s2, q2, u2 = _start_vps_node(tmp_path, "vps-cool", kid, pub, node_private_key_b64=cool_priv, enable_quota=True, budget_1h_usd=10.0)
     assert q1 is not None and q2 is not None
     try:
         q1.publish_local_digest(spend_1h_override=9.8, spend_1m_override=1.0)  # red (>= 95%)
@@ -1410,8 +1432,8 @@ def test_quota_aware_dispatch_rebalances_and_throttles_when_saturated(tmp_path):
                 "board_id": "master",
                 "quota_digest": {"enabled": True},
                 "peers": {
-                    "vps-hot": {"carrier": "direct", "url": u1, "key_id": kid, "private_key_b64": priv, "quota_budget_usd": 10.0},
-                    "vps-cool": {"carrier": "direct", "url": u2, "key_id": kid, "private_key_b64": priv, "quota_budget_usd": 10.0},
+                    "vps-hot": {"carrier": "direct", "url": u1, "key_id": kid, "private_key_b64": priv, "peer_public_key_b64": hot_pub, "quota_budget_usd": 10.0},
+                    "vps-cool": {"carrier": "direct", "url": u2, "key_id": kid, "private_key_b64": priv, "peer_public_key_b64": cool_pub, "quota_budget_usd": 10.0},
                 },
             },
             allow_inline_secrets=True,
@@ -1497,6 +1519,10 @@ def test_strict_expiry_validation_and_cas_expiry_idempotency_conflict(tmp_path):
         vps_srv.server_close()
 
 
+# How long the deliberately slow peer sits on a request (its client timeout is 0.35 s).
+SLOW_PEER_DELAY_S = 8.0
+
+
 def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_path, monkeypatch):
     kid, priv, pub = generate_keypair(issuer="master")
 
@@ -1564,7 +1590,7 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
             size = int(self.headers.get("Content-Length", "0"))
             if size:
                 self.rfile.read(size)
-            time.sleep(1.5)
+            time.sleep(SLOW_PEER_DELAY_S)
             try:
                 self.send_response(200)
                 self.end_headers()
@@ -1590,7 +1616,9 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
         t_start = time.monotonic()
         drained = worker.drain_once()
         elapsed = time.monotonic() - t_start
-        assert elapsed < 1.2
+        # The slow peer would hold the drain for SLOW_PEER_DELAY_S if its 0.35 s timeout were not enforced; the budget sits
+        # far below that and far above what a loaded runner needs for the two healthy deliveries.
+        assert elapsed < SLOW_PEER_DELAY_S * 0.6, elapsed
         assert drained["vps-fast-1"][0]["outcome"] == "acked"
         assert drained["vps-fast-2"][0]["outcome"] == "acked"
         assert drained["vps-slow"][0]["outcome"] == "retry"
@@ -1668,3 +1696,198 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
         prod_rt.stop()
 
 
+
+
+@pytest.mark.skipif(not os.getenv("COGIT_GATEWAY_BIN_DIR"), reason="requires cogit-messaging and token-fixture")
+def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
+    from dataclasses import replace
+
+    from board.federation_crypto import sign_envelope
+
+    binaries = Path(os.environ["COGIT_GATEWAY_BIN_DIR"]).resolve()
+    fixture = binaries / "token-fixture"
+
+    def write(name, value):
+        path = tmp_path / name
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return str(path)
+
+    def drop(handler, receipt, replayed):
+        if receipt["op"] == "thread.send" and not replayed:
+            handler.connection.close()
+            raise ConnectionResetError("lost ack")
+
+    kid, private, public = generate_keypair(issuer="master")
+    _, node_private, node_public = generate_keypair(issuer="vps")
+    db, server, _, url = _start_vps_node(
+        tmp_path, "vps", kid, public, node_private_key_b64=node_private, gateway_auth_token="backend",
+        post_commit_hook=drop, enable_quota=True,
+    )
+    proc = None
+    try:
+        key, jwks = tmp_path / "key.json", tmp_path / "jwks.json"
+        subprocess.run([fixture, "keys", "-private", key, "-jwks", jwks], check=True, timeout=10)
+        claims = {"sub": "master", "iss": "interop", "aud": "gateway", "exp": "+300", "iat": "-1"}
+        token = subprocess.check_output([fixture, "sign", "-key", key, "-claims", json.dumps(claims)], text=True, timeout=10).strip()
+        ops = ["board.command.thread.create", "board.command.thread.send", "board.changes.pull", "board.thread.messages", "board.quota.digest"]
+        identity = {"issuer": "interop", "subject": "master"}
+        principal = {"tenantId": "board", "principalId": "master"}
+        recipient = "board:vps"
+        schema = {"type": "object", "properties": {"packet": {"type": "string"}}, "required": ["packet"], "additionalProperties": False}
+        config_file = write("config.json", {
+            "host": "127.0.0.1", "port": 0, "adminPort": 0, "publicBaseUrl": "http://127.0.0.1", "allowLoopback": True,
+            "issuer": "interop", "audience": "gateway", "jwksFile": str(jwks),
+            "bindingsFile": write("bindings.json", [{**identity, **principal, "recipients": {recipient: ops}}]),
+            "registerFile": write("register.json", [{
+                **identity, "company": "Test", "domain": "board.example.invalid", "contractRef": "fixture",
+                "domainVerification": {"method": "dns-txt", "verifiedBy": "fixture", "verifiedAt": "2026-12-09"},
+                "technicalContact": "fixture", "status": "active", "onboardedAt": "2026-12-09",
+            }]),
+            "recipientFiles": [write("recipient.json", {
+                "recipientId": recipient, "name": "Board", "description": "Board federation",
+                "operations": [{"id": op, "description": op, "inputSchema": schema} for op in ops],
+            })],
+            "backend": {
+                "baseUrl": url + "/remote/v1/gateway", "allowLoopback": True, "readyPath": "/ready",
+                "credentialsFile": write("credentials.json", [{**principal, "tokenEnv": "TEST_BOARD_TOKEN"}]),
+            },
+            "limits": {
+                "payloadBytes": 1048576, "maxPageSize": 10, "maxExpirySeconds": 300, "retentionSeconds": 600,
+                "retryHorizonSeconds": 300, "maxAttempts": 3, "perCallerBacklog": 10, "deliveryConcurrency": 2,
+                "requestConcurrency": 4, "requestTimeoutMs": 5000, "shutdownTimeoutMs": 1000, "readConcurrency": 2,
+                "writeConcurrency": 2, "callerRatePerSecond": 100, "callerBurst": 100, "retryAfterSeconds": 1,
+                "drainDelayMs": 100, "readinessIntervalMs": 500,
+            },
+            "tracing": {"endpoint": None, "sampleRatio": 1},
+        })
+        proc = subprocess.Popen([binaries / "cogit-messaging", "-config", config_file], stdout=subprocess.PIPE,
+                                text=True, env={**os.environ, "TEST_BOARD_TOKEN": "backend"})
+        gateway = json.loads(proc.stdout.readline())["url"]
+        peer = PeerTarget(board_id="vps", carrier="cogit_gateway", gateway_url=gateway, gateway_token=token,
+                          key_id=kid, private_key_b64=private, peer_public_key_b64=node_public)
+        transport = CogitGatewayTransport()
+        master = SqliteBoardStore(tmp_path / "master.db")
+        worker = OutboxWorker(master, {"vps": peer}, base_backoff_s=1)
+        now = datetime.now(UTC)
+        worker.enqueue("vps", "T1", "thread.create", {"title": "Go"}, expected_rev=0, now=now)
+        item = worker.enqueue("vps", "T1", "thread.send", {"text": "once"}, expected_rev=1, now=now)
+        first = worker.drain_target("vps", now=now)
+        assert [r["outcome"] for r in first] == ["acked", "retry"], first
+        assert db.get_thread("T1")[1] == 2
+        restarted = SqliteBoardStore(tmp_path / "master.db")
+        retry = OutboxWorker(restarted, {"vps": peer}).deliver_target_once("vps", now=now + timedelta(seconds=3))
+        assert retry["outcome"] == "acked" and retry["replayed"] and retry["receipt"]["receipt_signature"]
+        assert restarted.get_outbox_item(item["delivery_id"])["outcome"] == "acked"
+        assert len(SqliteBoardStore(tmp_path / "vps.db").read_thread_messages("T1")) == 1
+        assert transport.pull_changes(peer, 0).changes
+        assert transport.fetch_thread_messages(peer, "T1")["messages"][0]["text"] == "once"
+        assert transport.fetch_quota_digest(peer)
+        with pytest.raises(TransportError, match="receipt invalid"):
+            transport.pull_changes(replace(peer, peer_public_key_b64=public), 0)
+
+        for mid, op in [("swap", ops[2]), ("tamper", ops[1])]:
+            cmd = {"op": "thread.send", "thread_id": "T1", "payload": {"text": "original"}, "request_id": mid, "expected_rev": 2}
+            packet = sign_envelope(private, kid, "vps", cmd, operation=ops[1], recipient_id=recipient, idempotency_key=mid)
+            if mid == "tamper":
+                packet["envelope"]["payload"]["text"] = "modified"
+            part = {"operation": op, "input": {"packet": canonical(packet)}, "expiresAt": (now + timedelta(seconds=60)).isoformat()}
+            message = {"messageId": mid, "role": "ROLE_USER", "parts": [{"data": part}]}
+            request = {"message": message, "configuration": {"returnImmediately": True}}
+            conn = http.client.HTTPConnection(urlsplit(gateway).netloc, timeout=5)
+            try:
+                conn.request("POST", "/agents/board:vps/message:send", canonical(request), {
+                    "Authorization": "Bearer " + token, "Content-Type": "application/json",
+                    "A2A-Extensions": "urn:cogit:agent-messaging:durable-submission:v1",
+                })
+                response = conn.getresponse()
+                # The gateway masks backend authentication failures (401) as task not found.
+                assert response.status == 404 and b"TASK_NOT_FOUND" in response.read()
+            finally:
+                conn.close()
+            assert db.get_thread("T1")[1] == 2
+    finally:
+        if proc is not None:
+            proc.terminate()
+            proc.wait(timeout=5)
+        server.shutdown()
+        server.server_close()
+
+
+def test_load_config_requires_peer_receipt_key_unless_explicitly_opted_out(tmp_path):
+    kid, priv, _pub = generate_keypair(issuer="master")
+    _, _node_priv, node_pub = generate_keypair(issuer="vps-a")
+    _, srv_node_priv, _ = generate_keypair(issuer="vps-real")
+    base = {"carrier": "direct", "url": "https://vps.example.internal", "key_id": kid, "private_key_b64": priv}
+    cfg = federation.load_config(
+        {
+            "enabled": True,
+            "role": "master",
+            "board_id": "master",
+            "peers": {
+                "vps-nokey": dict(base),
+                "vps-optout": {**base, "require_signed_receipts": False},
+                "vps-keyed": {**base, "peer_public_key_b64": node_pub},
+            },
+        },
+        allow_inline_secrets=True,
+    )
+    assert "vps-nokey" not in cfg.peers
+    assert cfg.peers["vps-keyed"].require_signed_receipts is True
+    assert cfg.peers["vps-optout"].require_signed_receipts is False
+
+    # A keyed peer whose node signs with a different key gets its real receipt rejected, not acked.
+    master_db = SqliteBoardStore(tmp_path / "master.db")
+    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-keyed", kid, _pub, node_private_key_b64=srv_node_priv)
+    try:
+        wrong_key = federation.load_config(
+            {
+                "enabled": True,
+                "role": "master",
+                "board_id": "master",
+                "peers": {"vps-keyed": {**base, "url": vps_url, "peer_public_key_b64": node_pub}},
+            },
+            allow_inline_secrets=True,
+        )
+        worker = OutboxWorker(master_db, wrong_key.peers)
+        worker.enqueue("vps-keyed", "T-sig", "thread.create", {"title": "Signed"}, expected_rev=0, request_id="sig-1")
+        res = worker.drain_target("vps-keyed")
+        assert res[0]["outcome"] == "rejected"
+    finally:
+        vps_srv.shutdown()
+        vps_srv.server_close()
+    assert vps_db.get_thread("T-sig") is not None  # committed remotely, but Master refuses the forged-key receipt
+
+
+def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
+    kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, _ = generate_keypair(issuer="vps-bad")
+    _, srv, _, url = _start_vps_node(tmp_path, "vps-bad", kid, pub, node_private_key_b64=node_priv)
+    parsed = urlsplit(url)
+    cases = [
+        ("board.changes.pull", {"op": "changes.pull", "after": "nope", "limit": 10}),
+        ("board.changes.pull", {"op": "changes.pull", "after": 0, "limit": [1]}),
+        ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "limit": "many"}),
+    ]
+    try:
+        for i, (operation, envelope) in enumerate(cases):
+            idem = f"bad-{i}"
+            packet = sign_envelope(
+                priv, kid, "vps-bad", envelope,
+                operation=operation, recipient_id="board:vps-bad", idempotency_key=idem,
+            )
+            body = json.dumps({
+                "operation": operation, "recipient_id": "board:vps-bad",
+                "idempotency_key": idem, "payload": packet,
+            }).encode()
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+            try:
+                conn.request("POST", "/remote/v1/gateway/deliver", body=body, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                data = json.loads(resp.read())
+            finally:
+                conn.close()
+            assert resp.status == 400, (operation, envelope, data)
+            assert "invalid" in data["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

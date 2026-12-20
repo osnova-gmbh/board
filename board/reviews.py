@@ -515,6 +515,12 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         if rt is not None:
             rt["reviewPassed"] = ok
         # a review that ran and answered without a verdict did start: it stays counted (only an engine break-off is refunded)
+        if failed and not cause and last.get("state") != "stopped" and not (last.get("limit") or last.get("account")):
+            # the run ended with no answer at all and no engine reason (no limit, no sign-in notice, not the user's stop;
+            # another engine was tried already): the same as an answer without a verdict, a failed attempt for this
+            # commit. Refunding it let such reviews start again until MAX_BROKEN and the review limit were both spent,
+            # with no word to the orchestrator.
+            cause = "its run ended without any answer"
         if failed and level and not cause and last.get("state") != "stopped":
             reviewgate.refund(pt, MAX_BROKEN)
         empties = reviewgate.empty_verdict(pt, reviewgate.empty_key(kind, seen)) if cause else 0

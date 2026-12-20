@@ -556,6 +556,12 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         item, why_open = open_item_for_orch(tid, msg, msgs)
         if item:
             return hand_over(tid, t, msg, item, why_open, revision)
+        # the board's done-check refused this report, and the run before it, for the same reason, and this run was the
+        # board's own "continue": a third send gets the same report back (19 Dec, T713: 22 continues, under a cent each,
+        # each a reworded "done" the check refused for a run its container could not make). The orchestrator has it
+        item = refused_again(tid, t, msg, msgs)
+        if item:
+            return hand_over(tid, t, msg, item, REFUSED_AGAIN, revision)
         # no progress is not the user's question either: an approach review first (the orchestrator's call), and
         # when one already ran, a rest. A review's own result is no new run: it is decided as it stands
         stuck = "" if msg.get("review") or msg.get("reviewThread") else brakes.stalled(tid, msgs)
@@ -824,6 +830,31 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
         if pfound and norm_item(textrules.waits_note(prev.get("answer") or "", pfound)) == norm_item(item):
             return item, "it was sent on and came back with the same open item"
     return "", ""
+
+
+REFUSED_AGAIN = "the board's done-check refused the same report twice in a row; sending it on again would repeat it"
+
+
+def refused_again(tid: str, t: Thread, msg: Message, msgs: list[Message]) -> str:
+    """The done-check's finding when it refuses this run's report and the run before it for the same reason and this
+    run was the board's own continue; '' otherwise. A probe, a review and a user's message are never counted."""
+    if msg.get("orch_kind") != "continue" or msg.get("review") or msg.get("reviewThread") or t.get("kind") in ("probe", "review"):
+        return ""
+    before = [m for m in brakes.answered_runs(tid, msgs) if m.get("id") != msg.get("id")
+              and str(m.get("answeredAt") or m.get("at") or "") <= str(msg.get("at") or "~")]
+    if not before:
+        return ""
+    def refusal(m: Message) -> tuple[str, str]:
+        answer, note = m.get("answer") or "", textrules.note_of(m)
+        code, why = auto_accept_guard_violation(tid, t, answer, note, textrules.parse_summary(answer))
+        return ("", "") if code in ("active_probe", "user_pending") else (code, why)
+    # the run answered the board's continue for this very refusal: the engine's own continues and fix rounds are not it
+    if not str(msg.get("orch_reason") or "").startswith("guarded auto-accept refused ("):
+        return ""
+    code, why = refusal(msg)
+    if not code or not str(msg.get("orch_reason")).startswith(f"guarded auto-accept refused ({code})"):
+        return ""
+    return why if refusal(before[-1])[0] == code else ""
 
 
 def norm_item(s: str) -> str:
@@ -2283,6 +2314,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         return []
     accepted: list[str] = []
     bounced: list[tuple[str, str, str]] = []
+    handed: list[str] = []
     stamp = time.strftime("%H:%M")
     for tid, t_snap, last_msg, expected_updated in candidates:
         answer = str((last_msg or {}).get("answer") or "")
@@ -2293,6 +2325,15 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             continue
         if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not textrules.verification_gap(answer, note) and not textrules.unrun_check(answer, note):
             # Never bounce an already-merged PR thread back into a pointless continue loop; leave orange Accept for the user.
+            continue
+        if guard_code and last_msg and refused_again(tid, t_snap, last_msg, list(store.state["messages"])):
+            # refused the same way after the board's own continue: the orchestrator has it, not a third send
+            with store.lock:
+                cur = store.state["threads"].get(tid)
+                if cur and str(cur.get("updated") or "") == expected_updated and tid not in store.procs:
+                    cur.pop("completedAt", None)
+                    limits.handoff(tid, cur, last_msg, guard_why, REFUSED_AGAIN, from_agent=False)
+                    handed.append(tid)
             continue
         if guard_code:
             with store.lock:
@@ -2336,7 +2377,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                             "reason": f"guarded auto-accept after {delay // 60} min: verified complete with empty LEFT",
                             "inputs": {"run": (last_msg or {}).get("id")}})
         accepted.append(tid)
-    if accepted or bounced:
+    if accepted or bounced or handed:
         store.save_and_push()
     for tid in accepted:
         from . import orch

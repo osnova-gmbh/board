@@ -703,8 +703,8 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
     mids = {str(m["id"]) for m in messages if m.get("id")}
     if record.get("message"):
         mids.add(str(record["message"]))
-    if by != "user" and not by.startswith("supervisor:"):
-        return "only the page or a verified relay abandons a cloud request"
+    if by not in ("user", "decision engine") and not by.startswith("supervisor:"):
+        return "only the page, a verified relay or the decision engine (stale requests) abandons a cloud request"
     record.update(status="abandoned", remote_status="unknown", by=by, at=store.now(), reason=why,
                   previous_hold=t.get("hold"), blocked_messages=sorted(mids))
     # The audit and tombstones are durable in board.db BEFORE releasing admission protection.

@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
 from board.db import SqliteBoardStore
 from test_ui_e2e import server, theme_contrast
@@ -74,7 +75,11 @@ def _make_provider(data: Path) -> Path:
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return script
+    if sys.platform != "win32":
+        return script
+    # Windows cannot start a .py file by its shebang and the board refuses .cmd files: give it a real .exe that runs the script.
+    from continuity.stand_in import make_python_cli
+    return Path(make_python_cli(data / "bin", script, name="claude"))
 
 
 def _seed_state(data: Path) -> None:
@@ -171,7 +176,7 @@ def _seed_state(data: Path) -> None:
     digest = lambda value: hashlib.sha256(value.encode()).hexdigest()
     database.claim_cloud_guard("T108", digest("T108"), "cloud-pending", digest("cloud-pending"),
                                "m108", digest("m108"), {"provider": "codex", "thread": "T108", "run": "cloud-pending"})
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+    (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, "agents": "claude"}), encoding="utf-8")
 
 
 def _launch_live_run(page, url: str, tid: str = "T104") -> None:
@@ -225,7 +230,7 @@ def test_paused_tab_layout_contrast_and_visual_matrix(tmp_path: Path, theme: str
             expected_per_tab = [
                 ("need", {"ORCH", "T101", "T102", "T103"}, "accept (2)"),
                 ("working", {"ORCH", "T104"}, "stop (1)"),
-                ("paused", {"ORCH", "T105", "T106"}, "resume (1)"),
+                ("paused", {"ORCH", "T105", "T106"}, "resume (2)"),
                 ("waiting", {"ORCH", "T107", "T108", "T109", "T110"}, "start (2)"),
                 ("done", {"ORCH", "T111"}, None),
                 ("all", {"ORCH", *(f"T{n}" for n in range(101, 112))}, None),
@@ -297,7 +302,7 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         _launch_live_run(page, url, "T104")
 
         # Observe the actual child, rather than treating status=working as process evidence.
-        calls = provider.with_suffix(".calls")
+        calls = tmp_path / "fake_claude.calls"  # the script writes it next to itself
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             entries = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
@@ -332,17 +337,17 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         expect(page.locator("#n-paused")).to_have_text("3")
         assert not pid_alive(live_pid), "Stop left the provider child alive"
 
-        # 3. Paused -> resume (2): resumes user-held T104 & T105, leaves orchestrator-held T106 in Paused.
+        # 3. Paused -> resume (3): resumes user-held T104 & T105 and orchestrator-held T106 with the same button.
         page.locator('.toolbar .tab[data-f="paused"]').click()
-        expect(page.locator("#accept-done")).to_have_text("resume (2)")
+        expect(page.locator("#accept-done")).to_have_text("resume (3)")
         with page.expect_response("**/api/resume-held") as resp:
             page.locator("#accept-done").click()
         assert resp.value.status == 200
-        assert set(resp.value.json()["resumed"]) == {"T104", "T105"}
-        expect(page.locator("#n-paused")).to_have_text("1")
+        assert set(resp.value.json()["resumed"]) == {"T104", "T105", "T106"}
+        expect(page.locator("#n-paused")).to_have_text("0")
         state = page.request.get("/api/state").json()
-        assert state["threads"]["T106"]["tab"] == "paused"
-        assert state["threads"]["T106"]["hold"]["by"] == "orchestrator"
+        assert state["threads"]["T106"]["tab"] != "paused"
+        assert "hold" not in state["threads"]["T106"]
 
         # 4. Waiting -> start (2): starts startWhen T107 & wakes snoozed T110, leaves slotWait T108 & waitFor T109 intact.
         page.locator('.toolbar .tab[data-f="waiting"]').click()
@@ -381,7 +386,7 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         state = page.request.get("/api/state").json()
         assert state["threads"]["T101"]["status"] == "done"
         assert state["threads"]["T102"]["status"] == "done"
-        assert state["threads"]["T106"]["tab"] == "paused"
+        assert "hold" not in state["threads"]["T106"]
         assert state["threads"]["T108"]["slotWait"]["msg"] == "m108"
         assert state["threads"]["T109"]["tab"] == "waiting"
         assert "startWhen" not in state["threads"]["T107"]
