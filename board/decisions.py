@@ -9,7 +9,7 @@ from . import fence
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, startwhen
-from . import classifier
+from . import assessments, classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -76,7 +76,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     """Everything the engine sees for one decision (pure: builds text only)."""
     authority = config.authority_text()
     # the board's own check comes first: an answer that is not finished can't be decided complete, whatever the reason
-    open_now = textrules.not_finished(*own_report(tid, msg))
+    report_answer, report_note = own_report(tid, msg)
+    assessment_scope = assessments.permitted(tid, report_answer, report_note)
+    open_now = assessments.not_finished(tid, report_answer, report_note)
     kinds = [k for k in brakes.ENGINE_KINDS if k != "complete" or not open_now]
     approvals = t.get("approvals") or []
     # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
@@ -92,7 +94,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     dones = "\n".join(f"- {textrules.short(textrules.parse_summary(m['answer']).get('done') or '(no DONE line)', 140)}"
                       for m in brakes.answered_runs(tid, msgs)[-5:])
     body = "\n".join(ln for ln in (msg.get("answer") or "").splitlines()
-                     if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))[-5000:]
+                     if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))
+    if not assessment_scope:
+        body = body[-5000:]
     secs = store.ts(msg.get("answeredAt")) - store.ts(msg.get("startedAt")) if msg.get("startedAt") else 0
     cost = brakes.run_cost(tid, msgs, msg)           # this run's own cost, not the running total its session reports
     streak = len(brakes.streak_decisions(tid, msgs, decs))
@@ -172,7 +176,8 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         authority, "",
         *events.event_prompt_lines(), "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Where: {t.get('where') or t.get('cwd', '')}",
-        "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
+        *fence.lines("ORIGINAL TASK (the thread's first message)",
+                     [status.first_task(tid, whole=assessment_scope) or "(none recorded)"], mk),
         *fence.lines("What the agent's report says (its own lines)", [
             f"Where it stands: {summ.get('done') or t.get('done') or ''}", f"LEFT: {summ.get('left') or ''}",
             f"NEEDS YOU: {t.get('asked') or summ.get('needs') or 'nothing'}", f"CHECKPOINT: {summ.get('checkpoint') or 'none'}",
@@ -211,7 +216,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
             "to decide now. Decide it; the user is not asked again and does not have to answer the old question)")
         + ":\n" + (past or "none"),
         *fence.lines("The agent's last answer", [body], mk), "",
-        *board_check_lines(open_now), "",
+        *(["THE BOARD'S OWN CHECK: the required assessment delivery has no reported unfinished obligation."]
+          if assessment_scope and not open_now else board_check_lines(open_now)),
+        *([assessments.CONTEXT] if assessment_scope else []), "",
         f"Other threads (for NOTIFY): {others}", "",
         "Reply with ONLY these lines:",
         "DECISION: " + " | ".join(kinds),
@@ -424,7 +431,7 @@ def wait_for_note(msg: Message, secs: float | None = None) -> None:
     picks up the fix" landed after the decision, and the thread was offered as done). Any other answer is decided at
     once: complete is not available for it anyway. A note that takes longer is still checked when it lands
     (summaries.uncomplete_if_open)."""
-    if textrules.not_finished(msg.get("answer") or ""):
+    if assessments.not_finished(str(msg.get("thread") or ""), msg.get("answer") or ""):
         return
     end = time.time() + (NOTE_WAIT_SECS if secs is None else secs)
     while msg.get("summarizing") and time.time() < end:
@@ -657,7 +664,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                         # parked twice with nobody to wait for: the agent settles what its report lists, once; after
                         # that the thread rests, and its row says that only the report keeps it open
                         d = cast(Decision, {**last, "ground": ON_REPORT}) if sent_on_before(tid, msgs, decs) else \
-                            sent_on(last, textrules.waits_note(msg.get("answer") or "", textrules.not_finished(msg.get("answer") or "")))
+                            sent_on(last, textrules.waits_note(msg.get("answer") or "", assessments.not_finished(str(msg.get("thread") or ""), msg.get("answer") or "")))
                     elif brakes.norm_kind(last.get("decision")) == "ask-user":
                         if str(still).startswith(SAID_YES):
                             d = cast(Decision, {"decision": "continue", "classes": last.get("classes", ""),
@@ -815,7 +822,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     if useronly.legacy() or msg.get("review") or msg.get("reviewThread"):
         return "", ""
     answer = msg.get("answer") or ""
-    found = textrules.not_finished(answer, textrules.note_of(msg))
+    found = assessments.not_finished(tid, answer, textrules.note_of(msg))
     if not found:
         return "", ""
     item = textrules.waits_note(answer, found)
@@ -827,7 +834,7 @@ def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str
     runs_before = [m for m in brakes.answered_runs(tid, msgs) if m is not msg and m.get("id") != msg.get("id")]
     prev = runs_before[-1] if runs_before else None
     if prev and msg.get("by_orch"):
-        pfound = textrules.not_finished(prev.get("answer") or "", textrules.note_of(prev))
+        pfound = assessments.not_finished(tid, prev.get("answer") or "", textrules.note_of(prev))
         if pfound and norm_item(textrules.waits_note(prev.get("answer") or "", pfound)) == norm_item(item):
             return item, "it was sent on and came back with the same open item"
     return "", ""
@@ -1523,8 +1530,8 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
 
 
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
-                                summ: Summary | None = None, *, pr_merged_ref: str = "") -> tuple[str, str]:
-    """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+                                summ: Summary | None = None, *, pr_merged_ref: str = "", check_pr: bool = True) -> tuple[str, str]:
+    """Check all hard guards outside store.lock; return ('', '') when safe to accept."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
         from . import delivery
@@ -1536,19 +1543,30 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     left = has_non_empty_left(t, answer, summ)
     if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
-    gap = textrules.verification_gap(answer, note)
+    assessment = assessments.delivered(tid, answer, note)
+    measured_operations = False
+    if assessment:
+        # This guard is called outside store.lock (like the PR check below).
+        # A read-only brief or empty ownership record cannot erase actual edits.
+        measure = reviewgate.work_of(tid, t)
+        paths = measure.get("paths") or []
+        measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
+                                   or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+        assessment = not measured_operations
+    gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
-    unrun = textrules.unrun_check(answer, note)
+    unrun = textrules.unrun_check(answer, note) if measured_operations else assessments.unrun_check(tid, answer, note)
     if unrun:
         return "unverified", f"unrun check: {unrun}"
-    unfinished = textrules.not_finished(answer, note)
+    unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, answer, note)
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
-    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
-    if pr_code:
-        return pr_code, pr_why
-    if not has_live_verification_proof(answer, note):
+    if check_pr:
+        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
+        if pr_code:
+            return pr_code, pr_why
+    if not assessment and not has_live_verification_proof(answer, note):
         return "unverified", "report does not prove live execution or verification"
     return "", ""
 
@@ -1696,7 +1714,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "complete":
         answer, note = own_report(tid, msg)
     auto_delay = auto_accept_delay_seconds() if t.get("kind") not in ("probe", "review") else None
-    unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
+    unfinished = assessments.not_finished(tid, answer, note) if kind == "complete" else ""
     if kind == "complete" and textrules.only_restart_left(answer, note):
         # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
         reason += " · only a board restart is left: it loads on the next restart"
@@ -1738,7 +1756,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             d["options"] = own
     # a check the report says was not run, after the user asked for that run: the thread is not finished, whatever the
     # lines say. Sent on once; when it comes back the same, the user sees it parked with the report's own words.
-    unrun = textrules.unrun_check(answer, note) if kind == "complete" else ""
+    unrun = assessments.unrun_check(tid, answer, note) if kind == "complete" else ""
     if unrun:
         with store.lock:
             asked = textrules.asked_live_run([str(m.get("text") or "") for m in store.state["messages"]
@@ -1754,7 +1772,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                            "in your own folder and with the keys already on this PC, and report what it returned. If it cannot "
                            "run, say why and what you tried instead.")
                 d["unparked"], d["options"] = True, []
-    gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+    gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
     with store.lock:
         dependency = wait_conds(tid, d) if kind == "park" and gap else []
     if gap and kind in ("complete", "park", "continue") and not dependency:
@@ -1764,10 +1782,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                    "mock-only tests do not establish completion. Report commands, outputs and remaining blockers. "
                    "Do not dismiss the trial as outside scope. Admission: " + gap)
         d["unparked"], d["options"] = True, []
-    if kind == "complete" and auto_delay is not None:
+    if kind == "complete" and (auto_delay is not None or assessments.delivered(tid, answer, note)):
         # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
         # completions back to continue BEFORE ORCH wastes time on them. Active probes defer auto-accept without bouncing.
-        guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
+        # A scoped assessment's exception must also measure actual work before
+        # offering manual acceptance, even when automatic closure is disabled.
+        guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ, check_pr=auto_delay is not None)
         if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
@@ -1886,7 +1906,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             " ".join([ask, *[str(o.get("text") or "") for o in d.get("options") or []]])))
             or (kind == "park" and ground is not None and ground.get("on") == "report")):
         entry.update(decision="handed-over", proposed=proposed, handed_over=kind)
-        item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
+        item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, assessments.not_finished(tid, answer, note)) \
             or ask or reason
         with store.lock:
             if not fresh():
@@ -2333,8 +2353,8 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
 
     Enforces both non-negotiable hard guards outside store.lock:
     1. NEVER auto-accept a thread if its LEFT field is non-empty.
-    2. NEVER auto-accept a thread without proven live execution/verification or with an unmerged/red PR — instead
-       immediately bounce it back to `continue` so it finishes work/verification before ORCH wastes time on it.
+    2. Require live proof for operational work, or delivered assessment evidence under an explicit user contract.
+       Unmerged/red PRs and missing proof bounce back to `continue` before ORCH spends time on them.
     Returns the thread IDs auto-accepted.
     """
     delay = auto_accept_delay_seconds()
@@ -2385,7 +2405,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
         if guard_code in ("active_probe", "user_pending"):
             continue
-        if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not textrules.verification_gap(answer, note) and not textrules.unrun_check(answer, note):
+        if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not assessments.verification_gap(tid, answer, note) and not assessments.unrun_check(tid, answer, note):
             # Never bounce an already-merged PR thread back into a pointless continue loop; leave orange Accept for the user.
             continue
         if guard_code and last_msg and refused_again(tid, t_snap, last_msg, list(store.state["messages"])):
@@ -2559,11 +2579,11 @@ def mark_complete_if_ready(
             return {"changed": False, "complete": False, "auto_accepted": False}
 
         if pr_merged and not pr_verified and not ld_complete:
-            unfinished = textrules.not_finished(answer, note) if answer else ""
+            unfinished = assessments.not_finished(tid, answer, note) if answer else ""
             if not t.get("claimsDone") or (unfinished and not _left_only_pr_merge(unfinished, merged_ref)):
                 return {"changed": False, "complete": False, "auto_accepted": False}
         elif not pr_merged and answer:
-            unfinished = textrules.not_finished(answer, note)
+            unfinished = assessments.not_finished(tid, answer, note)
             if unfinished:
                 return {"changed": False, "complete": False, "auto_accepted": False}
 

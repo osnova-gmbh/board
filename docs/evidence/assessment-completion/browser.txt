@@ -1,0 +1,9 @@
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:42283
+cold 6131.0 ms, SSE 192699 bytes
+cold 2483.1 ms, SSE 192699 bytes
+cold 2372.0 ms, SSE 192699 bytes
+cold median 2483.1 ms
+state gzip 37304 bytes, warm stats 365.3 ms
+.
+1 passed in 79.61s (0:01:19)
