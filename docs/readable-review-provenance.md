@@ -158,4 +158,3 @@ or a corrected T1426 record. The exact repository/PR/head and quoted source
 actually inspected in T1426 remain blocked on its complete recorded assignment
 and result. That is the only unresolved attribution claim in this reconciliation;
 T764's separate review/commit/upload and Git-hook card remain outside this task.
-
