@@ -379,7 +379,7 @@ def settle_accept(tid: str) -> str:
     _log(tid, "accept-done", "accepted as done: " + reason, DECIDER, pr=merged)
     store.save_and_push()
     from . import orch
-    orch.user_answered(tid, "accepted as done by the decision engine")
+    orch.user_answered(tid, "accepted as done by the decision engine", by_board=True)
     return "accepted"
 
 

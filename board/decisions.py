@@ -2381,7 +2381,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         store.save_and_push()
     for tid in accepted:
         from . import orch
-        orch.user_answered(tid, "auto-accepted as done")
+        orch.user_answered(tid, "auto-accepted as done", by_board=True)
     for tid, guard_code, guard_why in bounced:
         threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp),
                         by_orch=True, orch_kind="continue",
@@ -2605,7 +2605,7 @@ def mark_complete_if_ready(
         store.save_and_push()
     if auto_accepted:
         from . import orch
-        orch.user_answered(tid, "auto-accepted as done")
+        orch.user_answered(tid, "auto-accepted as done", by_board=True)
     return {"changed": changed, "complete": not auto_accepted, "auto_accepted": auto_accepted}
 
 
