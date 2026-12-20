@@ -98,6 +98,7 @@ def test_live_success_not_reopened(board):
 def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
     """Use a real git checkout and HTTP transport, retaining ownership/CI/queue logic."""
     import http.server
+    import shlex
     import subprocess
     import threading
     import urllib.request
@@ -171,6 +172,14 @@ else:
     events = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
     head = subprocess.check_output(["git", *own.config.GIT_SAFE, "--git-dir", str(bare), "rev-parse",
                                     "refs/heads/" + branch], text=True).strip()
+    # The controlling checkout can move independently of the remote runner.
+    local_git = ["git", *own.config.GIT_SAFE, "-C", str(repo)]
+    subprocess.run([*local_git, "switch", "-c", "local/unrelated"], check=True, capture_output=True)
+    subprocess.run([*local_git, "-c", "user.name=Local", "-c", "user.email=local@example.test",
+                    "commit", "--allow-empty", "-m", "Unrelated local work"], check=True, capture_output=True)
+    local_head = subprocess.check_output([*local_git, "rev-parse", "HEAD"], text=True).strip()
+    assert local_head != head
+    assert policy.head_branch(str(repo)) == "local/unrelated"
     answers = [e.get("result") or e.get("item", {}).get("text", "") for e in events]
     assert cloudmerge.parse("\n".join(answers)) == [("org/repo", 12, head)]
     stamp = datetime.datetime.now(datetime.UTC).isoformat()
@@ -254,6 +263,19 @@ else:
         assert not info["comments"]
         result = cloudmerge.request("T667", "org/repo", 12, head)
         assert result["ok"] and result["queued"]
+        assert own.of("T667") == {branch}
+        assert policy.head_branch(str(repo)) == "local/unrelated"
+        assert subprocess.check_output([*local_git, "rev-parse", "HEAD"], text=True).strip() == local_head
+        # Pi's initial command check has no thread context. Board evaluates the
+        # same request with the saved branch set before making its decision.
+        monkeypatch.delenv("GH_REPO", raising=False)
+        monkeypatch.delenv("GH_HOST", raising=False)
+        comment, = [args for args in received if args[:2] == ["pr", "comment"]]
+        command = shlex.join(["gh", *comment])
+        assert policy.command_verdict(command, str(repo)).action == "refuse"
+        verified = policy.command_verdict(command, str(repo), own_branches=own.of("T667"))
+        assert verified.action != "refuse", verified
+        assert policy.command_verdict(command, str(repo)).action == "refuse"
         assert info["comments"][0]["body"] == "/trunk merge"
         assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, head, result)
         assert cloudmerge.request("T667", "org/repo", 12, head)["already"]
