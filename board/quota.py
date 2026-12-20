@@ -110,8 +110,9 @@ def samples(ev: Any) -> list[dict[str, Any]]:
     p = ev.get("payload") if ev.get("type") == "event_msg" else ev
     if isinstance(p, dict) and p.get("type") == "token_count":
         return _codex_windows(p.get("rate_limits"), camel=False)
-    if ev.get("method") == "account/rateLimits/updated" or "rateLimits" in (ev.get("result") or {}):
-        body = ev.get("params") or ev.get("result") or {}
+    res = ev.get("result")
+    if ev.get("method") == "account/rateLimits/updated" or (isinstance(res, dict) and "rateLimits" in res):
+        body = ev.get("params") if ev.get("method") else res
         by_id = body.get("rateLimitsByLimitId") if isinstance(body, dict) else None
         rl = (by_id or {}).get("codex") if isinstance(by_id, dict) else None
         return _codex_windows(rl or (body.get("rateLimits") if isinstance(body, dict) else None), camel=True)
@@ -132,7 +133,10 @@ def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
 
 def see(engine: str, ev: Any, source: str = "stream") -> int:
     """A line of a run's stream: its usage windows are kept. The number of windows read."""
-    got = samples(ev)
+    try:
+        got = samples(ev)
+    except Exception:          # a line of a shape nobody expected never breaks the run that wrote it
+        return 0
     if got:
         with store.lock:
             record(engine, got, source)
