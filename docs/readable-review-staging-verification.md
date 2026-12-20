@@ -56,3 +56,32 @@ state/policy/settings/permission edit occurred. T764's independent review,
 commit/upload and separate Git-hook permission card remain unresolved. The
 previous implementation takes effect only on the next normal Board restart;
 this test run does not activate it in a running Board.
+
+## Quality-review follow-up
+
+The cloud recheck at application/test revision
+`f5d89519456a2db24fadc6d8a325156b0ddd4876` used the same `uv run` environment
+and isolated data/temp roots:
+
+```sh
+BOARD_DATA="$PWD/.scratch/readable-verification/data" TMPDIR="$PWD/.scratch/readable-verification/tmp" uv run pytest tests/test_readable_tool_boundary.py tests/test_approval_metadata_boundary.py tests/test_approval_shape_boundary.py tests/test_bridge_restart.py -q -p no:cacheprovider 2>&1 | tee .scratch/readable-verification/review-recheck.log
+```
+
+Result: **41 passed, 68 subtests passed in 11.69s**, exit 0. This adds the real
+bridge restart/retry suite to the original three boundary files, including its
+same-ID/same-proof retry and changed-proof rejection checks. No timeout or
+functional failure reproduced in this serial run. The separate 85-test result
+above remains evidence for its original tested commit, not a fresh 85-test run
+on this later revision. The boundary document now names both original file sets,
+the existing 400/413 admission split and retry-preservation guard, and the fixed
+fixture deadlines/load limitations. No gate/HTTP/receipt implementation changed.
+
+The reported uncommitted `tests/browser/test_ui_e2e.py` edit cannot be verified
+from the configured repository: the assigned worktree was clean before this
+follow-up, PR #1129 changed only this report, and original implementation PR #721
+also has no browser/UI file. The quoted sentence about current-main integration
+and final validation is absent from the fetched boundary document. A reviewed
+PR/head and the missing diff are needed to identify that browser change; it has
+not been invented, committed or declared fixed here. This follow-up changes two
+documents and does not change browser fixtures or UI. The host PC worktree is
+unavailable in this cloud environment.
