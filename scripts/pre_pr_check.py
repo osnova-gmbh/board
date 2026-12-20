@@ -2075,6 +2075,26 @@ def _run_captured_step(label: str, cmd: list[str], cwd: Path, env: dict[str, str
     )
 
 
+def _js_checks_needed(discovery: DiscoveryResult | None, full: bool = False) -> bool:
+    """Whether node --check and ESLint run: always unscoped, else when board.js, the lint config or the npm manifest changed."""
+    if full or discovery is None or not discovery.changed_files:
+        return True
+    return any(p in JS_CHECK_TRIGGER_FILES for p in discovery.changed_files)
+
+
+def eslint_missing_note(root: Path, discovery: DiscoveryResult | None, full: bool = False) -> str | None:
+    """The note printed when the JS checks are selected but local ESLint is not installed, so only node --check runs."""
+    if not (root / "static" / "board.js").is_file() or not _js_checks_needed(discovery, full):
+        return None
+    if _eslint_command(root) is not None or not (root / "eslint.config.mjs").is_file():
+        return None
+    why = ", ".join(p for p in (discovery.changed_files if discovery else []) if p in JS_CHECK_TRIGGER_FILES) or "full run"
+    return (
+        f"[pre-pr-check] Note: ESLint step selected ({why}) but local node_modules/.bin/eslint is not installed; "
+        "run 'npm ci --ignore-scripts && npm run lint' for full ESLint parity."
+    )
+
+
 def _static_check_steps(
     root: Path,
     base_ref: str,
@@ -2095,7 +2115,7 @@ def _static_check_steps(
         p.endswith(".py") or p in {"pyproject.toml", ".github/workflows/checks.yml"} for p in changed
     )
     # The lint config and the npm manifest decide what ESLint checks: an edit to them alone must still lint board.js.
-    need_js = (not scoped) or any(p in JS_CHECK_TRIGGER_FILES for p in changed)
+    need_js = _js_checks_needed(discovery, full)
     need_encoding = (not scoped) or any(p.startswith(ENCODING_CHECK_PREFIXES) for p in changed)
     need_test_quality = (not scoped) or any(
         p.startswith(TEST_QUALITY_PREFIXES) or p == "scripts/check_test_quality.py" for p in changed
@@ -2405,12 +2425,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
             flush=True,
         )
-    if "static/board.js" in discovery.changed_files and _eslint_command(root) is None:
-        print(
-            "[pre-pr-check] Note: static/board.js changed but local node_modules/.bin/eslint is not installed; "
-            "run 'npm ci --ignore-scripts && npm run lint' for full ESLint parity.",
-            flush=True,
-        )
+    note = eslint_missing_note(root, discovery, full=args.full)
+    if note:
+        print(note, flush=True)
 
     active_token, marker_path = _register_active_run(root)
     ran_browser = False
