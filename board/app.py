@@ -10,7 +10,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, pagefiles, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -255,7 +255,28 @@ def _run_startup_deferred() -> None:
             print(f"startup deferred {fn.__name__}: {type(exc).__name__}: {exc}", flush=True)
 
 
+def warm_request_paths() -> None:
+    """Started while the rest of the startup runs: the git processes GET /api/health and the page's first load would
+    otherwise start inside those requests (0.5-1 s each on a busy Windows PC) are run now, in the background."""
+    selfupdate.warm_health()
+
+    def _page() -> None:
+        for rel in pagefiles.FILES:
+            try:
+                pagefiles.read(rel)
+            except OSError as exc:
+                print(f"page warm-up {rel}: {exc}", flush=True)
+
+    threading.Thread(target=_page, daemon=True, name="page-warm").start()
+
+
+SWITCH_INTERVAL_S = 0.001   # how long a busy Python thread keeps the GIL while another waits for it (Python: 5 ms)
+
+
 def main() -> None:
+    # A quick request (GET /api/health, a click, the cookie handoff) hands the GIL over at each socket read and write;
+    # behind ~100 ms of pure-Python page-state building each hand-over waited a full interval.
+    sys.setswitchinterval(SWITCH_INTERVAL_S)
     selfupdate.mark_start()
     if os.environ.get("BOARD_CANARY") == "1":
         store.state = store.load()
@@ -264,6 +285,7 @@ def main() -> None:
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     _active_claim[:] = [(srv, _lock)]
+    warm_request_paths()
     store.board_store().recover_reservations()
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     from .engines import codex_cloud

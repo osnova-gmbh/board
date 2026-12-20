@@ -84,8 +84,17 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
     return out
 
 
-def warm_stats() -> None:
-    """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
+STATS_WARM_DELAY_S = 90.0   # after a start: the page reconnects and reloads first, the stats warm-up waits
+
+
+def warm_stats(delay: float | None = None) -> None:
+    """Pre-warm backfill and the default stats view in the background so the first click on stats is instant. Waits
+    STATS_WARM_DELAY_S first: the warm-up parses the whole decisions log and the state for seconds of pure Python, and
+    right after a start (every self-update restarts the board) it made the page's own requests wait for the GIL; the
+    cookie handoff took 2-3 s on a 1,200-thread board. Opening the stats before then starts the builder at once."""
+    wait = STATS_WARM_DELAY_S if delay is None else delay
+    if wait > 0:
+        time.sleep(wait)
     try:
         usage.summary()
         statscache.start()

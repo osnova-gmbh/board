@@ -156,8 +156,9 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
         report["skipped"] = "disabled"
         return report
 
-    # Snapshot active work threads under store.lock; perform all repo/git/SQLite work outside it.
-    with store.lock:
+    # Snapshot active work threads under store.lock; perform all repo/git/SQLite work outside it. rounds.indexed():
+    # prs_of reads each thread's messages from one grouping instead of scanning all of them per thread.
+    with store.lock, rounds.indexed():
         active_threads: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, list[str], bool]] = []
         for tid, t in store.state["threads"].items():
             if (
