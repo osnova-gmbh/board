@@ -18,6 +18,8 @@ Json = dict[str, Any]
 # ACP content-chunk streams that carry joined text; metadata digests keep the historical message-only scope.
 CHUNK_KINDS = ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk")
 MESSAGE_KINDS = ("agent_message_chunk",)
+# Methods that start or end an ACP turn for a session. Chunks of one id-less run never cross one.
+TURN_METHODS = frozenset({"session/prompt", "session/cancel", "session/new", "session/fork"})
 Edit = tuple[int, int, str]
 root_edits = paths.root_edits
 apply_edits = paths.apply_edits
@@ -93,25 +95,39 @@ def row_lists(value: Any) -> Iterator[list[Any]]:
         for child in value.values():
             yield from row_lists(child)
 
-def message_chunks(rows: Any, kinds: tuple[str, ...] = CHUNK_KINDS) -> dict[tuple[str, str, str], list[Json]]:
-    """Group chunks across the whole document by kind, session and message id, wherever the rows sit."""
-    groups: dict[tuple[str, str, str], list[Json]] = {}
+def message_chunks(rows: Any, kinds: tuple[str, ...] = CHUNK_KINDS) -> dict[tuple[str, ...], list[Json]]:
+    """Group chunks by kind, session, message id and turn, wherever the rows sit.
+
+    A chunk without a message id has no message boundary of its own, so it joins the other
+    id-less chunks of its kind and session only while no completed turn or other session update
+    stands between them. Turn-starting methods and every non-joinable session update end that run,
+    so unrelated text is never concatenated into a false root. Id-bearing chunks keep their own
+    message identity and are never merged with an id-less run.
+    """
+    groups: dict[tuple[str, ...], list[Json]] = {}
+    turn: dict[str, int] = {}
     for row in (item for rows_list in row_lists(rows) for item in rows_list):
         payload = row.get("payload") if isinstance(row, dict) else None
-        params: Any = payload.get("params") if isinstance(payload, dict) and payload.get("method") == "session/update" else None
+        if not isinstance(payload, dict):
+            continue
+        params: Any = payload.get("params")
+        session = str(params.get("sessionId")) if isinstance(params, dict) and params.get("sessionId") is not None else ""
+        if payload.get("method") != "session/update":
+            if payload.get("method") in TURN_METHODS:
+                turn[session] = turn.get(session, 0) + 1
+            continue
         update: Any = params.get("update") if isinstance(params, dict) else None
         content = update.get("content") if isinstance(update, dict) and update.get("sessionUpdate") in kinds else None
         if not isinstance(content, dict) or content.get("type", "text") != "text" or not isinstance(content.get("text"), str):
+            # Any other session update is a boundary an id-less run must not cross.
+            turn[session] = turn.get(session, 0) + 1
             continue
-        stream = (str(update.get("sessionUpdate")), str(params.get("sessionId")))
         message_id = update.get("messageId", params.get("messageId"))
+        key: tuple[str, ...]
         if message_id is None:
-            # An absent id gives no message boundary, and an interrupting row proves none: every
-            # id-less chunk of one stream is joined, so a root or credential split around other rows
-            # is still seen. Unrelated id-less messages may join, which only fails closed.
-            key = (*stream, "no-id")
+            key = (str(update.get("sessionUpdate")), session, "no-id", "turn:" + str(turn.get(session, 0)))
         else:
-            key = (*stream, "id:" + str(message_id))
+            key = (str(update.get("sessionUpdate")), session, "id:" + str(message_id))
         groups.setdefault(key, []).append(content)
     return groups
 
@@ -224,6 +240,14 @@ def metadata_digest(rows: list[Json], *, redact_sensitive: bool = True, redact_u
         for chunk in chunks:
             chunk["text"] = "<AGENT_MESSAGE_TEXT>"
     if redact_user_paths:
+        # Canonicalize joined roots and fixtures in the same way normalize_message_chunks rewrites
+        # them, so the digest is invariant under that correction and corrected thought/user split
+        # roots round-trip through the privacy ledger instead of colliding with it.
+        edits = chunk_edits(metadata, known_home)
+        for chunks in message_chunks(metadata).values():
+            for chunk in chunks:
+                if id(chunk) in edits:
+                    chunk["text"] = apply_edits(chunk["text"], edits[id(chunk)])
         metadata = redact_user_roots(metadata, known_home=known_home)
     if redact_sensitive:
         metadata = privacy.clean(metadata)

@@ -11,8 +11,8 @@
   },
   {
     "path": "results.json",
-    "bytes": 4472,
-    "sha256": "8a82e48c0e00944c5ab3ed0b5d4bbd24c8709243de05e988a9416f2abad276be"
+    "bytes": 4622,
+    "sha256": "9e383ede39485c5879f986691588082ba39bb110c81a5096af11ec47065892e6"
   },
   {
     "path": "symlink-capability.json",
@@ -26,7 +26,7 @@
   },
   {
     "path": "verify_v6.py",
-    "bytes": 44657,
-    "sha256": "ee7c5b7c88d56eabe3d0ac5dbdcbd58ed7d79633240b7e7409aa3b4588f32815"
+    "bytes": 46698,
+    "sha256": "dd6189f114bd89eab29044bda03fcb26fc109cc22158300997114d829a942b0c"
   }
 ]

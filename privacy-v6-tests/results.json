@@ -35,6 +35,7 @@
       "single_pass_scalar_calls": 4,
       "split_boundaries": 104,
       "v6": {
+        "canonical_round_trip_cases": 6,
         "chunk_kinds": 3,
         "distinct_annotation_digests": true,
         "escaped_char_cases": 3,
@@ -53,6 +54,7 @@
         "old_non_message_chunk_misses": 54,
         "old_typed_annotation_collisions": 4,
         "three_way_boundaries": 900,
+        "turn_boundary_cases": 3,
         "typed_accepts": 5,
         "typed_annotation_rejections": 6,
         "typed_directory_name_cases": 3,
@@ -106,6 +108,7 @@
       "single_pass_scalar_calls": 4,
       "split_boundaries": 104,
       "v6": {
+        "canonical_round_trip_cases": 6,
         "chunk_kinds": 3,
         "distinct_annotation_digests": true,
         "escaped_char_cases": 3,
@@ -124,6 +127,7 @@
         "old_non_message_chunk_misses": 54,
         "old_typed_annotation_collisions": 4,
         "three_way_boundaries": 900,
+        "turn_boundary_cases": 3,
         "typed_accepts": 5,
         "typed_annotation_rejections": 6,
         "typed_directory_name_cases": 3,

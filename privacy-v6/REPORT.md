@@ -52,6 +52,19 @@ Follow-up corrections made after the independent review of this package:
    was neither flagged nor corrected. Different sessions in different containers are
    still never joined.
 
+10. An id-less chunk run no longer crosses a completed ACP turn. `session/prompt`,
+    `session/cancel`, `session/new`, `session/fork` and every non-joinable session
+    update end the run, so two unrelated id-less chunks such as `R:/Use` and a later
+    `rs/ordinary-annotation` are never concatenated into a false root. A run
+    interrupted only by a non-turn row still joins, so a genuine split around another
+    row is still corrected; id-bearing chunks keep their own message identity.
+11. `metadata_digest` canonicalizes joined roots and fixtures the same way
+    `normalize_message_chunks` rewrites them, so a corrected split root in an agent
+    message, agent thought or user message chunk round-trips through
+    `canonicalize_user_root_metadata` instead of colliding with the privacy ledger. The
+    historical message-only scope is unchanged: agent message text still becomes
+    `<AGENT_MESSAGE_TEXT>`, and the digest of already-corrected artifacts is byte-stable.
+
 Symbolic links: actual file and directory symlink escape probes are exercised by
 `tests/test_privacy_v6_containment.py` in the Ubuntu test shards. The same test was
 also run once on Linux in a throwaway container without network and passed. This
@@ -65,6 +78,12 @@ A compact annotation such as `name.alpha` is indistinguishable from a profile na
 Also not covered: roots glued to a word character, dot-segment and other
 path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, and
 `tool_call_update` content, which is not a chunk stream.
+
+Documented, not closed: the bootstrap's path containment is checked before and after an
+open but does not pin intermediate directory handles, so a concurrent local writer with
+write access to the package directory during verification is not fully excluded on a
+platform without handle-relative open. Run the bootstrap only against an immutable
+package directory (`privacy-bootstrap-v6/run.py:80`, `privacy-v6/manifest_checks.py:53-85`).
 
 The entry point is `../privacy-bootstrap-v6/run.py`, a separately retained trusted
 bootstrap authenticated by the digest in `../privacy-v6-verification/HANDOFF.md`.

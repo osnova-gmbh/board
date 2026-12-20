@@ -3,18 +3,18 @@
   "records": [
     {
       "path": "privacy-v6-tests/verify_v6.py",
-      "sha256": "ee7c5b7c88d56eabe3d0ac5dbdcbd58ed7d79633240b7e7409aa3b4588f32815",
+      "sha256": "dd6189f114bd89eab29044bda03fcb26fc109cc22158300997114d829a942b0c",
       "lines": [
         {
           "line": 77,
-          "sha256": "36508d6438a947425d6341b1d10ec1451d6aad17b8ee5316c7610423f3017827",
+          "sha256": "ab83c2e6a5e40a8864565e767ae6e94323d32e52dce917e4f2a9212bc2a90a5a",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 155,
-          "sha256": "38e366563464e8af24cb98527569b8dbc97f8468a21ed7ee8172cd5df6ab847a",
+          "sha256": "f9db780c8f53eaac4241ffb4723790292ef26af0e690b010ee4ce91b01c341bc",
           "issues": [
             "unredacted Windows profile root",
             "unredacted Windows profile root"
@@ -22,72 +22,72 @@
         },
         {
           "line": 190,
-          "sha256": "d85cb1feb99911e6dec7117190174dae135a2f5ce6faf9faf1a2457a28c1c4c5",
+          "sha256": "87bbc43e797abac2f57fb0bb9b0fc46ede8e74a0a144216f0d365f44634da669",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 193,
-          "sha256": "8cd515da5fae164a2a1354458744e0aac4a1a3ee75230d1eff165ae43824a500",
+          "sha256": "497b1a436f8ce6aebb1a4b77c26640f7794b818324e737f7e12c9f308f8a9850",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 196,
-          "sha256": "6c944152c68254b7f34948857944aefbd5b9bcd00ced98c5e136b8369a6d3ccf",
+          "sha256": "7154d9a1abc83993039a7b808deb25689e0ac4c6ed097a034a9da52a87c32d6a",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 198,
-          "sha256": "e7d515c3b0cbbc5cc64fd4b34fb5fba7300dd39f170749b0707ab8b06c3f804b",
+          "sha256": "01a49dd4ee7c304ea51157f32221ae6183168605891670c6ce52d5bf3d06fc62",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 199,
-          "sha256": "e095c65a929254023a0bd798addd8a401b3cfd736a506b2a3e53e367b3998fa2",
+          "sha256": "8bb7c9dc07eb0cf285925e401cebf646ad79de564fb92e630ed984b81b042699",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 204,
-          "sha256": "c7f5e483954e4a6d1f05b7d574abacbfdf75171ace6c801ebdf7b589eb77903c",
+          "sha256": "1faa27f7d42d8eb1b8cabc861c3c5e084f47147a4992874f0369d8d547d8539d",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
           "line": 243,
-          "sha256": "e51482000ac18dd35a5ba629f4be3e7cacad340a148102f1b91f8edf8ac3ab23",
+          "sha256": "21864dfac52ab759cb0eb78cada7dc30ff0e94badeccfb3aa913faf8ebaba86f",
           "issues": [
             "unredacted Windows profile root",
             "unredacted Windows profile root"
           ]
         },
         {
-          "line": 344,
-          "sha256": "828271f9ca220152d57445157b877d4c0a4b93ee6213483ee0ca6ad338c68d5b",
+          "line": 345,
+          "sha256": "616e64a63da6b85ad2b61188c71ab5e369eca5a46ea9c60f561c25542285c4c0",
           "issues": [
             "unredacted Windows profile root",
             "unredacted Windows profile root"
           ]
         },
         {
-          "line": 520,
-          "sha256": "71f264e25668961479eae528d42295ddd4fc7549f3ddbf0cf63eea013cc98d35",
+          "line": 549,
+          "sha256": "689259ae2791e3f412b623c0ed47e256d1a39d46a1016f2d9f615761970b332a",
           "issues": [
             "unredacted credential-like text"
           ]
         },
         {
-          "line": 521,
-          "sha256": "7928680ee7fe0d5f8bab4a50303d2b192d4a5cda7d52ab1a7549e00068fd22b4",
+          "line": 550,
+          "sha256": "73370b08ba1305468599dfe90e12b18128fed6553737d29448417b0e3cd53a84",
           "issues": [
             "unredacted Windows profile root",
             "unredacted Windows profile root"

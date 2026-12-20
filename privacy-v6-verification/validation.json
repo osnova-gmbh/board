@@ -2,24 +2,24 @@
   "package": {
     "path": "privacy-v6",
     "manifest": "manifest.privacy-v6.json",
-    "manifest_sha256": "629755063fc6be8680d19a210d5eedd1c2115971e44deb9da7001b5dd6dec737",
+    "manifest_sha256": "82a997bb8eb0d56006f7fb6e7744afecb7177ca061539c3f851121796de4557f",
     "payload_files": 10,
     "complete_privacy_scan": "PASS; zero classifications (package self-scan run by the harness)"
   },
   "external_indexes": {
     "privacy-bootstrap-v6": "e76d8f86541f9d15a14bd8ed5dd8c2b2e2a1e484537b65954f3456dbaa29406b",
-    "privacy-v6-tests": "58e69b04851fd27bc7368c93f60d73e40c944b28286e82e0b3b2641d0590dd8d"
+    "privacy-v6-tests": "44481dd9a93539de07a8b70b2dfea57d223826316baadbc7216197e386c73f6b"
   },
   "results": {
     "path": "privacy-v6-tests/results.json",
-    "sha256": "8a82e48c0e00944c5ab3ed0b5d4bbd24c8709243de05e988a9416f2abad276be",
+    "sha256": "9e383ede39485c5879f986691588082ba39bb110c81a5096af11ec47065892e6",
     "normal_and_optimized": "PASS"
   },
   "checks": [
     {
       "command": "python -B -I privacy-v6-tests/verify_v6.py --output privacy-v6-tests/results.json (on a disposable copy of the retained inputs)",
       "exit_code": 0,
-      "result": "normal and optimized child processes both reported"
+      "result": "normal and optimized child processes both reported: exit 0; 168 frozen inputs matched; new turn_boundary_cases=3 and canonical_round_trip_cases=6; previous counters unchanged"
     },
     {
       "command": "ruff check privacy-v6 privacy-bootstrap-v6 privacy-v6-tests tests/test_privacy_v6_containment.py",
@@ -32,7 +32,7 @@
       "stdout": "Success: no issues found in 7 source files"
     },
     {
-      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 629755063fc6be8680d19a210d5eedd1c2115971e44deb9da7001b5dd6dec737",
+      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 82a997bb8eb0d56006f7fb6e7744afecb7177ca061539c3f851121796de4557f",
       "exit_code": 0,
       "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
     },
@@ -63,7 +63,7 @@
   },
   "code_changes_only": true,
   "prompts_or_native_launch_request_changes": false,
-  "review_status": "v5 independent review: PASS WITH FINDINGS (two findings corrected in v6); first v6 build reviewed statically: PASS WITH FINDINGS (eight addressed); pushed v6 build reviewed twice: interrupted id-less chunk bypass and nested chunk groups (both closed in this build), original review file authenticated by hash, symlink evidence observed on Linux; independent review of this build: PENDING; no native reviewer launch; prior verdicts unchanged",
+  "review_status": "v5 independent review: PASS WITH FINDINGS (two findings corrected in v6); first v6 build reviewed statically: PASS WITH FINDINGS (eight addressed); pushed v6 build reviewed twice: interrupted id-less chunk bypass and nested chunk groups (both closed); T1542 review of head 2b7d2bc2: must fix id-less runs crossing completed ACP turns and corrected thought/user split roots colliding with the canonical metadata ledger (both fixed here, with regressions); should fix the unproven bootstrap parent-directory race (documented here, not closed); no native reviewer launch; prior verdicts unchanged",
   "limitations": [
     "Actual Windows symbolic links unsupported (error 1314); mandatory capability test fails as expected",
     "Windows os.O_NOFOLLOW unavailable; no atomic flag guarantee claimed",
@@ -72,12 +72,13 @@
     "Native invocation-bound readable reviewer instructions remain unavailable",
     "Documented non-goals: word-glued roots, dot-segment and other path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, tool_call_update content",
     "Symbolic-link probe observed once on Linux in a throwaway container with a two-name pytest stand-in, and runs in the Ubuntu test shards (tests/test_privacy_v6_containment.py); this Windows account still cannot create links",
-    "Reviewer-blocked adversarial probes beyond the harness cases were not re-run by an independent reviewer; a follow-up review session is a separate decision"
+    "Reviewer-blocked adversarial probes beyond the harness cases were not re-run by an independent reviewer; a follow-up review session is a separate decision",
+    "The bootstrap path containment is checked before and after an open but does not pin intermediate directory handles; a concurrent local writer during verification is not fully excluded on platforms without handle-relative open, so the package directory must be immutable during verification (documented in REPORT.md and HANDOFF.md)"
   ],
   "transfer": "Pull request branch only; identifying originals withheld; source and sibling checkouts unchanged",
   "external_synthetic_controls": {
     "index": "privacy-v6-verification/synthetic-control-index.json",
-    "file_sha256": "ee7c5b7c88d56eabe3d0ac5dbdcbd58ed7d79633240b7e7409aa3b4588f32815",
+    "file_sha256": "dd6189f114bd89eab29044bda03fcb26fc109cc22158300997114d829a942b0c",
     "line_count": 12,
     "meaning": "Only invented test values; inspected exact line controls, never historical identifying values"
   },
@@ -109,7 +110,9 @@
     "typed_annotation_rejections": 6,
     "typed_directory_name_cases": 3,
     "typed_preserved_annotations": 2,
-    "typed_trailing_period_cases": 2
+    "typed_trailing_period_cases": 2,
+    "turn_boundary_cases": 3,
+    "canonical_round_trip_cases": 6
   },
   "original_review_evidence": {
     "source": "commit 8830a3c00ff0426f392936faa1cc61b412d0230c on a retained local evidence branch (not pushed); contents are never copied into this package",

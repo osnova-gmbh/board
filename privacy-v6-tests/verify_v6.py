@@ -292,7 +292,8 @@ def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
     counts = {"typed_preserved_annotations": 0, "typed_annotation_rejections": 0, "typed_trailing_period_cases": 0, "typed_directory_name_cases": 0,
               "known_home_byte_cases": 0, "three_way_boundaries": 0, "interleaved_cases": 0, "missing_id_cases": 0,
               "non_text_cases": 0, "line_ending_cases": 0, "escaped_char_cases": 0, "fixture_boundaries": 0,
-              "old_fixture_chunk_misses": 0, "nested_group_cases": 0, "old_nested_leaks": 0, "nested_negative_cases": 0}
+              "old_fixture_chunk_misses": 0, "nested_group_cases": 0, "old_nested_leaks": 0, "nested_negative_cases": 0,
+              "turn_boundary_cases": 0, "canonical_round_trip_cases": 0}
     for suffix in (" alpha", ", alpha", " (alpha)", ";alpha", "=alpha", " alpha beta"):
         rejected(lambda suffix=suffix: new.sanitize({"cwd": root + suffix}, home=home))
         rejected(lambda suffix=suffix: new.redact_recorded_bytes(json.dumps({"cwd": root + suffix}).encode()))
@@ -450,6 +451,34 @@ def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
     blob = json.dumps(ordinary).encode()
     require(not new.artifact_privacy_issues(ordinary) and new.redact_recorded_bytes(blob) == blob, "Ordinary nested text changed")
     counts["nested_negative_cases"] += 2
+    # An id-less run must not cross a completed ACP turn: the two unrelated halves would otherwise
+    # concatenate into a root and be rewritten. A run interrupted by a non-turn row still joins.
+    for kind in new.CHUNK_KINDS:
+        turn_split = [idless("R:/Use", 1, kind),
+                      {"sequence": 2, "direction": "recv", "payload": {"method": "session/prompt", "params": {"sessionId": "synthetic-session"}}},
+                      idless("rs/ordinary-annotation", 3, kind)]
+        blob = ndjson(turn_split)
+        require(new.redact_recorded_bytes(blob, ndjson=True) == blob, "Id-less run crossed a completed turn")
+        require(not new.artifact_privacy_issues(turn_split), "Turn-separated id-less text flagged")
+        counts["turn_boundary_cases"] += 1
+    # A corrected split root in any chunk kind round-trips through the privacy ledger digest,
+    # both with a message id and id-less, so canonicalization never collides with the ledger.
+    for kind in new.CHUNK_KINDS:
+        for mid in (None, "canonical-round-trip"):
+            split_rows = [kind_row("R:/Use", 1, kind), kind_row("rs/SyntheticPerson/f", 2, kind)]
+            for row in split_rows:
+                update = row["payload"]["params"]["update"]
+                if mid is None:
+                    update.pop("messageId", None)
+                else:
+                    update["messageId"] = mid
+            record = {"metadata_sha256": new.metadata_digest(split_rows, redact_sensitive=False, redact_user_paths=False), "event_count": 2}
+            new.canonicalize_user_root_metadata(record, split_rows)
+            new.normalize_message_chunks(split_rows)
+            split_rows = [new.sanitize(row) for row in split_rows]
+            require(new.metadata_digest(split_rows) == record["metadata_sha256"], "Corrected split root did not round-trip")
+            new.canonicalize_user_root_metadata(record, split_rows)
+            counts["canonical_round_trip_cases"] += 1
     return counts
 
 

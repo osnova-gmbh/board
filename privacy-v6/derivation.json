@@ -61,8 +61,8 @@
       "source_sha256": "c74d2eeef1fe250f9c46f9a23ebbcb114cd7474ac5ab6024e38b8edd3fe4c034",
       "source_bytes": 11216,
       "replacement": "privacy-v6/finalize_evidence.py",
-      "replacement_sha256": "ef7576a2981f7c4389e83e8583ef1371d3623cf7d827b2d0b88bd4856c94c358",
-      "replacement_bytes": 12922,
+      "replacement_sha256": "00bbcfce160b8cb73173bd0308d25cd09b3acb35397ee6cdf9733529cec10edb",
+      "replacement_bytes": 14293,
       "edits": [
         {
           "operation": "insert",
@@ -94,7 +94,7 @@
           ],
           "replacement_lines": [
             18,
-            20
+            22
           ]
         },
         {
@@ -104,8 +104,8 @@
             45
           ],
           "replacement_lines": [
-            49,
-            49
+            51,
+            51
           ]
         },
         {
@@ -115,8 +115,8 @@
             47
           ],
           "replacement_lines": [
-            51,
-            54
+            53,
+            56
           ]
         },
         {
@@ -126,8 +126,8 @@
             54
           ],
           "replacement_lines": [
-            56,
-            55
+            58,
+            57
           ]
         },
         {
@@ -137,8 +137,8 @@
             57
           ],
           "replacement_lines": [
-            59,
-            64
+            61,
+            66
           ]
         },
         {
@@ -148,19 +148,41 @@
             82
           ],
           "replacement_lines": [
-            86,
-            104
+            88,
+            111
           ]
         },
         {
           "operation": "replace",
           "source_lines": [
             84,
+            85
+          ],
+          "replacement_lines": [
+            113,
+            117
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            87,
+            88
+          ],
+          "replacement_lines": [
+            119,
+            123
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            90,
             96
           ],
           "replacement_lines": [
-            106,
-            114
+            125,
+            130
           ]
         },
         {
@@ -170,8 +192,8 @@
             100
           ],
           "replacement_lines": [
-            118,
-            118
+            134,
+            134
           ]
         },
         {
@@ -181,8 +203,8 @@
             105
           ],
           "replacement_lines": [
-            123,
-            123
+            139,
+            139
           ]
         },
         {
@@ -192,8 +214,8 @@
             126
           ],
           "replacement_lines": [
-            144,
-            144
+            160,
+            160
           ]
         },
         {
@@ -203,8 +225,8 @@
             128
           ],
           "replacement_lines": [
-            146,
-            146
+            162,
+            162
           ]
         },
         {
@@ -214,8 +236,8 @@
             138
           ],
           "replacement_lines": [
-            156,
-            156
+            172,
+            172
           ]
         },
         {
@@ -225,8 +247,8 @@
             158
           ],
           "replacement_lines": [
-            175,
-            175
+            191,
+            191
           ]
         },
         {
@@ -236,8 +258,8 @@
             198
           ],
           "replacement_lines": [
-            215,
-            215
+            231,
+            231
           ]
         },
         {
@@ -247,8 +269,8 @@
             203
           ],
           "replacement_lines": [
-            220,
-            221
+            236,
+            237
           ]
         },
         {
@@ -258,8 +280,8 @@
             205
           ],
           "replacement_lines": [
-            223,
-            223
+            239,
+            239
           ]
         },
         {
@@ -269,8 +291,8 @@
             209
           ],
           "replacement_lines": [
-            227,
-            227
+            243,
+            251
           ]
         },
         {
@@ -280,8 +302,8 @@
             214
           ],
           "replacement_lines": [
-            232,
-            232
+            256,
+            256
           ]
         },
         {
@@ -291,8 +313,8 @@
             223
           ],
           "replacement_lines": [
-            241,
-            241
+            265,
+            265
           ]
         },
         {
@@ -302,8 +324,8 @@
             225
           ],
           "replacement_lines": [
-            243,
-            243
+            267,
+            267
           ]
         }
       ]
@@ -521,7 +543,7 @@
       ],
       "match": "each SHA-256 equals the value the task recorded for it, recomputed at generation time with git show"
     },
-    "new_package_independent_review": "PENDING"
+    "new_package_independent_review": "T1542 review of head 2b7d2bc2 recorded in review_response; both must-fix findings corrected here; the should-fix parent-directory race is documented"
   },
   "sibling_read_only_comparison": {
     "reference": "sanitized-protocol-evidence-transfer/SECURITY_REVIEW_FIXES.md",
@@ -541,6 +563,47 @@
     "v5: independent review PASS WITH FINDINGS (two findings corrected in v6)",
     "first v6 build: static review PASS WITH FINDINGS (eight findings addressed)",
     "pushed v6 build: must fix interrupted id-less chunk bypass (closed here); should fix actual symbolic-link evidence (Ubuntu CI probe added)",
-    "second review of the pushed v6 build: must fix nested chunk groups and authenticate the original review file (both done here); should fix actual Linux symbolic-link probe (observed here); remaining adversarial probes and review-session cleanup left open"
-  ]
+    "second review of the pushed v6 build: must fix nested chunk groups and authenticate the original review file (both done here); should fix actual Linux symbolic-link probe (observed here); remaining adversarial probes and review-session cleanup left open",
+    "T1542 review of head 2b7d2bc2: must fix id-less runs crossing completed ACP turns and corrected thought/user split roots colliding with the canonical metadata ledger (both fixed here); should fix the unproven bootstrap parent-directory race (documented here)"
+  ],
+  "review_response": {
+    "reviewer": "T1542 independent security review (Codex worker report T1542-T792-1177)",
+    "reviewed_commit": "2b7d2bc2ccb0c3eff2d19bd474bb6b28d658525f",
+    "reviewed_manifest_sha256": "629755063fc6be8680d19a210d5eedd1c2115971e44deb9da7001b5dd6dec737",
+    "findings": [
+      {
+        "id": "idless-run-crossed-acp-turn",
+        "severity": "must",
+        "location": "privacy-v6/finalize_evidence.py message_chunks",
+        "reviewed_sha256": "ef7576a2981f7c4389e83e8583ef1371d3623cf7d827b2d0b88bd4856c94c358",
+        "corrected_sha256": "00bbcfce160b8cb73173bd0308d25cd09b3acb35397ee6cdf9733529cec10edb",
+        "change": "an id-less chunk run is now keyed by kind, session, message id and turn segment; session/prompt, session/cancel, session/new, session/fork and every non-joinable session update end the run, so unrelated id-less text is never concatenated into a false root; a run interrupted only by a non-turn row still joins"
+      },
+      {
+        "id": "canonical-metadata-round-trip",
+        "severity": "must",
+        "location": "privacy-v6/finalize_evidence.py metadata_digest",
+        "reviewed_sha256": "ef7576a2981f7c4389e83e8583ef1371d3623cf7d827b2d0b88bd4856c94c358",
+        "corrected_sha256": "00bbcfce160b8cb73173bd0308d25cd09b3acb35397ee6cdf9733529cec10edb",
+        "change": "metadata_digest canonicalizes joined roots and fixtures exactly as normalize_message_chunks rewrites them before redacting scalars, so a corrected split root in agent message, agent thought or user message chunks round-trips through canonicalize_user_root_metadata; the historical message-only scope and the digests of already-corrected artifacts are unchanged"
+      },
+      {
+        "id": "bootstrap-parent-directory-race",
+        "severity": "should",
+        "location": "privacy-bootstrap-v6/run.py:80; privacy-v6/manifest_checks.py:53-85",
+        "status": "documented, not closed",
+        "change": "REPORT.md and HANDOFF.md now state the unproven intermediate-directory race and require the package directory to be immutable during verification; no handle-pinning change was made"
+      }
+    ],
+    "regressions": {
+      "file": "privacy-v6-tests/verify_v6.py",
+      "reviewed_sha256": "ee7c5b7c88d56eabe3d0ac5dbdcbd58ed7d79633240b7e7409aa3b4588f32815",
+      "corrected_sha256": "dd6189f114bd89eab29044bda03fcb26fc109cc22158300997114d829a942b0c",
+      "new_observed_cases": [
+        "turn_boundary_cases=3",
+        "canonical_round_trip_cases=6"
+      ]
+    },
+    "check_result": "verify_v6.py exit 0 in normal and optimized modes after the fix"
+  }
 }
