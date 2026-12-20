@@ -28,6 +28,7 @@ body = "\0".join(args).encode("utf-8")
 conn = _socket.socket()
 try:
     conn.settimeout(5)
+    conn.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
     conn.connect((host, int(port)))
     conn.sendall(b"POST / HTTP/1.0\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
     chunks = []
@@ -86,6 +87,11 @@ def test_standing_sweep(tmp_path):
              pull(9, statusCheckRollup=[{"name": "trunk-merge", "conclusion": "FAILURE"}])]
 
     class GitHub(BaseHTTPRequestHandler):
+        # Flush headers and body together; tiny loopback replies must not wait
+        # for delayed ACKs between separate TCP writes on Windows.
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
         def do_POST(self):
             args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             calls.append(args)
@@ -173,6 +179,11 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
     }
 
     class GitHub(BaseHTTPRequestHandler):
+        # Flush headers and body together; tiny loopback replies must not wait
+        # for delayed ACKs between separate TCP writes on Windows.
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
         def do_POST(self):
             args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             calls.append(args)
@@ -264,6 +275,11 @@ def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_clo
     ]
 
     class GitHub(BaseHTTPRequestHandler):
+        # Flush headers and body together; tiny loopback replies must not wait
+        # for delayed ACKs between separate TCP writes on Windows.
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
         def do_POST(self):
             args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
             data = {}
