@@ -297,3 +297,28 @@ def view() -> dict[str, Any]:
         accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
         out = {a: {"level": "out" if continuity.is_out(a) else level(a), "windows": windows(a)} for a in accs}
     return {"yellow": y, "red": r, "enforce": on(), "accounts": out}
+
+
+def note() -> str:
+    """For ORCH's notes: one line naming each engine that is Yellow, Red or out, with its most used window and reset;
+    '' when every engine with a reading is green."""
+    parts: list[str] = []
+    with store.lock:
+        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
+        for a in accs:
+            if continuity.is_out(a):
+                parts.append(f"{a} out until {continuity.back_at(a)}")
+                continue
+            lv = level(a)
+            if lv == "green":
+                continue
+            live = windows(a)
+            name, w = max(live.items(), key=lambda kv: _num(kv[1].get("used")) or 0.0, default=("", {}))
+            used = _num(w.get("used"))
+            parts.append(f"{a} {lv}" + (f" ({used:.0f}% of {name}" if used is not None else f" ({name}")
+                         + (f", resets {w['resets']})" if w.get("resets") else ")"))
+    if not parts:
+        return ""
+    how = ("new threads and reviews go to the next engine of the order; threads on a Red engine move at their next turn "
+           "boundary" if on() else "readings only: continuity is off, nothing moves")
+    return "\n(board: subscription usage: " + "; ".join(parts) + f". {how}.)"

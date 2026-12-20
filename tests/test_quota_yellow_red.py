@@ -118,6 +118,19 @@ class Reading(Base):
         self.assertEqual(quota.level("codex"), "yellow")
 
 
+class OrchNote(Base):
+    def test_orch_hears_which_engines_are_yellow_or_red(self):
+        self.assertEqual(quota.note(), "")
+        quota.see("codex", codex_line(86.0))
+        quota.see("claude", claude_line(0.97))
+        line = quota.note()
+        self.assertIn("claude red (97% of five_hour", line)
+        self.assertIn("codex yellow (86% of 300m", line)
+        self.assertIn("threads on a Red engine move at their next turn boundary", line)
+        from board import orch
+        self.assertIn("subscription usage", orch.notes())
+
+
 class Yellow(Base):
     def test_a_new_thread_starts_on_the_next_engine_while_its_own_is_yellow(self):
         quota.see("claude", claude_line(0.83))
