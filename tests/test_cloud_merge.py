@@ -246,6 +246,62 @@ class CloudMerge(BoardCase):
             self.assertFalse(self.request_merge()["ok"])
             self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])], [])
 
+    def test_trunk_merge_comments_are_judged_by_the_real_pr_checks(self):
+        """`gh pr comment` with a Trunk command is a merge: the real policy reads the real repository's remote, asks the
+        gh process for the pull request and main's checks, and refuses it exactly when the pull request is not green."""
+        from board import policy
+
+        def verdict(command):
+            self.publish_github_state()
+            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"]).action
+
+        def comment(body):
+            return verdict(f'gh pr comment 12 --body "{body}"')
+
+        trunk_variants = ("/trunk merge", "/trunk merge --direct", "  /trunk   merge   --direct  ", "/trunk\tmerge\t--direct",
+                          "LGTM\n/trunk merge", "Ready\r\n  /TRUNK   MERGE   --direct\r\nThanks", "/trunk merge --priority high")
+        multi = 'gh pr comment 12 --body "hi" --body "/trunk merge --direct"'
+        for body in trunk_variants:
+            self.assertIn(comment(body), ("none", "allow"), body)
+        self.assertIn(verdict(multi), ("none", "allow"))
+        original = dict(self.pr)
+        self.pr = {**original, "statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]}
+        for body in trunk_variants:
+            self.assertEqual(comment(body), "refuse", body)
+        for command in (multi, 'gh pr comment 12 --body="/trunk merge --direct"', 'gh pr comment 12 --edit-last --body "/trunk merge"'):
+            self.assertEqual(verdict(command), "refuse", command)
+        for body in ("ordinary comment", "Please do not run /trunk merge --direct yet", "/trunk cancel"):
+            self.assertIn(comment(body), ("none", "allow"), body)
+        self.assertTrue(any(c[:2] == ["pr", "view"] for c in self.gh_calls() if isinstance(c, list)))
+        self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["pr", "comment"]], [])
+
+    def test_trunk_direct_queues_once_per_head_and_again_after_a_real_force_push(self):
+        comments = lambda: [c[-1] for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["pr", "comment"]]
+        with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk-direct"):
+            first = self.request_merge()
+            self.assertTrue(first["ok"] and first["queued"], first)
+            self.assertEqual(first["queue"], "trunk-direct")
+            self.assertEqual(comments(), ["/trunk merge --direct"])
+            self.assertIn("Trunk Merge Queue", self.cm.reply_text("osnova-gmbh/board", 12, self.sha, first))
+            # The same head is not queued twice: the durable receipt on disk (and the posted comment) deduplicate it.
+            self.pr["comments"] = [{"id": "IC_1", "author": {"login": "owner"}, "body": "/trunk merge --direct",
+                                    "createdAt": "2026-01-03T00:00:00Z"}]
+            second = self.request_merge()
+            self.assertTrue(second["ok"] and second["already"], second)
+            self.assertEqual(comments(), ["/trunk merge --direct"])
+            # A real new commit on the owned branch, pushed, queues again even while the old comment remains.
+            (self.repo / "file").write_text("feature, amended\n", encoding="utf-8")
+            self.git(self.repo, "commit", "-am", "amend feature")
+            new_head = self.git(self.repo, "rev-parse", "HEAD")
+            self.git(self.repo, "remote", "set-url", "origin", str(self.remote))
+            self.git(self.repo, "push", "origin", "feat/mine")
+            self.git(self.repo, "remote", "set-url", "origin", "https://github.com/osnova-gmbh/board.git")
+            self.own.record_pushed("T9", "git push origin feat/mine")
+            self.pr["headRefOid"] = new_head
+            third = self.request_merge(sha=new_head)
+            self.assertTrue(third["ok"] and third["queued"] and not third.get("already"), third)
+            self.assertEqual(comments(), ["/trunk merge --direct", "/trunk merge --direct"])
+
     def test_missing_native_push_binding_gives_actionable_fail_closed_remedy(self):
         self.store.state['threads']['T9'].update(engine='codex', cloudToolEvents=False, cloudSid='remote-session')
         # A real local push and its generic ownership record cannot substitute
