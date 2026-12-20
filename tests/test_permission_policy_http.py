@@ -311,6 +311,15 @@ print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2],
                 self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
                 self.assertIn(command, self.model_calls()[-1]['text'])
 
+    def test_run_list_workflow_filters_skip_the_engine(self):
+        for flag in ('--workflow', '-w'):
+            with self.subTest(flag=flag):
+                command = f'gh run list {flag} checks.yml'
+                rid = self.ask(command)
+                self.assertEqual(self.settled(rid, 'allowed')['by'], 'rule')
+                self.assert_rule(rid)
+        self.assertEqual(len(self.model_calls()), 0)
+
     def test_browser_flags_are_not_read_only(self):
         for option in ('pr view 12 --web', 'pr list -w', 'pr checks 12 --web=true',
                        'run view 12 -vw', 'run list --web', 'pr view 12 -w'):

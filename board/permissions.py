@@ -183,7 +183,8 @@ SAFE_OPTIONS: dict[str, dict[str, Any]] = {
     "gh pr list": {"short": "RqtsLBHAlSda", "long": "json jq template state limit base head author label search repo draft assignee"},
     "gh pr checks": {"short": "Rqti", "long": "json jq template repo required watch interval fail-fast"},
     "gh run view": {"short": "Rqtjva", "long": "json jq template log log-failed job repo verbose attempt exit-status"},
-    "gh run list": {"short": "RqtLbseuca", "long": "json jq template limit workflow branch status event user commit repo all created"},
+    # On run list, -w filters by workflow. On run view it opens a browser.
+    "gh run list": {"short": "RqtLwbseuca", "long": "json jq template limit workflow branch status event user commit repo all created"},
     "docker ps": {"short": "aqfnls", "long": "all quiet format filter no-trunc last latest size"},
     "docker network ls": {"short": "qf", "long": "quiet format filter no-trunc"},
     "docker volume ls": {"short": "qf", "long": "quiet format filter"},
