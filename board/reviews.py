@@ -477,7 +477,11 @@ def restore_cloud_review(answer: str) -> str:
     if prefix:
         # A flattened example or instruction must never become an approval. Require a
         # sentence boundary or the session log's own message label before the block.
-        if not (prefix.endswith(" ") and prefix.rstrip().endswith((".", "!", "?")) or re.fullmatch(r"Message [a-zA-Z0-9_-]+: ", prefix)):
+        if not prefix.endswith(" "):
+            return answer
+        if body.startswith(" approve") and not (
+            prefix.rstrip().endswith((".", "!", "?")) or re.fullmatch(r"Message [a-zA-Z0-9_-]+: ", prefix)
+        ):
             return answer
         if not textrules._strip_quoted_blocks(prefix).strip() or any(
             marker in prefix for marker in ("```", "~~~", "<<UNTRUSTED", "> ")

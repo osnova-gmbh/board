@@ -119,7 +119,8 @@ class EmptyVerdict(unittest.TestCase):
         findings = ["1. [high] a.py:1 Fix: Reject empty inputs", "2. [low] b.py:2 Fix: Add boundary tests"]
         for verdict in ("approve", "blocked", "changes-needed"):
             rows = [] if verdict == "approve" else findings
-            lines = ["Message ab12: I reviewed the diff.", f"VERDICT: {verdict}", *rows, "DONE: reviewed", "LEFT: nothing"]
+            explanation = "Message ab12: I reviewed the diff." if not rows else "NEEDS YOU: repository access"
+            lines = [explanation, f"VERDICT: {verdict}", *rows, "DONE: reviewed", "LEFT: nothing"]
             answer = reviews.restore_cloud_review(" ".join(lines))
             self.assertEqual(answer, "\n".join(lines))
             _, summary = reviews.review_handback("T2", {}, {"answer": answer, "state": "answered"})
