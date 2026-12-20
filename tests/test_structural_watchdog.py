@@ -149,6 +149,8 @@ def test_pr_recovery_seeds_dispatches_prunes_reconciles_trunk_and_releases_lock(
         data,
         """
         import json, os, pathlib, subprocess, sys, threading, time
+        from tests.claim_github import install
+        install()
         from board import config, ownbranches, pr_recovery, store, trunk_webhooks, watchdog
         from board.db import SqliteBoardStore
 

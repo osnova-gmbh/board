@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, rounds, store, textrules, threads
+from . import claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, rounds, store, textrules, threads
 
 EVERY_MIN = 3                   # minutes between two looks
 NIGHTLY_POLL_S = 180.0          # minimum seconds between watchdog nightly CI polls unless forced
@@ -309,7 +309,8 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
     for repo in turn:
         w = every[repo]
         runs = MAIN_RUNS(repo) or []
-        done = [r for r in runs if r.get("status") == "completed"]
+        main = [r for r in runs if not is_nightly_run(r)]
+        done = [r for r in main if r.get("status") == "completed"]
         failed = [r for r in done if r.get("conclusion") in RED]
         if failed:
             owner, jobs, lines, parts, told = "", [], [], [], True
@@ -325,12 +326,13 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
             # the failing jobs are part of what makes it the same failure: when gh could not name them, it waits for
             # the next look (sent now without them, it would go out again once they are known)
             found.append({"key": f"{repo} main", "repo": repo, "owner": owner, "send": told,
+                          "sha": failed[0].get("sha") or "", "cwd": w["cwd"],
                           "sig": "|".join(sorted([*(r.get("workflow") or "" for r in failed), *jobs])),
                           "line": f"{repo} main is red: " + "; ".join(parts)
                                   + (f", failing job {', '.join(_q(j, 60) for j in jobs[:4])}" if jobs else "")
-                                  + f". Owner: {_owner_words(owner)}" + ("" if owner else ": open a fix thread")
+                                  + f". Owner: {_owner_words(owner)}"
                                   + "." + _errors("\n".join(lines))})
-        elif runs and len(done) == len(runs):
+        elif main and len(done) == len(main):
             found.append({"key": f"{repo} main", "repo": repo, "green": True})
         if runs and nightly_autodispatch_on():
             reconcile_nightly_runs(repo, str(w.get("cwd") or ""), runs, now_s)
@@ -465,6 +467,39 @@ def orch_busy() -> bool:
     return rounds.orch_busy()
 
 
+def _admit_red(item: dict[str, Any]) -> bool:
+    repo, owner = item["repo"], item["owner"]
+    scope = item["key"].partition("#")[2] or "main"
+    with claims.claim(repo, scope, owner, item.get("sha", "")) as lease:
+        if not lease:
+            return False
+        if owner:
+            with store.lock:
+                if owner not in store.state["threads"] or not pr_sweep.enabled():
+                    return False
+                lease.bind(owner)
+            return True
+
+        place = _fix_place(repo, item["cwd"])
+        if not place["cwd"]:
+            return False
+        target = _fix_target(repo, item["cwd"], "main")
+        placed: dict[str, Any] = ({"engine": place["engine"], "cloud": True, "cloudProvider": place["provider"]}
+                                  if place.get("engine") else {"localWhy": place["why"]})
+        goal = f"Restore green CI on main in {repo}"
+        first = (f"{goal}. Verify the failure on {item['sha']} is still current. "
+                 f"Run tests and open a repair PR into {target}. Never push directly to main.\n"
+                 + fence.block("GitHub CI evidence", item["line"], fence.new_marker()))
+        tid = threads.new_thread(f"Fix {repo} main", goal, place["cwd"], first,
+                                 eligible=pr_sweep.enabled, on_created=lease.bind,
+                                 msg_flags={"auto": True, "by_orch": True, "orch_kind": "ci-watch"}, **placed)
+        if not tid:
+            return False
+        item["owner"] = tid
+        item["line"] = f"{repo} main is red. Fix underway in {tid}. Do not open another thread."
+        return True
+
+
 def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
     """One look when it is due (force: now); sends ORCH one event with what is new. Returns its text, or None."""
     now_s = time.time() if now_s is None else now_s
@@ -502,11 +537,20 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
                     #                                  in that repository any more: a new failure counts again
         new = []
         for k, x in red.items():
-            if x.get("send") or k in b["open"]:
-                b["open"][k] = {"line": x["line"], "sig": x["sig"], "owner": x["owner"]}
-            if x.get("send") and b["sent"].get(k) != x["sig"]:
-                b["sent"][k] = x["sig"]
+            if x.get("send") and b["sent"].get(k) != x["sig"] and not orch_busy():
                 new.append(x)
+            elif k in b["open"]:
+                b["open"][k].update(line=x["line"], sig=x["sig"], owner=x["owner"])
+    admitted = [x for x in new if _admit_red(x)]
+    with store.lock:
+        b = box()
+        for x in new:
+            if x not in admitted:
+                b["open"].pop(x["key"], None)
+        new = admitted
+        for x in new:
+            b["sent"][x["key"]] = x["sig"]
+            b["open"][x["key"]] = {"line": x["line"], "sig": x["sig"], "owner": x["owner"]}
         b["last"] = {"at": store.now(), "result": (f"sent {len(new)}: " + ", ".join(x["key"] for x in new)) if new
                      else f"nothing new ({len(red)} red)" if red else "all green"}
         if new and orch_busy():
@@ -787,6 +831,16 @@ def dispatch_nightly_signal(signal: dict[str, Any], cwd: str) -> dict[str, Any]:
                 }
                 return {"action": "duplicate", "key": key, "thread": existing_tid}
 
+    scope = f"nightly-{run_id}-{category}"
+    with claims.claim(repo, scope, existing_tid, signal.get("sha") or "") as lease:
+        if not lease:
+            return {"action": "deferred", "key": key, "thread": existing_tid}
+        return _dispatch_claimed(signal, cwd, existing_tid, earlier, lease)
+
+
+def _dispatch_claimed(signal, cwd, existing_tid, earlier, lease):
+    key, sig, repo, category = signal["key"], signal["sig"], signal["repo"], signal["category"]
+    run_id = str(signal.get("runId") or "")
     signal_meta = {
         "key": key,
         "repo": repo,
@@ -814,6 +868,7 @@ def dispatch_nightly_signal(signal: dict[str, Any], cwd: str) -> dict[str, Any]:
             return not _same_nightly_failure(n_cur["dispatched"].get(key), sig, run_id)
 
         def on_admit_notify() -> None:
+            lease.bind(existing_tid)
             admitted[0] = True
             now_iso = store.now()
             t = store.state["threads"].get(existing_tid)
@@ -876,6 +931,7 @@ def dispatch_nightly_signal(signal: dict[str, Any], cwd: str) -> dict[str, Any]:
         return not _find_open_nightly_thread(key)
 
     def on_created(tid: str) -> None:
+        lease.bind(tid)
         now_iso = store.now()
         n_cur = _nightly_box()
         n_cur["dispatched"][key] = {

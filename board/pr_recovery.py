@@ -7,7 +7,7 @@ import threading
 import time
 from .db import SqliteBoardStore
 
-from . import config, events, ghcalls, ownbranches, policy, reviewgate, status, store, threads
+from . import claims, config, events, ghcalls, ownbranches, policy, reviewgate, status, store, threads
 
 BATCH = 16
 LIMIT = 3
@@ -191,8 +191,12 @@ def reconcile(row, now):
         # Persist the budget before launch. A crash may consume an attempt but cannot grant extra attempts.
         SqliteBoardStore.reserve_repair(config.DATA, repo, pr, attempt, now + 600 * 2**(attempt-1), head)
 
-    threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=reserve,
-                    repairPr=pr, repairRepo=repo, repairAttempt=attempt)
+        lease.bind(tid)
+
+    with claims.claim(repo, pr, tid) as lease:
+        if lease:
+            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=reserve,
+                            repairPr=pr, repairRepo=repo, repairAttempt=attempt)
 
 
 def judgement(tid, msg):
