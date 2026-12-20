@@ -130,6 +130,20 @@ class SubscriptionRecovery(unittest.TestCase):
         self.assertNotIn("clearedAt", self.record)
         self.assertEqual(self.selectors(), ("", ("", "")))
 
+    def test_orphaned_exclusions_require_a_later_success_on_the_same_account(self):
+        self.record_codex_outage()
+        store.state["accounts"].pop("codex")
+        other = {**self.record, "from": "antigravity"}
+        self.thread["failovers"].append(other)
+        with store.lock:
+            self.assertFalse(continuity.clear("codex", started_at=stamp(-7200)))
+            self.assertFalse(continuity.clear("codex", started_at=self.record["at"]))
+            self.assertEqual(self.selectors(), ("", ("", "")))
+            self.assertTrue(continuity.clear("codex", started_at=stamp(-60)))
+            self.assertFalse(continuity.clear("codex", started_at=stamp(-60)))
+        self.assertNotIn("clearedAt", other)
+        self.assertEqual(self.selectors(), ("codex", ("codex", "")))
+
     def test_clear_without_an_account_entry_does_not_invalidate_thread_record(self):
         self.record_codex_outage()
         store.state["accounts"].pop("codex")
