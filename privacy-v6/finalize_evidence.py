@@ -84,26 +84,21 @@ def sanitize(value: Any, *, structured_path: bool = False, home: Path | None = N
 
 def message_chunks(rows: list[Json], kinds: tuple[str, ...] = CHUNK_KINDS) -> dict[tuple[str, str, str], list[Json]]:
     groups: dict[tuple[str, str, str], list[Json]] = {}
-    run = 0
-    previous: tuple[str, str] | None = None
     for row in rows:
         payload = row.get("payload") if isinstance(row, dict) else None
         params: Any = payload.get("params") if isinstance(payload, dict) and payload.get("method") == "session/update" else None
         update: Any = params.get("update") if isinstance(params, dict) else None
         content = update.get("content") if isinstance(update, dict) and update.get("sessionUpdate") in kinds else None
         if not isinstance(content, dict) or content.get("type", "text") != "text" or not isinstance(content.get("text"), str):
-            previous = None  # Any other row interrupts an id-less run.
             continue
         stream = (str(update.get("sessionUpdate")), str(params.get("sessionId")))
         message_id = update.get("messageId", params.get("messageId"))
         if message_id is None:
-            # An absent id gives no message boundary: join only an uninterrupted run of one stream.
-            if previous != stream:
-                run += 1
-            previous = stream
-            key = (*stream, "run:" + str(run))
+            # An absent id gives no message boundary, and an interrupting row proves none: every
+            # id-less chunk of one stream is joined, so a root or credential split around other rows
+            # is still seen. Unrelated id-less messages may join, which only fails closed.
+            key = (*stream, "no-id")
         else:
-            previous = None
             key = (*stream, "id:" + str(message_id))
         groups.setdefault(key, []).append(content)
     return groups

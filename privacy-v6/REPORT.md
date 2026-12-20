@@ -34,15 +34,20 @@ Follow-up corrections made after the independent review of this package:
 5. Non-text content blocks (image, audio, resource link, resource) are no longer
    reported as malformed. They carry no text to join; their other strings are still
    scanned row by row. Only a text block must carry a string.
-6. Chunks without a message id are joined only as an uninterrupted run of one
-   stream; any other row ends the run, and a missing id is never confused with the
-   literal id `None`. An unrelated adjacent message without an id can still be
-   joined, which fails closed.
+6. Every chunk without a message id is joined with the other id-less chunks of the
+   same kind and session, even when other rows interrupt them, so a root or credential
+   split around another row is still detected and corrected. A missing id is never
+   confused with the literal id `None`. Unrelated id-less messages may join, which
+   fails closed.
 7. Receipt counts for negative controls, metadata records and events are computed
    from observed data, not written by hand.
 8. Fixture-root correction: joined fixture-prefix matches are now also corrected
    inside thought and user chunk text. Version 5 did this only for agent message
    chunks. The 47 retained corrected artifacts remain byte identical.
+
+Symbolic links: actual file and directory symlink escape probes are exercised by
+`tests/test_privacy_v6_containment.py` in the Ubuntu test shards. This Windows account
+cannot create links (error 1314), so there that test skips with that reason.
 
 Documented limits, not claimed as closed: a typed value whose profile component is
 followed by a path separator is a directory name, not an annotation. It is replaced

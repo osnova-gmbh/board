@@ -61,8 +61,8 @@
       "source_sha256": "c74d2eeef1fe250f9c46f9a23ebbcb114cd7474ac5ab6024e38b8edd3fe4c034",
       "source_bytes": 11216,
       "replacement": "privacy-v6/finalize_evidence.py",
-      "replacement_sha256": "8c432bb3d74b43a327196e294471b812901310532cbe31d2c44b48fbfc939ca5",
-      "replacement_bytes": 12570,
+      "replacement_sha256": "0d6446c5222d8b918f2c88683d95cda388dfef436fde04db45373833cc5c7c63",
+      "replacement_bytes": 12503,
       "edits": [
         {
           "operation": "replace",
@@ -116,7 +116,7 @@
           ],
           "replacement_lines": [
             85,
-            88
+            86
           ]
         },
         {
@@ -126,8 +126,8 @@
             82
           ],
           "replacement_lines": [
-            90,
-            95
+            88,
+            92
           ]
         },
         {
@@ -137,8 +137,8 @@
             96
           ],
           "replacement_lines": [
-            97,
-            107
+            94,
+            102
           ]
         },
         {
@@ -148,8 +148,8 @@
             100
           ],
           "replacement_lines": [
-            111,
-            111
+            106,
+            106
           ]
         },
         {
@@ -159,8 +159,8 @@
             105
           ],
           "replacement_lines": [
-            116,
-            116
+            111,
+            111
           ]
         },
         {
@@ -170,8 +170,8 @@
             126
           ],
           "replacement_lines": [
-            137,
-            137
+            132,
+            132
           ]
         },
         {
@@ -181,8 +181,8 @@
             128
           ],
           "replacement_lines": [
-            139,
-            139
+            134,
+            134
           ]
         },
         {
@@ -192,8 +192,8 @@
             138
           ],
           "replacement_lines": [
-            149,
-            149
+            144,
+            144
           ]
         },
         {
@@ -203,8 +203,8 @@
             158
           ],
           "replacement_lines": [
-            169,
-            169
+            164,
+            164
           ]
         },
         {
@@ -214,8 +214,8 @@
             198
           ],
           "replacement_lines": [
-            209,
-            209
+            204,
+            204
           ]
         },
         {
@@ -225,8 +225,8 @@
             203
           ],
           "replacement_lines": [
-            214,
-            215
+            209,
+            210
           ]
         },
         {
@@ -236,8 +236,8 @@
             205
           ],
           "replacement_lines": [
-            217,
-            217
+            212,
+            212
           ]
         },
         {
@@ -247,8 +247,8 @@
             209
           ],
           "replacement_lines": [
-            221,
-            221
+            216,
+            216
           ]
         },
         {
@@ -258,8 +258,8 @@
             214
           ],
           "replacement_lines": [
-            226,
-            226
+            221,
+            221
           ]
         },
         {
@@ -269,8 +269,8 @@
             223
           ],
           "replacement_lines": [
-            235,
-            235
+            230,
+            230
           ]
         },
         {
@@ -280,8 +280,8 @@
             225
           ],
           "replacement_lines": [
-            237,
-            237
+            232,
+            232
           ]
         }
       ]
@@ -444,7 +444,7 @@
     {
       "id": "missing-message-ids",
       "location": "privacy-v6/finalize_evidence.py",
-      "change": "chunks without a message id join only as an uninterrupted run of one stream; any other row ends the run; a missing id is never confused with the literal id None"
+      "change": "every id-less chunk of one stream (kind and session) is joined even when other rows interrupt it, so a root or credential split around other rows is still detected and corrected; a missing id is never confused with the literal id None; unrelated id-less messages may join, which fails closed"
     },
     {
       "id": "observed-receipt-counts",
@@ -455,6 +455,11 @@
       "id": "fixture-root-chunk-kinds",
       "location": "privacy-v6/finalize_evidence.py",
       "change": "joined fixture-prefix correction now also applies inside thought and user chunk text; documented in the report; retained artifacts byte identical"
+    },
+    {
+      "id": "symbolic-link-evidence",
+      "location": "tests/test_privacy_v6_containment.py",
+      "change": "actual file and directory symbolic-link escape probes run against the bootstrap containment functions in the Ubuntu test shards; this Windows account cannot create links (error 1314) and skips with that reason"
     }
   ],
   "findings_not_addressed": [
@@ -489,5 +494,10 @@
   "prompt_changes": false,
   "native_source_changes": false,
   "review_retry": false,
-  "transfer_status": "published only as new files in a pull request branch; historical identifying originals remain withheld"
+  "transfer_status": "published only as new files in a pull request branch; historical identifying originals remain withheld",
+  "review_rounds": [
+    "v5: independent review PASS WITH FINDINGS (two findings corrected in v6)",
+    "first v6 build: static review PASS WITH FINDINGS (eight findings addressed)",
+    "pushed v6 build: must fix interrupted id-less chunk bypass (closed here); should fix actual symbolic-link evidence (Ubuntu CI probe added)"
+  ]
 }

@@ -6,17 +6,17 @@
   },
   {
     "path": "HANDOFF.md",
-    "bytes": 2687,
-    "sha256": "0250e3858380bcb04c6738fc6c418896a87ba4a0fbc315398158fc6fc4a58d3a"
+    "bytes": 2841,
+    "sha256": "51e9002298bf7a1422848ede4f781e3e52e9960ecb2826081eb08c60844ee881"
   },
   {
     "path": "synthetic-control-index.json",
     "bytes": 3011,
-    "sha256": "1c86ff8300a751f79525b7102ff3707717767972de61c9c7a21d5666fb297b44"
+    "sha256": "416d94e0bc4c883325b522c7eae90d420d699cbc1769d16cdf6bf223fb1f76b2"
   },
   {
     "path": "validation.json",
-    "bytes": 5332,
-    "sha256": "2caa1feb64a1fb12f60b87ddbcfbd1651aebe09adaa5e4036fdbafe5baa35a86"
+    "bytes": 5561,
+    "sha256": "ec583b3ab79660d2ba4a18f522f8b6d860d92c8f56b5fe95dca36b2a1aa6b5c0"
   }
 ]

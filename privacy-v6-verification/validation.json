@@ -2,17 +2,17 @@
   "package": {
     "path": "privacy-v6",
     "manifest": "manifest.privacy-v6.json",
-    "manifest_sha256": "35014c97062438a2bcea873f9fed8cf86119dbfe5c916914c4e4e77711f757a4",
+    "manifest_sha256": "98485ddd09988f17f46618146b26676d3d3a281f5bf53635a446a3c52ec6e11a",
     "payload_files": 10,
     "complete_privacy_scan": "PASS; zero classifications (package self-scan run by the harness)"
   },
   "external_indexes": {
     "privacy-bootstrap-v6": "e76d8f86541f9d15a14bd8ed5dd8c2b2e2a1e484537b65954f3456dbaa29406b",
-    "privacy-v6-tests": "15f57846f0b6af26437964bf2b3b5d477617deda0d1ab4158bc96b7d44be3043"
+    "privacy-v6-tests": "703523d04484d949565ed1ae6f4caffa6a375c4734e4dddb2bb29673610ca305"
   },
   "results": {
     "path": "privacy-v6-tests/results.json",
-    "sha256": "23fd9663c19f2fe7deea1c84a943daad39b3b9bdc119c41d4d1cff6e30145a91",
+    "sha256": "e6575faad1deacde2bcd53bfd2d891626714a312823281ee9217c26065da2f43",
     "normal_and_optimized": "PASS"
   },
   "checks": [
@@ -32,12 +32,12 @@
       "stdout": "Success: no issues found in 7 source files"
     },
     {
-      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 35014c97062438a2bcea873f9fed8cf86119dbfe5c916914c4e4e77711f757a4",
+      "command": "python -B -I privacy-bootstrap-v6/run.py --expected-sha256 98485ddd09988f17f46618146b26676d3d3a281f5bf53635a446a3c52ec6e11a",
       "exit_code": 0,
       "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
     },
     {
-      "command": "python -B -I -O privacy-bootstrap-v6/run.py --expected-sha256 35014c97062438a2bcea873f9fed8cf86119dbfe5c916914c4e4e77711f757a4",
+      "command": "python -B -I -O privacy-bootstrap-v6/run.py --expected-sha256 98485ddd09988f17f46618146b26676d3d3a281f5bf53635a446a3c52ec6e11a",
       "exit_code": 0,
       "stdout": "PASS: authenticated passive privacy-v6 snapshot; files=11"
     }
@@ -58,7 +58,7 @@
   },
   "code_changes_only": true,
   "prompts_or_native_launch_request_changes": false,
-  "review_status": "v5 independent review: PASS WITH FINDINGS (two findings corrected here); first v6 build reviewed statically only (shell unavailable to the reviewer): PASS WITH FINDINGS, eight findings addressed in this build; independent review of this corrected build: PENDING; no native reviewer launch; prior verdicts unchanged",
+  "review_status": "v5 independent review: PASS WITH FINDINGS (two findings corrected in v6); first v6 build reviewed statically: PASS WITH FINDINGS (eight addressed); pushed v6 build reviewed: must-fix interrupted id-less chunk bypass (closed in this build) and should-fix symlink evidence (Ubuntu CI probe added); independent review of this build: PENDING; no native reviewer launch; prior verdicts unchanged",
   "limitations": [
     "Actual Windows symbolic links unsupported (error 1314); mandatory capability test fails as expected",
     "Windows os.O_NOFOLLOW unavailable; no atomic flag guarantee claimed",
@@ -66,12 +66,13 @@
     "CI-ready symlink definition retained but not installed, uploaded or run",
     "Native invocation-bound readable reviewer instructions remain unavailable",
     "Original task review file could not be re-hashed: its source worktree no longer exists; no claim rests on it",
-    "Documented non-goals: word-glued roots, dot-segment and other path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, tool_call_update content"
+    "Documented non-goals: word-glued roots, dot-segment and other path-equivalent spellings, Git Bash/WSL/percent-encoded/UNC spellings, tool_call_update content",
+    "Actual symbolic-link probes run in the Ubuntu test shards (tests/test_privacy_v6_containment.py); this Windows account still cannot create links"
   ],
   "transfer": "Pull request branch only; identifying originals withheld; source and sibling checkouts unchanged",
   "external_synthetic_controls": {
     "index": "privacy-v6-verification/synthetic-control-index.json",
-    "file_sha256": "c66493665a160bdef97fbdcb452941915fb5d3bc7496849ddff9798a64fab00f",
+    "file_sha256": "28b24e292d7019c0e40439a4f0f5ce9482cb1b9c699b175fe5863675cb44c705",
     "line_count": 12,
     "meaning": "Only invented test values; inspected exact line controls, never historical identifying values"
   },
@@ -90,7 +91,7 @@
     "known_home_byte_cases": 5,
     "line_ending_cases": 4,
     "message_only_metadata_scope_preserved": true,
-    "missing_id_cases": 3,
+    "missing_id_cases": 87,
     "non_text_cases": 18,
     "old_fixture_chunk_misses": 76,
     "old_non_message_chunk_misses": 54,

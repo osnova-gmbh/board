@@ -357,7 +357,18 @@ def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
         corrected = [json.loads(line) for line in new.redact_recorded_bytes(ndjson(run), ndjson=True).splitlines()]
         require("".join(item["payload"]["params"]["update"]["content"]["text"] for item in corrected) == "<HOME>/f", "Id-less correction")
         broken = [idless("R:/Users/", 1, kind), {"sequence": 2, "direction": "recv", "payload": {"method": "other"}}, idless("SyntheticPerson/f", 3, kind)]
-        require(not new.artifact_privacy_issues(broken), "Interrupted id-less run was joined")
+        require(new.artifact_privacy_issues(broken), "Interrupted id-less root split accepted")
+        corrected = [json.loads(line) for line in new.redact_recorded_bytes(ndjson(broken), ndjson=True).splitlines()]
+        require(corrected[1] == broken[1] and not new.artifact_privacy_issues(corrected), "Interrupted id-less correction")
+        require("".join(item["payload"]["params"]["update"]["content"]["text"] for item in corrected if item["sequence"] != 2) == "<HOME>/f", "Interrupted id-less joined text")
+        secret = "ya29." + "SYNTHETIC_REVIEW_CONTROL"
+        for cut in range(1, len(secret)):
+            credential = [idless(secret[:cut], 1, kind), {"sequence": 2, "direction": "recv", "payload": {"method": "other"}}, idless(secret[cut:], 3, kind)]
+            require(new.artifact_privacy_issues(credential), "Interrupted id-less credential split accepted")
+            counts["missing_id_cases"] += 1
+        other = idless("SyntheticPerson/f", 3, kind)
+        other["payload"]["params"]["sessionId"] = "synthetic-other-session"
+        require(not new.artifact_privacy_issues([idless("R:/Users/", 1, kind), other]), "Different sessions were joined")
         literal = [idless("R:/Users/", 1, kind), kind_row("SyntheticPerson/f", 2, kind)]
         literal[1]["payload"]["params"]["update"]["messageId"] = "None"
         require(not new.artifact_privacy_issues(literal), "Literal None id grouped with missing id")
