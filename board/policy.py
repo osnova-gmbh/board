@@ -3938,15 +3938,17 @@ def unreadable(command: str) -> str:
 
 
 def command_verdict(command: str, cwd: str = "", granted: dict[str, str] | None = None,
-                    own_branches: Any = ()) -> Verdict:
+                    own_branches: Any = (), *, trunk_owner: Any = None) -> Verdict:
     """What the policy says about one shell command. granted: classes that hold a go-ahead for this thread right now
     (class -> "user" or "orchestrator"). own_branches: the branches the thread created or pushed in its own runs
     (deleting or force-pushing one is its own clean-up; main, release and production names never are)."""
+    trunk_token = TRUNK_OWNER.set(trunk_owner)
     token = OWN_BRANCHES.set(frozenset(b for b in own_branches or () if b))
     try:
         return _command_verdict(command, cwd, granted)
     finally:
         OWN_BRANCHES.reset(token)
+        TRUNK_OWNER.reset(trunk_token)
 
 
 # ---- never_touch: the user's paths no agent writes ----------------------------------------------------------------------
@@ -4226,6 +4228,37 @@ def _has_trunk_merge_line(body: str) -> bool:
     return False
 
 
+# Only the Trunk guard consults this Board lookup; cleanup rights never consume it.
+TRUNK_OWNER: contextvars.ContextVar[Any] = contextvars.ContextVar("trunk_owner", default=None)
+
+
+def trunk_request_only(command: str) -> bool:
+    """One literal Trunk comment, with no companion command or expansion.
+
+    This is syntax recognition only: callers must first run command_verdict,
+    including its ownership, fork, head and CI/base refusal checks.
+    """
+    if FILLED_IN.search(command) or len(segments(command)) != 1:
+        return False
+    words = _words(command)
+    if words[:3] != ["gh", "pr", "comment"]:
+        return False
+    selector, body, repo = "", "", ""
+    args = iter(words[3:])
+    for arg in args:
+        if arg in ("--body", "-b") and not body:
+            body = next(args, "")
+        elif arg in ("--repo", "-R") and not repo:
+            repo = next(args, "")
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+                return False
+        elif arg.isdecimal() and not selector:
+            selector = arg
+        else:
+            return False
+    return bool(selector and _has_trunk_merge_line(body))
+
+
 def _trunk_refusal(command: str, cwd: str) -> str:
     """Check literal Trunk requests without granting permission for any other part of the command."""
     if "/trunk" not in command.lower():
@@ -4261,7 +4294,11 @@ def _trunk_refusal(command: str, cwd: str) -> str:
             if not repo or repo.lower() != repo_identity(cwd):
                 return unknown
             info = _gh_json(["pr", "view", selector, "-R", repo, "--json", "headRefName,headRefOid,isCrossRepository"], cwd)
-            if not isinstance(info, dict) or info.get("isCrossRepository") or not _on_branch(info.get("headRefName") or "", cwd):
+            if not isinstance(info, dict) or info.get("isCrossRepository") is not False:
+                return unknown
+            branch = str(info.get("headRefName") or "")
+            owner = TRUNK_OWNER.get()
+            if not branch or (branch != head_branch(cwd) and not (owner and owner(repo, branch))):
                 return unknown
             head = str(info.get("headRefOid") or "")
             if not HEAD_SHA.match(head):

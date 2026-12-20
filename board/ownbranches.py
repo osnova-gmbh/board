@@ -296,7 +296,7 @@ def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
     return [b for b in policy.branches_pushed(command) if b in made]
 
 
-def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
+def saved_push_evidence(tid: str, repo: str, branch: str, *, run_id: str = "") -> dict[str, Any]:
     """Read trusted Board launch rows and their exact logs, without mutating any registry.
 
     Launch metadata binds thread/run/repository. Only matching command start and
@@ -328,7 +328,7 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
             else:
                 launches[run] = row
     for run, launch in reversed(list(launches.items())):
-        if not launch or str(launch.get("repo") or "").lower() != repo.lower():
+        if not launch or (run_id and run != run_id) or str(launch.get("repo") or "").lower() != repo.lower():
             continue
         log = config.LOGS / f"{tid}-{run}.jsonl"
         if log.is_symlink():

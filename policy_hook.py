@@ -122,6 +122,31 @@ def board_approves(event: dict, command: str) -> str:
     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
 
 
+def trunk_owned(repo: str, branch: str) -> bool:
+    """Ask the running Board for this exact ownership fact, never a caller's branch list.
+
+    This is only evidence for the Trunk guard. The complete command still goes
+    through classification, green/head/base checks and all ordinary permissions.
+    """
+    thread, run = os.environ.get("BOARD_THREAD", ""), os.environ.get("BOARD_RUN", "")
+    port = os.environ.get("BOARD_PORT", "")
+    if not (thread and run and port.isdigit()):
+        return False
+    scope = {"thread": thread, "run": run, "repo": repo, "branch": branch}
+    c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=PEEK_WAIT)
+    try:
+        c.request("POST", "/api/perm/trunk-ownership", body=json.dumps(scope).encode("utf-8"),
+                  headers={"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}",
+                           "Content-Type": "application/json"})
+        r = c.getresponse()
+        ans = json.loads(r.read()) if r.status == 200 else {}
+        return isinstance(ans, dict) and ans == {**scope, "owned": True}
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        c.close()
+
+
 CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm"}
 
 
@@ -469,8 +494,9 @@ def decide(event: dict, expect: str = "") -> dict | None:
         verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
     else:
         cmd = str(command or "")
-        verdict = policy.command_verdict(cmd, cwd)
-        if verdict.action in SILENT and sensitive_cli(policy, cmd) and not cli_understood(policy, cmd, cwd):
+        trunk = "/trunk" in cmd.lower()
+        verdict = policy.command_verdict(cmd, cwd, trunk_owner=trunk_owned) if trunk else policy.command_verdict(cmd, cwd)
+        if verdict.action in SILENT and sensitive_cli(policy, cmd) and not (trunk and policy.trunk_request_only(cmd)) and not cli_understood(policy, cmd, cwd):
             return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
         answer, why = "allow", verdict.why

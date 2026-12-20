@@ -651,7 +651,7 @@ class Queue(unittest.TestCase):
         self.enterContext(patch.object(policy, "_gh_json", self.view))
         self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green"}))
         def verdict_cmd(cmd: str) -> str:
-            return policy.command_verdict(cmd, str(DATA), own_branches=["feat/mine"]).action
+            return policy.command_verdict(cmd, str(DATA), trunk_owner=lambda repo, branch: repo == REPO and branch == "feat/mine").action
         def verdict(body: str) -> str:
             return verdict_cmd(f'gh pr comment 12 --body "{body}"')
         trunk_variants = (

@@ -108,7 +108,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
+AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek", "/api/perm/trunk-ownership",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
@@ -1528,7 +1528,7 @@ class H(BaseHTTPRequestHandler):
                                 "was": was if isinstance(was, dict) else {}})
             store.save_and_push()
             return self._json(200, {"ok": True, "engine": engine, "by": said_by})
-        if self.path in ("/api/perm/ask", "/api/perm/peek"):
+        if self.path in ("/api/perm/ask", "/api/perm/peek", "/api/perm/trunk-ownership"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
             tid, run = str(body.get("thread") or ""), str(body.get("run") or "")
@@ -1550,6 +1550,8 @@ class H(BaseHTTPRequestHandler):
                     f"the asking process is {'unknown' if who is None else 'no agent run' if who == '' else 'thread ' + str(who)}"
                 self._agent_refused(tid, f"a permission question not from run {run[:12]} of this thread ({why}) at")
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
+            if self.path == "/api/perm/trunk-ownership":
+                return self._json(200, permissions.trunk_ownership(body))
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
             if error := permissions.request_limit_error(body):

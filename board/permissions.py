@@ -1257,6 +1257,31 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     return what
 
 
+def trunk_ownership(raw: dict[str, Any]) -> dict[str, Any]:
+    """A current run's repository-bound Trunk fact, not a permission grant.
+
+    The HTTP handler authenticates the asking process like the permission bridge.
+    Recheck current state after disk/Git evidence reads, all outside store.lock.
+    Bare registry branch names and caller-supplied evidence are insufficient.
+    """
+    scope = {key: raw.get(key) for key in ("thread", "run", "repo", "branch")}
+    if not all(isinstance(value, str) and value for value in scope.values()):
+        return {"owned": False}
+    tid, run, repo, branch = (str(scope[key]) for key in ("thread", "run", "repo", "branch"))
+    with store.lock:
+        if not current_question(scope):
+            return {"owned": False}
+        cwd = str(store.state["threads"][tid].get("cwd") or "")
+    owned = (policy.repo_identity(cwd) == repo.lower()
+             and branch in ownbranches.of(tid)
+             and not ownbranches.claimed_elsewhere(tid, branch)
+             and bool(ownbranches.saved_push_evidence(tid, repo, branch, run_id=run)))
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        owned = owned and current_question(scope) and str(t.get("cwd") or "") == cwd
+    return {**scope, "owned": bool(owned)}
+
+
 def peek(raw: dict[str, Any]) -> dict[str, Any]:
     """The command hook (policy_hook.py) asks before Claude's own safety check can: is this step approved right now by
     the policy or by a go-ahead in force (the same answer the permission bridge would give at once)? Only a yes is acted
