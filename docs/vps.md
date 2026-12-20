@@ -82,7 +82,17 @@ everything.
 
 ## Sign-ins (the owner, over SSH)
 
-Nobody else sees these codes or tokens. Each one prints a link and a code to open on the laptop, or asks for one:
+The server runs agents unattended: sign it in with accounts that hold only what it needs, never the owner's own.
+
+| Sign-in | Account |
+|---|---|
+| GitHub | a machine account (the owner's: `factory-agent`), member of the organisation, not an owner |
+| Azure | a separate user (`factory@...`) with Contributor on the subscription; the resource groups that matter get a Delete lock, which Contributor cannot remove. A new subscription would be cleaner, but region access (Postgres in Germany West Central) and Azure OpenAI quotas are per subscription |
+| Hetzner | an API token (Read & Write) of a project that holds only boards (`boards`), never one with other servers |
+| Claude, Codex, Antigravity | the owner's subscriptions (the server shares their usage limits) |
+
+Nobody else sees these codes or tokens. Each one prints a link and a code to open on the laptop, in a private window
+signed in to the account above:
 
 ```sh
 ssh root@<ip> tailscale up --hostname=board-1    # signs the server in to the owner's tailnet
@@ -92,17 +102,26 @@ ssh -t board@<ip> "bash -lc claude"              # Claude Code: /login, then /ex
 ssh -t board@<ip> "bash -lc 'codex login --device-auth'"
 ssh -t board@<ip> "bash -lc 'agy login --no-browser'"
 ssh -t board@<ip> "bash -lc 'az login --use-device-code'"
-ssh -t board@<ip> "bash -lc 'hcloud context create boards'"   # asks for a Hetzner API token
 ```
 
-`enable-tailnet.sh` writes `/etc/board/board.env` (the tailnet name and the owner's login: no secrets), turns on
-Serve (tailnet only, Funnel off), and restarts the board. The first time, Tailscale prints a link to switch on Serve
-for the tailnet. Open it, then run the script again. Its last line is the page's address.
+The Hetzner token goes from the PC's clipboard straight to hcloud (copy it in the Hetzner console, then, in
+PowerShell):
 
-Every agent on the server can use what these sign-ins allow, as on the PC. A Hetzner token lets an agent create and
-delete servers in its project: give the server a token from a project that holds only boards. That is what lets a
-board make more servers when it needs them (`deploy/hetzner/create_board_server.py`, run on the board's server with
-`its active hcloud context).
+```powershell
+Get-Clipboard | ssh -i ~/.ssh/id_board board@<ip> hcloud-use-token boards
+```
+
+On Windows, when ssh refuses `~/.ssh/config` ("Bad permissions": a sandbox group may write to it), add `-F NUL`:
+these commands need no config.
+
+`enable-tailnet.sh` writes `/etc/board/board.env` (the tailnet name and the owner's login: no secrets), turns on
+Serve (tailnet only), and restarts the board. The first time, Tailscale prints a link to switch on Serve for the
+tailnet. Open it, then run the script again. Its last line is the page's address. Funnel being allowed in the
+tailnet's settings publishes nothing: `tailscale funnel status` must say "(tailnet only)".
+
+Every agent on the server can use what these sign-ins allow, as on the PC. The Hetzner token is what lets a board make
+more servers when it needs them: `deploy/hetzner/create_board_server.py` on the board's server uses hcloud's active
+context.
 
 ## Connect
 
@@ -118,6 +137,23 @@ board make more servers when it needs them (`deploy/hetzner/create_board_server.
   echo "what is running, and what waits for me?" | ssh board@<ip> board-relay send ORCH -
   ssh board@<ip> board-relay post /api/threads/new - < body.json
   ```
+
+## A phone that also needs another VPN
+
+A phone runs one VPN app at a time, so it cannot keep Tailscale and, say, Surfshark on together. The other VPN runs
+on the server instead, as a Tailscale exit node in its own containers (`deploy/linux/vpn-exit/compose.yaml`: Gluetun
+holds the VPN's WireGuard tunnel, a second Tailscale node `surfshark` shares its network). With Tailscale on and that
+exit node picked, the phone reaches the board and its internet leaves through the VPN (with a dedicated IP: that
+IP). The board itself never uses it.
+
+```sh
+ssh root@<ip> "apt-get install -y docker.io docker-compose-v2 && install -d -m 0700 /opt/vpn-exit /opt/vpn-exit/tailscale"
+scp deploy/linux/vpn-exit/compose.yaml root@<ip>:/opt/vpn-exit/
+scp <the provider's WireGuard config> root@<ip>:/opt/vpn-exit/wg0.conf     # the owner copies it; chmod 600
+ssh root@<ip> "cd /opt/vpn-exit && docker compose up -d && docker compose logs tailscale"   # sign-in link
+```
+
+Then, in the Tailscale admin console, allow `surfshark` as an exit node (Machines, Edit route settings).
 
 ## Look after it
 
