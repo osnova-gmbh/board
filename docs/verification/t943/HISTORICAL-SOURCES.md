@@ -67,3 +67,24 @@ The missing source is a **read-only, provenance-bearing export of (1) T896's ori
 Repository source `board/continuity.py:695` at audit baseline defines the possible Board transcript carrier as configured `BOARD_DATA/transcripts/T896.jsonl`; `.gitignore:3` ignores `data/`, and the history path search above found no tracked T896 transcript. This identifies a possible export location without asserting that such a file exists or reading owner data. Equivalent original-message exports with provenance would suffice. No owner route, state access, process action or permission change is requested to obtain it.
 
 **Historical source gap:** precisely documented, not recovered. Requirements existing only in those unseen primary sources cannot be assessed or claimed verified. **Identified local acceptance behavior:** complete against the supplied T943 scope and all recovered V/S/K secondary requirements; no additional missing check identified. **Owner-instance trial:** remains separately unproven, as the original instruction expressly permits. T896 is not claimed fully accepted.
+
+## PC artifact access check (decision h77miw4f)
+
+The requested physical-PC search in `C:/ai/_experiments/board`, its existing Windows worktrees and untracked transcript exports **could not be executed from this session**. No assertion is made that those PC artifacts are absent. The selected executor is the Linux cloud environment, not the owner's Windows computer. Its status reports provider `cloud`, phase `running`, and no configured portals; available computer controls also describe the cloud Linux desktop. No configured PC filesystem connection is exposed in this session.
+
+Read-only checks performed:
+
+| Command / lookup | Actual result and boundary |
+|---|---|
+| `cloud_environment.environment_status({})` | Selected environment `ccarenv_b64_Y2NhcmVudl9iYzg4ZTM2MzMxNzQ4MTkxYjhhZWI5ZjA5NWRiOTY0Nw`; provider `cloud`, connected/running, `portals: []`. Portals describe this cloud machine, not a connection to the PC. |
+| `pwd`; `uname -s` | `/workspace/osnova-gmbh/board/.worktrees/t943-resume`; `Linux`. |
+| `git worktree list --porcelain` | Only `/workspace/osnova-gmbh/board` at `cd27a76c223ea3328a0fbc2d256f3a2fd45f551e` and its `.worktrees/t943-resume` at `ac2290a1061e10991f21b067f24fcb4f6dacd2c0` before this documentation update. This inventory is of the cloud repository, not the Windows PC. |
+| `findmnt -rn -o TARGET,FSTYPE` | The inspected mount inventory contains the cloud overlay and system/runtime mounts; no Windows drive mount was identified. No mounted contents or credentials were read. |
+| `ls -ld /mnt /media /mnt/c /c /mnt/c/ai/_experiments/board /c/ai/_experiments/board` | `/mnt` and `/media` exist; `/mnt/c`, `/c` and both candidate Windows-repository mappings return `No such file or directory`. These are Linux mapping probes, not execution of a Windows-path search. |
+| `ls -la /mnt /media` | Both directories contain only `.` and `..`. |
+| `rg --files --hidden -g '!.git/**' -g '!.venv/**' -g '!data/**' -g '!uat-artifacts/**' -g '!node_modules/**' -g '*T896*' -g '*t896*' -g '*transcript*' -g '*export*'` in the designated cloud worktree | Exit 1, no matching candidate filenames in the permitted cloud search scope. Git ignore rules remain active. Shared data and isolated runtime directories are excluded. This does not search ignored PC exports or prove their absence. |
+| Same filename query in `/workspace/osnova-gmbh/board`, additionally excluding `!.worktrees/**` | Exit 1, no matching candidate filenames in that cloud worktree. |
+
+**Access requirement for the requested PC search:** a configured read-only connection to the named PC repository/worktree/export locations, or a read-only export of the exact primary artifacts identified above (original T896 user task, Screens-order/error addition and relevant retained reports, with source paths, message order/timestamps and referenced attachments). A copied export can be inspected without access to the live Board. No credentials from the PC, unrestricted Board routes, shared-state edits, process actions or permission changes are requested or authorized by this finding.
+
+No new source was recovered and no uncovered local behavior was identified, so no additional live acceptance check was run. Existing isolated local acceptance remains complete for identified requirements. **The requested PC-source search is access-blocked; this is distinct from the expressly permitted unproven T896 owner-instance behavioral trial.** No owner route, state, process or permission was touched.
