@@ -23,7 +23,8 @@ keeps its answers in a Claude Code transcript of its own (<dir>/home/.claude/pro
 cloud_runner's BOARD_PART command is worked on as a model would: the command runs (this interpreter, that home) once
 per part, or once per k a follow-up names. Control "fetch": "ignore" makes the session answer without running it,
 "drop" leaves the last part out every time, "drop-once" only the first time, "garble" changes a character of the
-first part, "loop" prints every part in one Bash call (one tool output). A message that says it is part k of n of a
+first part, "loop" prints every part in one Bash call (one tool output), "lost-once" lets the first ask go unanswered (no event,
+no result), "lost-always" never answers one, "env-once" answers the first with the cloud's "Too many tasks at once" sandbox error, the later asks as usual. A message that says it is part k of n of a
 longer one is answered "part k kept.". Control "send_fail": N makes the first N sends fail on the way ("read
 ECONNRESET"); with "send_fail_arrives": true the message still goes into the session. Control "arrive_cut": N keeps
 only the first N characters of every message that goes into the session. Every message that went into a session is
@@ -243,6 +244,12 @@ def plan_fetch(c, sid, text, start):
     command = text[text.index("python3 - "):]
     t = start + 1
     mode = c.get("fetch")
+    if mode == "lost-always" or (mode in ("lost-once", "env-once") and not s.get("lost")):
+        s["lost"] = True                            # the first ask never runs: the session says nothing (lost-once),
+        if mode == "env-once":                      # or the cloud refuses the sandbox for it (env-once); no result
+            ev.append([t, "env[error]", "Too many tasks at once. Try again in a few minutes."])
+        save_session(c, sid, s)
+        return
     named = re.search(r"these k values: ([\d, ]+)", text)
     if mode != "ignore":
         if named:

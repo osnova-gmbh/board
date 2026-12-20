@@ -27,6 +27,7 @@ from board import cloudmerge, config, runs, store
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
+import cloud_runner
 import fake_claude
 import stand_in
 
@@ -37,6 +38,7 @@ SHA = "0123456789abcdef" * 2 + "01234567"
 class LongCloudAnswers(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
+        self.fetch_wait = "900"
         self.claude = stand_in.make_claude(self.dir / "bin")
         self.ctl = self.dir / "ctl.json"
         store.state["threads"], store.state["messages"] = {}, []
@@ -51,7 +53,7 @@ class LongCloudAnswers(unittest.TestCase):
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                             env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl), BOARD_CLOUD_SEND_RETRY_S="0.2"))
+                             env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl), BOARD_CLOUD_SEND_RETRY_S="0.2", BOARD_CLOUD_FETCH_S=self.fetch_wait))
         out, err = p.communicate(timeout=180)
         self.log = self.dir / "T5-r1.jsonl"
         self.log.write_text(out, encoding="utf-8")
@@ -151,6 +153,27 @@ class LongCloudAnswers(unittest.TestCase):
                 self.assertEqual(msg["incomplete"]["why"], end["board_incomplete"]["why"])
                 self.assertIn("could not read the rest of this answer", msg["answer"])
                 self.assertEqual(cloudmerge.parse(msg["answer"]), [])
+
+
+    def test_an_ask_the_session_never_ran_is_sent_again(self):
+        # 19 Dec, T793: the ask met the sandbox error "Too many tasks at once" and the session never ran it; the runner
+        # waited 15 minutes for a part and gave up. A lost ask and a refused ask are both sent again
+        for fetch in ("lost-once", "env-once"):
+            with self.subTest(fetch=fetch):
+                self.setUp()
+                self.fetch_wait = "4"
+                end = self.run_runner(fetch)[-1]
+                self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
+                self.assertEqual(end["result"], fake_claude.long_answer(LENGTH))     # whole, and its merge line
+                self.assertEqual(len([t for t in self.inbox() if "BOARD_PART" in t and "these k values" not in t]), 2)
+                self.assertTrue(any("asking the session again" in s for s in self.said), self.said)
+
+    def test_an_ask_that_is_never_answered_is_sent_again_only_so_often(self):
+        self.setUp()
+        self.fetch_wait = "2"
+        end = self.run_runner("lost-always")[-1]
+        self.assertIn("printed no part of it", end["board_incomplete"]["why"])
+        self.assertEqual(len([t for t in self.inbox() if "BOARD_PART" in t]), cloud_runner.FETCH_ROUNDS + 1)
 
 
 

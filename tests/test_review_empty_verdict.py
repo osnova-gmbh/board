@@ -69,6 +69,36 @@ class EmptyVerdict(unittest.TestCase):
         live = [m for m in store.state["messages"] if m.get("reviewThread") == "T2"][-1]
         self.assertIn("broke off without a verdict", live["answer"])
 
+    def hand_back_no_answer(self, n, **last):
+        """The review's run ended with nothing at all (no transcript, no reply), as a clean exit does."""
+        rid = self.review(n)
+        store.state["threads"][rid]["reviewLevel"] = "deep"
+        store.state["messages"].append({"id": f"r{n}", "thread": rid, "state": "failed", "answer": "", "at": store.now(), **last})
+        store.state["threads"]["T1"]["gateStarts"] = 3
+        with mock.patch.object(decisions, "decide_next"), mock.patch.object(store, "save_and_push"):
+            reviews.deliver_review("T1", rid, "quality", {}, "", True)
+
+    def test_a_review_that_ends_without_any_answer_counts_and_is_not_refunded(self):
+        for n in (2, 3):
+            self.hand_back_no_answer(n)
+            self.assertEqual(events.events_box()["pending"], [])
+        self.hand_back_no_answer(4)
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t["reviewEmpty"], {f"quality:{'a' * 40}": 3})
+        self.assertEqual(t["gateStarts"], 3)                     # never refunded: broken-off reviews no longer start more
+        self.assertNotIn("reviewsBroken", t)
+        rows = [r for r in self.results() if r.get("cause")]
+        self.assertEqual([r["no_verdict"] for r in rows], [1, 2, 3])
+        (ev,) = events.events_box()["pending"]
+        self.assertIn("its run ended without any answer", ev["line"])
+        self.assertTrue(reviewgate.empty_exhausted(t, "quality", "a" * 40))
+
+    def test_a_usage_limit_is_an_engine_failure_not_an_empty_verdict(self):
+        self.hand_back_no_answer(2, limit="4:30am")
+        t = store.state["threads"]["T1"]
+        self.assertNotIn("reviewEmpty", t)
+        self.assertEqual(t["gateStarts"], 2)                     # refunded as before
+
     def test_a_real_verdict_is_no_failure(self):
         self.hand_back(self.review(2), GOOD)
         (r,) = self.results()
