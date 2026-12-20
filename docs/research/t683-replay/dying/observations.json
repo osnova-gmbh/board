@@ -1,0 +1,196 @@
+{
+ "settings": {
+  "agents": "claude",
+  "orch_intake": true
+ },
+ "errors": [],
+ "url": "http://127.0.0.1:32915",
+ "requests": [
+  200,
+  200
+ ],
+ "pair": {
+  "time": 3.27,
+  "png": "pair.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "bb0c0fa1f1",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "alpha"
+   },
+   {
+    "id": "ee322ab206",
+    "principal": null,
+    "state": "steering",
+    "mergedInto": null,
+    "now": null,
+    "text": "beta"
+   }
+  ],
+  "p_sub": "",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "alpha",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "steering",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "beta",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "result": {
+  "time": 7.54,
+  "png": "result.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "bb0c0fa1f1",
+    "principal": null,
+    "state": "failed",
+    "mergedInto": null,
+    "now": null,
+    "text": "alpha"
+   },
+   {
+    "id": "ee322ab206",
+    "principal": null,
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "beta"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "running",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "failed",
+    "viaFork": null,
+    "lane": null,
+    "answer": "the run ended without an answer. press play to continue it.",
+    "text": "alpha",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "running",
+    "viaFork": null,
+    "lane": null,
+    "answer": null,
+    "text": "beta",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "later": {
+  "time": 13.0,
+  "png": "later.png",
+  "orch_run": "idle",
+  "orch_status": "need",
+  "intake": false,
+  "messages": [
+   {
+    "id": "bb0c0fa1f1",
+    "principal": null,
+    "state": "failed",
+    "mergedInto": null,
+    "now": null,
+    "text": "alpha"
+   },
+   {
+    "id": "ee322ab206",
+    "principal": null,
+    "state": "failed",
+    "mergedInto": null,
+    "now": null,
+    "text": "beta"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
+  "thread": {
+   "cloud": null,
+   "run": "idle",
+   "runner": true,
+   "runnerEngine": "claude",
+   "hold": null,
+   "steering": true
+  },
+  "detail": [
+   {
+    "state": "failed",
+    "viaFork": null,
+    "lane": null,
+    "answer": "the run ended without an answer. press play to continue it.",
+    "text": "alpha",
+    "mergedInto": null,
+    "steerReply": null
+   },
+   {
+    "state": "failed",
+    "viaFork": null,
+    "lane": null,
+    "answer": "the run ended without an answer. press play to continue it.",
+    "text": "beta",
+    "mergedInto": null,
+    "steerReply": null
+   }
+  ],
+  "controls": 0
+ },
+ "traceback": false,
+ "disk": [
+  {
+   "id": "bb0c0fa1f1",
+   "state": "failed",
+   "text": "alpha",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  },
+  {
+   "id": "ee322ab206",
+   "state": "failed",
+   "text": "beta",
+   "reply": null,
+   "viaFork": null,
+   "mergedInto": null
+  }
+ ]
+}

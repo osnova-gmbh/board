@@ -636,3 +636,7 @@ BOARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome \
 
 The intake-on O1 row is new. It shows the P0 even when the intake lane is already running: `/api/send-now` never
 consults it (`board/web.py:2486-2512`).
+
+## 9. Replacement recordings and recovery checks
+
+See the [live replay ledger](t683-replay/README.md) for historical and staging videos, screenshots, state observations and the remaining access limits from section 7.
