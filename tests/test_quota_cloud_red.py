@@ -3,10 +3,13 @@
 turns create a branch, work and push it, and the board reads each run's log as it does a live one.
 
 When a turn ends while the Claude account is Red (97 % of its five-hour window, read from the account's stream), the
-same session gets one more turn first in line: commit all work in progress and push it. When that turn ends, the
-session commits (git commit) and pushes (git push) on the branch the board recorded; the thread then leaves the session
-for the next provider of the owner's order that is not Red and is available here (Codex cloud), on the pushed branch,
-with a hand-over note. Nothing waits: the thread keeps its one slot and its next message starts on the successor.
+same session gets one more turn first in line: one commit with the subject "wip: hand-over to codex" and a hand-over
+note as its body, pushed to its branch. The session's work is real git in a clone of a disposable bare remote. When
+that turn ends the board fetches the branch from origin in its own clone (the cloud runner reports no exit status, so
+the session's word is not proof) and only when the hand-over commit and its note are there does the thread leave the
+session for the next provider of the owner's order (Codex cloud). By the time Codex's first run starts, its note names
+the verified commit and carries the session's note. A hand-over commit that never reached origin keeps the thread on
+its session: nothing is left behind.
 Run:  python -I tests/test_quota_cloud_red.py
 """
 import json
@@ -47,13 +50,31 @@ def red_line(util: float = 0.97) -> dict:
                                                              "utilization": util, "resetsAt": int(time.time() + 3 * 3600)}}
 
 
+def git(*args: str, cwd: pathlib.Path | None = None) -> str:
+    return subprocess.run(["git", *config.GIT_SAFE, *(["-C", str(cwd)] if cwd else []), "-c", "user.name=t",
+                           "-c", "user.email=t@example.invalid", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
 class CloudRed(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
         self.ctl = self.dir / "ctl.json"
         self._env = {k: os.environ.get(k) for k in ("BOARD_CODEX_CLOUD",)}
         os.environ["BOARD_CODEX_CLOUD"] = CODEX
-        self.ctl.write_text(json.dumps({"dir": str(self.dir / "fake"), "branch": BRANCH}), encoding="utf-8")
+        # a disposable remote: the cloud session works in one clone of it, the board's thread folder is another
+        self.remote = self.dir / "remote.git"
+        git("init", "-q", "--bare", "-b", "main", str(self.remote))
+        seed = self.dir / "seed"
+        git("clone", "-q", str(self.remote), str(seed))
+        (seed / "README").write_text("project\n", encoding="utf-8")
+        git("add", "-A", cwd=seed)
+        git("commit", "-q", "-m", "base", cwd=seed)
+        git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=seed)
+        self.session_repo, self.board_repo = self.dir / "session", self.dir / "board"
+        git("clone", "-q", str(self.remote), str(self.session_repo))
+        git("clone", "-q", str(self.remote), str(self.board_repo))
+        self.control()
         self._setting = config.setting
         config.setting = lambda k, d=None: dict(SETTINGS) if k == "continuity" else self._setting(k, d)
         self.started: list[str] = []
@@ -61,9 +82,16 @@ class CloudRed(unittest.TestCase):
         runs.start_run = lambda tid, msg: self.started.append(msg["id"])   # the next run is started by the test
         store.state["threads"], store.state["messages"], store.state["quota"] = {}, [], {}
         store.state.setdefault("accounts", {}).clear()
+        self.note_at_start: dict[str, str] = {}
+        runs.start_run = lambda tid, msg: (self.started.append(msg["id"]), self.note_at_start.__setitem__(
+            msg["id"], str(store.state["threads"][tid].get("handoverNote") or "")))
         store.state["threads"]["T5"] = {"id": "T5", "title": "cloud work", "engine": "claude", "run": "running",
-                                        "status": "working", "cwd": str(TMP), "cloud": True, "cloudProvider": "claude",
+                                        "status": "working", "cwd": str(self.board_repo), "cloud": True, "cloudProvider": "claude",
                                         "cloudSid": "session_abc"}
+
+    def control(self, **extra) -> None:
+        self.ctl.write_text(json.dumps({"dir": str(self.dir / "fake"), "branch": BRANCH, "repo": str(self.session_repo),
+                                        **extra}), encoding="utf-8")
 
     def tearDown(self):
         for k, v in self._env.items():
@@ -116,11 +144,11 @@ class CloudRed(unittest.TestCase):
         self.assertEqual((t["cloudProvider"], t.get("cloudSid")), ("claude", "session_abc"))   # still its session
         push = next(m for m in store.state["messages"] if m.get("redHandover"))
         self.assertEqual((push["state"], push["now"]), ("queued", True))
-        self.assertIn("commit all work in progress", push["text"])
+        self.assertIn('subject line "wip: hand-over to codex"', push["text"])
         self.assertIn(BRANCH, push["text"])                  # the branch its session works on
         self.assertEqual(self.started, [push["id"]])          # the push turn starts next: nothing waits
         self.assertEqual(t["redHandover"]["to"], "codex")
-        [asked] = self.decisions("red-handover-push")
+        asked = self.decisions("red-handover-push")[-1]
         self.assertEqual((asked["from"], asked["to"], asked["used"]), ("claude", "codex", 97.0))
 
         # turn boundary 2: the session committed and pushed; the thread moves to Codex cloud on that branch
@@ -129,8 +157,12 @@ class CloudRed(unittest.TestCase):
         events = self.turn(push, "r2")
         commands = [json.dumps(e) for e in events if "git " in json.dumps(e)]
         self.assertTrue(any("git commit" in c for c in commands), commands)
-        self.assertTrue(any("git push origin " + BRANCH in c for c in commands), commands)
         self.assertEqual(push["state"], "answered")
+        # the disposable remote holds the hand-over commit, with its note, and the work it saved
+        tip = git("rev-parse", f"refs/heads/{BRANCH}", cwd=self.remote)
+        self.assertEqual(git("log", "-1", "--format=%s", tip, cwd=self.remote), "wip: hand-over to codex")
+        self.assertIn("left: the parser's error paths", git("log", "-1", "--format=%b", tip, cwd=self.remote))
+        self.assertIn("half-finished parser change", git("show", f"{tip}:work.txt", cwd=self.remote))
         self.assertEqual(ownbranches.newest("T5")[0], BRANCH)  # the branch the session's own commands made
         t = store.state["threads"]["T5"]
         self.assertEqual((t["cloud"], t["cloudProvider"]), (True, "codex"))
@@ -138,11 +170,32 @@ class CloudRed(unittest.TestCase):
         self.assertNotIn("redHandover", t)
         moved = t["failovers"][-1]
         self.assertEqual((moved["kind"], moved["from"], moved["to"], moved["branch"], moved["wip"]),
-                         ("red", "claude", "codex", BRANCH, "push-turn"))
-        self.assertIn(BRANCH, t["handoverNote"])
-        [done] = self.decisions("red-handover")
-        self.assertEqual((done["to"], done["branch"], done["cloud"]), ("codex", BRANCH, True))
+                         ("red", "claude", "codex", BRANCH, tip))
+        done = self.decisions("red-handover")[-1]
+        self.assertEqual((done["to"], done["branch"], done["cloud"], done["wip"]), ("codex", BRANCH, True, tip))
+        # when Codex's first run starts, its note already names the verified commit and carries the session's note
         self.assertEqual(self.started[-1], "m2")              # the owner's next message runs at once, on Codex
+        note = self.note_at_start["m2"]
+        self.assertIn(f"{BRANCH} is at {tip[:12]}", note)
+        self.assertIn("left: the parser's error paths", note)
+        self.assertIn(f"git fetch origin {BRANCH}", note)
+
+    def test_a_hand_over_whose_commit_never_reached_origin_keeps_the_session(self):
+        quota.see("claude", red_line())
+        first = {"id": "m1", "thread": "T5", "text": "build the parser", "at": store.now(), "state": "running",
+                 "mergeAsked": True}
+        self.turn(first, "r1")
+        push = next(m for m in store.state["messages"] if m.get("redHandover"))
+        self.control(skip_push=True)                         # the session commits but never pushes
+        before = git("rev-parse", f"refs/heads/{BRANCH}", cwd=self.remote)
+        self.turn(push, "r2")
+        self.assertEqual(git("rev-parse", f"refs/heads/{BRANCH}", cwd=self.remote), before)
+        t = store.state["threads"]["T5"]
+        self.assertEqual((t["cloudProvider"], t.get("cloudSid")), ("claude", "session_abc"))   # nothing left behind
+        self.assertNotIn("redHandover", t)
+        self.assertFalse([f for f in t.get("failovers") or [] if f.get("kind") == "red"])
+        kept = self.decisions("red-handover-unverified")[-1]
+        self.assertIn("is not the hand-over commit", kept["reason"])
 
     def test_no_eligible_successor_keeps_the_session_and_its_work_goes_on(self):
         quota.see("claude", red_line())
