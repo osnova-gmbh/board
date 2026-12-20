@@ -1,3 +1,5 @@
+> Decision b5yo4uje: [LIMITATIONS-AUDIT.md](LIMITATIONS-AUDIT.md) is the authoritative per-limitation disposition, including the exact supplied task, source citations and the new E4 run. E3 remains the latest comprehensive earlier run, not a claim that every behavior was rerun on today's product baseline.
+
 # T943 acceptance matrix: original task vs retained evidence
 
 Scope split used throughout: **A. this thread's scope** (local behavioural acceptance on isolated servers) and **B. T896's wider acceptance gap** (things this thread could not and was not allowed to establish). Original restrictions remain in force: no shared-Board pages/routes, no restarts of it, no `state.json` of it, no product edits, no merging, no messages to other threads. Merging #1124/#1131 is excluded by the task and is not counted as unfinished work.
@@ -31,14 +33,14 @@ Commands: `python3 acceptance.py <1440|390> <light|dark>`, `python3 acceptance_l
 | A17 | No product edits, merges, deploys, receipts, resumes, messages to other threads | Only `docs/verification/t943/**` changed. Housekeeping note: four pip wheel files (47 MB) were committed by mistake in #1114 (accidental `pip download`); removed in this PR (they remain in git history) | Pass; note recorded |
 | A18 | Newest staging after the done-check change | E3 on `c7087122` after `settle_routine:false` fixture fix; before the fix 20/29 on `c90406cf` (`artifacts-staging-c90406cf/`, PR #1124) due to the board's settle watch acting on goal-reached fixture threads | Pass on current revision; harness issue recorded |
 
-## B. T896's wider acceptance gap (explicit limitations; not work this thread can do)
+## B. Source access, permitted owner outcome and scope limits
 1. **T896 original task text and retained reports: unavailable.** They live in the owner's thread/board data on the PC. `git grep T896` over every remote branch tip, PR bodies and comments of #794/#833/#1063, commit messages, and GitHub search yield only the PR descriptions and tests. Requirements were reconciled against those, so any wording or criterion that exists only in the original text/reports is **unverified**.
 2. **Owner-instance trial: unproven.** The shared Windows Board (`127.0.0.1:7820`/`7821`) is unreachable from the cloud (connection refused) and its pages/routes may not be driven. No running-version, navigation or scroll measurement from it exists. The statement that it runs main `2cbdad1a` (containing #794/#833) is ORCH-supplied; ancestry of those commits in `origin/main` was confirmed here, but **source ancestry does not prove owner-instance behaviour**. All evidence above is from isolated cloud test servers with seeded data.
-3. Not exercised even locally: late layout changes (#794 text), batch-grouped table order, a genuine backend 4xx on accept/done, touch emulation, non-Chromium browsers, Windows.
+3. **Closed local gaps:** late layout and batch-grouped/filtered order now pass in all four combinations in E4 (`artifacts-layout-groups-a3f5b614/`); see [the exact limitation audit](LIMITATIONS-AUDIT.md). A genuine 4xx on accept/done, touch emulation, other browsers and Windows remain unexercised extensions, not requirements added by the original T943 task. Row/card rejection is already proved by genuine reopen 409s. Historical T896 source access remains a declared source-reading deviation; the owner-instance outcome is explicitly permitted, not unfinished T943 work.
 
 ## What remains
 * **Within this thread's scope:** nothing — A1–A18 are retained and reconciled (A14/A15 carry the sampling limits above).
-* **T896's wider gap (B1–B3):** open and reported for ORCH; closing it needs the original text and a permitted run on the owner's PC.
+* **What remains:** historical T896 source access is unavailable and owner-instance behavior is unproven. The task explicitly permits the latter outcome; neither is represented as pending local T943 verification. Do not claim T896 fully accepted. E4 closes the two previously missing local cases; other unrequested extensions and inspection limits are classified in LIMITATIONS-AUDIT.md.
 
 ## Update (decision vblz6f5q): video inspection coverage and rejection evidence
 
@@ -66,4 +68,8 @@ All four combinations passed these steps (13/13 live, 29/29 staging). Row and ca
 
 ### Remaining after these checks
 * **Within this thread's scope:** nothing.
-* **T896 wider gap (unchanged, explicit):** the original T896 task text and retained reports are not retrievable; the owner-instance trial on the real Windows Board is **unproven** (unreachable from the cloud, restricted pages/routes, source ancestry is not behavioural proof); genuine backend 4xx on accept/done is unreachable (above); late-layout-change and grouped-table cases untested.
+* **T896 wider gap (unchanged, explicit):** the original T896 task text and retained reports are not retrievable; the owner-instance trial on the real Windows Board is **unproven** (unreachable from the cloud, restricted pages/routes, source ancestry is not behavioural proof); genuine backend 4xx on accept/done is unreachable (above); late-layout-change and grouped-table cases were untested at this checkpoint and are now closed by E4; see LIMITATIONS-AUDIT.md.
+
+## E4 local follow-up (decision b5yo4uje)
+
+`layout_and_groups.py` on `a3f5b614540abe144ab1450cb509d890bfab85a5` passed **4/4** combinations (12/12 recorded rows each). [Manifest](artifacts-layout-groups-a3f5b614/MANIFEST.json), [exact task and permitted owner outcome](ORIGINAL-TASK.md), [requirement-by-requirement audit and direct visual critique](LIMITATIONS-AUDIT.md). Real late upload loads follow bottom and preserve the same text anchor within the pane; real grouped/filter/pin/SSE/accept behavior matches actual table order. All 32 new screenshots and all 8 complete new videos were directly inspected (videos as 2 fps frame sequences). This extends A6/A7/A9/A10/A11/A14/A15/A16; it changes no earlier evidence. Nothing remains for required local T943 verification. The owner-instance trial remains the explicitly permitted unproven T896 outcome.
