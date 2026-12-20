@@ -72,10 +72,10 @@ def profile_scenario(folder: Path) -> list[dict[str, str | int | float]]:
         work.mkdir()
         module.test_sweep_owned_idle_parked_checks_and_modes(work)
         stats = pstats.Stats(str(stats_file))
-        rows = [
-            {"function": f"{Path(file).name}:{name}", "calls": nc,
-             "self_s": round(tt, 3), "cumulative_s": round(ct, 3)}
-            for (file, _line, name), (_cc, nc, tt, ct, _callers) in stats.stats.items()
+        rows: list[dict[str, str | int | float]] = [
+            {"function": f"{Path(data.file_name).name}:{name}", "calls": data.ncalls,
+             "self_s": data.tottime, "cumulative_s": data.cumtime}
+            for name, data in stats.get_stats_profile().func_profiles.items()
         ]
         return sorted(rows, key=lambda row: float(row["cumulative_s"]), reverse=True)[:30]
     finally:
