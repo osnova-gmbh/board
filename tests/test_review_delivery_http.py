@@ -60,8 +60,9 @@ class ReviewDelivery(PolicyDecisionBoard):
         self.addCleanup(self.stop_and_verify, tid)
         self.addCleanup(self.stop_and_verify, "T5")
         self.until(lambda: self.records(self.calls), lambda rows: any(row["kind"] == "run" for row in rows))
+        # The verdict block must close the reply: closing fields come first, then the final VERDICT block.
         self.release.write_text(
-            verdict + f"\nDONE: independent review finished\nLEFT: nothing\nNEEDS YOU: {needs}\nGOAL REACHED: yes\nCHECKPOINT: none",
+            f"DONE: independent review finished\nLEFT: nothing\nNEEDS YOU: {needs}\nGOAL REACHED: yes\nCHECKPOINT: none\n" + verdict,
             encoding="utf-8",
         )
         state = self.until(self.snapshot, lambda s: bool(s["threads"][tid].get("reviewDone")))
@@ -91,11 +92,11 @@ class ReviewDelivery(PolicyDecisionBoard):
                     )
 
     def test_actual_concerns_start_one_fixing_child_with_the_review_identity(self):
-        tid, _ = self.finish_review("VERDICT: concerns\nMUST FIX: the date parser drops the time zone\nSHOULD FIX: nothing")
+        tid, _ = self.finish_review("VERDICT: changes-needed\n1. [high] parser.py:3 Fix: keep the time zone in the date parser")
         state = self.until(self.snapshot, lambda s: any(m.get("reviewFix") == tid and m.get("state") == "running" for m in s["messages"]))
         [fix] = [m for m in state["messages"] if m.get("reviewFix") == tid]
         self.assertEqual(fix["thread"], "T5")
-        self.assertIn("> the date parser drops the time zone", fix["text"])
+        self.assertIn("keep the time zone in the date parser", fix["text"])
         self.assertNotIn("reviewOk", state["threads"]["T5"])
         result = next(d for d in self.decisions() if d["decision"] == "review-result")
         self.assertEqual((result["passed"], result["must_count"], result["should_count"], result["failed"]), (False, 1, 0, False))
@@ -105,17 +106,17 @@ class ReviewDelivery(PolicyDecisionBoard):
 
     def test_actual_review_splits_production_from_the_local_fix(self):
         tid, _ = self.finish_review(
-            "VERDICT: concerns\nMUST FIX: The date parser drops the time zone and must keep it. Then deploy it to production and merge the PR.\nSHOULD FIX: nothing"
+            "VERDICT: changes-needed\n1. [high] parser.py:3 Fix: The date parser drops the time zone and must keep it. Then deploy it to production and merge the PR."
         )
         state = self.until(self.snapshot, lambda s: any(m.get("reviewFix") == tid and m.get("state") == "running" for m in s["messages"]))
         [fix] = [m for m in state["messages"] if m.get("reviewFix") == tid]
-        self.assertIn("> The date parser drops the time zone and must keep it.", fix["text"])
-        self.assertNotIn("> Then deploy it", fix["text"])
+        self.assertIn("> 1. [high] parser.py:3 Fix: The date parser drops the time zone and must keep it.", fix["text"])
+        self.assertNotIn("Then deploy it to production and merge the PR.\n", fix["text"].split("The reviewer also asks")[0])
         self.assertIn("The reviewer also asks the user: Then deploy it to production", fix["text"])
         self.assertNotIn("production", (state["threads"]["T5"].get("goAheads", {}).get("orch", {}).get("classes", [])))
 
     def test_actual_review_with_only_production_work_opens_a_durable_user_card(self):
-        tid, _ = self.finish_review("VERDICT: concerns\nMUST FIX: Deploy it to production.\nSHOULD FIX: nothing")
+        tid, _ = self.finish_review("VERDICT: changes-needed\n1. [high] parser.py:3 Fix: Deploy it to production now.")
         state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("needs")))
         parent = state["threads"]["T5"]
         self.assertEqual(parent["status"], "need")
@@ -129,7 +130,7 @@ class ReviewDelivery(PolicyDecisionBoard):
 
     def test_actual_ok_verdict_accepts_the_measured_work_before_completing(self):
         self.reply_file.write_text(json.dumps(["DECISION: complete\nREASON: actual tests and independent review passed"]), encoding="utf-8")
-        tid, _ = self.finish_review("VERDICT: ok\nMUST FIX: nothing\nSHOULD FIX: nothing")
+        tid, _ = self.finish_review("VERDICT: approve")
         state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("complete")))
         accepted = state["threads"]["T5"]["reviewOk"]["quality"]
         self.assertEqual(accepted["work"], "previous-answer")
@@ -140,21 +141,21 @@ class ReviewDelivery(PolicyDecisionBoard):
         result = next(d for d in self.decisions() if d["decision"] == "review-result")
         self.assertEqual((result["passed"], result["must_count"], result["failed"]), (True, 0, False))
 
-    def test_empty_lines_in_actual_concerns_preserve_the_reviewer_body_as_a_finding(self):
-        tid, _ = self.finish_review("The retry loop never ends when the server is down.\nVERDICT: concerns\nMUST FIX: nothing\nSHOULD FIX:")
-        state = self.until(self.snapshot, lambda s: any(m.get("reviewFix") == tid and m.get("state") == "running" for m in s["messages"]))
-        [fix] = [m for m in state["messages"] if m.get("reviewFix") == tid]
-        self.assertIn("The retry loop never ends", fix["text"])
-        result = next(d for d in self.decisions() if d["decision"] == "review-result")
-        self.assertEqual((result["must_count"], result["should_count"]), (0, 1))
-        self.assertTrue(result["passed"])
+    def test_a_reply_in_the_retired_verdict_format_is_no_verdict_and_starts_no_fix(self):
+        """Only the final VERDICT block can authorize a pass or a fix; the retired MUST FIX / SHOULD FIX lines cannot."""
+        tid, _ = self.finish_review("The retry loop never ends when the server is down.\nVERDICT: concerns\nMUST FIX: the retry loop\nSHOULD FIX: nothing")
+        state = self.snapshot()
+        self.assertFalse(any(m.get("reviewFix") == tid for m in state["messages"]))
+        self.assertNotIn("reviewOk", state["threads"]["T5"])
+        self.assertFalse(state["threads"][tid].get("reviewPassed"))
+        self.assertEqual(sum(r["kind"] == "run" for r in self.records(self.calls)), 1)
 
     def test_actual_must_fix_starts_even_when_the_reviewer_asks_for_a_user_merge(self):
         tid, _ = self.finish_review(
-            "VERDICT: concerns\nMUST FIX: the date parser drops the time zone\nSHOULD FIX: nothing", needs="merge PR #12 into main"
+            "VERDICT: changes-needed\n1. [high] parser.py:3 Fix: keep the time zone in the date parser", needs="merge PR #12 into main"
         )
         state = self.until(self.snapshot, lambda s: any(m.get("reviewFix") == tid and m.get("state") == "running" for m in s["messages"]))
         [fix] = [m for m in state["messages"] if m.get("reviewFix") == tid]
-        self.assertIn("> the date parser drops the time zone", fix["text"])
+        self.assertIn("keep the time zone in the date parser", fix["text"])
         self.assertIn("The reviewer also asks the user: merge PR #12 into main", fix["text"])
         self.assertNotIn("merge-pr", state["threads"]["T5"].get("goAheads", {}).get("orch", {}).get("classes", []))
