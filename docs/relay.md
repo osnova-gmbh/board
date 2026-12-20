@@ -91,6 +91,12 @@ nobody answered in time), the orchestrator's run (`ORCH`) or a verified relay ma
   the decision log with `by` (`ORCH` or `supervisor:<via>`), `class`, `classes` and `step`;
 * the board's command check then lets the step's commands through as it would on the user's yes; a no from the user
   takes it back;
+* bound to the step that was asked (`askedStep`): a yes whose button quotes another step approves nothing; a held
+  command (an unanswered card) is approved as that exact command only (`commands`), never as every step of its kind;
+  and an approval ends with the run that used it;
+* each unanswered card is held on its own (`heldAsk.cards`: its command, the rule that matched, its kinds): later cards
+  and messages in between never drop or overwrite it; it goes only when the user says no to it or a go-ahead for its
+  command stands;
 * never for a kind that stays the user's alone (`grants.USER_ALONE`): production, pushing or merging to the main branch,
   rewriting shared history, skipping checks, credentials and secrets, money, deleting data, this PC's setup, and what only the user
   has or decides. Such a yes is refused (403, `userOnly`), logged as `held-approval-refused`, and the question stays

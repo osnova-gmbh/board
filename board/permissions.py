@@ -698,19 +698,76 @@ def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], 
     each, the owner never saw a prompt, and the thread never ran them): the step is held for an answer. When the run is
     over the board asks it as its own question in "needs you", with the exact command and the rule that matched
     (decisions.held_question); the orchestrator hears it as an event, and may approve it in its own name when no kind
-    of it stays the user's alone (grants.approve_held). Returns the held step. Under the lock."""
+    of it stays the user's alone (grants.approve_held). Each card is kept as its own entry, with its own command and
+    rule: a second card never overwrites the first. Returns the held step. Under the lock."""
     rule = " ".join(str((req.get("policy") or {}).get("why") or "").split()) or \
         ("; ".join(policy.BY_ID[c].title for c in classes) if classes else "a card of the user's")
     command = " ".join(step_text(req, 400).split())
-    old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
-    q = f"run `{textrules.short(command, 240)}`"
-    held = {"q": q if not old else f"{old.get('q')}; then {q}", "at": (old or {}).get("at") or store.now(),
-            "why": f"its card got no answer in {took}; rule: {rule}" if not old else f"{old.get('why')} · {rule}",
-            "classes": list(dict.fromkeys([*((old or {}).get("classes") or []), *classes])),
-            "card": True, "rule": rule, "command": command,
+    card = {"command": command, "rule": rule, "classes": list(dict.fromkeys(classes)), "took": took, "at": store.now(),
             "userAlone": [c for c in classes if c in grants.USER_ALONE]}
-    t["heldAsk"] = held
-    return held
+    old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
+    cards = [c for c in held_cards(old) if c.get("command") != command] + [card]
+    t["heldAsk"] = held_of(cards, old if old and not old.get("card") else None)
+    return t["heldAsk"]
+
+
+def held_cards(held: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The unanswered cards a held step carries, each with its own command and rule (an older single-card shape is
+    read as one card)."""
+    if not isinstance(held, dict):
+        return []
+    cards = [c for c in held.get("cards") or [] if isinstance(c, dict) and c.get("command")]
+    if not cards and held.get("card") and held.get("command"):
+        cards = [{"command": held["command"], "rule": held.get("rule", ""), "classes": list(held.get("classes") or []),
+                  "userAlone": list(held.get("userAlone") or []), "at": held.get("at", ""), "took": ""}]
+    return cards
+
+
+def held_of(cards: list[dict[str, Any]], prose: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The held step for these cards, plus the orchestrator's own held step (prose) when there is one. The summary
+    fields (q, why, classes, rule) are built from the cards, which stay apart."""
+    if prose:
+        return {**{k: v for k, v in prose.items() if k != "cards"}, "cards": cards}
+    rules = list(dict.fromkeys(str(c.get("rule") or "") for c in cards))
+    return {"q": "; then ".join(f"run `{textrules.short(str(c['command']), 240)}`" for c in cards),
+            "at": min(str(c.get("at") or "") for c in cards) if cards else store.now(),
+            "why": " · ".join(f"its card got no answer{' in ' + str(c['took']) if c.get('took') else ''}; "
+                              f"rule: {c.get('rule')}" for c in cards),
+            "classes": list(dict.fromkeys(k for c in cards for k in c.get("classes") or [])),
+            "card": True, "rule": " · ".join(r for r in rules if r), "command": str(cards[-1]["command"]) if cards else "",
+            "userAlone": list(dict.fromkeys(k for c in cards for k in c.get("userAlone") or [])), "cards": cards}
+
+
+def with_cards(new: dict[str, Any], old: dict[str, Any] | None) -> dict[str, Any]:
+    """The orchestrator's held step (new), keeping the unanswered cards an earlier held step still carries."""
+    cards = held_cards(old)
+    return held_of(cards, new) if cards else new
+
+
+def still_held(t: dict[str, Any], held: dict[str, Any] | None, user_at: str) -> dict[str, Any] | None:
+    """What of a held step still waits for an answer when the board decides the thread's next step. Each unanswered
+    card stands on its own: it goes only when the user said no to it (that step, or its kind) or a go-ahead for its
+    exact command stands now, never because some other message came in between. The orchestrator's own held step goes
+    when the user wrote since (their message decides) or said no to its kind. Under the lock."""
+    if not isinstance(held, dict):
+        return None
+    keep = []
+    for c in held_cards(held):
+        kinds = [k for k in c.get("classes") or [] if k in policy.BY_ID]
+        if grants.refusal_of(t, step=str(c["command"]), classes=kinds):
+            continue
+        have = grants.current(t, command=str(c["command"]))
+        if kinds and all(have.get(k) == "user" for k in kinds):
+            continue
+        keep.append(c)
+    if held.get("card"):
+        return held_of(keep) if keep else None
+    prose: dict[str, Any] | None = held
+    if user_at > str(held.get("at") or "") or grants.refusal_of(t, classes=[c for c in held.get("classes") or []]):
+        prose = None
+    if prose:
+        return held_of(keep, prose) if keep else {k: v for k, v in prose.items() if k != "cards"}
+    return held_of(keep) if keep else None
 
 
 def run_ended(tid: str) -> None:
@@ -844,7 +901,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             return "deny", busy
         cwd = str(req.get("cwd") or t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
-        v = policy.command_verdict(command, cwd, grants.current(t, run), own)
+        v = policy.command_verdict(command, cwd, grants.current(t, run, command=command), own)
         if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green
             #                                          (policy.MERGE_REFUSED), or a gh run watch that asks GitHub every 3 seconds
             by = "GitHub call check" if "gh-run-watch" in v.classes else "merge check"
@@ -873,7 +930,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             if policy.rides_along(command, cwd):
                 # other commands are chained to it: "by itself" is something the agent can do
                 return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
-            more = policy.more_than_its_step(command, grants.current(t, run), cwd)
+            more = policy.more_than_its_step(command, grants.current(t, run, command=command), cwd)
             if more:
                 # it already is by itself: a script file it runs, code it spells or a file it writes may do more than the
                 # step found in it. "Run it by itself" could never pass (13 Dec: five rounds): the orchestrator looks at

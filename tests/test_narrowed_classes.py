@@ -29,22 +29,22 @@ UNTAR_CHECK = ('cd "$(cygpath -m "$TEMP")/t587-live" && tar -xf board.tar -C boa
 
 
 class Base(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         policy.FORCED = {"preset": "balanced"}
         self.addCleanup(setattr, policy, "FORCED", None)
 
-    def verdict(self, command):
+    def verdict(self, command: str) -> tuple[str, list[str]]:
         v = policy.command_verdict(command, str(TMP), {}, set())
         return v.action, list(v.classes)
 
 
 class FeatureBranchNamedRelease(Base):
-    def test_a_release_topic_branch_push_is_the_threads_own(self):
+    def test_a_release_topic_branch_push_is_the_threads_own(self) -> None:
         self.assertEqual(self.verdict("git push -u origin release-prov-task2"), ("pass", ["push-feature"]))
         self.assertEqual(useronly.go_ahead_classes("Run git push -u origin release-prov-task2 and open the PR."),
                          ["push-feature"])
 
-    def test_the_release_branch_itself_still_needs_the_user(self):
+    def test_the_release_branch_itself_still_needs_the_user(self) -> None:
         for command in ("git push origin release", "git push origin release/1.2", "git push origin release-1.2",
                         "git push origin releases-v3", "git push origin main"):
             with self.subTest(command=command):
@@ -52,14 +52,14 @@ class FeatureBranchNamedRelease(Base):
 
 
 class KeyFileNamedOnlyAsAPattern(Base):
-    def test_checking_a_copy_has_no_env_file_is_no_credentials_step(self):
+    def test_checking_a_copy_has_no_env_file_is_no_credentials_step(self) -> None:
         action, classes = self.verdict(UNTAR_CHECK)
         self.assertNotEqual(action, "user")
         self.assertNotIn("change-credentials", classes)
         self.assertEqual(policy.credential_kinds('ls -a board | grep -E "^\\.env$"'),
                          [("use-credentials", 'grep -E "^\\.env$"')])
 
-    def test_reading_or_writing_the_key_file_still_is(self):
+    def test_reading_or_writing_the_key_file_still_is(self) -> None:
         for command in ("grep KEY .env", "grep --color KEY .env", "grep -e TOKEN board/.env", "cat board/.env", 'grep -r "\\.env" .',
                         'cat board/.env | grep -E "^\\.env$"', "echo x > .env", "grep -f .env notes.txt"):
             with self.subTest(command=command):
@@ -76,18 +76,18 @@ class LiveCheckOfALocalServer(Base):
     PRODUCTION = ("Restart the live server on localhost.", "Run the live test against the production server.",
                   "Run the live test against the live server.", "Deploy to production now.")
 
-    def test_a_live_verification_against_a_local_server_is_no_production_step(self):
+    def test_a_live_verification_against_a_local_server_is_no_production_step(self) -> None:
         for text in self.LOCAL:
             with self.subTest(text=text):
                 self.assertEqual(useronly.go_ahead_classes(text), [])
                 self.assertEqual(useronly.user_classes(text), {})
 
-    def test_production_and_live_systems_still_are(self):
+    def test_production_and_live_systems_still_are(self) -> None:
         for text in self.PRODUCTION:
             with self.subTest(text=text):
                 self.assertEqual(useronly.go_ahead_classes(text), ["production"])
 
-    def test_its_button_is_kept_and_a_production_button_still_dropped(self):
+    def test_its_button_is_kept_and_a_production_button_still_dropped(self) -> None:
         store.state.setdefault("threads", {})
         kept = buttons.vet("T1", [{"label": "Run live e2e check", "text": self.LOCAL[1]}])
         self.assertEqual([o["label"] for o in kept], ["Run live e2e check"])
@@ -96,7 +96,7 @@ class LiveCheckOfALocalServer(Base):
 
 
 class WhatStaysTheUsersAlone(Base):
-    def test_production_main_credentials_and_money_are_never_an_approvers(self):
+    def test_production_main_credentials_and_money_are_never_an_approvers(self) -> None:
         for c in ("production", "push-default", "merge-pr", "use-credentials", "create-credentials",
                   "change-credentials", "spend-small", "spend-big", "delete-data"):
             with self.subTest(cls=c):
@@ -105,7 +105,7 @@ class WhatStaysTheUsersAlone(Base):
                 self.assertEqual(grants.approve_held(t, "Yes, go ahead.", "ORCH"), ([], [c]))
                 self.assertNotIn("goAheads", t)
 
-    def test_only_the_orchestrator_or_a_named_supervisor_approve(self):
+    def test_only_the_orchestrator_or_a_named_supervisor_approve(self) -> None:
         for by in ("user", "orchestrator", "T6", "supervisor:", "supervisor:Bad Name"):
             with self.subTest(by=by):
                 t = {"askedClasses": ["provision"], "needs": "a step"}
