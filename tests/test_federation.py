@@ -1867,6 +1867,13 @@ def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
         ("board.changes.pull", {"op": "changes.pull", "after": "nope", "limit": 10}),
         ("board.changes.pull", {"op": "changes.pull", "after": 0, "limit": [1]}),
         ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "limit": "many"}),
+        # Past SQLite's signed 64-bit range: must be a 400, not an OverflowError that drops the socket.
+        ("board.changes.pull", {"op": "changes.pull", "after": 2**63, "limit": 10}),
+        ("board.changes.pull", {"op": "changes.pull", "after": "9223372036854775808", "limit": 10}),
+        ("board.changes.pull", {"op": "changes.pull", "after": -1, "limit": 10}),
+        ("board.changes.pull", {"op": "changes.pull", "after": 1.5, "limit": 10}),
+        ("board.changes.pull", {"op": "changes.pull", "after": True, "limit": 10}),
+        ("board.thread.messages", {"op": "thread.messages", "thread_id": "T1", "limit": 2.5}),
     ]
     try:
         for i, (operation, envelope) in enumerate(cases):
@@ -1888,6 +1895,25 @@ def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
                 conn.close()
             assert resp.status == 400, (operation, envelope, data)
             assert "invalid" in data["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_direct_changes_pull_rejects_out_of_range_after_with_400_and_keeps_serving(tmp_path):
+    kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-range")
+    _, srv, _, url = _start_vps_node(tmp_path, "vps-range", kid, pub, node_private_key_b64=node_priv)
+    peer = PeerTarget(board_id="vps-range", carrier="direct", url=url, key_id=kid,
+                      private_key_b64=priv, peer_public_key_b64=node_pub)
+    transport = DirectHttpsTransport()
+    try:
+        for after in (2**63, -1):
+            with pytest.raises(TransportError) as err:
+                transport.pull_changes(peer, after)
+            assert err.value.http_status == 400 and not err.value.retryable
+        page = transport.pull_changes(peer, 2**63 - 1)  # the largest bindable value is still a valid, empty page
+        assert page.changes == [] and not page.has_more
     finally:
         srv.shutdown()
         srv.server_close()
