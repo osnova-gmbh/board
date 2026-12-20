@@ -19,7 +19,6 @@ DEFER = "Board: defer worktree setup until later."
 STOP = "Board: stop worktree setup."
 OPTIONS = [{"label": label, "text": text, "rec": False} for label, text in
            (("Use local main", USE), ("Defer until online / later", DEFER), ("Stop", STOP))]
-SESSIONS = ("ccid", "codex_sid", "pi_sid", "agy_sid")   # an agent's conversation, kept by the folder it started in
 STAGING_LOOK_S = 60.0                                   # how long the look for the Staging checkout is kept
 
 _staging: tuple[float, str, str] = (0.0, "", "")        # when looked, for which board folder, the checkout found
@@ -89,15 +88,6 @@ def board_checkout(cwd: str) -> str:
     return (staging or own) if _same(root, own) or _same(root, staging) else ""
 
 
-def _ran_before(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
-    """The thread's agent has worked already: its conversation is kept by the folder it started in, so that folder
-    stays. Only a thread that has not run yet is moved into a checkout of its own."""
-    with store.lock:
-        return any(t.get(k) for k in SESSIONS) or any(
-            m.get("thread") == tid and m is not msg and m.get("state") in ("answered", "stopped")
-            for m in store.state["messages"])
-
-
 def _start_branch(home: str, default: str) -> str:
     """The branch new work in `home` starts from: the repository's integration branch where it has one (where its
     pull requests go, mergequeue.target_branch_for: a configured target branch also holds for a repository GitHub does
@@ -113,9 +103,9 @@ def prepare(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
             or t.get("localWorktree")):
         return True
     cwd = str(t.get("cwd") or "")
-    # a board's own checkout: never optional, and decided before the thread's first run (its agent's conversation
-    # stays with the folder it started in)
-    home = "" if _ran_before(tid, t, msg) else board_checkout(cwd)
+    # Old sessions can predate isolation. Their conversation history is not proof
+    # that the launch folder is safe. Keep the same preflight on every local start.
+    home = board_checkout(cwd)
     if not home and config.setting("local_worktree", False) is not True:
         return True
     if t.get("localWorktreePending") and (msg["id"] == t["localWorktreePending"] or
