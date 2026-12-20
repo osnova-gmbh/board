@@ -7,8 +7,8 @@ reaches the owner's devices through Tailscale (deploy/linux/enable-tailnet.sh).
   python -I deploy/hetzner/create_board_server.py --name board-1 --type cx23 --location fsn1,nbg1 \\
       --ssh-key ~/.ssh/id_board.pub --admin-ip 203.0.113.7
 
-The API token comes from HCLOUD_TOKEN in the environment only (hcloud reads it there): never on the command line or
-in a file in the repository. Safe to run again: an existing key, firewall or server of that name is reused."""
+The API token comes from HCLOUD_TOKEN in the environment or from hcloud's active context (a board's server, signed in
+with `hcloud context create`): never on the command line or in a file in the repository. Safe to run again: an existing key, firewall or server of that name is reused."""
 import argparse
 import ipaddress
 import json
@@ -57,8 +57,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--admin-ip", required=True, help="the IPv4 address SSH may come from")
     a = ap.parse_args(argv)
     if not os.environ.get("HCLOUD_TOKEN"):
-        print("set HCLOUD_TOKEN in the environment", file=sys.stderr)
-        return 2
+        try:
+            active = hc("context", "active")
+        except RuntimeError:
+            active = ""
+        if not active:
+            print("set HCLOUD_TOKEN in the environment, or sign hcloud in (hcloud context create <name>)", file=sys.stderr)
+            return 2
     pub = pathlib.Path(a.ssh_key).expanduser()
     if not pub.is_file() or not pub.read_text(encoding="utf-8").startswith("ssh-"):
         print("--ssh-key: a public key file (ssh-ed25519 ...)", file=sys.stderr)
