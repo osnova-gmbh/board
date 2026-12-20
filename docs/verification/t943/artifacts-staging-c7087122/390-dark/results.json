@@ -1,0 +1,162 @@
+{
+ "width": 390,
+ "theme": "dark",
+ "revision": "c7087122156b1d901738d7a981b2fabbda9a96ef",
+ "results": [
+  {
+   "name": "theme dark applied",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "five varied thread types present (need/working/paused-held/waiting-snoozed/done + ORCH)",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "mode screens survives switching across all 6 thread types (click)",
+   "result": "pass",
+   "secs": 5.5
+  },
+  {
+   "name": "mode screens survives hash navigation across thread types",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "mode screens survives reload (on each of 3 hashes)",
+   "result": "pass",
+   "secs": 0.8
+  },
+  {
+   "name": "screens: newest answer at top of T1 card, reload keeps it",
+   "result": "pass",
+   "secs": 0.4
+  },
+  {
+   "name": "mode chat survives switching across all 6 thread types (click)",
+   "result": "pass",
+   "secs": 5.5
+  },
+  {
+   "name": "mode chat survives hash navigation across thread types",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "mode chat survives reload (on each of 3 hashes)",
+   "result": "pass",
+   "secs": 0.7
+  },
+  {
+   "name": "chat >=60 msgs opens at bottom (65 msgs)",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "chat bottom after reload",
+   "result": "pass",
+   "secs": 0.3
+  },
+  {
+   "name": "chat bottom after switching away and back (ORCH -> T1, T509 -> T1, via click and hash)",
+   "result": "pass",
+   "secs": 0.8
+  },
+  {
+   "name": "chat bottom survives real SSE (status done->need->done)",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "history load: scroll to top fetches older page and keeps reading place; then follows to bottom",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "deliberate upward scrolling preserves reading position across real SSE updates",
+   "result": "pass",
+   "secs": 1.8
+  },
+  {
+   "name": "switch away/back after reading upward returns to bottom; reload returns to bottom",
+   "result": "pass",
+   "secs": 0.4
+  },
+  {
+   "name": "chat: browser console errors (deliberate 409 / killed-server resource errors excluded)",
+   "result": "pass",
+   "detail": []
+  },
+  {
+   "name": "chat: server stderr free of Traceback",
+   "result": "pass"
+  },
+  {
+   "name": "screens cards follow actual table order incl. pinned (ORCH,T2,T5,T4,T3,T1)",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "keyboard advance ArrowRight -> T5",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "real SSE (pin T1 via API) inserts a row before the active card: active card stays T5",
+   "result": "pass",
+   "secs": 0.1
+  },
+  {
+   "name": "card order matches server table order (/api/state tab=need sorted as rendered)",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "accept advances deterministically T5->T4->T3 (real /api/status, disk updated)",
+   "result": "pass",
+   "secs": 0.9
+  },
+  {
+   "name": "unpin T2 after both accepts + delayed-advance window: active still T3",
+   "result": "pass",
+   "secs": 0.7
+  },
+  {
+   "name": "rejected row+card actions visibly reported (409 injected at the HTTP layer, as repo test does; backend not reached)",
+   "result": "pass",
+   "secs": 0.2
+  },
+  {
+   "name": "remaining need set after two accepts = ORCH,T1,T2,T3",
+   "result": "pass",
+   "secs": 0.0
+  },
+  {
+   "name": "p-sub text after backend-down click",
+   "result": "info",
+   "detail": "t3: not sent: no board connection"
+  },
+  {
+   "name": "REAL backend failure: my own Board process is killed; row+card actions visibly report the error, stay active/enabled, nothing closes on disk",
+   "result": "pass",
+   "secs": 2.5
+  },
+  {
+   "name": "screens: browser console errors (deliberate 409 / killed-server resource errors excluded)",
+   "result": "pass",
+   "detail": [
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED"
+   ]
+  },
+  {
+   "name": "screens: server stderr free of Traceback",
+   "result": "pass"
+  }
+ ]
+}

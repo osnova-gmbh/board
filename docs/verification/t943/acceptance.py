@@ -21,10 +21,14 @@ def step(name):
         return fn
     return deco
 
+# The newer board settles routine goal-reached threads itself (board/settle.py: sends unverified reports back, auto-accepts verified ones) within ~1 s of
+# startup. The Screens fixture is exactly such threads, so the isolated test server turns that watch off (documented user setting `settle_routine`).
+SETTINGS = {"settle_routine": False}
+
 def run(phase):
     data = Path(tempfile.mkdtemp(prefix=f"t943-{tag}-"))
     ids = seed(data) if phase == "chat" else seed_screens(data)
-    with server(data) as (url, log, proc), sync_playwright() as pw:
+    with server(data, settings=SETTINGS if phase == "screens" else None) as (url, log, proc), sync_playwright() as pw:
         b = pw.chromium.launch(executable_path=exe(), args=["--no-sandbox"])
         ctx = b.new_context(base_url=url, viewport={"width": width, "height": 844 if width < 800 else 900},
                             record_video_dir=str(od / f"vid-{phase}"), record_video_size={"width": width, "height": 844 if width < 800 else 900})
@@ -141,7 +145,7 @@ def seed_screens(data):
 
 def restart_check(data):
     import urllib.request, http.cookiejar
-    with server(data) as (u2, _, _p):
+    with server(data, settings=SETTINGS) as (u2, _, _p):
         op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())); op.open(u2 + "/").read()
         st = json.load(op.open(u2 + "/api/state"))["threads"]
     assert [st[k]["status"] for k in ("T5", "T4", "T3")] == ["done", "done", "need"], {k: st[k]["status"] for k in st}
