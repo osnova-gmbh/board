@@ -531,6 +531,12 @@ class NeedsYouReport(unittest.TestCase):
         self.assertEqual((moves["total"], moves["threads"]), (8, 4))
         self.assertEqual(moves["projected_by_class"], {"settle-limit": 2, "owner": 1})
         self.assertEqual(moves["projected_after"], 3)
+        rec = report["reconcile"]
+        self.assertEqual((rec["needs_you_threads_in_snapshot"], rec["classified_threads"], rec["class_totals_sum"],
+                          rec["reconciles"], rec["unclassified"]), (3, 3, 3, True, []))
+        self.assertEqual((rec["decision_rows_in_window"], rec["transition_rows"], rec["transitions_after_dedupe"]),
+                         (11, 9, 8))
+        self.assertEqual(rec["rows_not_transitions_by_decision"], {"outage-wait": 1, "ask-user": 1})
 
 
 def claim_pid(data):
