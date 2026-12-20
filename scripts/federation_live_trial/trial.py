@@ -50,12 +50,19 @@ def wait_for(fn, timeout=20.0, step=0.1):
     return fn()
 
 
+_USED_PORTS: set[int] = set()
+
+
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    """A loopback port no other process in this trial was given (the OS may hand a just-closed port out again)."""
+    while True:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        if p not in _USED_PORTS:
+            _USED_PORTS.add(p)
+            return p
 
 
 mk, mpriv, mpub = generate_keypair(issuer="master")
@@ -98,7 +105,7 @@ ident = {"issuer": "interop", "subject": "master"}
 principal = {"tenantId": "board", "principalId": "master"}
 schema = {"type": "object", "properties": {"packet": {"type": "string"}}, "required": ["packet"], "additionalProperties": False}
 gw_cfg = w("gw.json", {
-    "host": "127.0.0.1", "port": ports["gw"], "adminPort": 0, "publicBaseUrl": f"http://127.0.0.1:{ports['gw']}", "allowLoopback": True,
+    "host": "127.0.0.1", "port": ports["gw"], "adminPort": free_port(), "publicBaseUrl": f"http://127.0.0.1:{ports['gw']}", "allowLoopback": True,
     "issuer": "interop", "audience": "gateway", "jwksFile": str(D / "jwks.json"),
     "bindingsFile": w("bind.json", [{**ident, **principal, "recipients": {"board:vps-b": ops}}]),
     "registerFile": w("reg.json", [{**ident, "company": "Trial", "domain": "board.example.invalid", "contractRef": "trial",
