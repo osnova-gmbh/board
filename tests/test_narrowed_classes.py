@@ -69,12 +69,12 @@ class KeyFileNamedOnlyAsAPattern(Base):
 
 
 class LiveCheckOfALocalServer(Base):
-    LOCAL = ["Run the attachments live test against a local live server.",
+    LOCAL = ("Run the attachments live test against a local live server.",
              "Run the live end-to-end verification against the live server on localhost.",
              "Start a local live server and run the end-to-end verification against it.",
-             "Run the live SQLite/HTTP trial against a local server with live data in a temp folder."]
-    PRODUCTION = ["Restart the live server on localhost.", "Run the live test against the production server.",
-                  "Run the live test against the live server.", "Deploy to production now."]
+             "Run the live SQLite/HTTP trial against a local server with live data in a temp folder.")
+    PRODUCTION = ("Restart the live server on localhost.", "Run the live test against the production server.",
+                  "Run the live test against the live server.", "Deploy to production now.")
 
     def test_a_live_verification_against_a_local_server_is_no_production_step(self):
         for text in self.LOCAL:
