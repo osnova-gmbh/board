@@ -1,0 +1,779 @@
+{
+  "version": "privacy-v5",
+  "kind": "additive passive source correction; not a new reviewer assignment, attempt or verdict",
+  "predecessor_commit": "39833042ec3b40872d37f0183ca8bc524ab379e4",
+  "predecessor_manifest_sha256": "973c92909fd532c1bc8b09e4623a0a06a1bb6679101ad7074eecfaa69377c79f",
+  "frozen_input_count": 142,
+  "changes": [
+    {
+      "source": "privacy-v4/privacy_paths.py",
+      "source_sha256": "ef69e8c7955e260fcd240a8e8532fc86efd868d70a7675ed5396dc16bcef2182",
+      "source_bytes": 5746,
+      "replacement": "privacy-v5/privacy_paths.py",
+      "replacement_sha256": "3bd94b77812203c4bd0a6559ab4e6fc2452f7d224e874cbbe678a19d0182c20a",
+      "replacement_bytes": 4954,
+      "edits": [
+        {
+          "operation": "replace",
+          "source_lines": [
+            1,
+            1
+          ],
+          "replacement_lines": [
+            1,
+            1
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            7,
+            12
+          ],
+          "replacement_lines": [
+            7,
+            8
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            15,
+            15
+          ],
+          "replacement_lines": [
+            11,
+            12
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            25,
+            29
+          ],
+          "replacement_lines": [
+            22,
+            25
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            31,
+            50
+          ],
+          "replacement_lines": [
+            27,
+            44
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            61,
+            63
+          ],
+          "replacement_lines": [
+            55,
+            56
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            65,
+            65
+          ],
+          "replacement_lines": [
+            58,
+            58
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            69,
+            70
+          ],
+          "replacement_lines": [
+            62,
+            66
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            73,
+            80
+          ],
+          "replacement_lines": [
+            69,
+            69
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            90,
+            90
+          ],
+          "replacement_lines": [
+            79,
+            79
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            95,
+            95
+          ],
+          "replacement_lines": [
+            84,
+            84
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            98,
+            98
+          ],
+          "replacement_lines": [
+            87,
+            87
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            100,
+            100
+          ],
+          "replacement_lines": [
+            89,
+            89
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v4/manifest_checks.py",
+      "source_sha256": "8b25831f0710f7783afa376b35e84eec7c11945414521b2f383b770b4958871d",
+      "source_bytes": 6390,
+      "replacement": "privacy-v5/manifest_checks.py",
+      "replacement_sha256": "8b25831f0710f7783afa376b35e84eec7c11945414521b2f383b770b4958871d",
+      "replacement_bytes": 6390,
+      "edits": []
+    },
+    {
+      "source": "privacy-v4/finalize_evidence.py",
+      "source_sha256": "b4022482bd77c323c9059bac5e1a5252b916295851152aa01f324872a6846828",
+      "source_bytes": 23362,
+      "replacement": "privacy-v5/finalize_evidence.py",
+      "replacement_sha256": "c74d2eeef1fe250f9c46f9a23ebbcb114cd7474ac5ab6024e38b8edd3fe4c034",
+      "replacement_bytes": 11216,
+      "edits": [
+        {
+          "operation": "replace",
+          "source_lines": [
+            1,
+            2
+          ],
+          "replacement_lines": [
+            1,
+            1
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            4,
+            4
+          ],
+          "replacement_lines": [
+            3,
+            2
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            8,
+            10
+          ],
+          "replacement_lines": [
+            6,
+            6
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            12,
+            30
+          ],
+          "replacement_lines": [
+            8,
+            13
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            39,
+            39
+          ],
+          "replacement_lines": [
+            22,
+            21
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            78,
+            79
+          ],
+          "replacement_lines": [
+            60,
+            60
+          ]
+        },
+        {
+          "operation": "insert",
+          "source_lines": [
+            81,
+            80
+          ],
+          "replacement_lines": [
+            62,
+            62
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            84,
+            85
+          ],
+          "replacement_lines": [
+            66,
+            69
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            88,
+            88
+          ],
+          "replacement_lines": [
+            72,
+            72
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            90,
+            91
+          ],
+          "replacement_lines": [
+            74,
+            75
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            94,
+            94
+          ],
+          "replacement_lines": [
+            78,
+            77
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            116,
+            116
+          ],
+          "replacement_lines": [
+            99,
+            98
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            144,
+            144
+          ],
+          "replacement_lines": [
+            126,
+            125
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            156,
+            156
+          ],
+          "replacement_lines": [
+            137,
+            136
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            210,
+            210
+          ],
+          "replacement_lines": [
+            190,
+            190
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            223,
+            223
+          ],
+          "replacement_lines": [
+            203,
+            202
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            234,
+            234
+          ],
+          "replacement_lines": [
+            213,
+            212
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            249,
+            403
+          ],
+          "replacement_lines": [
+            227,
+            226
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v4/protocol_trial.py",
+      "source_sha256": "956f46b442e4a4b273552d78a23c718346d30e3657c2c9bad2b3d7f5797fc186",
+      "source_bytes": 32241,
+      "replacement": "privacy-v5/protocol_trial.py",
+      "replacement_sha256": "952e97de6c91f990a0786588a46776037dc310dfa086476e3d6256e34fd4c867",
+      "replacement_bytes": 6222,
+      "edits": [
+        {
+          "operation": "replace",
+          "source_lines": [
+            1,
+            5
+          ],
+          "replacement_lines": [
+            1,
+            1
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            7,
+            7
+          ],
+          "replacement_lines": [
+            3,
+            2
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            9,
+            17
+          ],
+          "replacement_lines": [
+            4,
+            4
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            19,
+            23
+          ],
+          "replacement_lines": [
+            6,
+            9
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            25,
+            29
+          ],
+          "replacement_lines": [
+            11,
+            11
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            43,
+            114
+          ],
+          "replacement_lines": [
+            25,
+            24
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            116,
+            124
+          ],
+          "replacement_lines": [
+            26,
+            25
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            131,
+            131
+          ],
+          "replacement_lines": [
+            32,
+            32
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            147,
+            147
+          ],
+          "replacement_lines": [
+            48,
+            47
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            149,
+            157
+          ],
+          "replacement_lines": [
+            49,
+            48
+          ]
+        },
+        {
+          "operation": "insert",
+          "source_lines": [
+            162,
+            161
+          ],
+          "replacement_lines": [
+            53,
+            54
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            182,
+            182
+          ],
+          "replacement_lines": [
+            75,
+            75
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            188,
+            188
+          ],
+          "replacement_lines": [
+            81,
+            81
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            191,
+            191
+          ],
+          "replacement_lines": [
+            84,
+            84
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            193,
+            193
+          ],
+          "replacement_lines": [
+            86,
+            86
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            199,
+            199
+          ],
+          "replacement_lines": [
+            92,
+            95
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            211,
+            575
+          ],
+          "replacement_lines": [
+            107,
+            106
+          ]
+        }
+      ]
+    },
+    {
+      "source": "privacy-v4/validate_evidence.py",
+      "source_sha256": "b867e95f6430b9aa1324f3eb867fb8a88c71d6e8c2fa82996afe5a341b32f416",
+      "source_bytes": 12929,
+      "replacement": "privacy-v5/validate_evidence.py",
+      "replacement_sha256": "9aaeec04f3a5c134a178dfb9f49a2847f7f571190adfe35e759ccde6d3aaa66f",
+      "replacement_bytes": 14665,
+      "edits": [
+        {
+          "operation": "delete",
+          "source_lines": [
+            5,
+            5
+          ],
+          "replacement_lines": [
+            5,
+            4
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            10,
+            10
+          ],
+          "replacement_lines": [
+            9,
+            9
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            12,
+            19
+          ],
+          "replacement_lines": [
+            11,
+            15
+          ]
+        },
+        {
+          "operation": "delete",
+          "source_lines": [
+            25,
+            32
+          ],
+          "replacement_lines": [
+            21,
+            20
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            34,
+            35
+          ],
+          "replacement_lines": [
+            22,
+            22
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            39,
+            42
+          ],
+          "replacement_lines": [
+            26,
+            28
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            46,
+            46
+          ],
+          "replacement_lines": [
+            32,
+            32
+          ]
+        },
+        {
+          "operation": "insert",
+          "source_lines": [
+            50,
+            49
+          ],
+          "replacement_lines": [
+            36,
+            37
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            77,
+            77
+          ],
+          "replacement_lines": [
+            65,
+            81
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            81,
+            81
+          ],
+          "replacement_lines": [
+            85,
+            85
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            85,
+            87
+          ],
+          "replacement_lines": [
+            89,
+            93
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            92,
+            92
+          ],
+          "replacement_lines": [
+            98,
+            98
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            94,
+            94
+          ],
+          "replacement_lines": [
+            100,
+            100
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            98,
+            98
+          ],
+          "replacement_lines": [
+            104,
+            104
+          ]
+        },
+        {
+          "operation": "replace",
+          "source_lines": [
+            102,
+            102
+          ],
+          "replacement_lines": [
+            108,
+            108
+          ]
+        }
+      ]
+    }
+  ],
+  "bootstrap": {
+    "source": "privacy-v4/manifest_checks.py",
+    "source_sha256": "8b25831f0710f7783afa376b35e84eec7c11945414521b2f383b770b4958871d",
+    "replacement": "privacy-bootstrap-v5/run.py",
+    "replacement_sha256": "09b3bf45114e54a42eafee238583b0362d217f5e02b6d21d4e632880f25f3e76",
+    "replacement_bytes": 9656
+  },
+  "review_source": {
+    "reference": "data/logs/T835-578c3823.jsonl",
+    "sha256": "96a2aaa0a0a9fa0eb83e42b6c439333593189c7cbb682a6efe130e7ba47a13d7",
+    "reviewed_package": "privacy-v4",
+    "retained_verdict": "stop",
+    "new_package_independent_review": "INCOMPLETE"
+  },
+  "sibling_read_only_comparison": {
+    "reference": "sanitized-protocol-evidence-transfer/SECURITY_REVIEW_FIXES.md",
+    "lines": [
+      58,
+      75
+    ],
+    "sha256": "25065083115f42b664bd423897a401a930b49e296334b9c4705b5135772d4ae9",
+    "finding_record_sha256": "3d66516238e1449d74e984adc583aef56e056ca414e121444ccbab0d2a2dd5ee",
+    "compatibility": "frozen inputs and preservation helper ownership unchanged; no cross-checkout edits"
+  },
+  "prompt_changes": false,
+  "native_source_changes": false,
+  "review_retry": false,
+  "transfer_status": "no push or upload; historical identifying originals still withheld"
+}

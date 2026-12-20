@@ -1,0 +1,5 @@
+{
+  "required_symlink_probe_exit_code": 1,
+  "expected_capability_failure": true,
+  "reason": "Windows symlink privilege unavailable; mandatory CI probe fails rather than skips"
+}
