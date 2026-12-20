@@ -79,6 +79,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("test_workers", "Runs", "Test workers (pytest -n for local checks)", "int", config.TEST_WORKERS, min=1, max=64),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
+        _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
         _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
         _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
@@ -168,6 +169,8 @@ def current(raw: dict[str, Any], s: dict[str, Any]) -> tuple[Any, bool]:
         v = _state_value(s["key"])
         return v, v != s["default"]
     v = _get(raw, s["key"].split("."))
+    if s["key"] == "board_name":
+        return config.repair_name(v), bool(isinstance(v, str) and v.strip())
     if s["key"].startswith("events.levels.") and v is None and isinstance(_get(raw, ["events", "levels"]), dict) \
             and _get(raw, ["events", "levels"]):
         return s["default"], False                   # the file names its own levels without this one
@@ -311,6 +314,8 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
         return v, ""
     if t == "text":
         v = " ".join(str(v or "").split())
+        if s["key"] == "board_name" and v and v != config.repair_name(v):
+            return None, "Use up to 48 letters, digits, dots, underscores or hyphens"
         if len(v) > 300:
             return None, f"{title}: at most 300 characters"
         return v, ""

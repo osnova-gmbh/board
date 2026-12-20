@@ -497,6 +497,8 @@ def _run_owned_and_modes_scenario():
 
 if __name__ == "__main__":
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    from tests.claim_github import install
+    install()
     if os.environ.get("SWEEP_SCENARIO") == "owned_and_modes":
         _run_owned_and_modes_scenario()
         sys.exit(0)

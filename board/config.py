@@ -6,6 +6,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -172,6 +173,7 @@ def settings() -> dict[str, Any]:
 def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
+      board_name       public GitHub repair lease holder (default hostname)
       codex_model      the last-resort model Codex threads use ("" or missing: CODEX_MODEL)
       codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
@@ -191,6 +193,16 @@ def setting(name: str, default: Any = None) -> Any:
       windows_staging_verify  dict configuring bounded local Windows staging verification for cloud branches (staging_dir, enabled, auto_trigger, require_pass_for_merge, timeout_s, max_tests)"""
     v = settings().get(name)
     return default if v is None else v
+
+
+def repair_name(value: Any = "") -> str:
+    """The public identity shared by settings, GitHub comments and thread titles."""
+    name = value.strip() if isinstance(value, str) else ""
+    return re.sub(r"[^\w.-]", "-", name or socket.gethostname() or "board")[:48]
+
+
+def board_name() -> str:
+    return repair_name(setting("board_name"))
 
 
 def own_model(t: dict[str, Any] | None, engine: str) -> Any:

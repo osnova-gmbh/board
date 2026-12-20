@@ -25,6 +25,8 @@ class Recovery(unittest.TestCase):
     def setUp(self):
         with recovery.SqliteBoardStore.recovery_database(config.DATA) as db:
             db.execute("DELETE FROM prs")
+        from tests.claim_github import install
+        install()
         self.thread = {"id": "T1", "cwd": TEMP.name, "cloud": True, "run": "idle", "status": "working"}
         store.state.update(threads={"T1": self.thread}, messages=[])
         self.pr = {"headRefOid": HEAD, "headRefName": "feat/t1", "baseRefName": "main", "isCrossRepository": False,

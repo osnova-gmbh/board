@@ -419,7 +419,8 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import cloudhelper, cloudobserve, pr_recovery, watchdog
+    from . import claims, cloudhelper, cloudobserve, pr_recovery, watchdog
+    orch.WATCHES.append(claims.tick)
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(cloudobserve.tick)
     orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back

@@ -564,3 +564,17 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=3)
+
+
+def test_repair_board_name_defaults_and_persistence(tmp_path, monkeypatch):
+    import socket
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    spec = runsettings.by_key("board_name")
+    assert spec["default"] == config.repair_name(socket.gethostname())
+    assert config.board_name() == spec["default"]
+    assert runsettings.save("board_name", "board-1") == ""
+    assert runsettings.current(config.settings(), spec) == ("board-1", True)
+    assert config.board_name() == "board-1"
+    assert runsettings.save("board_name", "invalid name")
+    assert runsettings.save("board_name", reset=True) == ""
+    assert config.board_name() == spec["default"]

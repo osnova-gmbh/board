@@ -415,7 +415,9 @@ def pr_diff(cwd: str, number: str) -> dict[str, Any]:
 
 def ci_of(rollup: Any) -> str:
     """A pull request's checks (gh's statusCheckRollup): "red" when one failed, "green" when all passed, else pending or unknown."""
-    states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or [] if isinstance(c, dict)]
+    from . import policy
+    states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or []
+              if isinstance(c, dict) and not policy.repair_status(c)]
     if any(x in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for x in states):
         return "red"
     if "SUCCESS" in states and all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in states):

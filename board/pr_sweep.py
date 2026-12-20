@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from . import agents, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
+from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
@@ -214,12 +214,14 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
             return enabled() and idle(tid, pr_key=key) and cur.get("sweepRepairHead") != head
 
         def mark_owned():
-            cur = store.state["threads"].get(tid)
-            if isinstance(cur, dict):
-                cur["sweepRepairHead"] = head
+            lease.bind(tid)
+            store.state["threads"][tid]["sweepRepairHead"] = head
 
-        threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
-                        repairPr=number, repairRepo=repo)
+        with claims.claim(repo, number, tid) as lease:
+            if not lease:
+                return ""
+            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
+                            repairPr=number, repairRepo=repo)
         return tid
 
     text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
@@ -229,16 +231,22 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
 
     def eligible():
         return enabled() and idle(tid) and (bool(tid) or not any(
-            t.get("adoptedPr") == key for t in store.state["threads"].values()))
+            t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()))
 
-    if tid:
-        threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible,
-                        on_admit=lambda: t.update(adoptedHead=head))
-        return tid
-    eng, prov = _repair_engine(exclude=exclude_engines)
-    return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
-                              engine=eng, cloud=True, cloudProvider=prov, adoptedPr=key, adoptedHead=head,
-                              eligible=eligible, msg_flags={"auto": True, "by_orch": True})
+    with claims.claim(repo, number, tid) as lease:
+        if not lease:
+            return ""
+        if tid:
+            def adopted():
+                lease.bind(tid)
+                t["adoptedHead"] = head
+
+            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=adopted)
+            return tid
+        eng, prov = _repair_engine(exclude=exclude_engines)
+        return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
+                                  engine=eng, cloud=True, cloudProvider=prov, adoptedPr=key, adoptedHead=head,
+                                  on_created=lease.bind, eligible=eligible, msg_flags={"auto": True, "by_orch": True})
 
 
 def queue(repo, cwd, p, tid, *, default_branch=""):
@@ -447,7 +455,7 @@ def sweep(repo, w, prs, now):
             if not owner_idle:
                 owner_t = store.state["threads"].get(tid) or {} if tid else {}
                 if reason in ("merge conflict", "failed CI", "Trunk ejection", "stale") and status.cloud_blocked(owner_t):
-                    if budget and not any(t.get("adoptedPr") == key for t in store.state["threads"].values()):
+                    if budget and not any(t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()):
                         cloud_stuck_eng = str(cloud.provider(owner_t) or owner_t.get("engine") or "")
                     if notified != sig and enabled():
                         events.record_event(tid, "pr-recovery", f"{key} {reason}: {tid} is blocked on unresolved cloud request", "now")
@@ -485,6 +493,9 @@ def sweep(repo, w, prs, now):
             why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason
             owner = repair(repo, w["cwd"], p, why_reason, key, target_tid, exclude_engines={cloud_stuck_eng} if cloud_stuck_eng else None)
             with store.lock:
+                if not owner:
+                    hanging.pop(key, None)  # No lease or admission. Do not ask ORCH to duplicate it in the review round.
+                    continue
                 hanging[key]["owner"] = owner
                 if not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
