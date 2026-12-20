@@ -327,9 +327,9 @@ def _board_call(command: str, folder: str) -> bool:
     # One literal URL, no second transfer, config, proxy, redirect or output options.
     # shlex alone would erase the distinction between quoted JSON and Bash
     # brace expansion. Accept only complete literal tokens, never interpolation.
-    token = r"""(?:[a-zA-Z0-9_@./:-]+|'[^']*'|"(?:[^"\\]|\\["\\])*")"""
+    literal = r"""(?:[a-zA-Z0-9_@./:-]+|'[^']*'|"(?:[^"\\]|\\["\\])*")"""
     if (re.search(r"[\x00-\x1f$`]", command)
-            or not re.fullmatch(rf"curl(?: +{token})+", command)):
+            or not re.fullmatch(rf"curl(?: +{literal})+", command)):
         return False
     args = shlex.split(command)[1:]
     origin = f"http://127.0.0.1:{config.PORT}"
