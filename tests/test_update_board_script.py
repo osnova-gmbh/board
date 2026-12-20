@@ -112,6 +112,7 @@ class UpdateBoardTest(unittest.TestCase):
                 continue
             (seed / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, seed / name)
+        assert (seed / "server.py").is_file(), "git ls-files found nothing: the checkout under test is not a git work tree"
         git(seed, "init", "-q", "-b", "main")
         git(seed, "add", "-A")
         git(seed, "commit", "-q", "-m", "files under test")
