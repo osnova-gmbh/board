@@ -51,15 +51,30 @@ class RefusedSandbox(unittest.TestCase):
         claude = stand_in.make_claude(run / "bin")
         ctl = run / "ctl.json"
         ctl.write_text(json.dumps({"dir": str(run / "fake"), "busy_creates": 1}), encoding="utf-8")
-        cfg = {"claude": str(claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
-               "text": "continue", "poll": 1, "attach_since": "2026-01-01T00:00:00Z",
-               "relay_retry": {"failure": "session-refused", "attempt": 11}}
-        (run / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(run / "run.json")],
-                           capture_output=True, text=True, encoding="utf-8", timeout=60,
-                           env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
+        settings = run / "settings.json"
+        settings.write_text(json.dumps({"cloud_helper": False}), encoding="utf-8")
+        env = dict(os.environ, BOARD_CLAUDE=str(claude), BOARD_SETTINGS=str(settings), BOARD_DATA=str(run / "data"),
+                   FAKE_CLAUDE_CTL=str(ctl), **FAST)
+        # Use the actual launcher with the message fields from continue_cut_off.
+        # A first launch has no session to attach to, even after a restart.
+        plan = """
+import json
+from board.engines.base import RunContext
+from board.engines.cloud import ENGINE
+thread = {"cloud": True, "engine": "claude", "cloudRepos": ["https://github.com/o/r"],
+          "retry": {"relay": {"failure": "session-refused", "attempt": 11}}}
+msg = {"resumed": True, "attachSince": "2026-01-01T00:00:00Z"}
+print(json.dumps([ENGINE.plan_run(RunContext("T1", thread, m, name, "continue")).args
+                  for m, name in [(msg, "replacement"), ({}, "fresh")]]))
+"""
+        replacement, fresh = json.loads(subprocess.check_output([sys.executable, "-c", plan], cwd=HERE, env=env))
+        self.assertNotIn("attach_since", json.loads(pathlib.Path(replacement[-1]).read_text(encoding="utf-8")))
+        p = subprocess.run(replacement, capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
         self.assertEqual((run / "fake" / "creates.txt").read_text(), "1")
-        self.assertTrue(json.loads(p.stdout.splitlines()[-1])["is_error"])
+        result = json.loads(p.stdout.splitlines()[-1])
+        self.assertTrue(result["is_error"])
+        self.assertIn("12 times", result["result"])
+        self.assertFalse(json.loads(pathlib.Path(fresh[-1]).read_text(encoding="utf-8")).get("relay_retry"))
 
     def test_new_sessions_are_created_at_once_not_queued_board_wide(self):
         env = {k: v for k, v in os.environ.items() if k != "BOARD_CLOUD_LAUNCH_GAP"}

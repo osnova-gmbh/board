@@ -21,7 +21,7 @@ How (the route a board thread proved on 11 Dec 2026):
   watch   RemoteTrigger get_run_log every `poll` seconds: the session's replies after the message are written out
           as Claude's own stream-json lines (assistant text, then one "result"), which the board already reads.
           Each read goes back page by page to the last line already seen (a PC that slept missed many), and a
-          read while the turn goes on ends with {"type": "board.alive"}: the session still works. A read that fails
+          read while the turn goes on ends with {"type": "board.alive"}: the read worked. A read that fails
           says so: {"type": "board.unread", "at": <epoch>, "said": <the helper's own words>}. When those words are
           the account's usage limit, the board waits for the reset instead of counting the silence; the reads go on,
           slower, until one gets through. A read through the board's helper costs no model call and still works at
@@ -106,8 +106,7 @@ LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
 CUT = re.compile(r"…\s*\[\+\d+ chars\]\s*$")
 PAGES = 25                                # get_run_log pages read back at most (200 events each)
 QUIET_FAILS = 3                           # failed reads in a row before one is said
-# how long a session may show no event of its own and still be taken as working: past it the runner stops saying
-# "board.alive", so a session that went idle or hung without a result is closed by the board's watchdog as usual
+# Bound read heartbeats independently of the board's provider silence watchdog.
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 # the cloud refuses a task while the account runs too many at once ("env[error] Too many tasks at once. Try again in a
 # few minutes."): the session then sits idle with the task never begun, and nothing sends it again (19 Dec: 14 runs
@@ -248,9 +247,9 @@ def emit(ev):
 
 
 def resumed_attempts(cfg, kind):
-    """Only a replacement watcher inherits its interrupted operation's budget."""
+    """Consume the interrupted operation’s budget once, including before session creation."""
     saved = cfg.get("relay_retry") or {}
-    if cfg.get("attach_since") and saved.get("failure") == kind:
+    if saved.get("failure") == kind:
         cfg.pop("relay_retry", None)
         return saved["attempt"]
     return 0
@@ -1000,10 +999,9 @@ def working(since, lines, idle=None):
 
 
 def watch(cfg, sid, since, sent="", usage_since=""):
-    """Write out the session's replies after `since` until its turn ends. While the turn goes on, every read says so
-    ("board.alive"): the board never closes a cloud run for silence while its session still works, also when the PC
-    slept meanwhile. A session with no event of its own for IDLE is not working: no "board.alive" then. A read that fails is tried again, ever slower (a usage limit lasts hours); each one is told to
-    the board ("board.unread"), and only a few in a row are said (waking up, the network comes back late)."""
+    """Write out the session's replies after `since` until its turn ends. A successful poll before IDLE
+    emits board.alive to clear read failures. Only provider events count as progress. Failed reads retry
+    with backoff and report board.unread so the board can wait for an account reset."""
     global usage_seen
     seen: set[tuple[str, str]] = set()
     last, failed = "", resumed_attempts(cfg, "read")

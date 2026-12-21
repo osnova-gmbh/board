@@ -2031,6 +2031,17 @@ class OrchestratorOnAnEngineKnownOut(Base):
         self.assertEqual(msg["failoverFrom"], "claude")
         self.assertIn("failover", self.decisions("ORCH"))
 
+    def test_a_success_after_an_old_codex_outage_unblocks_the_next_orchestrator_start(self):
+        old = {"from": "codex", "to": "claude", "at": stamp(-2 * 86400), "until": stamp(2 * 86400)}
+        orch = self.thread("ORCH", run="idle", failovers=[old])
+        with store.lock:
+            continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(3 * 3600)})
+            self.assertTrue(continuity.clear("cloud:codex", started_at=stamp(-60)))
+        msg = self.message("ORCH", "What is open?", state="queued")
+        self.assertEqual(runs.engine_known_out("ORCH", msg), (False, msg))
+        self.assertEqual(orch["engine"], "codex")
+        self.assertTrue(continuity.is_out("claude"))
+
     def test_an_engine_that_is_in_starts_as_it_is(self):
         orch = self.thread("ORCH", run="idle")
         msg = self.message("ORCH", "What is open?", state="queued")

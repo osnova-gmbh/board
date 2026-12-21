@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Opens the board to the owner's own devices through Tailscale Serve (board/tailnet.py, docs/vps.md). Run as root on
 # the server after the owner has signed it in with `tailscale up`. Safe to run again.
-#   bash ~board/board/deploy/linux/enable-tailnet.sh [extra-login,...]
+#   bash /root/board-deploy/enable-tailnet.sh [extra-login,...]
 # The page is then https://<server>.<tailnet>.ts.net for the tailnet user who signed the server in (and any extra
 # logins given). Nothing is opened to the internet: Serve answers on the tailnet only, never through Funnel.
 set -euo pipefail

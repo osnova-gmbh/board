@@ -4,6 +4,7 @@ import os
 import subprocess
 import stat
 import sys
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -509,7 +510,9 @@ class CloudMerge(BoardCase):
         self.persist_native_push_evidence()
         now_iso = self.store.now()
         other_msg = {"id": "m_other", "thread": "T_OTHER", "state": "answered", "answeredAt": now_iso, "answer": "Original answer"}
+        # An existing summary keeps this merge test independent of installed summary engines.
         target_msg = {"id": "m_obs", "thread": "T9", "state": "stopped", "answeredAt": now_iso, "answer": self.store.CUT_OFF_ANSWER}
+        target_msg["summary"] = "Completed cloud work"
         self.store.state["threads"]["T_OTHER"] = {"id": "T_OTHER", "run": "idle", "status": "need"}
         self.store.state["threads"]["T9"].update(engine="codex", cloudToolEvents=False, cloudSid="remote-session",
                                                  cloudProvider="codex", runId="r_obs", cutOff="m_obs", run="idle", status="need")
@@ -522,12 +525,19 @@ class CloudMerge(BoardCase):
         final_answer = f"Done.\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"
         history = {"session": "s_obs", "history": [{"turn": {"id": "turn_1", "status": "completed"}, "items": [{
             "turnId": "turn_1", "item": {"type": "agentMessage", "phase": "final_answer", "text": final_answer}}]}]}
+        # The gh process logs its command before the worker saves the result. Keep
+        # background saving enabled until the merge worker finishes using BOARD_DATA.
+        before = set(threading.enumerate())
         with patch.object(self.store, "background", True):
             cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
+            for worker in threading.enumerate():
+                if worker not in before and getattr(worker, "_target", None) is self.cm._work:
+                    worker.join(timeout=10)
+                    self.assertFalse(worker.is_alive(), f"Merge worker still running: {worker.name}")
         self.assertFalse(cloudturns.has_guard("T9"))
-        deadline = time.monotonic() + 10
-        while not self.mutations and time.monotonic() < deadline:
-            time.sleep(0.05)
+        outcomes = [m for m in self.store.state["messages"] if m["thread"] == "T9" and m["state"] == "queued"]
+        self.assertEqual(len(outcomes), 1)
+        self.assertIn(self.sha, outcomes[0]["text"])
         self.assertEqual(self.mutations, [["pr", "merge", "12", "-R", "osnova-gmbh/board", "--admin", "--merge",
                                           "--match-head-commit", self.sha]])
         persisted = self.store.load()

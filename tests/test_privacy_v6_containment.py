@@ -22,7 +22,9 @@ def load_bootstrap() -> Any:
 def test_symlink_file_and_directory_escapes_are_rejected_and_the_canary_is_untouched() -> None:
     boot = load_bootstrap()
     with tempfile.TemporaryDirectory() as directory:
-        base = Path(directory)
+        # Match the bootstrap caller contract: Windows TEMP may use a short-name alias,
+        # while contained() resolves each target before comparing it with the package root.
+        base = Path(directory).resolve(strict=True)
         safe = base / "safe"
         safe.mkdir()
         (safe / "ok.txt").write_bytes(b"ordinary\n")
