@@ -136,7 +136,7 @@ def test_placement(tmp_path: Path, isolated_board: Path, monkeypatch: pytest.Mon
 
     con = sqlite3.connect(f"file:{isolated_board / 'board.db'}?mode=ro", uri=True)
     try:
-        row = con.execute("SELECT body_json FROM threads WHERE id = 'R_PLACE'").fetchone()
+        row = con.execute("SELECT body_json FROM threads WHERE display_id = 'R_PLACE'").fetchone()
     finally:
         con.close()
     assert row is not None
