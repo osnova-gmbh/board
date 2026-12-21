@@ -215,3 +215,13 @@ The Linux REFUSED receipt establishes the disabled setting on the responding
 Linux host only; it does not establish the settings or health of an unseen
 Windows host. A fresh request should wait until this routing/configuration
 condition changes, avoiding a repeated zero-test Linux refusal.
+
+Additional connection-record cross-check: docs/evidence/windows-nightly-gap.md
+contains a historical report of an online Windows Tailscale peer named
+`laptop`. This is a candidate machine identity, not a configured Board URL,
+SSH mapping, staging path, or authenticated connection in this environment.
+Its current availability was not observed here; no peer IP was inferred or
+probed. /home/agent/.local/share/board is also absent, neither XDG_CONFIG_HOME
+nor XDG_DATA_HOME overrides the normal discovery locations, and this worktree
+has no data directory. These checks cover the Board-specific user-data path
+without searching unrelated cached credentials.
