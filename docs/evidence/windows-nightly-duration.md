@@ -85,3 +85,35 @@ failure files above against the pushed current head. Keep promotion #1230 and
 T17 cloud merge work with their existing owners. Main remains unverified/red;
 completion requires repairing the remaining failures, passing the Windows
 handoff, one checked staging PR, normal promotion, and a green main full run.
+
+## Additional comparison: main run 50616383736 (order mpngami7)
+
+Reused the same completed full Windows run 50863312680; no duplicate run or
+repair was started. Main run 50616383736 tested
+28555e6bd8d0f69985bf79edf41c85cb43f633a7 (job 156184065958). Its final log
+records exactly these two failures:
+
+- `tests/test_done_check_refused_twice.py::RefusedTwice::test_new_commit_between_reports_allows_the_engine_to_continue`:
+  `AssertionError: True is not false : Board thread leaked: Thread-2294 (read_run)`.
+- `tests/test_privacy_v6_containment.py::test_symlink_file_and_directory_escapes_are_rejected_and_the_canary_is_untouched`:
+  `ValueError: MANIFEST_ESCAPE`.
+
+That main run ended with 2 failed, 4613 passed, 30 skipped, 6 xfailed and
+5403 passing subtests in 1525.03s.
+
+Full Windows job 156990613328 from run 50863312680, tested head
+217de59a5db8c80f7765a32ca573e0a76017f668, explicitly records:
+
+- **PASSED** new-commit-after-two-refusals at `2026-12-21T18:09:44.0956178Z`
+  (`gw3`, 32%).
+- **PASSED** symlink containment at `2026-12-21T18:16:18.0334588Z`
+  (`gw3`, 66%). This is a pass, not a privilege skip.
+
+PR #1228 merge 28fb40a665443b1438f6c9ea570a16ea89d4eb54 is an ancestor of
+the tested full-run head. Its three repaired test/helper files
+(`tests/real_decisions.py`, `tests/test_decision_run_cleanup.py`, and
+`tests/test_privacy_v6_containment.py`) have no diff between that merge and
+the tested head. Thus the same full-suite run verifies both failures with
+#1228's fixes present. This documentation update does not change tested code.
+The overall full run remains failed for the five separate failures listed
+above; these two passes do not establish green main or complete the task.
