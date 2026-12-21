@@ -117,3 +117,41 @@ the tested head. Thus the same full-suite run verifies both failures with
 #1228's fixes present. This documentation update does not change tested code.
 The overall full run remains failed for the five separate failures listed
 above; these two passes do not establish green main or complete the task.
+
+## Windows helper refusal wv-e63a246a
+
+The requested verification at 346aca8de8a4b3ec9a5691a65012c256ef9a7309 was
+REFUSED on Linux, targeted mode, zero tests and zero duration, with worktree
+cleanup confirmed. The receipt reports that Windows staging verification is
+disabled and staging_dir is not configured. This is a configuration/routing
+blocker, not a failing Windows test and not a passing receipt.
+
+The helper checks its enabled setting before checking its native platform
+(board/winverify.py). Enabling it on the current Linux host would next refuse
+because the host is not win32; it would not supply Windows verification. Do
+not enable allow_non_windows or weaken require_pass_for_merge to get past it.
+
+The selected cloud machine is Linux and currently exposes no configured
+Windows Board endpoint, BOARD_REMOTE/BOARD_URL/BOARD_STAGING/BOARD_WIN_VERIFY
+environment bindings, outbound identity bindings, or secret bindings. The
+Windows PC's settings are not available in this repository. No runtime
+settings or running Main instance were changed.
+
+Required action on the actual Windows Board host: preserve its existing
+board-settings.json entries and set windows_staging_verify.enabled=true and
+windows_staging_verify.staging_dir to the actual dedicated, isolated clone of
+osnova-gmbh/board on that Windows machine (not Main and not a worktree sharing
+Main's Git storage). Retain auto_trigger=true and require_pass_for_merge=true.
+Use docs/two-environments.md's Cloud-to-Staging Windows Verification Helper
+procedure, and confirm GET /api/threads/win-verify reports the intended host
+and staging checkout through the existing authenticated Board connection.
+Supply that authorized connection if this cloud thread is expected to do the
+configuration itself; no such connection is currently configured here.
+
+After the Windows owner confirms native routing and configuration, issue a
+fresh request pinned to this branch's then-current pushed full SHA, selecting
+tests/test_cloud_shared_reads.py, tests/test_cloud_launch_wait.py, and
+tests/test_live_request_path_at_scale.py. Include the two #1228 regression
+files if a native receipt is wanted for them as well; their existing full
+hosted Windows passes are already recorded above and need no duplicate hosted
+run. Do not retry the same disabled Linux helper before this condition changes.
