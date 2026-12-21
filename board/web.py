@@ -1811,12 +1811,14 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
-            if engine == CODEX:
+            with store.lock:
+                cloud_thread = bool((store.state["threads"].get(tid) or {}).get("cloud"))
+            if cloud_thread and engine == CODEX:
                 from .engines import codex_cloud
                 codex_cloud.missing()               # warm the capability cache before a cloud provider change
-            if engine == ANTIGRAVITY:
+            if cloud_thread and engine == ANTIGRAVITY:
                 from .engines import antigravity_cloud
-                antigravity_cloud.missing()
+                antigravity_cloud.missing()         # (three CLI runs, slow on a cold start: only a cloud thread needs them)
             source = self._creator()
             with store.lock:
                 why = threads.change_engine(tid, engine, model, source=source)
