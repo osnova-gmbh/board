@@ -4,11 +4,9 @@ import json
 import os
 import pathlib
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 import unittest
 from unittest import mock
