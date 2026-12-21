@@ -12,6 +12,11 @@ on:
     branches: [main, staging]
   merge_group:
   workflow_dispatch:
+    inputs:
+      focused_windows_commit:
+        description: Optional full source SHA for the three focused Windows regression tests
+        type: string
+        default: ""
 
 # A newer push to the same regular pull request supersedes its run.
 # Trunk queue runs are not cancelled once started.
@@ -181,3 +186,47 @@ jobs:
           cache-suffix: windows-tests
       - name: Windows smoke tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --windows-smoke --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+
+  focused-windows:
+    name: Focused Windows regressions
+    if: github.event_name == 'workflow_dispatch' && inputs.focused_windows_commit != ''
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.focused_windows_commit }}
+          persist-credentials: false
+      - name: Verify exact source commit
+        shell: pwsh
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.focused_windows_commit }}
+        run: |
+          if ($env:EXPECTED_SOURCE_COMMIT -notmatch '^[a-f0-9]{40}$') { throw 'Expected a full source SHA' }
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SOURCE_COMMIT) { throw 'Source commit mismatch' }
+          if (git status --porcelain --untracked-files=no) { throw 'Tracked checkout is not clean' }
+          $actual | Set-Content source-commit.txt
+          Write-Host "TESTED SOURCE COMMIT: $actual"
+      - uses: astral-sh/setup-uv@v6
+      - name: Run named regressions with complete tracebacks
+        shell: pwsh
+        run: |
+          $targets = @(
+            'tests/test_cloud_merge.py::CloudMerge::test_a_finished_native_cloud_turn_with_a_merge_request_merges_through_the_real_handler',
+            'tests/test_done_check_refused_twice.py::RefusedTwice::test_new_commit_between_reports_allows_the_engine_to_continue',
+            'tests/test_privacy_v6_containment.py::test_symlink_file_and_directory_escapes_are_rejected_and_the_canary_is_untouched'
+          )
+          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest @targets -vv --tb=long --full-trace -rA -p no:cacheprovider --junitxml=windows-focused-results.xml 2>&1 | Tee-Object -FilePath windows-focused.log
+          $testExit = $LASTEXITCODE
+          exit $testExit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: focused-windows-results
+          path: |
+            source-commit.txt
+            windows-focused.log
+            windows-focused-results.xml
+          if-no-files-found: error
+          retention-days: 14
