@@ -101,6 +101,10 @@
  "_pr_unqueued_minutes": "Minutes a green, mergeable own-org PR may sit unqueued before standing PR recovery queues it.",
  "pr_stale_hours": 24,
  "_pr_stale_hours": "Hours of inactivity after which an open own-org PR is classified as stale by standing PR recovery.",
+ "self_update": {
+  "canary_timeout_s": 12
+ },
+ "_self_update": "Self-update canary. canary_timeout_s: seconds the probe of a new commit may take once its worktree exists (12 is the floor; raise it on a slow or busy PC). Making the worktree has its own, longer bound. A canary that only runs out of time never marks a commit bad: it is tried again later, and held with a 'PC too slow' reason after three timeouts.",
  "windows_staging_verify": {
   "enabled": false,
   "staging_dir": "",
