@@ -8,7 +8,7 @@ from typing import Any, cast
 from . import fence
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
-from . import holds, startwhen
+from . import holds, pr_replacements, startwhen
 from . import assessments, classifier
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
@@ -1525,6 +1525,11 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
         if state == "OPEN":
             return "pr_unmerged", f"PR {ref} is still open/unmerged (checks: {pr_now.get('checks', 'unknown')})"
         if state == "CLOSED":
+            if pr_replacements.verified(tid, t, ref, repo):
+                for required in pr_replacements.required_merges(tid, repo):
+                    if required not in refs:
+                        refs.append(required)
+                continue
             return "pr_unmerged", f"PR {ref} was closed without merging"
         if state != "MERGED":
             return "pr_unknown", f"PR {ref} has unexpected state {state or 'unknown'}"

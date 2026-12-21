@@ -26,7 +26,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.sweep_performance
     name: tests (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 30
+    # Full suites already take 26+ minutes; retain a bound with room for runner variance.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -35,7 +36,15 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: nightly-windows
       - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results.xml -p no:cacheprovider
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-full-suite-results
+          path: windows-results.xml
+          if-no-files-found: warn
+          retention-days: 14
 
   sweep-performance:
     if: github.event_name == 'workflow_dispatch' && inputs.sweep_performance

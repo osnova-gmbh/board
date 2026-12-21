@@ -133,6 +133,23 @@ def check_log(log):
     assert "Traceback" not in content and "KeyError" not in content, content
 
 
+def wait_for_board_startup_passes(page):
+    """Wait until the board's own start-up passes are done before reading a row order.
+
+    A pass re-times the threads it handles: the watchdog surfaces a parked thread to Needs You by writing the
+    question it asks and a new "updated", and the list is ordered by a thread's latest activity. A row order read
+    while that pass is in flight races it - the surfaced rows jump to the top under the check (seen as T506 taking
+    T546's place). Wait for the pass, then read: it runs once, so the order holds afterwards.
+    """
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        threads = page.request.get("/api/state").json()["threads"].values()
+        if all(t.get("needs") for t in threads if t.get("parked") and t.get("status") == "need"):
+            return
+        time.sleep(0.25)
+    raise AssertionError("the board's start-up passes did not settle")
+
+
 def check_payload(page):
     response = page.request.get("/api/state", headers={"Accept-Encoding": "gzip"})
     assert response.status == 200 and response.headers["content-encoding"] == "gzip"
@@ -516,7 +533,8 @@ def test_board(tmp_path):
             ctx = browser.new_context(base_url=url, viewport=desktop,
                                       record_video_dir=OUT / "videos" if final and record else None)
             page = ctx.new_page()
-            page.set_default_timeout(6000)
+            # No cold-load limit is asserted here, only that the page loads; a busy machine can take longer than 6 s.
+            page.set_default_timeout(30000)
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
             page.on("response", lambda r: errors.append((r.status, r.url)) if r.status >= 400 else None)
@@ -548,6 +566,7 @@ def test_board(tmp_path):
                 if final:
                     median = statistics.median(timings)
                     print(f"cold median {median:.1f} ms")
+                    wait_for_board_startup_passes(page)
                     state_size, warm = check_payload(page)
                     check_accept_layout(page)
                     capture(page, screenshots, "01_desktop_1440_main.png", "main")

@@ -2,7 +2,7 @@
 #   update-board.ps1 [-NonInteractive] [-Check] [-WaitTimeoutSeconds N]
 # BOARD_PORT (7820) and BOARD_DATA (.\data) work as for start-board.cmd. The branch is the checkout's own upstream (main or staging).
 # Steps: refuse a dirty tree, wait until no thread has a live run (read from BOARD_DATA\board.db), fetch, fast-forward only,
-# py_compile + node --check, restart gracefully, wait for /api/health, confirm the threads that were active are still there.
+# py_compile + node --check, restart, wait for /api/health, confirm the threads that were active are still there.
 # -Check changes nothing. Without -NonInteractive it pauses before closing, so a double-click window stays readable.
 param([switch]$NonInteractive, [switch]$Check, [int]$WaitTimeoutSeconds = $(if ($env:BOARD_UPDATE_WAIT) { [int]$env:BOARD_UPDATE_WAIT } else { 10800 }))
 $ErrorActionPreference = "Continue"
@@ -31,10 +31,15 @@ function Get-Health {
   try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$port/api/health"; if ($r.StatusCode -eq 200) { return ($r.Content | ConvertFrom-Json) } } catch {}
   return $null
 }
-function Get-Active {   # $null = database unreadable
-  $out = & $py -I (Join-Path $dir "scripts\running_threads.py") --data $data
-  if ($LASTEXITCODE -ne 0) { return $null }
-  return @($out | Where-Object { $_ })
+function Get-Active {   # Ok = $false when board.db is unreadable; Ids = thread codes with a live run (possibly none)
+  $out = & $py -I (Join-Path $dir "scripts\running_threads.py") --data $data 2>$null
+  if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Ids = @() } }
+  return [pscustomobject]@{ Ok = $true; Ids = @($out | Where-Object { $_ }) }
+}
+function Start-Board {   # start-board.cmd clears the CODEX_* variables of an agent's shell, as for any other start
+  New-Item -ItemType Directory -Force -Path (Join-Path $data "logs") | Out-Null
+  $env:BOARD_NO_BROWSER = "1"
+  Start-Process -FilePath (Join-Path $dir "start-board.cmd") -WorkingDirectory $dir -WindowStyle Hidden
 }
 function Short($s) { $s.Substring(0, 7) }
 
@@ -53,8 +58,9 @@ if ($old -eq $new) { Say "already up to date at $(Short $old)" } else { Say "upd
 
 # 2. what is running
 $up = [bool](Get-Health)
-$ids = Get-Active
-if ($null -eq $ids) { if ($up) { Fail "the board is running but $data\board.db is unreadable; not touching it" }; $ids = @() }
+$act = Get-Active
+if (-not $act.Ok -and $up) { Fail "the board is running but $data\board.db is unreadable; not touching it" }
+$ids = @($act.Ids)
 Say ("board " + $(if ($up) { "running" } else { "stopped" }) + "; active threads: " + $(if ($ids.Count) { $ids -join "," } else { "none" }))
 if ($Check) { Say "check only: nothing changed"; Finish 0 }
 
@@ -64,8 +70,9 @@ while ($up -and $ids.Count -gt 0) {
   if ((Get-Date) -ge $deadline) { Fail "runs still going after ${WaitTimeoutSeconds}s: $($ids -join ',')" }
   Say "waiting for runs to finish: $($ids -join ',')"
   Start-Sleep -Seconds 10
-  $ids = Get-Active
-  if ($null -eq $ids) { Fail "board.db became unreadable" }
+  $act = Get-Active
+  if (-not $act.Ok) { Fail "board.db became unreadable" }
+  $ids = @($act.Ids)
 }
 $before = @($ids)
 
@@ -87,22 +94,22 @@ if ($old -ne $new) {
 # 5. restart
 if ($up) {
   if ($old -eq $new) { Say "nothing new; the board keeps running"; Finish 0 }
-  $ids = Get-Active
-  if ($null -eq $ids) { Fail "board.db became unreadable" }
+  $act = Get-Active
+  if (-not $act.Ok) { Fail "board.db became unreadable" }
+  $ids = @($act.Ids)
   if ($ids.Count) { $before = @($ids); Say "a run started meanwhile ($($ids -join ',')); the board resumes it after the restart" }
-  # stop the server that owns the port (agents re-attach after a restart), then start it again
+  # stop the server that owns the port (agents re-attach after a restart), then start it again. The board's own restart
+  # request answers only to the board page's session, so a script cannot use it. Its state is written moments after
+  # every change; wait a few seconds so the last answer is saved before the process goes.
+  Start-Sleep -Seconds 5
   $owner = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
   if (-not $owner.Count) { Fail "cannot find the process listening on port $port; restart the board by hand" }
   foreach ($id in $owner) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Seconds 2
   if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Fail "port $port is still in use after stopping the server; not starting a second one" }
-  New-Item -ItemType Directory -Force -Path (Join-Path $data "logs") | Out-Null
-  $env:BOARD_NO_BROWSER = "1"
-  Start-Process -FilePath $py -ArgumentList "-I", "server.py" -WorkingDirectory $dir -WindowStyle Minimized
+  Start-Board
 } else {
-  New-Item -ItemType Directory -Force -Path (Join-Path $data "logs") | Out-Null
-  $env:BOARD_NO_BROWSER = "1"
-  Start-Process -FilePath $py -ArgumentList "-I", "server.py" -WorkingDirectory $dir -WindowStyle Minimized
+  Start-Board
 }
 
 # 6. health
@@ -116,12 +123,23 @@ for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
 if (-not $ok) { Fail "the board did not report health on commit $want within 3 minutes (see $data\logs)" }
 Say "board healthy on port $port at $want"
 
-# 7. previously active threads
+# 7. previously active threads: each must still exist, and one that was running must run again (agent process alive)
 if ($before.Count) {
-  $out = & $py -I (Join-Path $dir "scripts\running_threads.py") --data $data --states ($before -join ",")
-  if ($LASTEXITCODE -ne 0) { Fail "board.db unreadable after the restart" }
-  foreach ($tid in $before) { if (-not ($out | Where-Object { $_ -like "$tid=*" })) { Fail "thread $tid is missing after the restart" } }
-  Say "threads that were active are present after the restart: $($out -join ' ')"
+  $list = $before -join ","
+  $states = @()
+  # the board brings cut-off threads back a few at a time (board/app.py RELAUNCH_PER_ROUND, RELAUNCH_GAP): allow for that
+  $rounds = [int]((60 + 10 * $before.Count) / 3)
+  for ($i = 0; $i -lt $rounds; $i++) {
+    $states = @(& $py -I (Join-Path $dir "scripts\running_threads.py") --data $data --states $list 2>$null)
+    if ($LASTEXITCODE -ne 0) { Fail "board.db unreadable after the restart" }
+    if (-not ($states | Where-Object { $_ -like "*=running-dead" })) { break }
+    Start-Sleep -Seconds 3
+  }
+  foreach ($tid in $before) {
+    if (-not ($states | Where-Object { $_ -like "$tid=*" })) { Fail "thread $tid is missing after the restart" }
+    if ($states | Where-Object { $_ -eq "$tid=running-dead" }) { Fail "thread $tid says running but its agent process is gone after the restart" }
+  }
+  Say "threads that were active, now: $($states -join ' ')"
 }
 Say "done"
 Finish 0
