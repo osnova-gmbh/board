@@ -18,7 +18,8 @@ OPEN = re.compile(
 REPO = re.compile(r"(?im)^\s*Repository\s+([\w.-]+/[\w.-]+)\b")
 FORWARD = re.compile(rf"(?im)^\s*(?:superseded|replaced) by\s+(?P<ref>{REF})(?![\w/#])")
 BACKWARD = re.compile(rf"(?im)^\s*replaces\s+(?P<ref>{REF})(?![\w/#])")
-VETO = re.compile(rf"(?im)^\s*(?:\d+[.)]\s*)?(?:merge|do not close|don't close|never close)\s+(?:PR\s+)?(?P<ref>{REF})\b")
+VETO = re.compile(rf"(?im)^\s*(?:\d+[.)]\s*)?(?P<action>merge|do not close|don't close|never close)\s+"
+                  rf"(?:the\s+)?(?:(?:PR|pull\s+request)\b\s*)?(?P<ref>{REF})\b")
 SHA = re.compile(r"[0-9a-f]{40}")
 FIELDS = ("number,url,state,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository,"
           "mergedAt,mergeCommit,statusCheckRollup,body,comments")
@@ -43,11 +44,24 @@ def _instructions(tid: str) -> list[str]:
     return result
 
 
+def _task_repo(text: str, fallback: str) -> str:
+    named = {m[1].lower() for m in REPO.finditer(text)}
+    return next(iter(named)) if len(named) == 1 else fallback if not named else ""
+
+
+def required_merges(tid: str, repo: str) -> list[str]:
+    """Explicit required merges remain obligations even when the reply omits them."""
+    refs: set[str] = set()
+    for text in _instructions(tid):
+        task_repo = _task_repo(text, repo)
+        refs.update(_ref(m["ref"], task_repo) for m in VETO.finditer(text) if m["action"].lower() == "merge")
+    return sorted(refs)
+
+
 def _intent(tid: str, old_ref: str, repo: str) -> tuple[str, str] | None:
     intents: set[tuple[str, str]] = set()
     for text in _instructions(tid):
-        named = {m[1].lower() for m in REPO.finditer(text)}
-        task_repo = next(iter(named)) if len(named) == 1 else repo if not named else ""
+        task_repo = _task_repo(text, repo)
         if old_ref in {_ref(m["ref"], task_repo) for m in VETO.finditer(text)}:
             return None
         closes = {_ref(m["old"], task_repo) for m in CLOSE.finditer(text)}

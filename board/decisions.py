@@ -1526,6 +1526,9 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
             return "pr_unmerged", f"PR {ref} is still open/unmerged (checks: {pr_now.get('checks', 'unknown')})"
         if state == "CLOSED":
             if pr_replacements.verified(tid, t, ref, repo):
+                for required in pr_replacements.required_merges(tid, repo):
+                    if required not in refs:
+                        refs.append(required)
                 continue
             return "pr_unmerged", f"PR {ref} was closed without merging"
         if state != "MERGED":

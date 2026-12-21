@@ -29,6 +29,8 @@ same full head SHA. The replacement must use the requested head branch, have
 green checks, a merge timestamp and a full merge commit. Existing tracked head
 and merge-commit bindings must agree. Both PRs' checks must be green. Missing or
 ambiguous evidence fails closed. Other referenced PRs are checked normally.
+Explicit PR merge instructions in the trusted task are also checked when a
+replacement is allowed, even if the completion report leaves those PRs out.
 
 The exception does not waive remaining work, pending messages, review/probe
 requirements or live-verification proof. The sanitized historical replay in

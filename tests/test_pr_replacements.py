@@ -125,6 +125,11 @@ print(json.dumps(check("T5",t,report)))''',
         self.records.write_text(json.dumps(self.github), encoding="utf-8")
         report = REPLAY["report"] + f"\nRequired PR {REPLAY['repo']}#444 is still unmerged."
         self.assertEqual(self.guard(report=report)[0], "pr_unmerged")
+        for directive in ("Merge PR #444.", "Merge PR#444.", f"Merge pull request {REPLAY['repo']}#444."):
+            with self.subTest(directive=directive):
+                self.assertEqual(self.guard(text=REPLAY["assignment"] + "\n" + directive)[0], "pr_unmerged")
+        self.assertEqual(self.guard(text=REPLAY["assignment"] + "\nMerge PR #445.")[0], "pr_unknown")
+        self.assertEqual(self.guard(text=REPLAY["assignment"] + "\n> Merge PR #444."), ["", ""])
         self.assertEqual(self.guard(binding={"ref": f"{REPLAY['repo']}#445"})[0], "pr_unmerged")
         self.assertEqual(self.guard(binding={"head": "b" * 40})[0], "pr_unmerged")
         self.assertEqual(self.guard(binding={"mergeCommit": "b" * 40})[0], "pr_unmerged")
