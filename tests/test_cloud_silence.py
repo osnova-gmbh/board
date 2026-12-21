@@ -14,7 +14,7 @@ import pytest
 
 from test_cloud_helper import HERE, Stage
 
-IDLE = 6
+IDLE = 30
 # runs.tail polls for exit every ten 0.2 s sleeps and confirms it a second later.
 # Allow scheduling slack after the final result, still well below the 12 s tool gap.
 QUIET = 5
@@ -82,20 +82,20 @@ def iso(at):
 
 
 @pytest.mark.parametrize("scenario", ["silent", "progress", "tool"])
-def test_cloud_session_silence_is_measured_after_its_idle_window(tmp_path, scenario):
+def test_only_provider_events_reset_cloud_silence(tmp_path, scenario):
     stage = Stage(tmp_path)
     try:
         stage.helper()
         started = time.time()
         session_events = [[started, "assistant", "session began"]]
-        idle = IDLE
         if scenario == "progress":
             session_events += [[started + n, "assistant", f"progress {n}"] for n in range(2, PERIOD, 2)]
         elif scenario == "tool":
-            idle = PERIOD + 4
             session_events += [[started + 1, "tool_use Bash", json.dumps({"command": "long operation"})],
                                [started + PERIOD - 1, "tool_result", "operation finished"]]
-        if scenario != "silent":
+        if scenario == "silent":
+            session_events.append([started + PERIOD, "result", "success is_error=false — too late"])
+        else:
             session_events += [[started + PERIOD, "assistant", "session finished"],
                                [started + PERIOD + 0.1, "result", "success is_error=false — session finished"]]
         fake = tmp_path / "fake"
@@ -107,8 +107,8 @@ def test_cloud_session_silence_is_measured_after_its_idle_window(tmp_path, scena
         }), encoding="utf-8")
         env = stage.env(BOARD_DATA=str(stage.data), BOARD_CLAUDE=stage.claude, BOARD_CANARY="0",
                         BOARD_SETTINGS=str(tmp_path / "settings.json"), BOARD_AUTHORITY=str(tmp_path / "authority.md"),
-                        BOARD_CLOUD_IDLE_S=str(idle), BOARD_STALL_QUIET_S=str(QUIET),
-                        BOARD_STALL_TOOL_S=str(QUIET), BOARD_WATCH_EVERY_S="0.1",
+                        BOARD_CLOUD_IDLE_S=str(IDLE), BOARD_STALL_QUIET_S=str(QUIET),
+                        BOARD_STALL_TOOL_S=str(PERIOD + QUIET), BOARD_WATCH_EVERY_S="0.1",
                         BOARD_CLOUD_PROBE_QUIET_S="300")
         p = subprocess.Popen([sys.executable, "-c", BOARD, str(tmp_path)], cwd=HERE, env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
@@ -127,10 +127,10 @@ def test_cloud_session_silence_is_measured_after_its_idle_window(tmp_path, scena
         assert observed["returncode"] is not None, observed
         if scenario == "silent":
             stalled = observed["stalled_at"]
-            assert IDLE + QUIET - 1 <= stalled - started < IDLE + QUIET + 5, observed
-            assert QUIET - 0.3 <= stalled - observed["last_output"] < QUIET + 3, observed
-            # Reads kept succeeding after the idle window, without adding anything to the runner log.
-            assert reads[-1]["at"] - started >= IDLE + QUIET - 1, reads[-3:]
+            # Empty polls still write heartbeats right up to the watchdog decision.
+            assert QUIET - 0.3 <= stalled - started < PERIOD < IDLE, observed
+            assert stalled - observed["last_output"] < QUIET / 2, observed
+            assert sum(e["type"] == "board.alive" for e in events) >= 3, log
             assert msg["state"] == "failed" and msg["stalled"] == 1, msg
             assert "no output for 1 min: the board closed this run so the queue goes on" in msg["live"], msg
             assert msg["answer"].startswith(

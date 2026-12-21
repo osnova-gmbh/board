@@ -479,10 +479,13 @@ def refused_exe(exe: str) -> str:
         return (f"{exe} is a .cmd/.bat script, which the board won't start (cmd.exe would read the message as commands). "
                 "Install the program's .exe, or set BOARD_CLAUDE to it.")
     return ""
-# every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv)
+# every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv).
+# --no-optional-locks: "git status" otherwise takes index.lock to save its refreshed index. Killed by a time limit or a
+# board stop meanwhile, it leaves the empty lock behind, and every later commit in that folder fails.
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
             "-c", "diff.external=", "-c", "core.pager=cat", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
-            "-c", "gpg.program=false", "-c", "core.sshCommand=false", "-c", "credential.helper=", "--no-pager"]
+            "-c", "gpg.program=false", "-c", "core.sshCommand=false", "-c", "credential.helper=", "--no-pager",
+            "--no-optional-locks"]
 
 
 NO_FAST = '{"fastMode": false}'   # never fast mode on board runs: it bills extra credits beyond the subscription (user, 3 Dec)

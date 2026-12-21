@@ -126,6 +126,48 @@ def test_runs_keep_working_when_the_shared_helper_dies_under_them(stage):
     assert after == set(sids), after
 
 
+def test_http_read_failures_report_unread_until_the_session_recovers(stage):
+    sid = "session_recover"
+    now = time.time()
+    statuses: list[int] = []
+
+    class Log(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # The first read attaches to a working session. Only the next poll can report it alive.
+            status = {1: 403, 2: 503}.get(len(statuses), 200)
+            statuses.append(status)
+            if len(statuses) == 1:
+                body = f"[{iso(now - 5)}] assistant: Still running"
+            elif status == 403:
+                body = json.dumps({"error": "cloud session session_other is archived"})
+            elif status == 503:
+                body = "Service unavailable"
+            else:
+                body = f"[{iso(now)}] result: success is_error=false — recovered"
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Log) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            stage.control(log_port=server.server_port)
+            stage.helper()
+            run = attach(stage, sid, now)
+            seen = events(run, 30)
+            assert statuses == [200, 403, 503, 200]
+            assert not any(e["type"] == "board.alive" for e in seen), said(run)
+            unread = [e for e in seen if e["type"] == "board.unread"]
+            assert [e["said"] for e in unread] == ["HTTP 403", "HTTP 503"]
+            assert seen[-1]["type"] == "result" and not seen[-1]["is_error"]
+            assert "recovered" in seen[-1]["result"]
+            assert not stage.records("cloud-send") and not stage.records("cloud-helper")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_first_archived_read_ends_a_watch_after_helper_restart(stage):
     """Simulate an HTTP refusal with the known send error. The live read status is unknown."""
     sid = "session_archived"

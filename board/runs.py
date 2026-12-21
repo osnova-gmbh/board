@@ -900,11 +900,13 @@ class RunActivity:
             return
         if ty == "board.finished":
             self.finished_at = time.monotonic()
-        # board.alive is bounded by the provider session's idle window. Relay
-        # accounting and polling must neither clear a wait nor buy more time.
+        if ty == "board.alive":
+            # A successful read clears a read failure even when it yielded no provider events.
+            self.unreadable, self.limit_until, self.limit_when = False, 0.0, ""
+            return
         if ev.get("board_note") or ev.get("source") == "board-usage":
             return
-        if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed", "board.alive")):
+        if not (events.shape(ev) or ty in ("user", "stream_event", "turn.completed", "turn.failed")):
             return
         if not replay:
             self.progress += 1
@@ -2524,8 +2526,11 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     out = []
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
+                or t.get("startWhen") or t.get("waitFor") \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t):
-            continue                         # a cloud-blocked thread goes on only by its cloud observer or the user
+            continue                         # a thread that waits to start, or on a condition, has its queue waiting on
+                                             # that, not on nothing; a cloud-blocked thread goes on only by its cloud
+                                             # observer or the user
         queued = queued_by_tid.get(tid)
         if not queued:
             continue

@@ -1,4 +1,5 @@
 """Starting the board: the clean-ups at start, the background loops, re-attaching running agents, then serving."""
+import signal
 import os
 import pathlib
 from functools import partial
@@ -257,6 +258,12 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
 _active_claim: list[tuple[Server, IO[str]]] = []
 
 
+def _terminate(_signum, _frame) -> None:
+    """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
+    (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    sys.exit(0)
+
+
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
     from . import federation
@@ -445,6 +452,8 @@ def main() -> None:
         from . import federation
         federation.start_if_enabled()
     quiet.STARTED.set()
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _terminate)
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()

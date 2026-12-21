@@ -1,4 +1,4 @@
-"""A signed relay may close, continue, switch or retire a thread in its own name; nobody else gets those controls.
+"""A signed relay may close, reopen, continue, switch or retire a thread in its own name.
 
 Real production HTTP server, real relay keys and signatures, OS-registered agent callers and the authoritative store."""
 import hashlib
@@ -30,8 +30,15 @@ class RelayPageActions(RelayBoard):
 
     def prepare_seed(self, seed):
         super().prepare_seed(seed)
+        if self._testMethodName == 'test_closed_queue_does_not_count_as_work':
+            seed['threads']['T5'].update(status='done', cloud=True, engine='codex')
+            seed['messages'].append({'id': 'old', 'thread': 'T5', 'state': 'queued',
+                                     'principal': 'board', 'text': 'old follow-up'})
         if self._testMethodName in ENGINE_CASES:      # Codex marked out by a usage limit until days from now
             seed['accounts'] = {'codex': {'kind': 'limit', 'until': '2099-01-01T00:00:00Z', 'at': '2026-12-18T02:44:00Z'}}
+        if self._testMethodName == 'test_signed_relay_clears_an_orphaned_thread_exclusion':
+            seed['threads']['T5']['failovers'] = [{'from': 'cloud:codex', 'to': 'claude',
+                                                   'at': '2026-12-18T02:44:00Z', 'until': '2099-01-01T00:00:00Z'}]
         if self._testMethodName in CLOUD_CASES:
             self.native_cloud_request(seed['threads']['T5'], seed['messages'])
 
@@ -87,10 +94,55 @@ class RelayPageActions(RelayBoard):
         self.assertFalse(self.by_user('T5'))
         self.assertNotIn('answeredElsewhere', saved['threads']['ORCH'])      # not "the user answered it"
 
-    def test_signed_relay_cannot_reopen_a_thread(self):
+    def test_signed_relay_reopens_one_closed_card_in_its_own_name(self):
+        self.relayed('/api/status', {'thread': 'T5', 'status': 'done'})
         before = self.snapshot()
-        self.relayed('/api/status', {'thread': 'T5', 'status': 'need'}, expected=403)
+        body = {'thread': 'T5', 'status': 'need', 'by': 'you', 'request_id': 'reopen-once'}
+        self.relayed('/api/status', body)
+        self.relayed('/api/status', body)
+        saved = self.snapshot()
+        card = saved['threads']['T5']
+        self.assertEqual((card['status'], card['run'], card['complete']), ('need', 'idle', False))
+        self.assertTrue(card['reopenedAt'])
+        self.assertNotEqual(card['episodeId'], before['threads']['T5'].get('episodeId', 'T5'))
+        self.assertEqual(saved['messages'], before['messages'])
+        self.assertEqual(saved['threads']['ORCH'], before['threads']['ORCH'])
+        self.assertFalse(self.calls.exists())
+        [entry] = [e for e in self.decisions() if e['decision'] == 'status-reopen']
+        self.assertEqual((entry['thread'], entry['by'], entry['source'], entry['via']), ('T5', BY, BY, VIA))
+        self.assertFalse(self.by_user('T5'))
+        self.relayed('/api/status', {'thread': 'T5', 'status': 'need'}, expected=409)
+        self.assertEqual(self.snapshot(), saved)
+
+    def test_reopen_cli_preserves_the_users_hold(self):
+        self.relayed('/api/status', {'thread': 'T6', 'status': 'done'})
+        held = self.snapshot()['threads']['T6']['hold']
+        code, result = self.call('--via', 'codex', 'reopen', 'T6')
+        self.assertEqual(code, 0, result)
+        card = self.snapshot()['threads']['T6']
+        self.assertEqual((card['status'], card['hold']), ('need', held))
+        self.relayed('/api/continue', {'thread': 'T6'}, expected=409)
+        self.assertFalse(self.calls.exists())
+
+    def test_signed_relay_cannot_reset_open_cards_or_set_other_statuses(self):
+        before = self.snapshot()
+        for tid in ('T5', 'ORCH'):
+            self.relayed('/api/status', {'thread': tid, 'status': 'need'}, expected=409)
+        for status in ('working', 'paused', None, ['need']):
+            self.relayed('/api/status', {'thread': 'T5', 'status': status}, expected=403)
         self.assertEqual(self.snapshot(), before)
+
+    def test_unsigned_forged_and_agent_callers_cannot_reopen_a_thread(self):
+        self.request('/api/status', {'thread': 'T5', 'status': 'done', 'by': 'you'})
+        self.refused_everywhere('/api/status', {'thread': 'T5', 'status': 'need'})
+
+    def test_closed_queue_does_not_count_as_work(self):
+        full = json.loads(self.request('/api/state')[1])
+        self.assertEqual(full['threads']['T5']['tab'], 'done')
+        lazy = json.loads(self.request('/api/state?lazy=1')[1])
+        self.assertEqual((lazy['tabCounts']['working'], lazy['tabCounts']['done']), (0, 1))
+        self.assertNotIn('T5', lazy['threads'])
+        self.assertEqual(self.snapshot()['messages'][0]['state'], 'queued')
 
     def test_unsigned_forged_and_agent_callers_cannot_close_a_thread(self):
         self.refused_everywhere('/api/status', {'thread': 'T5', 'status': 'done', 'by': 'you'})
@@ -168,6 +220,13 @@ class RelayPageActions(RelayBoard):
         [entry] = [e for e in self.decisions() if e['decision'] == 'engine-back']
         self.assertEqual((entry['engine'], entry['by']), ('codex', BY))
         self.relayed('/api/engines/back', {'engine': 'codex'}, expected=404)    # not marked out any more
+
+    def test_signed_relay_clears_an_orphaned_thread_exclusion(self):
+        self.assertNotIn('codex', self.snapshot().get('accounts') or {})
+        result = self.relayed('/api/engines/back', {'engine': 'codex'})
+        self.assertEqual(result['by'], BY)
+        self.assertTrue(self.snapshot()['threads']['T5']['failovers'][0]['clearedAt'])
+        self.relayed('/api/engines/back', {'engine': 'codex'}, expected=404)
 
     def test_unsigned_forged_and_agent_callers_cannot_say_an_engine_is_back(self):
         self.refused_everywhere('/api/engines/back', {'engine': 'codex'})

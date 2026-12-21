@@ -1,4 +1,5 @@
-"""update-board.sh against an isolated clone, a bare upstream and an ephemeral port: the real script, git, SQLite and server."""
+"""update-board.sh (linux, macOS) and update-board.ps1 (Windows) against an isolated clone, a bare upstream and an
+ephemeral port: the real script, git, SQLite and server."""
 import json
 import os
 import shutil
@@ -13,7 +14,12 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-POSIX = sys.platform != "win32" and shutil.which("git") and shutil.which("sh")
+WINDOWS = sys.platform == "win32"
+POSIX = not WINDOWS and shutil.which("git") and shutil.which("sh")
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+RUNNABLE = bool(shutil.which("git") and (POSIX or (WINDOWS and POWERSHELL)))
+# a real-shape row: the key is a UUID, the code people see is display_id and the body's id
+UUID = "3188e73b-85f9-4551-b64d-34294828d68e"
 
 
 def git(cwd, *args):
@@ -54,19 +60,92 @@ class SyntaxTest(unittest.TestCase):
         self.assertTrue(os.access(ROOT / "update-board.sh", os.X_OK))
 
 
-@unittest.skipUnless(POSIX, "update-board.sh runs on linux and macOS")
+class RunningThreadsTest(unittest.TestCase):
+    def db(self, rows, cards=()):
+        data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="running-threads-")))
+        con = sqlite3.connect(data / "board.db")
+        con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT, owner_principal_id TEXT, body_json TEXT NOT NULL, display_id TEXT)")
+        con.execute("CREATE TABLE permissions (id TEXT PRIMARY KEY, thread_id TEXT, seq INTEGER NOT NULL, state TEXT, created_at TEXT, body_json TEXT NOT NULL)")
+        for uid, code, run in rows:
+            con.execute("INSERT INTO threads (id, rev, status, updated_at, owner_principal_id, body_json, display_id) VALUES (?, 1, 'working', '', '', ?, ?)",
+                        (uid, json.dumps({"id": code, "run": run}), code))
+        for n, (thread_col, body_thread) in enumerate(cards):
+            con.execute("INSERT INTO permissions (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, 'waiting', '', ?)",
+                        (f"card{n}", thread_col, n, json.dumps({"id": f"c{n}", "thread": body_thread})))
+        con.commit()
+        con.close()
+        return data
+
+    def run_script(self, data, *args):
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/running_threads.py"), "--data", str(data), *args], capture_output=True, text=True)
+
+    def test_codes_are_printed_not_uuids(self):
+        data = self.db([(UUID, "T1264", "running"), ("2d0cc77d-c76e-4f74-bb5f-9e4ba899bb92", "T653", "idle")])
+        self.assertEqual(self.run_script(data).stdout.split(), ["T1264"])
+
+    def test_waiting_card_thread_is_not_active_whichever_way_the_card_names_it(self):
+        rows = [(UUID, "T1264", "running"), ("c3c8df44-e024-411e-98ae-9ece80425c03", "T1309", "running"), ("0d40863e-0f9b-43a2-81c4-46e80b0cf45c", "T423", "running")]
+        data = self.db(rows, cards=[(UUID, ""), ("", "T1309")])      # one card names its thread by UUID column, one by code in the body
+        self.assertEqual(self.run_script(data).stdout.split(), ["T423"])
+
+    def test_states_by_code_and_dead_agent(self):
+        data = self.db([(UUID, "T1264", "running"), ("2d0cc77d-c76e-4f74-bb5f-9e4ba899bb92", "T653", "idle")])
+        self.assertEqual(self.run_script(data, "--states", "T1264,T653,T9").stdout.split(), ["T1264=running", "T653=idle"])
+        con = sqlite3.connect(data / "board.db")
+        con.execute("UPDATE threads SET body_json=? WHERE display_id='T1264'", (json.dumps({"id": "T1264", "run": "running", "pid": 2 ** 22 + 12345}),))
+        con.commit()
+        con.close()
+        self.assertEqual(self.run_script(data, "--states", "T1264").stdout.split(), ["T1264=running-dead"])
+
+    def test_missing_or_unreadable_database_exits_2(self):
+        data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="running-threads-")))
+        self.assertEqual(self.run_script(data).returncode, 2)
+        (data / "board.db").write_bytes(b"not a database" * 100)
+        self.assertEqual(self.run_script(data).returncode, 2)
+
+
+class ScriptSyntaxTest(unittest.TestCase):
+    @unittest.skipUnless(WINDOWS and POWERSHELL, "PowerShell needed")
+    def test_powershell_script_parses(self):
+        code = "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:SCRIPT_UNDER_TEST,[ref]$null,[ref]$e); $e | ForEach-Object { $_.Message }; exit $e.Count"
+        done = subprocess.run([POWERSHELL, "-NoProfile", "-Command", code], capture_output=True, text=True,
+                              env={**os.environ, "SCRIPT_UNDER_TEST": str(ROOT / "update-board.ps1")})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+@unittest.skipUnless(RUNNABLE, "needs git and sh (linux, macOS) or PowerShell (Windows)")
 class UpdateBoardTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # the origin holds one commit of the files under test (tracked files, minus what a running board never reads); built
+        # once, then copied (hard links) for each test
+        cls.template_dir = tempfile.TemporaryDirectory(prefix="update-board-template-")
+        cls.addClassCleanup(cls.template_dir.cleanup)
+        seed = Path(cls.template_dir.name) / "seed"
+        seed.mkdir()
+        skip = ("tests/", "docs/", "board-skills/", "patches/", ".github/", ".worktrees/")
+        for name in git(ROOT, "ls-files").splitlines():
+            src = ROOT / name
+            if name.startswith(skip) or not src.is_file():
+                continue
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, seed / name)
+        assert (seed / "server.py").is_file(), "git ls-files found nothing: the checkout under test is not a git work tree"
+        git(seed, "init", "-q", "-b", "main")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "files under test")
+        cls.template = Path(cls.template_dir.name) / "origin.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(cls.template)], check=True)
+
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
         self.tmp = tmp
-        subprocess.run(["git", "clone", "-q", "--bare", str(ROOT), str(tmp / "origin.git")], check=True)
-        head = git(ROOT, "rev-parse", "HEAD")
-        git(tmp / "origin.git", "update-ref", "refs/heads/main", head)
-        git(tmp / "origin.git", "symbolic-ref", "HEAD", "refs/heads/main")
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.template), str(tmp / "origin.git")], check=True)
         subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(tmp / "board")], check=True)
         self.clone = tmp / "board"
         self.pusher = tmp / "pusher"
-        subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(self.pusher)], check=True)
+        subprocess.run(["git", "clone", "-q", "--no-checkout", str(tmp / "origin.git"), str(self.pusher)], check=True)
+        git(self.pusher, "reset", "-q")      # index = HEAD without a working tree: a commit here changes only what the test writes
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -77,20 +156,28 @@ class UpdateBoardTest(unittest.TestCase):
         # start-board.sh asks uv for a Python; hand it the interpreter running this test (it has the board's dependencies)
         shim = tmp / "bin"
         shim.mkdir()
-        (shim / "uv").write_text(f'#!/bin/sh\n[ "$1 $2" = "python find" ] && echo {sys.executable}\n', encoding="utf-8")
-        (shim / "uv").chmod(0o755)
+        if WINDOWS:
+            (shim / "uv.cmd").write_text(f'@echo off\r\nif "%1 %2"=="python find" echo {sys.executable}\r\nexit /b 0\r\n', encoding="utf-8")
+        else:
+            (shim / "uv").write_text(f'#!/bin/sh\n[ "$1 $2" = "python find" ] && echo {sys.executable}\n', encoding="utf-8")
+            (shim / "uv").chmod(0o755)
         self.env["PATH"] = f"{shim}{os.pathsep}{self.env.get('PATH', '')}"
         self.server = None
         self.addCleanup(self.stop_server)
 
     def stop_server(self):
         for _ in range(3):
-            pids = subprocess.run(["sh", "-c", f"lsof -t -iTCP:{self.port} -sTCP:LISTEN 2>/dev/null"], capture_output=True, text=True).stdout.split()
-            for pid in pids:
-                try:
-                    os.kill(int(pid), 9)
-                except OSError:
-                    pass
+            if WINDOWS:
+                subprocess.run([POWERSHELL, "-NoProfile", "-Command",
+                                f"Get-NetTCPConnection -LocalPort {self.port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}"],
+                               capture_output=True)
+            else:
+                pids = subprocess.run(["sh", "-c", f"lsof -t -iTCP:{self.port} -sTCP:LISTEN 2>/dev/null"], capture_output=True, text=True).stdout.split()
+                for pid in pids:
+                    try:
+                        os.kill(int(pid), 9)
+                    except OSError:
+                        pass
             if self.server and self.server.poll() is None:
                 self.server.kill()
             time.sleep(.2)
@@ -104,9 +191,25 @@ class UpdateBoardTest(unittest.TestCase):
             time.sleep(.2)
         self.fail("test server did not come up")
 
-    def update(self, *args, timeout=240):
-        return subprocess.run(["sh", str(self.clone / "update-board.sh"), "--non-interactive", *args], cwd=self.clone, env=self.env,
-                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    def make_venv(self):
+        """Windows: start-board.cmd runs `uv` without `call`, so a uv shim (a .cmd) never hands control back. A .venv in the
+        clone is what the scripts use first; it borrows the running interpreter's packages (the board's dependencies)."""
+        if not WINDOWS:
+            return
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(self.clone / ".venv")], check=True, capture_output=True)
+        import site
+        paths = [p for p in sys.path if "site-packages" in p] + site.getsitepackages()
+        (self.clone / ".venv" / "Lib" / "site-packages" / "board_test.pth").write_text("\n".join(dict.fromkeys(paths)), encoding="utf-8")
+
+    def update(self, *args, timeout=600):
+        """args: "--check" and ("--wait-timeout", seconds), in the shell script's spelling; mapped for PowerShell."""
+        if WINDOWS:
+            names = {"--check": "-Check", "--wait-timeout": "-WaitTimeoutSeconds"}
+            cmd = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.clone / "update-board.ps1"), "-NonInteractive",
+                   *[names[a] if a in names else a for a in args]]
+        else:
+            cmd = ["sh", str(self.clone / "update-board.sh"), "--non-interactive", *args]
+        return subprocess.run(cmd, cwd=self.clone, env=self.env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
     def push_commit(self, files):
         for name, text in files.items():
@@ -117,14 +220,16 @@ class UpdateBoardTest(unittest.TestCase):
         return git(self.pusher, "rev-parse", "HEAD")
 
     def seed_db(self, run, pid=None):
+        """A thread as the board stores it: row id a UUID, code in display_id and in the body."""
         self.data.mkdir(exist_ok=True)
         con = sqlite3.connect(self.data / "board.db")
         con.execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT, owner_principal_id TEXT, body_json TEXT NOT NULL, display_id TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS permissions (id TEXT PRIMARY KEY, thread_id TEXT, seq INTEGER NOT NULL, state TEXT, created_at TEXT, body_json TEXT NOT NULL)")
         body = {"id": "T1", "run": run}
+        con.execute("DELETE FROM threads")
         if pid:
             body["pid"] = pid
-        con.execute("INSERT OR REPLACE INTO threads (id, rev, status, updated_at, owner_principal_id, body_json, display_id) VALUES ('T1', 1, 'working', '', '', ?, 'T1')", (json.dumps(body),))
+        con.execute("INSERT OR REPLACE INTO threads (id, rev, status, updated_at, owner_principal_id, body_json, display_id) VALUES (?, 1, 'working', '', '', ?, 'T1')", (UUID, json.dumps(body)))
         con.commit()
         con.close()
 
@@ -135,6 +240,7 @@ class UpdateBoardTest(unittest.TestCase):
         done = self.update("--check")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("update waiting", done.stdout)
+        self.assertIn("active threads: T1", done.stdout)
         self.assertIn("nothing changed", done.stdout)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
 
@@ -180,7 +286,52 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertIn("rolled back", done.stderr)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
 
+    @unittest.skipIf(WINDOWS, "SIGTERM is how update-board.sh stops the board; Windows ends a process without a signal")
+    def test_sigterm_stops_the_board_through_its_normal_exit(self):
+        self.start_server()
+        self.server.terminate()
+        self.assertEqual(self.server.wait(timeout=30), 0)      # exit status 0, not -15: the exit-time save ran
+
+    def test_unreadable_database_with_a_running_board_is_not_touched(self):
+        self.start_server()
+        self.push_commit({"NOTE.txt": "x\n"})
+        con = sqlite3.connect(self.data / "board.db")
+        con.execute("ALTER TABLE threads RENAME TO threads_gone")      # the board keeps running; the read fails
+        con.commit()
+        con.close()
+        done = self.update("--check")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("unreadable", done.stderr)
+
+    def test_waiting_board_with_no_runs_restarts_and_the_active_thread_resumes(self):
+        self.make_venv()
+        # no active thread: the empty list must read as "none", not as "database unreadable"
+        self.start_server()
+        old = health(self.port)["running"]
+        new = self.push_commit({"NOTE.txt": "new\n"})
+        done = self.update()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("active threads: none", done.stdout)
+        self.assertEqual(health(self.port)["running"], new[:7])
+        self.assertNotEqual(old, new[:7])
+
+    def test_stopped_board_with_a_recorded_run_is_started_and_the_thread_is_checked(self):
+        self.make_venv()
+        self.start_server()      # a real board writes its own schema into board.db first; then it is stopped again
+        self.stop_server()
+        agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"])     # a stand-in agent process the board may act on
+        self.addCleanup(agent.kill)
+        self.seed_db("running", pid=agent.pid)
+        new = self.push_commit({"NOTE.txt": "new\n"})
+        done = self.update()
+        logs = "".join(f"\n--- {f.name}\n{f.read_text(errors='replace')[-3000:]}" for f in sorted((self.data / "logs").glob("*.log")))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr + logs)
+        self.assertIn("board stopped; active threads: T1", done.stdout)
+        self.assertRegex(done.stdout, r"threads that were active, now: T1=\w")
+        self.assertEqual(health(self.port)["running"], new[:7])
+
     def test_update_restarts_the_board_on_the_new_commit(self):
+        self.make_venv()
         self.start_server()
         old = health(self.port)["running"]
         new = self.push_commit({"NOTE.txt": "new\n"})

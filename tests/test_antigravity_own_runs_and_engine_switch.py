@@ -283,6 +283,8 @@ class TestOrchEngineSwitchLiveHTTP:
         store.procs.clear()
         monkeypatch.setattr(agents, "engine_missing", lambda _e: "")
         monkeypatch.setattr(store, "save_and_push", lambda: None)
+        probed: list[str] = []      # the cloud capability probe starts the agy CLI three times: a local thread's switch must not wait for it
+        monkeypatch.setattr("board.engines.antigravity_cloud.missing", lambda: probed.append("agy") or "")
 
         caller = {"who": "ORCH"}
 
@@ -302,6 +304,7 @@ class TestOrchEngineSwitchLiveHTTP:
                 assert code == 200, out
                 assert out == {"ok": True, "engine": "antigravity", "model": ""}
                 assert store.state["threads"]["T1"]["engine"] == "antigravity"
+                assert probed == []
                 decisions = [d for d in store.recent_decisions("T1", n=20) if d.get("decision") == "engine"]
                 assert decisions and decisions[-1]["source"] == "orchestrator"
 

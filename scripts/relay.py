@@ -6,6 +6,7 @@ from a caller that no agent run started, so an agent that runs this gets a refus
 
   python scripts/relay.py send <thread> "fix the findings, then report"        # a message to a thread (or ORCH)
   python scripts/relay.py send <thread> "stop" --stop-order                    # an order to stop
+  python scripts/relay.py reopen <thread>                                     # reopen without sending a message
   echo "the message" | python scripts/relay.py send <thread> -                 # the text from standard input
   python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x"}'
   python scripts/relay.py post /api/threads/hold - < body.json             # the JSON body from standard input
@@ -73,6 +74,8 @@ def main(argv: list[str]) -> int:
     s.add_argument("text")
     s.add_argument("--stop-order", action="store_true")
     s.add_argument("--why", default="")
+    reopen = sub.add_parser("reopen", help="move a closed card out of Done without sending a message")
+    reopen.add_argument("thread")
     k = sub.add_parser("driver-key")
     k.add_argument("name", help="the driver's name (lowercase letters, digits, dashes)")
     q = sub.add_parser("post")
@@ -95,6 +98,8 @@ def main(argv: list[str]) -> int:
             obj["stop_order"] = True
             if a.why:
                 obj["why"] = a.why
+    elif a.cmd == "reopen":
+        path, obj = "/api/status", {"thread": a.thread, "status": "need"}
     elif a.cmd == "post":
         path = api_path(a.path)
         if not path:

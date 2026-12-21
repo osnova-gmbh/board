@@ -128,21 +128,20 @@ AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api
               "board is the user's")
 TITLE_MAX = 120
 # The few page controls an assistant session that signs with its own relay credential (board/relay.py) may use, in its
-# own name: recorded as by supervisor:<via>, never as the user. Route -> what its body must say. Everything else of the
+# own name: recorded as by supervisor:<via>, never as the user. Everything else of the
 # page (merges and their go-aheads, permission cards and grants, policy and settings, the user's go-ahead buttons)
 # stays the page's. (Switching a thread's engine is already open to it: /api/threads/engine is in AGENT_PATHS.)
-RELAY_ACTIONS: dict[str, dict[str, Any]] = {
-    "/api/status": {"status": "done"},                   # close / accept a thread as done (never reopen it)
-    "/api/continue": {},                                  # continue an idle thread
-    "/api/threads/cloud-request/abandon": {},             # retire a stuck native cloud request
-    "/api/engines/back": {},                              # an engine marked out (usage limit) is back before its reset
-}
+RELAY_ACTIONS = frozenset({
+    "/api/status",                                     # close or reopen one thread
+    "/api/continue",                                   # continue an idle thread
+    "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
+    "/api/engines/back",                               # an engine is back before its reset
+})
 
 
 def relay_may(path: str, body: dict[str, Any]) -> bool:
     """Whether a verified relay may make this page-only request (RELAY_ACTIONS)."""
-    want = RELAY_ACTIONS.get(path)
-    return want is not None and all(body.get(k) == v for k, v in want.items())
+    return path in RELAY_ACTIONS and (path != "/api/status" or body.get("status") in ("done", "need"))
 
 
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -1010,8 +1009,8 @@ class H(BaseHTTPRequestHandler):
     @staticmethod
     def _status_result(tid, to, by, *, acceptance="", actor=""):
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
-        the request. actor: a verified relay's supervisor ("supervisor:<via>") closing it in its own name: never the
-        user's acceptance, so a running thread or one with a user message on its way is not closed under it."""
+        the request. A verified supervisor acts in its own name. Only a closed card may be reopened this way.
+        A supervisor cannot close a running thread or dismiss a pending user message."""
         if actor:
             by, acceptance = None, ""
         manual_done = to == "done" and (by == "you" or bool(acceptance))
@@ -1035,6 +1034,13 @@ class H(BaseHTTPRequestHandler):
             return (200, {"ok": startwhen.discard(tid, "user")})
         dismiss_guard = None
         with store.lock:
+            if actor and to == "need":
+                # Check the transition under the same lock as the edit. A second request must
+                # never reset a live card or start another episode after the first reopen.
+                if tid == "ORCH" or store.state["threads"].get(tid) is not t or t.get("status") != "done":
+                    return (409, {"error": "only a closed work thread can be reopened"})
+                if t.get("run") == "running" or tid in store.procs or startwhen.waiting(t):
+                    return (409, {"error": "the thread is running or waiting to start"})
             if to == "done":
                 from . import delivery
                 if manual_done:
@@ -1051,7 +1057,7 @@ class H(BaseHTTPRequestHandler):
             if to == "done":
                 t.pop("reopenedAt", None)
             t.pop("snoozeUntil", None)
-            t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
+            t.pop("parked", None)        # an explicit status change replaces the mark
             if to == "done":
                 grants.closed(t)         # every go-ahead ends with the thread
             parent = store.state["threads"].get(t.get("spawned_by") or "")
@@ -1078,7 +1084,8 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
         if actor:
-            store.log_decision({"thread": tid, "decision": "status-done", "source": actor, "by": actor,
+            store.log_decision({"thread": tid, "decision": "status-done" if to == "done" else "status-reopen",
+                                "source": actor, "by": actor,
                                 "via": actor.removeprefix("supervisor:")})
         return (200, {"ok": True})
 
@@ -1563,7 +1570,7 @@ class H(BaseHTTPRequestHandler):
             engine = str(body.get("engine") or "").strip().lower()
             with store.lock:
                 was = (store.state.get("accounts") or {}).get(continuity.account(engine))
-                cleared = continuity.clear(engine) if engine else False
+                cleared = continuity.clear(engine, confirmed=True) if engine else False
             if not cleared:
                 return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
             said_by = ("supervisor:" + self._relayed) if self._relayed else "user"
@@ -1804,12 +1811,14 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
-            if engine == CODEX:
+            with store.lock:
+                cloud_thread = bool((store.state["threads"].get(tid) or {}).get("cloud"))
+            if cloud_thread and engine == CODEX:
                 from .engines import codex_cloud
                 codex_cloud.missing()               # warm the capability cache before a cloud provider change
-            if engine == ANTIGRAVITY:
+            if cloud_thread and engine == ANTIGRAVITY:
                 from .engines import antigravity_cloud
-                antigravity_cloud.missing()
+                antigravity_cloud.missing()         # (three CLI runs, slow on a cold start: only a cloud thread needs them)
             source = self._creator()
             with store.lock:
                 why = threads.change_engine(tid, engine, model, source=source)
@@ -1976,11 +1985,10 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, result)
 
     def _command_result(self, body, thread_id, message_text, request_id, repository, seq):
-        if self.path == "/api/status" and self._relayed:      # only "done" gets here (RELAY_ACTIONS)
-            return self._status_result(str(body.get("thread") or ""), "done", None, actor="supervisor:" + self._relayed)
         if self.path == "/api/status":
-            return self._status_result(str(body.get("thread") or ""), body.get("status"), body.get("by"),
-                                    acceptance="single" if self._authed and body.get("by") == "you" else "")
+            return self._status_result(thread_id, body.get("status"), body.get("by"),
+                                       actor=self._creator() if self._relayed else "",
+                                       acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
