@@ -100,7 +100,7 @@ def enabled() -> bool:
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
     try:
-        r = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(REPO), *args], capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", creationflags=config.NO_WINDOW if os.name == "nt" else 0)
         return r.returncode, (r.stdout or "").strip() or (r.stderr or "").strip()
     except (OSError, subprocess.SubprocessError) as e:
