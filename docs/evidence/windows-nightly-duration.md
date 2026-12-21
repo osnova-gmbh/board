@@ -155,3 +155,63 @@ tests/test_live_request_path_at_scale.py. Include the two #1228 regression
 files if a native receipt is wanted for them as well; their existing full
 hosted Windows passes are already recorded above and need no duplicate hosted
 run. Do not retry the same disabled Linux helper before this condition changes.
+
+## Native Windows route discovery (decision qtotuo2k)
+
+Read-only discovery rechecked the refusal recorded in 6a2290bf, the repository
+entry point, dispatch-from-board's connection-discovery instructions,
+docs/relay.md, docs/two-environments.md, and board/winverify.py. No credential
+values were printed, no supervisor key was created, no settings were changed,
+and no verification or relay POST was sent.
+
+Observed local routing evidence:
+
+- BOARD_URL, BOARD_REMOTE_CONFIG, BOARD_DATA, BOARD_PORT, BOARD_SETTINGS,
+  BOARD_STAGING_DIR, BOARD_WIN_VERIFY_ENABLED, BOARD_RELAY_VIA,
+  BOARD_RELAY_DRIVER_KEY, BOARD_TOKEN, and SSH_AUTH_SOCK are all absent.
+- Both documented connection files are absent:
+  /home/agent/.config/board/remote.json and /home/agent/.board/remote.json.
+  Neither parent Board configuration directory exists.
+- board-settings.json and data/runtime/port are absent in both the configured
+  repository root and this thread's worktree. The repository root has no data
+  directory, so no local runtime/relay-key or stored Board connection record
+  is available there. Only shipped examples/instructions were found.
+- A filename-only scan of /home/agent and /workspace visited 510 directories
+  with no unreadable paths and found no remote.json, board-settings.json,
+  .env, SSH config, or known_hosts records. Dependency/cache/Git directories
+  were excluded (.cache, .cargo, .git, .local, .mypy_cache, .npm, .ruff_cache,
+  .rustup, .venv, __pycache__, node_modules, site-packages); this is a bounded
+  configuration search, not a claim about every file on the machine.
+- /home/agent/.ssh, /workspace/osnova-gmbh/board-staging, and the old provider
+  path /home/board/work/board are absent. Shared downloads and the mounted
+  library/scratch directories are empty. ssh is installed but has no local
+  SSH config/agent binding; tailscale is not installed.
+- Direct connection checks to the documented local Board ports, 127.0.0.1:7820
+  and :7821, both returned ConnectionRefusedError. No local Board API could
+  therefore expose verification status or route this request.
+- Cloud environment status reports current observations with network policy
+  enforced, and no outbound identity bindings, secret bindings, runtime
+  variable bindings, or inbound portals. No Windows host route was declared.
+
+Observed result: no configured native Windows endpoint or authenticated
+transport could be found locally, so reachability of the Windows staging
+clone and its effective merge-gate setting cannot be verified from this
+session. No inferred hostname, peer IP, or network scan was used.
+
+The supported route is the existing authenticated user/orchestrator connection
+to the actual Windows Board host, whose native winverify worker owns a
+separate staging clone. GET /api/threads/win-verify?thread=T20 can report its
+platform, configured flag, stagingDir, and receipts; it cannot be called here
+without that endpoint and appropriate read authentication. Verification must
+retain require_pass_for_merge=true and the existing branch/repository/thread
+ownership binding. validate_staging_dir rejects Main, shared Git storage,
+UNC paths, and staging .env configured for Main's port 7820.
+
+Exact missing inputs: the native Windows Board URL plus its existing authorized
+connection/authentication binding (or an already configured SSH/relay route),
+and confirmation on that host of enabled=true, the real isolated staging_dir,
+require_pass_for_merge=true, and T20's repository/branch ownership mapping.
+The Linux REFUSED receipt establishes the disabled setting on the responding
+Linux host only; it does not establish the settings or health of an unseen
+Windows host. A fresh request should wait until this routing/configuration
+condition changes, avoiding a repeated zero-test Linux refusal.
