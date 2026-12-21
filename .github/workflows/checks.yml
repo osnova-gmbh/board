@@ -209,6 +209,10 @@ jobs:
           $actual | Set-Content source-commit.txt
           Write-Host "TESTED SOURCE COMMIT: $actual"
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: focused-windows
       - name: Run named regressions with complete tracebacks
         shell: pwsh
         run: |
