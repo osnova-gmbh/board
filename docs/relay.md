@@ -74,6 +74,7 @@ own principal (`supervisor:<via>`), never as the user:
 | reopen one closed card | `/api/status` with `status: "need"` | `status-reopen` records the supervisor and driver name |
 | continue a thread | `/api/continue` | a `continue` message with `principal: supervisor:<via>`, `relay: <via>`; a `continue` decision with `by` |
 | switch its engine | `/api/threads/engine` (already a program route) | `engine` decision with `source` and `by: supervisor:<via>` |
+| stop a run | `/api/stop` | the stop hold carries `by: supervisor:<via>`; a Claude cloud thread's session gets the stop at once, recorded as a `cloud-stop` decision with `sent` |
 | retire a stuck cloud request | `/api/threads/cloud-request/abandon` | `cloud-request-abandoned` decision, the run receipt and the stop hold all carry `by: supervisor:<via>` |
 
 A relayed close is not the user's acceptance: it refuses (409) a running thread, one with a user message on its way,

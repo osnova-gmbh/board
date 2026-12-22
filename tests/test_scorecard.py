@@ -73,7 +73,9 @@ def test_maturity_and_lower_bound():
     assert cost(m.DAY - 60)["value"] is None
     assert cost(m.DAY)["value"] == 6
     rows[1]["usd"] = None
-    assert cost(m.DAY)["value"] is None and cost(m.DAY)["knownUSD"] == 3
+    # one run without a price: the figure is a lower bound over what is known, never blank
+    lower = cost(m.DAY)
+    assert lower["value"] == 3 and lower["status"] == "partial" and lower["knownUSD"] == 3 and lower["coverage"]["missing"] == 1
     assert m.delivery(rows, 100, 200, 100 + m.DAY)["escapedDefectRate"]["pending"] == 2
 
 
@@ -336,3 +338,78 @@ def test_quota_compares_selected_periods_across_resets_and_baselines():
     assert round(saved["reference"]["quota"]["Claude"][0]["burn"]) == 20
     assert saved["reference"]["quota"]["Claude"][0]["samples"] == 2
     assert not saved["quota"]["Gemini"]
+
+
+def test_cost_per_clean_merge_for_merges_the_board_recorded_itself():
+    """A merge the board wrote has no hotfixThrough: it was watched since the merge, so a day later it counts as clean."""
+    rows = [
+        row("merge", "o/r#1", 100, repo="o/r", pr=1, thread="T1", allocationComplete=True),
+        row("allocation", "a", 90, repo="o/r", pr=1, weight=1, callId="run:a", usd=2.5, basis="api", priceSource="usage-ledger"),
+        row("allocation", "b", 95, repo="o/r", pr=1, weight=1, callId="run:b", usd=None, basis="subscription_unpriced", priceSource=""),
+        row("merge", "o/r#2", 100, repo="o/r", pr=2, thread="T2", allocationComplete=True, hotfixThrough=None),
+        row("allocation", "c", 90, repo="o/r", pr=2, weight=1, callId="run:c", usd=4, basis="api", priceSource="usage-ledger"),
+    ]
+    cost = m.delivery(rows, 100, 200, 100 + m.DAY)["costPerCleanMergedPR"]
+    assert cost["cleanMerges"] == 1 and cost["value"] == 6.5 and cost["status"] == "partial"
+    assert cost["unpricedAllocations"] >= 1
+    assert m.delivery(rows, 100, 200, 100 + m.DAY - 1)["costPerCleanMergedPR"]["value"] is None
+
+
+def _split_facts(now):
+    iso = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    lines = [dict(thread="T1", decision="step", source="engine", verdict="allow", at=iso(now - 50), _at=now - 50),
+             dict(thread="T1", decision="continue", source="engine", at=iso(now - 40), _at=now - 40),
+             dict(thread="T1", decision="step", source="engine", verdict="deny", at=iso(now - 30), _at=now - 30),
+             dict(thread="T2", decision="hold", source="supervisor:desk", at=iso(now - 20), _at=now - 20),
+             dict(thread="T2", decision="relayed", source="supervisor:desk", at=iso(now - 20), _at=now - 20),
+             dict(thread="T2", decision="cloud-branch-attribution-refused", source="rule", at=iso(now - 10), _at=now - 10),
+             dict(thread="T1", decision="continue", source="engine", at=iso(now - 9 * m.DAY), _at=now - 9 * m.DAY)]
+    runs = [dict(run="r1", thread="T1", kind="work", at=now - 100, end=now - 90),
+            dict(run="r2", thread="T2", kind="work", at=now - 80, end=now - 70),
+            dict(run="o1", thread="ORCH", kind="orchestrator", at=now - 60, end=now - 55),
+            dict(run="o2", thread="ORCH", kind="orchestrator", at=now - 59, end=now - 54)]
+    stats = {"events": [{"at": now - 5, "thread": "T1", "why": "engine"}], "answers": [], "sizes": {},
+             "supervisorMessages": [{"at": now - 15, "thread": "T2"}, {"at": now - 14, "thread": "T2"}],
+             "cards": [{"at": now - 600, "thread": "T1", "end": now - 300, "waiting": False},
+                       {"at": now - 500, "thread": "T1", "end": now - 440, "waiting": False},
+                       {"at": now - 100, "thread": "T2", "end": None, "waiting": True},
+                       {"at": now - 90, "thread": "T2", "end": None, "waiting": False}]}
+    return {"at": now, "runList": runs, "runTimes": [r["at"] for r in runs], "runs": {}, "quality": [], "history": [], "gens": {}, "decisions": [], "splitLines": lines,
+            "stats": stats, "baselines": {}}
+
+
+def test_decider_split_and_the_other_measures():
+    now = 1_800_000_000.0
+    facts = _split_facts(now)
+    metrics = scorecard.window(facts, now - m.DAY, now)["metrics"]
+    split = metrics["deciderSplit"]
+    # engine: 3 in the window (the 9-day-old one is out); supervisor: the hold and 2 messages (the relayed call is the same act)
+    assert split["counts"] == {"engine": 3, "orchestrator": 2, "supervisor": 3, "owner": 1}
+    assert split["shares"]["engine"] == round(100 * 3 / 9, 2) and split["shares"]["owner"] == round(100 / 9, 2)
+    assert split["targets"]["orchestrator"] == [10.0, 15.0] and split["targets"]["engine"] == [80.0, 80.0]
+    assert metrics["refusalsPerStart"]["refusals"] == 2 and metrics["refusalsPerStart"]["starts"] == 4     # every run start, the orchestrator's too
+    assert metrics["refusalsPerStart"]["value"] == 0.5
+    wait = metrics["cardWaitMinutes"]
+    assert wait["value"] == 1 and wait["p90"] == 5 and wait["pending"] == 1 and wait["coverage"]["missing"] == 1
+    assert metrics["threadsPerDay"]["value"] == metrics["decisionsPerThread"]["denominator"]
+    empty = scorecard.window({**facts, "splitLines": [], "stats": {**facts["stats"], "supervisorMessages": [], "cards": []}, "runList": []},
+                             now - m.DAY, now)["metrics"]
+    assert empty["deciderSplit"]["counts"]["engine"] == 0 and empty["cardWaitMinutes"]["value"] is None
+
+
+def test_decision_log_on_disk_feeds_the_decider_split_and_refusals():
+    iso = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    now = time.time()
+    entries = [dict(thread="TX1", decision="step", check="gh", verdict="deny", source="engine", at=iso(now - 30)),
+               dict(thread="TX1", decision="continue", source="engine", at=iso(now - 20)),
+               dict(thread="TX1", decision="hold", source="supervisor:desk", at=iso(now - 10)),
+               dict(thread="TX1", decision="queue-start-refused", source="rule", at=iso(now - 5)),
+               dict(thread="TX1", decision="complete", source="rule", at=iso(now - 4))]
+    with open(DATA / "decisions.jsonl", "a", encoding="utf-8") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in entries))
+    facts = statscache.build(force=True)
+    mine = [d for d in facts["splitLines"] if d.get("thread") == "TX1"]
+    assert {d["decision"] for d in mine} == {"step", "continue", "hold", "queue-start-refused"}   # only what the split reads
+    metrics = scorecard.window(facts, now - 3600, now + 1)["metrics"]
+    assert metrics["deciderSplit"]["counts"]["engine"] >= 2 and metrics["deciderSplit"]["counts"]["supervisor"] >= 1
+    assert metrics["refusalsPerStart"]["refusals"] >= 2

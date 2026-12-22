@@ -182,6 +182,7 @@ TITLE_MAX = 120
 # stays the page's. (Switching a thread's engine is already open to it: /api/threads/engine is in AGENT_PATHS.)
 RELAY_ACTIONS = frozenset({
     "/api/status",                                     # close or reopen one thread
+    "/api/stop",                                       # stop one thread's run (a cloud one in its session too)
     "/api/continue",                                   # continue an idle thread
     "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
     "/api/engines/back",                               # an engine is back before its reset
@@ -2771,13 +2772,14 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't open it: {type(e).__name__}"})
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
-            runs.stop_run(thread_id)
+            by = self._creator() if self._relayed else "user"
+            runs.stop_run(thread_id, by=by) if self._relayed else runs.stop_run(thread_id)
             with store.lock:
                 t = store.state["threads"].get(thread_id)
                 if t is not None and thread_id != "ORCH" and t.get("status") != "done":
                     if not holds.hold_of(t):
-                        holds.put(thread_id, t, "stopped by you", "user", stop=True)
-                        holds.log(thread_id, "hold", holds.hold_of(t), "user", stopped=True)
+                        holds.put(thread_id, t, "stopped by you" if by == "user" else f"stopped by {by}", by, stop=True)
+                        holds.log(thread_id, "hold", holds.hold_of(t), by, stopped=True)
                     if thread_id not in store.procs and t.get("run") == "running":
                         t["run"] = "idle"
                         t["status"] = "need"
@@ -2953,6 +2955,7 @@ class H(BaseHTTPRequestHandler):
                 if not req:
                     return self._json(409, {"error": "already answered"})
                 req["state"] = "allowed" if allow else "denied"
+                req["decidedAt"] = store.now()              # the stats read how long the card waited for the owner
                 if body.get("message"):
                     req["message"] = str(body.get("message"))[:2000]
                 legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
