@@ -922,9 +922,9 @@ def _similar(a: Any, b: Any) -> float:
     return difflib.SequenceMatcher(None, x, y).ratio() if x or y else 1.0
 
 
-def repeated_continue(tid: str, msg: Message, summ: Summary, reason: str) -> str:
+def repeated_continue(tid: str, msg: Message, summ: Summary, reason: str, message: str) -> str:
     """REPEATED when the engine's last continue for this thread since the user last wrote gave the same reason and the
-    answer it brought back is the same as the one it decided on: the same goal line, the same LEFT and NEEDS YOU, and
+    same instruction, and the answer it brought back is the same as the one it decided on: the same goal line, the same LEFT and NEEDS YOU, and
     no new fact (a commit, a test count, an evidence line). '' otherwise: a new answer may get the same instruction."""
     with store.lock:
         msgs = list(store.state["messages"])
@@ -939,8 +939,9 @@ def repeated_continue(tid: str, msg: Message, summ: Summary, reason: str) -> str
     if not before or before is msg or run == msg.get("id"):
         return ""
     # the board's own additions to a logged reason (" · ...") are not the engine's words
-    if _similar(str(last.get("reason") or "").split(" · ")[0], reason.split(" · ")[0]) < 0.8:
-        return ""
+    if _similar(str(last.get("reason") or "").split(" · ")[0], reason.split(" · ")[0]) < 0.8 \
+            or _similar(last.get("message"), message) < 0.8:
+        return ""      # a new reason or a new step (another deploy, the next fix) is a new decision
     then = textrules.parse_summary(before.get("answer") or "")
     goal = [str(x.get("goal_reached") or "").strip().lower()[:3] for x in (then, summ)]
     if goal[0] != goal[1] or _similar(then.get("left"), summ.get("left")) < 0.75 \
@@ -1735,7 +1736,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # of the same instruction again. A first continue toward real open work is sent as the engine wrote it.
     if kind == "continue" and source == "engine" and not defaulted:
         met = textrules.says_task_met(reason)
-        again = repeated_continue(tid, msg, summ, reason)
+        again = repeated_continue(tid, msg, summ, reason, message)
         if met or again:
             own_answer, own_note = own_report(tid, msg)
             open_now = assessments.not_finished(tid, own_answer, own_note)
