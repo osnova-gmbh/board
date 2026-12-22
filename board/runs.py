@@ -19,6 +19,7 @@ from . import retries
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
+from . import federation_guard
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -445,6 +446,8 @@ def start_run(tid, msg):
     the orchestrator three times within one second, each resuming the same conversation (and a work thread three times). A
     start while another start or run of the thread is going is skipped: the message stays queued, and the going
     run's end (or the queue sweep) starts it. A review is the exception: it runs in a thread of its own."""
+    if federation_guard.hold(tid, msg):
+        return                                     # came through federation: it waits for the owner's click
     me = threading.get_ident()
     side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
     with store.lock:
@@ -2180,7 +2183,8 @@ def compact_prompt(tid, extra=""):
 
 
 def _next_queued(tid):
-    queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+    queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
+              and not federation_guard.waits(tid, m)]
     if (store.state["threads"].get(tid) or {}).get("waitingWinVerify"):
         queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
     return next((m for m in queued if m.get("now")), queued[0] if queued else None)
@@ -2598,7 +2602,8 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         by_id[m.get("id")] = m
         st = m.get("state")
         if st == "queued":
-            queued_by_tid.setdefault(m["thread"], []).append(m)
+            if not federation_guard.waits(m["thread"], m):      # one from another board waits for the owner's click
+                queued_by_tid.setdefault(m["thread"], []).append(m)
         elif st == "merged" and m.get("thread") == "ORCH":
             orch_merged.append(m)
     if orch_merged:

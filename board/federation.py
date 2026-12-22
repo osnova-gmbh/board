@@ -20,7 +20,7 @@ import time
 from typing import Any
 import uuid
 
-from . import config, drivers, store
+from . import config, drivers, federation_guard, store
 from .db import SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
@@ -1019,6 +1019,7 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
     tid = str(mutation.get("thread_id") or "")
     if not tid:
         return
+    fresh: dict[str, Any] | None = None
     with store.lock:
         threads_map = store.state.setdefault("threads", {})
         messages_list = store.state.setdefault("messages", [])
@@ -1031,6 +1032,12 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
             mid = str(raw_msg["id"])
             if not any(isinstance(m, dict) and str(m.get("id") or "") == mid for m in messages_list):
                 messages_list.append(dict(raw_msg))
+                fresh = messages_list[-1]
+            else:
+                fresh = None
+    if fresh is not None:
+        # a message from another board only queues here: it starts no local run without the owner's click
+        federation_guard.hold(tid, fresh)
     store.save_and_push()
 
 
