@@ -618,6 +618,45 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(self.store.state["messages"], [])
         self.assertEqual(self.mutations, [])
 
+    def queue_requests(self):
+        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])]
+
+    def test_an_agents_trunk_comment_is_the_admin_merge_step_and_only_the_board_submits_to_trunk(self):
+        """22 Dec: the board held an agent's admin merge, the agent posted `/trunk merge`, and the queue landed it.
+        Each of the queue's comments is the admin merge's step (merge-pr and skip-checks), and only the board submits
+        to Trunk: an agent's comment is refused, also where its admin merge would wait for the user or go through."""
+        from board import policy
+
+        def verdict(command):
+            self.publish_github_state()
+            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"])
+
+        admin = f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}"
+        comments = ['gh pr comment 12 --body "/trunk merge"', 'gh pr comment 12 --body "/trunk merge --direct"',
+                    "gh pr comment 12 --body 'LGTM\n/trunk merge'",
+                    'gh api repos/osnova-gmbh/board/issues/12/comments -f body="/trunk merge"',
+                    "gh api -X POST repos/osnova-gmbh/board/issues/12/comments --raw-field 'body=/trunk merge --direct'"]
+        for admin_rule, admin_verdict in ((False, "user"), (True, "allow")):
+            self.write_policy(admin=admin_rule)
+            got = verdict(admin)
+            self.assertEqual(got.action, admin_verdict)
+            self.assertLessEqual({"merge-pr", "skip-checks"}, set(got.classes))   # the machine's setup may add its own
+            for command in comments:
+                with self.subTest(command=command, admin_rule=admin_rule):
+                    got = verdict(command)
+                    self.assertEqual((got.action, set(got.classes)), ("refuse", {"merge-pr", "skip-checks"}))
+                    for text in ("only the board submits", "MERGE REQUEST", "there is no other route"):
+                        self.assertIn(text, got.why)
+        self.assertEqual(verdict('gh pr comment 12 --body "Please do not run /trunk merge yet"').action, "none")
+        self.assertEqual(self.queue_requests(), [])
+
+    def test_the_boards_own_trunk_submission_still_queues(self):
+        for mode in ("trunk", "trunk-direct"):
+            with self.subTest(mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
+                result = self.request_merge()
+                self.assertTrue(result["ok"] and result["queued"], result)
+        self.assertEqual([c[-1] for c in self.queue_requests()], ["/trunk merge", "/trunk merge --direct"])
+
     def test_every_merge_queue_mode_posts_its_real_command_and_records_its_decision(self):
         modes = (("direct", "merge commit", "cloud-merge"), ("trunk", "Trunk Merge Queue", "cloud-merge-queued"),
                  ("trunk-direct", "Trunk Merge Queue", "cloud-merge-queued"), ("github", "GitHub Merge Queue", "cloud-merge-queued"))
@@ -647,33 +686,33 @@ class CloudMerge(CloudMergeCase):
             self.assertFalse(self.request_merge()["ok"])
             self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])], [])
 
-    def test_trunk_merge_comments_are_judged_by_the_real_pr_checks(self):
-        """`gh pr comment` with a Trunk command is a merge: the real policy reads the real repository's remote, asks the
-        gh process for the pull request and main's checks, and refuses it exactly when the pull request is not green."""
+    def test_an_agents_trunk_comment_is_refused_whether_its_head_is_green_or_red(self):
+        """Only the board submits to Trunk's queue. An agent's `gh pr comment` with a Trunk merge line is refused by the
+        real policy on a green head and on a red one; a comment that only mentions the queue is no merge step."""
         from board import policy
 
         def verdict(command):
             self.publish_github_state()
-            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"]).action
+            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"])
 
         def comment(body):
             return verdict(f'gh pr comment 12 --body "{body}"')
 
         trunk_variants = ("/trunk merge", "/trunk merge --direct", "  /trunk   merge   --direct  ", "/trunk\tmerge\t--direct",
                           "LGTM\n/trunk merge", "Ready\r\n  /TRUNK   MERGE   --direct\r\nThanks", "/trunk merge --priority high")
-        multi = 'gh pr comment 12 --body "hi" --body "/trunk merge --direct"'
-        for body in trunk_variants:
-            self.assertIn(comment(body), ("none", "allow"), body)
-        self.assertIn(verdict(multi), ("none", "allow"))
+        commands = ('gh pr comment 12 --body "hi" --body "/trunk merge --direct"', 'gh pr comment 12 --body="/trunk merge --direct"',
+                    'gh pr comment 12 --edit-last --body "/trunk merge"')
         original = dict(self.pr)
-        self.pr = {**original, "statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]}
-        for body in trunk_variants:
-            self.assertEqual(comment(body), "refuse", body)
-        for command in (multi, 'gh pr comment 12 --body="/trunk merge --direct"', 'gh pr comment 12 --edit-last --body "/trunk merge"'):
-            self.assertEqual(verdict(command), "refuse", command)
+        for rollup in (original["statusCheckRollup"], [{"name": "tests", "conclusion": "FAILURE"}]):
+            self.pr = {**original, "statusCheckRollup": rollup}
+            for body in trunk_variants:
+                self.assertEqual(comment(body).action, "refuse", body)
+            for command in commands:
+                self.assertEqual(verdict(command).action, "refuse", command)
+        self.pr = original
+        self.assertIn("only the board submits a pull request to Trunk's queue", comment("/trunk merge").why)
         for body in ("ordinary comment", "Please do not run /trunk merge --direct yet", "/trunk cancel"):
-            self.assertIn(comment(body), ("none", "allow"), body)
-        self.assertTrue(any(c[:2] == ["pr", "view"] for c in self.gh_calls() if isinstance(c, list)))
+            self.assertIn(comment(body).action, ("none", "allow"), body)
         self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["pr", "comment"]], [])
 
     def test_trunk_direct_queues_once_per_head_and_again_after_a_real_force_push(self):
