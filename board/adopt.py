@@ -137,23 +137,24 @@ def _linux_fd1(pid: int) -> str:
         return ""
 
 
-def find_run(tid: str, skip: set[int] | frozenset[int] = frozenset()) -> tuple[int, str, str] | None:
-    """(pid, log, run id) of a live run of thread tid this board started, found without its process id (Linux; None
-    elsewhere and when there is none): a process carrying the thread's mark whose parent carries none of it, writing
-    into a log of the thread. The newest such process when there are several; pids in skip are passed over."""
+def run_roots(skip: set[int] | frozenset[int] = frozenset()) -> list[tuple[str, int, str, str, int]]:
+    """Every live run this board started, found without its process id (Linux; [] elsewhere): (thread, pid, log, run
+    id, start time in clock ticks) of each process carrying this board's mark for a thread whose parent carries none
+    of it, writing into a log of that thread. pids in skip are passed over."""
     if not sys.platform.startswith("linux"):
-        return None
+        return []
     found = []
     try:
         names = os.listdir("/proc")
     except OSError:
-        return None
+        return []
     logs = {str(config.LOGS), os.path.realpath(config.LOGS)}
     for name in names:
         if not name.isdigit() or int(name) in skip:
             continue
         pid = int(name)
-        if peers.marked(pid) != tid:
+        tid = peers.marked(pid)
+        if not tid or tid == peers.UNKNOWN:
             continue
         up = peers._linux_parent(pid)
         if up is None or (up[0] and peers.marked(up[0]) == tid):
@@ -164,7 +165,15 @@ def find_run(tid: str, skip: set[int] | frozenset[int] = frozenset()) -> tuple[i
             continue
         run = stem.split("-", 1)[1]
         if RUN_ID.fullmatch(run):
-            found.append((up[1], pid, out, run))
+            found.append((tid, pid, out, run, up[1]))
+    return found
+
+
+def find_run(tid: str, skip: set[int] | frozenset[int] = frozenset()) -> tuple[int, str, str] | None:
+    """(pid, log, run id) of a live run of thread tid this board started, found without its process id (Linux; None
+    elsewhere and when there is none): a process carrying the thread's mark whose parent carries none of it, writing
+    into a log of the thread. The newest such process when there are several; pids in skip are passed over."""
+    found = [(started, pid, out, run) for t, pid, out, run, started in run_roots(skip) if t == tid]
     if not found:
         return None
     _, pid, out, run = max(found)

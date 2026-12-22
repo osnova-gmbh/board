@@ -389,12 +389,34 @@ def trigger_answer(c, inp, direct=False):
         made.write_text(str(n))
         with (made.parent / "triggers.txt").open("a", encoding="utf-8") as f:     # the triggers made, in order
             f.write(trig + "\n")
+        body = inp.get("body") or {}
+        with (made.parent / "triggers.jsonl").open("a", encoding="utf-8") as f:   # ... as "list" shows them
+            f.write(json.dumps({"id": trig, "name": body.get("name"), "run_once_at": body.get("run_once_at"),
+                                "enabled": body.get("enabled", True)}) + "\n")
         if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
             save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
         return 200, json.dumps({"trigger": {"id": trig}}), None
+    if action == "list":
+        # the account's triggers: the ones made here (switched off by "update"), then the control's "account": other
+        # triggers {"id", "name", "run_once_at" | "cron_expression", "working": bool}, each with a session of its own
+        d = pathlib.Path(c["dir"])
+        made = [json.loads(x) for x in (d / "triggers.jsonl").read_text(encoding="utf-8").splitlines()] \
+            if (d / "triggers.jsonl").exists() else []
+        off = {json.loads(x)["trigger"] for x in (d / "updates.jsonl").read_text(encoding="utf-8").splitlines()} \
+            if (d / "updates.jsonl").exists() else set()
+        for t in made:
+            t["enabled"] = t["id"] not in off
+        extra = []
+        for t in c.get("account") or []:
+            sid = "session_" + t["id"].split("_", 1)[1]
+            if not session_file(c, sid).exists():
+                done = [] if t.get("working") else [[now - 50, "result", "success is_error=false — done"]]
+                save_session(c, sid, {"events": [[now - 60, "assistant", "working on it"], *done]})
+            extra.append({k: v for k, v in t.items() if k != "working"})
+        return 200, json.dumps({"data": made + extra}), None
     if action == "update":
         calls = pathlib.Path(c["dir"]) / "updates.jsonl"
         calls.parent.mkdir(parents=True, exist_ok=True)

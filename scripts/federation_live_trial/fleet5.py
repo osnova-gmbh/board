@@ -28,8 +28,11 @@ os.environ["BOARD_DATA"] = str(D / "master-data")
 from board import federation  # noqa: E402
 from board.db import SqliteBoardStore  # noqa: E402
 from board.federation_crypto import generate_keypair  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # python -I leaves the script's own folder off sys.path
+from verdict import exit_code, summary  # noqa: E402
 
 R: list[bool] = []
+EXPECTED_CHECKS = 10         # the check(...) calls below: fewer that ran is a failed trial
 
 
 def check(n, ok, d=""):
@@ -369,5 +372,5 @@ finally:
             except subprocess.TimeoutExpired:
                 p.kill()
 shutil.rmtree(D, ignore_errors=True)
-print(f"\nFLEET-5 TRIAL: {sum(R)}/{len(R)} checks passed")
-sys.exit(0 if all(R) else 1)
+print(f"\n{summary('FLEET-5 TRIAL', R, EXPECTED_CHECKS)}")
+sys.exit(exit_code(R, EXPECTED_CHECKS))

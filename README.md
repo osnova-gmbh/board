@@ -4,7 +4,7 @@
 
 hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrator decide what they may do on their own, and bring you only what really needs you.
 
-> where it stands: a small local tool, one python file to start, a standard-library core, runs on `127.0.0.1` only. Windows Antigravity cloud support uses an optional terminal library.
+> where it stands: a small local tool, one python file to start, a few declared python dependencies (installed by `uv sync` from `uv.lock`), runs on `127.0.0.1` only.
 
 ---
 
@@ -37,7 +37,7 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ## 🧰 what you need
 
-- **python 3.11+** (standard-library core) – built and used on windows; macOS and linux are untested. For Antigravity subscription cloud on Windows, install `pywinpty>=3.0.2,<4` in the same Python environment that runs the board, or start with `uv run --python 3.11 server.py`, which installs the declared dependency. See [subscription cloud setup and limits](docs/subscription-cloud.md).
+- **python 3.11+ and [`uv`](https://docs.astral.sh/uv/)** – built and used on windows; macOS and linux are untested. the board is not standard-library only: it needs the dependencies declared in `pyproject.toml` and pinned in `uv.lock` (`pydantic` and `cryptography`; on windows also `tzdata` and `pywinpty`, which Antigravity subscription cloud uses). `uv sync` installs them into `.venv`; a plain `python -I server.py` on a python without them stops at the first import. See [subscription cloud setup and limits](docs/subscription-cloud.md).
 - at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash) and/or [`agy`](https://antigravity.google/docs/cli/headless/), google's antigravity cli (`winget install Google.AntigravityCLI`; it shares the sign-in of the antigravity app, or run `agy` once to sign in)
 - `git` (and `gh` if your agents push to GitHub)
 - **codex cloud client (optional, auto-provisioned)**: when Codex is installed and `.cloud-clients/codex-exec` is missing, startup checks whether the patched standalone cloud client is needed and builds it automatically if `rustup`/`cargo` are on `PATH` (otherwise logs a non-fatal notice). You can also run `python tools/build_codex_cloud_client.py --if-missing --allow-missing-rust` during setup, or set `BOARD_CODEX_CLOUD` / `codex_cloud_executable`. See [subscription cloud setup and limits](docs/subscription-cloud.md).
@@ -45,10 +45,13 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 ## ▶️ start me
 
 ```
-python -I server.py
+uv sync
+uv run python -I server.py
 ```
 
-on windows, `start-board.cmd` does the same (it finds python 3.11+ through `uv`, the `py` launcher or your `PATH`).
+`uv sync` installs the locked dependencies into `.venv` (once, and again after an update); `uv run` starts the board with that environment.
+
+on windows, `start-board.cmd` does the same (it runs `uv sync` when `.venv` is missing and starts with `.venv`'s python; without `uv` it falls back to the `py` launcher or your `PATH`, which then need the dependencies installed).
 
 ### macOS and linux
 
@@ -56,9 +59,9 @@ on windows, `start-board.cmd` does the same (it finds python 3.11+ through `uv`,
 ./start-board.sh
 ```
 
-it finds python 3.11+ through `uv`, else `python3` or `python` on your `PATH`, and says so plainly when there is none. the browser opens with `open` on macOS and `xdg-open` on linux; without `xdg-open` it tells you the address to open. `BOARD_PORT`, `BOARD_DATA` and `BOARD_NO_BROWSER=1` work as on windows. if the file lost its executable bit, `sh start-board.sh` works too.
+run `uv sync` once first: it finds python 3.11+ through `uv` (the project's `.venv` after `uv sync`), else `python3` or `python` on your `PATH` (which then need the dependencies installed), and says so plainly when there is none. the browser opens with `open` on macOS and `xdg-open` on linux; without `xdg-open` it tells you the address to open. `BOARD_PORT`, `BOARD_DATA` and `BOARD_NO_BROWSER=1` work as on windows. if the file lost its executable bit, `sh start-board.sh` works too.
 
-there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs. a thread an agent makes (the orchestrator's, for a task you or another agent sent it) starts at once, no click needed; its steps that your policy keeps for you still come to you as permission cards. it keeps websites out (host and origin checks, `SameSite=Strict`). agents don't get it: on windows and linux i ask the system which process is calling, and a call from an agent run (or anything it started) gets no cookie and counts as the agent's even if it brings one. it is no lock against other programs of yours on this pc.
+there is no sign-in: at every start i open `http://127.0.0.1:7820/` in your browser, and opening the page is all it takes. the page hands your browser a cookie that tells your clicks apart from the agents' api calls, so their messages stay marked as theirs. a thread an agent makes (the orchestrator's, for a task you or another agent sent it) starts at once, no click needed; its steps that your policy keeps for you still come to you as permission cards. the session lives on the board, not only in your browser: it lasts 7 days (`BOARD_SESSION_LIFETIME_S` changes that), and `POST /logout` from the page ends it at once; either way the old cookie counts for nothing anywhere, and opening the page hands over a new one. it keeps websites out (host and origin checks, `SameSite=Strict`). agents don't get it: on windows and linux i ask the system which process is calling, and a call from an agent run (or anything it started) gets no cookie and counts as the agent's even if it brings one. it is no lock against other programs of yours on this pc.
 
 ## 💬 use me
 
@@ -166,7 +169,7 @@ how it holds:
 - ✍️ **what i write is checked too** – an instruction of the orchestrator that reads as sending an agent to a step of yours goes back to the decision engine once: it either says plainly that the step is not meant, or asks you for it with the evidence. only a second match is held back and becomes one question.
 - 📋 **the orchestrator's row reports my states, not its own** – every message it gets starts with where each open thread stands by my own check (finished, waits for what, asks what, put aside by you until when). a thread that waits is never called done there, and no button on its row closes threads: only you do, on the thread's own row.
 - 🔁 **a decision without its reason is not your question** – it goes back to the decision engine once; a wait is then checked on its ground, anything else stays undone and the row says so.
-- 🧪 **try a policy on your own history first**: `python -I tests/policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
+- 🧪 **try a policy on your own history first**: `uv run python -I tests/policy_on_history.py balanced --list` replays your last day (every permission request and every question) and says who would decide now. nothing is run.
 - 🪝 **codex threads pass the same check through codex's own hook**: every run (a thread's, a review's) is started with `hooks.PreToolUse` set for that run only (`-c`, never saved to your codex config, which may even have hooks switched off), so every shell command and every patch goes to `pi_gate.py` in its codex form: the same command check, cards, secret files and live data as pi and antigravity. codex's hook can only say no, so the check asks the board itself and answers yes (nothing) or no (a deny). a check that fails or was changed is a deny. the board also closes a run in which a command starts while the check has never run (codex skips a hook it can't load): the steerable runner itself, and the run's watchdog for a plain `codex exec` run (a review, a thread that isn't steerable). codex's own sandbox stays on as well. tools of an mcp server pass unchecked, as for pi; any other tool that is not the shell or a patch gets a card.
 - 🧱 **a failed check asks, it never lets a command through** – if the claude command hook itself breaks (an error in the check, a policy file it can't read, input it can't parse), it answers with a question, so the board decides the command, never claude's own permission mode. the error is logged in `data/logs/policy-hook-errors.log`.
 - ❓ **a command the rules can't read is unknown, not harmless** – a program that is a variable or a substitution (`$cmd push`, `"$g" push`), `eval` or `iex` of something not written out, a decoded or downloaded payload piped into a shell, `powershell -enc`, `bash -c "$x"`, inline code that decodes what it runs, and a script written and run in the same command all count as a step of the agent's own safety check (`flagged-step`): the orchestrator decides it every time under hands-off, and it is yours under the other presets. a go-ahead for the kind never covers the next one. a variable as an ordinary argument (`git push origin $BRANCH`) is read as written. inline code (python, node, ruby, perl) that starts a program from a string built out of parts (`'ma' + 'in'`, f-strings, `.format`, `.join`) and a program built in brackets (`& ('gi' + 't') push`) count too.
@@ -199,7 +202,7 @@ before "accept as done" i decide by myself which independent review runs (`board
 - **at most 3 reviews per thread**, of all kinds together, counted when they start. then the orchestrator decides: accept as it is, fix, or change the task.
 - two threads working in one worktree are not both reviewed.
 - every review runs on the review model (`review_tiers`), also one you or the orchestrator start by hand.
-- 🧪 **try the gate on your own history first**: `python -I tests/review_gate_on_history.py --from <time> --to <time> --list` replays every gate decision of that window with the gate as it is now and says which reviews it would start, which recorded ones it drops, and (with `--labels`, your own judgement of each review) which findings it would still make. it only reads: the data folder, your worktrees with git, your pull requests with gh.
+- 🧪 **try the gate on your own history first**: `uv run python -I tests/review_gate_on_history.py --from <time> --to <time> --list` replays every gate decision of that window with the gate as it is now and says which reviews it would start, which recorded ones it drops, and (with `--labels`, your own judgement of each review) which findings it would still make. it only reads: the data folder, your worktrees with git, your pull requests with gh.
 
 ## 🗂️ where things live
 
@@ -233,12 +236,13 @@ before "accept as done" i decide by myself which independent review runs (`board
 ## 🧪 tests
 
 ```
-uv run --python 3.11 --with pytest python -m pytest tests -q -p no:cacheprovider
-uvx ruff check .
-uvx mypy
+uv sync
+uv run pytest tests -q -p no:cacheprovider
+uv run ruff check .
+uv run mypy
 ```
 
-and against real history, read-only: `python -I tests/policy_on_history.py` (who would decide now), `python -I tests/done_check_on_history.py` (what counts as done), `python -I tests/real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
+and against real history, read-only: `uv run python -I tests/policy_on_history.py` (who would decide now), `uv run python -I tests/done_check_on_history.py` (what counts as done), `uv run python -I tests/real_engine_replay.py <thread>` (asks the real engine about one past run; a few cents).
 
 ## 📄 license
 

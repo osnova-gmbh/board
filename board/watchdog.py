@@ -43,6 +43,7 @@ from . import (
     policy,
     pr_recovery,
     pr_sweep,
+    production,
     rounds,
     runs,
     senders,
@@ -190,7 +191,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
         if cwd not in origins:
             origins[cwd] = policy.repo_identity(cwd)
         repo = origins[cwd]
-        if not repo or pr_sweep.excluded(repo):
+        if not repo or pr_sweep.excluded(repo) or production.skip(repo, "PR recovery"):
             continue
         owned = [b for b in sorted(ownbranches.of(tid)) if b and not cloudmerge.PROTECTED.match(b)]
         if cwd not in bases:

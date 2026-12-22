@@ -107,7 +107,9 @@ def isolated_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for sub in (data_dir, data_dir / 'pending', data_dir / 'decisions', data_dir / 'logs'):
         sub.mkdir(parents=True, exist_ok=True)
     settings_path = tmp_path / 'settings.json'
-    settings_path.write_text(json.dumps({'default_where': 'cloud'}), encoding='utf-8')
+    # cloud_helper off: planning a Claude cloud run must not start the board's helper with the installed claude CLI;
+    # a helper left running kept the test worker from ending (the pre-push run waited on it for good).
+    settings_path.write_text(json.dumps({'default_where': 'cloud', 'cloud_helper': False}), encoding='utf-8')
     monkeypatch.setenv('BOARD_DATA', str(data_dir))
     monkeypatch.setenv('BOARD_SETTINGS', str(settings_path))
     monkeypatch.setattr(config, 'DATA', data_dir)

@@ -9,6 +9,7 @@ import os
 import pathlib
 import queue
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -41,7 +42,55 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
-COOKIE_MAX_AGE = 365 * 86400
+# The session lives on the server: the board's one session secret (config.SESSION) is good for SESSION_LIFETIME from
+# when it was made, across restarts (its start time is kept beside it in runtime/cookie-lifetime.json, under a digest of
+# the secret, never the secret itself). After that, or after POST /logout, the board makes a new secret: every copy of
+# the old cookie counts for nothing, and the page reloads and gets the new one (there is no sign-in to repeat).
+SESSION_LIFETIME = max(1, int(os.environ.get("BOARD_SESSION_LIFETIME_S") or 7 * 86400))
+_session_lock = threading.Lock()
+_session_issued: dict[str, Any] = {}
+
+
+def _session_file() -> pathlib.Path:
+    return config.DATA / "runtime" / "cookie-lifetime.json"
+
+
+def session_issued() -> float:
+    """When the current session secret was made (epoch seconds): kept for the secret a restart handed on, else now."""
+    digest = hashlib.sha256(config.SESSION.encode()).hexdigest()
+    with _session_lock:
+        if _session_issued.get("digest") == digest:
+            return float(_session_issued["at"])
+        at = None
+        try:
+            saved = json.loads(_session_file().read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and saved.get("digest") == digest:
+                at = float(saved["issued"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        if at is None:
+            at = time.time()
+            try:
+                _session_file().parent.mkdir(parents=True, exist_ok=True)
+                _session_file().write_text(json.dumps({"digest": digest, "issued": at}), encoding="utf-8")
+            except OSError:
+                pass
+        _session_issued.update(digest=digest, at=at)
+        return at
+
+
+def session_left() -> int:
+    """Seconds the current session has left (0 once it ran out)."""
+    return max(0, int(session_issued() + SESSION_LIFETIME - time.time()))
+
+
+def end_session(why: str) -> None:
+    """Invalidate the session on the server: a new secret, so the cookie every browser holds counts for nothing."""
+    with _session_lock:
+        config.SESSION = secrets.token_urlsafe(32)
+        _session_issued.clear()
+    session_issued()
+    store.log_decision({"thread": "BOARD", "decision": "session-ended", "reason": why})
 _STATS_CACHE: dict[Any, tuple[float, dict[str, Any]]] = {}
 _STATS_LOCK = threading.Lock()
 _STATS_TTL = 60.0
@@ -133,6 +182,7 @@ TITLE_MAX = 120
 # stays the page's. (Switching a thread's engine is already open to it: /api/threads/engine is in AGENT_PATHS.)
 RELAY_ACTIONS = frozenset({
     "/api/status",                                     # close or reopen one thread
+    "/api/stop",                                       # stop one thread's run (a cloud one in its session too)
     "/api/continue",                                   # continue an idle thread
     "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
     "/api/engines/back",                               # an engine is back before its reset
@@ -409,7 +459,13 @@ class H(BaseHTTPRequestHandler):
         except _cookies.CookieError:
             return False
         got = jar[COOKIE].value if COOKIE in jar else ""
-        return bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
+        matches = bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
+        if not matches:
+            return False
+        if session_left() <= 0:
+            end_session("the session's lifetime ran out")
+            return False
+        return True
 
     _token_ok = _signed_in          # the old name
 
@@ -633,9 +689,11 @@ class H(BaseHTTPRequestHandler):
             if agent != "":
                 self._agent_refused(agent or peers.UNKNOWN, "cookie asked by an agent at")
                 return self._html(403, AGENT_PAGE)
+            if session_left() <= 0:                                  # never hand over a session that ran out
+                end_session("the session's lifetime ran out")
             self.send_response(303)
             secure = "; Secure" if self._tailnet() else ""          # over https from the owner's tailnet device
-            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}{secure}")
+            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max(1, session_left())}{secure}")
             # Keep only a validated theme override across the first-visit cookie handoff.
             theme = (parse_qs(url.query).get("theme") or [""])[0]
             self.send_header("Location", f"/?theme={theme}" if theme in {"dark", "light"} else "/")
@@ -1536,6 +1594,20 @@ class H(BaseHTTPRequestHandler):
             if size > (26 * 1024 * 1024 if self._authed else AGENT_BODY_MAX):
                 return self._refuse(413, "files up to 25 MB" if self._authed else "too large")
             raw = self.rfile.read(size) if size else b""
+        if path_only == "/logout":
+            # only the signed-in board page on this PC ends its session (an agent's call never got this far)
+            if remote or not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            end_session("signed out from the board page")
+            body_out = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body_out)))
+            self.end_headers()
+            self.wfile.write(body_out)
+            return None
         if self.path.startswith("/api/upload?"):
             return self._upload(raw, size)
         relay_header = "" if self._authed else str(self.headers.get(relay.HEADER) or "")
@@ -2698,13 +2770,14 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't open it: {type(e).__name__}"})
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
-            runs.stop_run(thread_id)
+            by = self._creator() if self._relayed else "user"
+            runs.stop_run(thread_id, by=by) if self._relayed else runs.stop_run(thread_id)
             with store.lock:
                 t = store.state["threads"].get(thread_id)
                 if t is not None and thread_id != "ORCH" and t.get("status") != "done":
                     if not holds.hold_of(t):
-                        holds.put(thread_id, t, "stopped by you", "user", stop=True)
-                        holds.log(thread_id, "hold", holds.hold_of(t), "user", stopped=True)
+                        holds.put(thread_id, t, "stopped by you" if by == "user" else f"stopped by {by}", by, stop=True)
+                        holds.log(thread_id, "hold", holds.hold_of(t), by, stopped=True)
                     if thread_id not in store.procs and t.get("run") == "running":
                         t["run"] = "idle"
                         t["status"] = "need"
@@ -2880,6 +2953,7 @@ class H(BaseHTTPRequestHandler):
                 if not req:
                     return self._json(409, {"error": "already answered"})
                 req["state"] = "allowed" if allow else "denied"
+                req["decidedAt"] = store.now()              # the stats read how long the card waited for the owner
                 if body.get("message"):
                     req["message"] = str(body.get("message"))[:2000]
                 legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file

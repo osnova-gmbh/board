@@ -374,15 +374,18 @@ def waits_for_slot(tid, msg) -> bool:
 
 
 def free_slots() -> list[str]:
-    """Start the threads that wait for a local slot, longest waiting first, while slots are free. Returns them."""
+    """Start the threads that wait for a local or cloud slot, longest waiting first, while slots are free. Returns
+    them. A pool that fills on the way (another run took its slot) is skipped from then on: the other pools' waiting
+    threads still start."""
     started: list[str] = []
+    blocked: set[str] = set()                    # pools found full in this pass
     for _ in range(len(store.state["threads"]) + 1):
         with store.lock:
             waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
                              if isinstance(t.get("slotWait"), dict) and tid not in store.procs and tid not in _starting)
             if not waiting:
                 break
-            blocked: set[str] = set()
+            pool = ""
             for _, tid in waiting:
                 candidate = store.state["threads"][tid]
                 if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
@@ -404,7 +407,8 @@ def free_slots() -> list[str]:
         start_run(tid, m)
         with store.lock:
             if store.state["threads"][tid].get("slotWait"):
-                break                            # it waits again (another run took the slot meanwhile)
+                blocked.add(pool)                # it waits again (another run took the slot meanwhile): its pool is
+                continue                         # full, the other pools' waiting threads may still start
         started.append(tid)
     return started
 
@@ -928,6 +932,7 @@ class RunActivity:
         self.slot_why = ""            # ... "queue" (other launches before it) or "rate limit" (the cloud refused for now)
         self.slot_token = ""          # ... its claim in the launch file, freed when the board closes the run
         self.slot_file = ""
+        self.slot_ahead = 0           # ... held in the board's launch queue: launches before it
 
     def see(self, ev, *, replay=False):
         ty = ev.get("type")
@@ -944,6 +949,8 @@ class RunActivity:
             self.slot_why = str(ev.get("why") or "")[:40]
             self.slot_token = str(ev.get("slot") or "")[:64]
             self.slot_file = str(ev.get("file") or "")[:500]
+            ahead = ev.get("queue")
+            self.slot_ahead = ahead if type(ahead) is int and 0 <= ahead < 10 ** 6 else 0
             return
         if ty == "board.finished":
             self.finished_at = time.monotonic()
@@ -1096,6 +1103,9 @@ def slot_clock(at: float) -> str:
 def slot_note(act: "RunActivity") -> str:
     if act.slot_why == "task start":            # the session is made; the cloud runs its task at that time
         return f"· waiting for the cloud task to start until {slot_clock(act.slot_until)}"
+    if act.slot_why == "too many tasks":        # held in the board's launch queue (cloud_runner.py, queue): no end time
+        return "· waiting for a cloud slot: the cloud runs too many tasks at once" + (
+            f" ({act.slot_ahead} launch{'es' if act.slot_ahead != 1 else ''} ahead)" if act.slot_ahead else "")
     return (f"· waiting for a cloud launch slot until {slot_clock(act.slot_until)}"
             + (" (the cloud's rate limit)" if act.slot_why == "rate limit" else " (other launches go first)"))
 
@@ -1602,8 +1612,8 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                slot_line = "· waiting for a cloud launch slot"
-                if live and live[-1].startswith(slot_line) and note.startswith(slot_line):
+                slot_lines = ("· waiting for a cloud launch slot", "· waiting for a cloud slot")
+                if live and live[-1].startswith(slot_lines) and note.startswith(slot_lines):
                     live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)
@@ -1612,6 +1622,9 @@ def _read_run(
                         msg["live"] = "\n".join(live)[-4000:]
                         keep_place()
                     store.save_soon(tid)
+        elif ev.get("type") == "board.refusal" and not quiet:   # cloud_runner.py: what held the account's cloud tasks
+            from . import cloudcensus
+            cloudcensus.record(tid, ev)
         elif ev.get("type") == "board.cloud-stopped":
             with store.lock:
                 msg["remoteCancelConfirmed"] = ev.get("remote_cancel_confirmed") is True
@@ -2317,8 +2330,10 @@ def can_steer(tid, t, m=None):
     return steer.can_steer(tid, t, m)
 
 
-def stop_run(tid):
-    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree."""
+def stop_run(tid, by="user"):
+    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree. A
+    Claude cloud thread's turn runs on in its claude.ai session after the watcher here ends, so the stop goes into the
+    session at once as well (cloud.stop_session), never queued behind the turn it stops."""
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -2340,6 +2355,8 @@ def stop_run(tid):
                 rhand = (parent, s, t.get("reviewKind") or q.get("review") or "review", q.get("answer") or "")
         if p or m or t.get("run") == "running":
             t["stopping"] = True
+        cloud_sid = (str(t.get("cloudSid") or "") if t.get("cloud") and (p or m or t.get("run") == "running")
+                     and cloud.provider(t) == engines.CLAUDE else "")
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2347,6 +2364,9 @@ def stop_run(tid):
         store.save_and_push()
         if rhand[0]:
             reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
+    if cloud_sid:
+        threading.Thread(target=cloud.stop_session, args=(tid, cloud_sid, by), daemon=True,
+                         name=f"cloud-stop-{tid}").start()
     if stop_file and p:
         pid = p.pid
 

@@ -1566,6 +1566,33 @@ def _is_high_priority_test(reasons: list[str]) -> bool:
     return _reason_priority(reasons)[0] <= 1
 
 
+LIGHT_TIER = 1   # changed or new tests, and tests that call a changed symbol or route; imports and text mentions are left to the wide run
+TOUCHED_TIER = 0  # --touched (the pre-push hook): only the test files the change itself edits or creates
+
+
+def light_tests(test_files: list[str], reasons: dict[str, list[str]], tier: int = LIGHT_TIER) -> list[str]:
+    """The light selection (--light): the tests a change touches or creates, the tests that call a changed symbol or
+    route (also through a caller, "symbol X (calls Y)"), and the tests that use a changed test helper or conftest.
+    Module imports, path and name mentions, and import-only or text-reference chains are left to the wide run of the
+    promotion to main, and the evidence names them as a deferred risk: on 22 Dec a three-file change selected about
+    300 files through imports alone, and a test that only mentions a workflow's file name was pulled into a change of
+    that workflow. A changed helper is code those tests run, so its users stay in: a broken fixture must fail here.
+    With tier TOUCHED_TIER (--touched, the pre-push hook) only the changed or new test files and the users of a changed
+    test helper run: the callers of a changed symbol or route are left to CI of the pull request."""
+    return [t for t in test_files
+            if _reason_priority(reasons.get(t, []))[0] <= tier
+            or any(r.startswith("helper ") for r in reasons.get(t, []))]
+
+
+def light_left_risk(affected: list[str], selected: list[str]) -> str:
+    """The deferred risk of a light run: the affected test files it leaves to the wide run of main, never silently."""
+    left = [t for t in affected if t not in set(selected)]
+    if not left:
+        return ""
+    return (f"light run: {len(left)} of {len(affected)} affected test file(s) are left to the wide run of the "
+            f"promotion to main ({', '.join(left[:4])}{', ...' if len(left) > 4 else ''})")
+
+
 def discover_affected_tests(
     root: Path,
     merge_base: str,
@@ -2739,6 +2766,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true", help="Include tests/browser/ checks.")
     parser.add_argument("--full", action="store_true", help="Run all non-browser tests instead of only affected ones.")
     parser.add_argument(
+        "--light",
+        action="store_true",
+        help="Run lint, types and only the tests of the change (changed or new tests, tests that call a changed "
+        "symbol or route, and tests that use a changed test helper): no plain imports, name mentions, import-only "
+        "chains, domain tests or browser tests; the evidence names what is left. The pre-push hook uses it "
+        "for feature branches and CI for pull requests into staging; the wide run stays for main.",
+    )
+    parser.add_argument(
+        "--touched",
+        action="store_true",
+        help="With --light: only the test files the change edits or creates (and the users of a changed test helper), "
+        "no callers of a changed symbol or route; those run in CI of the pull request. The pre-push hook uses it.",
+    )
+    parser.add_argument(
         "--max-tests",
         type=int,
         default=DEFAULT_MAX_TESTS,
@@ -2805,7 +2846,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if discovery.ui_changed else 1
 
     discovery = discover_affected_tests(root, merge_base)
-    require_browser = bool(args.browser or discovery.browser_tests)
+    light = bool(args.light and not args.full)
+    require_browser = bool(args.browser or (discovery.browser_tests and not light))
 
     # Resolve the coverage this run asks for BEFORE any cache lookup: a receipt is judged against it, never the reverse.
     reasons = {t: list(r) for t, r in discovery.reasons.items()}
@@ -2813,6 +2855,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.full:
         tests_to_run = all_unit_test_files(root)
         truncated = 0
+    elif light:
+        tier = TOUCHED_TIER if args.touched else LIGHT_TIER
+        tests_to_run, truncated = light_tests(list(discovery.test_files), reasons, tier), 0
+        what = "the changed and new test files" if args.touched else "the tests of the touched files"
+        print(f"[pre-pr-check] light run: {len(tests_to_run)} of {len(discovery.test_files)} affected test file(s), "
+              f"{what}; the wide run is for main.", file=sys.stderr, flush=True)
     else:
         domain_added, domain_gaps = bounded_domain_tests(discovery, all_unit_test_files(root))
         for t, domain_why in domain_added.items():
@@ -2838,6 +2886,10 @@ def main(argv: list[str] | None = None) -> int:
         prior_failures=prior_failures,
         host_is_windows=os.name == "nt",
     )
+    if light:
+        left = light_left_risk(list(discovery.test_files), tests_to_run)
+        if left:
+            risks.append(left)
 
     def evidence(result: str, reason: str, observations: dict[str, Any] | None = None) -> dict[str, Any]:
         return build_evidence(
