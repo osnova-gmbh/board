@@ -258,7 +258,8 @@ def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_de
     assert cache_file.is_file()
     cache = json.loads(cache_file.read_text(encoding="utf-8"))
     expected_tree = _git(local, "rev-parse", "HEAD^{tree}").stdout.strip()
-    assert cache["tree_sha"] == expected_tree
+    assert cache["key"]["tree"] == expected_tree
+    assert cache["scope"] == "local"
 
     # 3. Real git push hits the tree-SHA pass cache and succeeds cleanly.
     allowed = _git(local, "push", "-u", "origin", "feat/pre-push-e2e", check=False, safe=False)
