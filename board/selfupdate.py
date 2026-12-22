@@ -202,10 +202,22 @@ def signature_at(commit: str) -> str:
         return ""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-sig-"))
     try:
-        (tmp / "policy.py").write_text(src + "\n", encoding="utf-8")
+        (tmp / "board").mkdir()
+        (tmp / "board" / "policy.py").write_text(src + "\n", encoding="utf-8")
+        # policy.py reads the provider CLI's name from the adapter file in deploy/vps: that commit's, else this folder's
+        rc, listing = _git("ls-tree", "--name-only", commit, "deploy/vps/", timeout=20)
+        names = [n for n in listing.split() if n.endswith(".py")] if rc == 0 else []
+        (tmp / "deploy" / "vps").mkdir(parents=True)
+        for name in names:
+            rc, text = _git("show", f"{commit}:{name}", timeout=20)
+            if rc == 0:
+                (tmp / name).write_text(text, encoding="utf-8")
+        if not names:
+            for path in (config.HERE / "deploy" / "vps").glob("*.py"):
+                shutil.copyfile(path, tmp / "deploy" / "vps" / path.name)
         env = dict(os.environ, BOARD_HOME=str(config.HERE))
         code = "import sys; sys.path.insert(0, sys.argv[1]); import policy; print(policy.signature())"
-        r = subprocess.run([sys.executable, "-I", "-c", code, str(tmp)], capture_output=True, text=True, timeout=60,
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(tmp / "board")], capture_output=True, text=True, timeout=60,
                            env=env, cwd=str(tmp), creationflags=config.NO_WINDOW if os.name == "nt" else 0)
         out = (r.stdout or "").strip().splitlines()
         return out[-1] if r.returncode == 0 and out else ""

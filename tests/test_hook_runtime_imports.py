@@ -67,6 +67,22 @@ class RuntimeCopyHoldsWhatItLoads(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", "-S", "-c", LOAD_GHCALLS, str(folder)], capture_output=True, text=True)
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "board_ghcalls"), out.stderr)
 
+    def test_the_copy_finds_the_provider_cli_in_the_adapter_it_holds(self):
+        from board import policy
+        folder, _ = agents.runtime()
+        code = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('p', sys.argv[1]); "
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.PROVIDER_CLI)")
+        env = {k: v for k, v in os.environ.items() if k != "BOARD_VPS_CLI"}
+        out = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(folder / "board" / "policy.py")],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, policy.PROVIDER_CLI), out.stderr)
+        broken = pathlib.Path(tempfile.mkdtemp(prefix="copy-", dir=TMP))
+        shutil.copytree(folder, broken, dirs_exist_ok=True)
+        shutil.rmtree(broken / "deploy")
+        out = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(broken / "board" / "policy.py")],
+                             capture_output=True, text=True, env=env)
+        self.assertNotEqual(out.returncode, 0)      # without the adapter the policy does not load: the check asks
+
 
 class MissingModuleAsks(unittest.TestCase):
     def broken_copy(self) -> pathlib.Path:

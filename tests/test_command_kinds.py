@@ -42,7 +42,7 @@ SIGN_IN_READS = [
     ("gh auth status", AGENTS),
     ("az account show", AGENTS),
     ("aws sts get-caller-identity", AGENTS),
-    ("hcloud context list", AGENTS),
+    (f"{policy.PROVIDER_CLI} context list", AGENTS),
 ]
 # ---- 3. Fingerprints and host keys are not new credentials --------------------------------------------------------
 FINGERPRINTS = [

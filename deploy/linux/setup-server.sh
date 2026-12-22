@@ -57,8 +57,7 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microso
 apt-get update -q
 apt-get install -y -q gh nodejs tailscale azure-cli
 systemctl enable --now tailscaled
-# a fleet machine never holds the provider's API token: no provider CLI or token helper, also not from an older setup
-rm -f /usr/local/bin/hcloud /usr/local/bin/hcloud-use-token
+# a fleet machine never holds the provider's API token: no provider CLI or token helper is installed here
 # security updates install themselves; the server reboots for them at 04:00 when one needs it (the board comes back)
 cat > /etc/apt/apt.conf.d/52board-unattended <<'EOF'
 Unattended-Upgrade::Automatic-Reboot "true";

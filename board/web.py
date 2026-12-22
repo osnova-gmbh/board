@@ -162,8 +162,10 @@ def warm_stats(delay: float | None = None) -> None:
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
-# the board's own GitHub call counts and limits (board/ghcalls.py); and non-sensitive server health (/api/health).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
+# the board's own GitHub call counts and limits (board/ghcalls.py); non-sensitive server health (/api/health); and the
+# housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
+               "/api/housekeeping"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
@@ -929,6 +931,13 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {**selfupdate.view(), "strayServers": stray_servers.listed()})
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info(max_age=5.0))
+        elif url.path == "/api/housekeeping":
+            # the housekeeping's registry: every job, what it may touch, its schedule, last run and recent actions (read only)
+            from . import housekeeping
+            try:
+                return self._json(200, housekeeping.view())
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't read the housekeeping: {type(e).__name__}"})
         elif url.path == "/api/storage":
             from . import storage
             pq = parse_qs(url.query)

@@ -54,6 +54,13 @@ class WorkIntoAListedSystem(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.classes(text), [])
 
+    def test_an_upload_of_project_data_to_the_system_is_held_too(self):
+        # read as outside sending, a class the policy may leave to the orchestrator: the listed system makes it the user's
+        for text in ("Upload the dump to acme-customer-app.", "Upload the file to acme-customer-app."):
+            with self.subTest(text=text):
+                self.assertTrue(useronly.names_listed_system(text, self.pol))
+        self.assertFalse(useronly.names_listed_system("Do not upload anything to acme-customer-app.", self.pol))
+
     def test_a_ban_that_names_the_system_is_no_step_for_the_limit(self):
         for text in ("Do not apply anything to acme-customer-app.", "Never send the scripts to acme-customer-app.",
                      "Do not touch acme-customer-app."):
