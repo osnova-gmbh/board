@@ -484,8 +484,7 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
-SIZES = ("tiny", "small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
-# tiny: a chore (a status text, a label, a one-line doc fix); runs on Haiku at low effort by default (agents.CLAUDE_ROUTES)
+SIZES = ("small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
 LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
 
 

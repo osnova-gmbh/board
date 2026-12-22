@@ -23,7 +23,7 @@ from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
-from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -2545,9 +2545,16 @@ class H(BaseHTTPRequestHandler):
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
             # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
             # still go to the user, as in every thread
+            # a brief (the orchestrator's, a supervisor's through the relay, any agent's) is a typed object with title,
+            # first_message, engine, size and cloud (board/brief.py); the page's own form sends the user's message and
+            # the board fills in the rest
+            if not self._authed:
+                why = brief.check(body)
+                if why:
+                    return (400, {"error": why})
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
                 return (403, {"error": "only the orchestrator and the user create cloud threads"})
-            # Only the first message is needed: the title comes from its first line, the goal from its words, and the
+            # The page's form needs only the first message: the title comes from its first line, the goal from its words, and the
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
@@ -2571,6 +2578,11 @@ class H(BaseHTTPRequestHandler):
             in_cloud = None
             # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
             # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
+            if body.get("cloud") is True and not self._authed:
+                # a brief that says the cloud for work the cloud can't do is told why, not sent there
+                why = cloud.needs_this_pc(cwd, engine)
+                if why:
+                    return (400, {"error": f"cloud is true, but {why}: give \"cloud\": false with \"local_why\""})
             to_cloud, local_why = cloud.place(body.get("cloud"), cwd, engine, body.get("local_why"))
             if to_cloud:
                 # a cloud thread from the start (the form's "runs on", the orchestrator, or the default): set before
@@ -2611,7 +2623,7 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return (400, {"error": "size is tiny, small, medium, large or hierarchical"})
+                return (400, {"error": "size is small, medium, large or hierarchical"})
             # the brief's own reasoning effort and ultracode (missing: the size's, from the settings; agents.thread_effort)
             teffort = str(body.get("effort") or "").strip().lower()
             if teffort and teffort not in (*agents.CLAUDE_EFFORTS, agents.ULTRACODE):
@@ -2620,6 +2632,13 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": "ultracode is true or false"})
             ultracode = body.get("ultracode") is True or teffort == agents.ULTRACODE
             teffort = "" if teffort == agents.ULTRACODE else teffort
+            tspeed = str(body.get("speed") or "").strip().lower()
+            if tspeed not in ("", *brief.SPEEDS):
+                return (400, {"error": "speed is normal or fast"})
+            # ultracode and speed are per engine: one the engine lacks is left out, said once in the decision log
+            skipped = brief.ignored(engine, body, cloud=bool(to_cloud))
+            ultracode = ultracode and "ultracode" not in skipped
+            tspeed = "" if "speed" in skipped else tspeed
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -2660,10 +2679,15 @@ class H(BaseHTTPRequestHandler):
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      effort=teffort, **({"ultracode": True} if ultracode else {}),
+                                     **({"speed": tspeed} if tspeed == "fast" else {}),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
+            for field in skipped:
+                store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board", "held": False,
+                                    "message": f"{field} left out: the {engine} engine has no {field} "
+                                               "(board/brief.py ENGINE_FEATURES); the thread runs without it"})
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
