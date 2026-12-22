@@ -478,6 +478,15 @@ class Settings(Base):
         self.assertIn("never edit the board's data/state.json, never restart the board", prompts.RULES)
         self.assertIn("Board settings: mode acceptEdits", prompts.RULES)
 
+    def test_closed_thread_with_old_queued_notice_is_done_but_running_work_still_counts(self):
+        closed = {"id": "T985", "driver": "board", "status": "done", "run": "idle", "updated": store.now()}
+        notice = [{"id": "old", "thread": "T985", "state": "queued", "principal": "board", "text": "old notice", "at": store.now()}]
+        self.assertEqual(status.board_tab(closed, notice, []), "done")
+        self.assertEqual(status.board_tab(dict(closed, run="running"), notice, []), "working")
+        self.assertEqual(status.board_tab(dict(closed, status="need"), notice, []), "working")
+        waiting = [{"id": "p1", "thread": "T985", "state": "waiting"}]
+        self.assertEqual(status.board_tab(closed, notice, waiting), "need")
+
     def test_cloud_blocked_queued_thread_is_not_working_or_busy(self):
         from board import cloudturns, payload
         t = {
