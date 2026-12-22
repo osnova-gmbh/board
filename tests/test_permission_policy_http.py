@@ -16,7 +16,7 @@ from fixtures.continuity.stand_in import FAKE, make_python_cli
 from http_board import HTTPBoard, scratch_dir
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from board.policy import PROVIDER_CLI  # noqa: E402  (the VPS provider's CLI, named only in the adapter in deploy/vps)
+from board.policy import PROVIDER_CLI  # (the VPS provider's CLI, named only in the adapter in deploy/vps)
 
 
 def working_bash():
