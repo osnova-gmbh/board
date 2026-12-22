@@ -2707,11 +2707,12 @@ class H(BaseHTTPRequestHandler):
             why, tuned, notes = brief.plan(engine, bool(to_cloud), body, start_model)
             if why:
                 return (400, {"error": why})
-            tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {})}
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
             research = body.get("research") if isinstance(body.get("research"), bool) else followups.looks_like_research(title, goal)
+            tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {}),
+                                            **({"research": True} if research else {})}
             with store.lock:
                 why = followups.check(body.get("follow_up_of"))
             if why:
@@ -2753,9 +2754,8 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     **tuned_fields,
-                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
-                                     **({"research": True} if research else {}))
+                                     **tuned_fields, **({"batch": batch} if batch else {}),
+                                     **({"size": tsize} if tsize else {}))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
