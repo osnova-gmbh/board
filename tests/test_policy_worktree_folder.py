@@ -14,7 +14,7 @@ os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import policy  # noqa: E402
+from board import policy
 
 POSIX = "/srv/repo/.worktrees/T5"
 WINDOWS = "C:\\repo\\.worktrees\\T5"
