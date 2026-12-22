@@ -532,6 +532,7 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         # Verify surviving T01 re-attached and finished cleanly after restart.
         deadline = time.time() + 120   # a loaded machine (the full suite on six workers) took longer than 45 s
         finished = False
+        m1 = None
         while time.time() < deadline:
             try:
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
@@ -551,7 +552,11 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
                 assert "survived" in m1["answer"]
                 break
             time.sleep(0.5)
-        assert finished, "Surviving run did not finish after restart"
+        if not finished:                 # what the board last showed and logged: the cause, not only the symptom
+            said = boot_log.read_text(encoding="utf-8", errors="replace")[-3000:] if boot_log.exists() else ""
+            run_log = log_file.read_text(encoding="utf-8", errors="replace")[-1000:] if log_file.exists() else ""
+            assert finished, (f"Surviving run did not finish after restart. m1: {m1}\nsurvivor done: {marker.exists()}"
+                              f"\nrun log: {run_log}\nboard log: {said}")
     finally:
         if proc.poll() is None:
             proc.kill()
