@@ -2859,6 +2859,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         front = WRAPPER.match(plain)
         if _hooks_off(words, f"{before} {front.group(0) if front else ''}"):
             add("skip-checks", True, shown)
+        if _trunk_merge_request(_words(raw), raw):   # the Trunk queue's merge: the same step as gh pr merge --admin
+            add("merge-pr", True, shown)
+            add("skip-checks", True, shown)
         issue = ISSUE_REPO.match(seg)
         if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
             add("real-people", True, shown)
@@ -3642,7 +3645,9 @@ def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[st
 
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
-    port = re.escape(os.environ.get("BOARD_PORT") or "7820")
+    named_port = (os.environ.get("BOARD_PORT") or "").strip()
+    # BOARD_PORT=0 names no port (a board not started yet, a test): then the board's own default stands
+    port = re.escape(named_port if named_port.isdigit() and int(named_port) > 0 else "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
     # names are read without them. The open calls and the Origin header they need are taken out; whatever else
@@ -3651,7 +3656,8 @@ def board_own(command: str) -> list[tuple[str, str]]:
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
     scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
-    if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
+    # the port as a word of its own: `0a1b...`, a commit sha that starts with the port's digits, does not name it
+    if re.search(rf"(?<![\w.-]){port}(?![\w])", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
     if rights_changed(command):
@@ -4269,10 +4275,60 @@ def unbounded_watch(command: str) -> str:
 
 def _has_trunk_merge_line(body: str) -> bool:
     for line in body.splitlines():
+        # Git Bash rewrites an argument that starts with / ("/trunk merge" -> "C:/Program Files/Git/trunk merge")
+        line = re.sub(r"(?i)^\s*[a-z]:/program files/git(?=/trunk\b)", "", line)
         tokens = line.lower().split()
         if len(tokens) >= 2 and tokens[0] == "/trunk" and tokens[1] == "merge":
             return True
     return False
+
+
+def _trunk_merge_request(words: list[str], raw: str = "") -> bool:
+    """The words of one command are an agent's own merge request to the Trunk queue: a pull request comment, through
+    `gh pr comment` or the REST comments API, whose body has a `/trunk merge` line (`--direct` too). It is the same
+    merge step as `gh pr merge --admin` (merge-pr and skip-checks): Trunk lands the pull request past the review the
+    branch requires, by its own squash (22 Dec: an agent whose admin merge was held posted `/trunk merge` instead, and
+    the queue landed the pull request outside the board's merge path). Only the board submits to Trunk
+    (mergequeue.land); an agent's request is refused (AGENT_TRUNK_REFUSED)."""
+    if _prog(words) != "gh" or len(words) < 3:
+        return False
+    if words[1] == "api" and raw:                 # a field is written `-f body="..."`: read it as the shell does
+        try:
+            split = shlex.split(raw)
+        except ValueError:
+            split = []
+        if split and _prog(split) == "gh":
+            words = split
+    bodies: list[str] = []
+    rest = iter(words[3:] if words[1:3] == ["pr", "comment"] else words[2:])
+    if words[1:3] == ["pr", "comment"]:
+        for w in rest:
+            if w in ("--body", "-b"):
+                bodies.append(next(rest, ""))
+            elif w.startswith("--body="):
+                bodies.append(w.partition("=")[2])
+    elif words[1] == "api" and any(re.search(r"(?:^|/)issues/\d+/comments\b", w) for w in words[2:]):
+        for w in rest:
+            if w in ("-f", "-F", "--field", "--raw-field"):
+                bodies.append(next(rest, "").removeprefix("body="))
+            elif w.startswith(("--field=", "--raw-field=")):
+                bodies.append(w.partition("=")[2].removeprefix("body="))
+    return any(_has_trunk_merge_line(b) for b in bodies)
+
+
+AGENT_TRUNK_REFUSED = (
+    "The board refuses this: only the board submits a pull request to Trunk's queue, an agent never does. A "
+    "`/trunk merge` comment is the same merge step as `gh pr merge --admin`, so use the board's merge path instead: a "
+    "cloud thread ends its reply with a MERGE REQUEST line; on this PC, `gh pr merge <n> --admin --merge "
+    "--match-head-commit <sha>` where the repository's admin-merge rule allows it. After a refused or held merge step "
+    "there is no other route: it waits for its go-ahead.")
+
+
+def _agent_trunk_request(command: str) -> bool:
+    """Some part of the command is an agent's own merge request to the Trunk queue (_trunk_merge_request)."""
+    if "trunk" not in (command or "").lower():
+        return False
+    return any(_trunk_merge_request(_words(_bare(part)), _bare(part)) for _plain, part, _whole in _parts(command))
 
 
 def _trunk_refusal(command: str, cwd: str) -> str:
@@ -4332,6 +4388,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
+    if _agent_trunk_request(command):
+        return Verdict("refuse", ["merge-pr", "skip-checks"], AGENT_TRUNK_REFUSED, True)
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
