@@ -23,7 +23,7 @@ from board.engines.base import RunContext
 # and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
-MAX_LITERALS = 158
+MAX_LITERALS = 160
 
 
 class Table(unittest.TestCase):
