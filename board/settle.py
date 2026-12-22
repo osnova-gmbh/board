@@ -407,7 +407,8 @@ def settle_accept(tid: str) -> str:
     if code:
         if code == "user_pending":
             return ""
-        return "verify" if _send(tid, "accept-done", decisions.auto_accept_bounce_message(why), DECIDER,
+        from . import assessments
+        return "verify" if _send(tid, "accept-done", decisions.auto_accept_bounce_message(why, report=assessments.report_only(snap)), DECIDER,
                                  f"sent back to verify: {why}") else ""
     reason = f"PR {merged} merged" if merged else "tests green and reported, nothing left"
     with store.lock:

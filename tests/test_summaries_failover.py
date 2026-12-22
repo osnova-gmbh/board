@@ -13,13 +13,22 @@ from board import agents, config, continuity, engines, summaries
 import json
 
 
+MINE = pathlib.Path(TMP.name) / "settings.json"        # never the checkout's own board-settings.json
+
+
 def settings(**kw):
-    config.SETTINGS_FILE.write_text(json.dumps(kw))
+    MINE.write_text(json.dumps(kw))
 
 
 class SummaryFailover(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(config, "SETTINGS_FILE", MINE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        MINE.write_text("{}")
+
     def tearDown(self):
-        config.SETTINGS_FILE.write_text("{}")
+        MINE.write_text("{}")
 
     def test_priority_and_limit_during_call(self):
         for target in ("codex", "antigravity", "pi"):
@@ -51,6 +60,12 @@ class SummaryFailover(unittest.TestCase):
                 summaries.summary_note("report", "T1")
         self.assertEqual(calls, ["claude", "antigravity"])
         self.assertIn("claude: usage limit", str(ctx.exception))
+
+    def test_with_no_engine_named_in_the_settings_claude_may_write_the_note(self):
+        settings()
+        self.assertEqual(summaries.summary_engines(""), ["claude", "codex", "antigravity", "pi"])
+        settings(agents="claude")
+        self.assertEqual(summaries.summary_engines(""), ["claude"])
 
     def test_none_left_in_the_order_says_why(self):
         settings(continuity={"enabled": True, "order": {"work": ["claude"]}})

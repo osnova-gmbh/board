@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import assessments, agents, buttons, continuity, engines, events, fence, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, config, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -37,8 +37,10 @@ def summary_engines(thread_eng: Any = "") -> list[str]:
     the primary one. An engine the settings left out is never started for it."""
     configured = continuity.order("work") if continuity.enabled() else []
     if not configured:
-        eng = str(thread_eng or "") or agents.agents_engine()
-        configured = [eng]
+        if not isinstance(config.settings().get("agents"), str):
+            # the settings name no engine at all: every engine this PC has may write the note, the paid one last
+            return continuity.paid_last([engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI])
+        configured = [str(thread_eng or "") or agents.agents_engine()]
     return list(dict.fromkeys(configured))
 
 
@@ -216,7 +218,10 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
+        # a live trial is ordered for operational changes only: never to a research or read-only report thread from its
+        # note (the decision path orders it where a research thread measurably changed code: decisions.changed_code)
+        gap = assessments.verification_gap(tid, answer, note) \
+            if t.get("kind") not in ("probe", "review") and not followups.is_research(t) else ""
         if gap:
             t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
                                  "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
