@@ -2775,10 +2775,11 @@ class H(BaseHTTPRequestHandler):
                 if made_clone is None:
                     return (400, {"error": why})
                 cwd = made_clone["cwd"]
+            clone_fields: dict[str, Any] = {"scratch": {"path": made_clone["path"], "kind": "clone"}} if made_clone else {}
             try:
                 tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                          own_folder=not cwd,
-                                         **({"scratch": {"path": made_clone["path"], "kind": "clone"}} if made_clone is not None else {}),
+                                         **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                          on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                          **tuned_fields, **({"batch": batch} if batch else {}),
