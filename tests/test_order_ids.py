@@ -184,17 +184,24 @@ class Send(Base):
         self.assertEqual(out["ref"], first["ref"])
         self.assertEqual(len(self.open_msgs()), 1)
 
-    @unittest.expectedFailure
     def test_the_intake_run_waits_for_the_main_runs_order(self):
-        # FINDING (real HTTP): the board's own caller lookup (web.H._agent) reports the intake lane as "ORCH" and keeps the
-        # lane in self._lane, but /api/send maps the "intake" decider only from the caller value intake.LANE, which
-        # _agent() never returns. The old FakeRequest returned LANE directly, a value no real request can produce, so the
-        # intake lane was never checked against the main run's open order. Expected to fail until send uses the lane.
         post("/api/send", {"thread": "T01", "text": "Orchestrator: fix the tests"}, cookie=False, agent="ORCH")
         code, out = post("/api/send", {"thread": "T01", "text": "Orchestrator: repair the tests"}, cookie=False,
                          agent=intake.LANE)
         self.assertEqual(code, 409)
         self.assertIn("open order", out["error"])
+        self.assertEqual(len(self.open_msgs()), 1)
+        self.assertEqual(decisions_log()[-1]["decision"], "order-held")
+
+    def test_the_main_run_waits_for_the_intake_runs_order(self):
+        code, _out = post("/api/send", {"thread": "T01", "text": "Orchestrator: fix the tests"}, cookie=False, agent=intake.LANE)
+        self.assertEqual(code, 200)
+        first = self.open_msgs()[0]
+        self.assertEqual(first["decider"], "intake")
+        code, out = post("/api/send", {"thread": "T01", "text": "Orchestrator: repair the tests"}, cookie=False, agent="ORCH")
+        self.assertEqual(code, 409)
+        self.assertIn("open order", out["error"])
+        self.assertEqual(out["ref"], first["ref"])
         self.assertEqual(len(self.open_msgs()), 1)
         self.assertEqual(decisions_log()[-1]["decision"], "order-held")
 
