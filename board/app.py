@@ -317,6 +317,9 @@ def main() -> None:
     # behind ~100 ms of pure-Python page-state building each hand-over waited a full interval.
     sys.setswitchinterval(SWITCH_INTERVAL_S)
     selfupdate.mark_start()
+    wrong_folder = "" if os.environ.get("BOARD_CANARY") == "1" else selfupdate.folder_mismatch()
+    if wrong_folder:
+        raise SystemExit(wrong_folder)             # before the port, the data folder or any thread is touched
     if os.environ.get("BOARD_CANARY") == "1":
         store.state = store.load()
         with Server(("127.0.0.1", config.PORT), web.H) as canary:

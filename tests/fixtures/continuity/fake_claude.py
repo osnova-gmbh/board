@@ -11,7 +11,9 @@ What a call does when the account is in:
   stream-json run (the board's agent run, via steer_runner.py): appends "claude" to engines.txt in its folder when the
       message names engines.txt, says "tick n" every 3 s for N seconds when the message says FAKE-SLOW N, and answers
       with the board's closing lines
-  --output-format json (the decision engine, summaries): a short fixed answer
+  --output-format json (the decision engine, summaries): a short fixed answer; a walkthrough review (a message asking
+      for "verdict" and "must_fix") gets control "video_review" (a verdict object) as JSON, else a PASS verdict, and
+      the call's record says which API keys its environment had ("api_keys") and its --tools
   --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call it asks for, against a simulated
       cloud session (create, list_runs, get_run_log)
   mcp serve (cloud_helper.py's child): an MCP server on stdio that offers RemoteTrigger and answers the same three
@@ -157,7 +159,8 @@ def json_call(c):
     text = arg("-p") or ""
     if not text or text.startswith("-"):
         text = sys.stdin.read() if not sys.stdin.isatty() else ""
-    record(c, "json", text[:4000])
+    keys = sorted(k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN")))
+    record(c, "json", text[:4000], api_keys=keys, tools=arg("--tools") or "")
     if limited(c):
         out({"type": "result", "subtype": "success", "is_error": True, "result": c.get("notice") or "limit",
              "api_error": "usage_limit_reached", "total_cost_usd": 0.0})
@@ -167,6 +170,11 @@ def json_call(c):
     if all(field in text for field in ('"title"', '"subtitle"', '"summary"', '"buttons"')):
         answer = json.dumps({"title": "Checked the result", "subtitle": "The controlled provider completed its step.",
                              "summary": "Task: check the result.\nDone.", "open": "", "buttons": []})
+    if '"verdict"' in text and '"must_fix"' in text:
+        answer = json.dumps(c.get("video_review") or {
+            "verdict": "PASS", "summary": "All four Board surfaces render cleanly.",
+            "areas": {"main_tabs": "ok", "settings": "ok", "screens": "ok", "messaging": "ok"},
+            "must_fix": [], "should_fix": []})
     out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "total_cost_usd": 0.0,
          "session_id": "fake-json"})
 

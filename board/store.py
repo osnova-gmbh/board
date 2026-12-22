@@ -1472,6 +1472,27 @@ def log_decision(entry: dict[str, Any]) -> None:
             _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(entry)
 
 
+_once_lock = threading.Lock()
+
+
+def log_decision_once(entry: dict[str, Any], key: str, *, quiet_s: float | None = None) -> bool:
+    """Log a decision unless the thread's last decision of the same kind was made from the same inputs: `key` names them
+    (the question being kept, the PRs and heads a sweep acted on). The entry carries the key, so a changed state has a
+    new key and is logged and decided again. quiet_s: also log an unchanged one again after that many seconds (None:
+    never). True when the entry was written. (22 Dec: ask-kept 399 times, watchdog-pr-recovery 249 and agent-refused
+    219, each one the same answer to the same state.)"""
+    entry["key"] = key
+    with _once_lock:
+        with _dec_lock:
+            _ready()
+            kept = _index.get(str(entry.get("thread"))) or ()
+            last = next((d for d in reversed(kept) if d.get("decision") == entry.get("decision")), None)
+        if last and last.get("key") == key and (quiet_s is None or time.time() - ts(last.get("at")) < quiet_s):
+            return False
+        log_decision(entry)
+    return True
+
+
 def recent_decisions(tid: str, n: int = 5, since_s: float | None = None) -> list[dict[str, Any]]:
     """The thread's last n logged decisions (at most INDEX_KEEP), oldest first, optionally only the last since_s seconds.
     From memory: the file is read once, at the first call."""
