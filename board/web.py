@@ -22,6 +22,7 @@ from collections.abc import Callable
 from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
+from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
@@ -1382,6 +1383,17 @@ class H(BaseHTTPRequestHandler):
             ids = batches.members(bid) if bid else [
                 k for k, t in store.state["threads"].items() if t.get("cwd") and usage.repo_of(str(t["cwd"])).lower() == repo]
             return ("", [k for k in ids if k != "ORCH" and store.state["threads"][k].get("status") != "done"])
+
+    def _federation_run(self, body):
+        """POST /api/threads/federation-run {thread}: the owner's click that lets the messages another board sent to
+        this thread run on this machine (board/federation_guard.py). The page's only: no agent calls it."""
+        tid = str(body.get("thread") or "")
+        held = federation_guard.release(tid)
+        if not held:
+            return self._json(409, {"error": "no message from another board waits in this thread"})
+        store.save_and_push()
+        runs.start_run(tid, held[0])
+        return self._json(200, {"ok": True, "released": len(held)})
 
     def _hold(self, body, on):
         """POST /api/threads/hold {thread, why, stop}: the thread is held (board/holds.py); with stop, its running agent
@@ -2782,6 +2794,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
+        if self.path == "/api/threads/federation-run":
+            return self._federation_run(body)
         if self.path == "/api/control":
             return self._control(body)
         if self.path == "/api/threads/start-when":

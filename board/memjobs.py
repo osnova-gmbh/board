@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import config
+from .engines.caps import AGY, ANTIGRAVITY, CLAUDE, CODEX, PI
 
 GB = 1024 ** 3
 MB = 1024 ** 2
@@ -43,7 +44,7 @@ MB = 1024 ** 2
 # customer systems and their scheduled tasks: never stopped, removed, enabled or otherwise touched (hard limit)
 PROTECTED = ("cogit-invoice", "lexware", "invoice-processor", "invoice_processor", "invoice processor")
 
-AGENT_NAMES = ("python", "pythonw", "node", "claude", "codex", "pi", "antigravity", "agy")
+AGENT_NAMES = ("python", "pythonw", "node", CLAUDE, CODEX, PI, ANTIGRAVITY, AGY)
 ORPHAN_AGE_S = 30 * 60
 TEST_AGE_S = 10 * 60
 CONTAINER_AGE_S = 10 * 60
@@ -312,8 +313,8 @@ def claude_app(p: Proc) -> bool:
     """The Claude desktop app, any of its helper processes, or an interactive Claude session (no -p): never touched."""
     exe, cmd = norm(p.exe), norm(p.cmd)
     if "anthropicclaude" in exe or "/windowsapps/" in exe or "/claude.app/" in exe or "--type=" in cmd:
-        return _stem(p.name) == "claude" or "claude" in exe
-    if _stem(p.name) == "claude" or re.search(r"(^|/)claude(\.exe)?\"?(\s|$)", cmd):
+        return _stem(p.name) == CLAUDE or CLAUDE in exe
+    if _stem(p.name) == CLAUDE or re.search(r"(^|/)claude(\.exe)?\"?(\s|$)", cmd):
         return not re.search(r"(^|\s)(-p|--print)(\s|=|$)", cmd)
     return False
 
