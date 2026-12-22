@@ -373,10 +373,89 @@ def waits_for_slot(tid, msg) -> bool:
     return True
 
 
+_dead_seen: dict[str, float] = {}    # slot holder -> when its process was first found gone (a slot check, below)
+
+
+def slot_wait_deadline() -> float:
+    """How long a thread may wait for a slot before the board checks who holds them: the longest a live run may stay
+    silent (STALL_TOOL), the run's own timeout. A holder alive after that much silence is closed by the run's watchdog."""
+    return STALL_TOOL
+
+
+def holder_gone(p) -> bool:
+    """The process a slot is held for has ended (the board's own child: poll reaps it; else its pid is asked)."""
+    poll = getattr(p, "poll", None)
+    if callable(poll):
+        try:
+            return poll() is not None
+        except (OSError, ValueError):
+            return False
+    pid = getattr(p, "pid", 0)
+    return type(pid) is int and pid > 0 and not pid_alive(pid)
+
+
+def check_slot_waits() -> list[str]:
+    """A thread that waited past slot_wait_deadline() has the slots' holders checked (a run that died without
+    releasing its slot would hold it for ever): a holder whose process is gone since GIVE_UP seconds is let go, so its
+    slot is free (the watchdog closes its thread's run as broken off), and a reservation nobody is starting is
+    dropped. Each such check writes a decision line and tells the waiting thread's row, then waits one more deadline.
+    Returns the holders let go. Call without the lock."""
+    now = time.time()
+    with store.lock:
+        deadline = slot_wait_deadline()
+        marks = {tid: max(store.ts(t["slotWait"].get("since")), store.ts(t["slotWait"].get("checked")))
+                 for tid, t in store.state["threads"].items() if isinstance(t.get("slotWait"), dict)}
+        due = [tid for tid, mark in marks.items() if mark and now - mark >= deadline]
+        if not due:
+            return []
+        holders = dict(store.procs)
+    gone = {tid for tid, p in holders.items() if holder_gone(p)}      # (outside the lock: it may ask the system)
+    released: list[str] = []
+    notes: list[dict] = []
+    with store.lock:
+        for tid in [x for x in _reserved if x not in store.procs and x not in _starting]:
+            _reserved.discard(tid)               # admitted, but nothing started it any more
+            released.append(tid)
+        pending = False
+        for tid in list(_dead_seen):
+            if tid not in gone:
+                del _dead_seen[tid]
+        for tid in sorted(gone):
+            if store.procs.get(tid) is not holders[tid]:
+                continue                         # its run ended (or another began) while we looked
+            first = _dead_seen.setdefault(tid, now)
+            if now - first < GIVE_UP:
+                pending = True                   # maybe its run is still closing: once more in a pass
+                continue
+            del store.procs[tid]
+            del _dead_seen[tid]
+            released.append(tid)
+        refresh_local_running()
+        for tid in due:
+            t = store.state["threads"].get(tid)
+            w = t.get("slotWait") if t else None
+            if not isinstance(w, dict) or pending:
+                continue
+            pool, _cap, n = capacity(tid, t)
+            w["checked"] = store.now()
+            w["text"] = (slot_text(n).replace("local", pool) + f"; checked at {store.now()[11:16]}: "
+                         + (f"{len(released)} slot(s) freed from runs that ended" if released else "every holder still runs"))
+            notes.append({"thread": tid, "decision": "slot-wait-checked", "source": "rule",
+                          "reason": f"waited over {round(deadline / 60)} min for a free {pool} slot: " +
+                                    (f"freed the slot of {', '.join(released)} (its process was gone)" if released
+                                     else f"all {n} holders still run, waiting goes on")})
+    for entry in notes:
+        store.log_decision(entry)
+    if notes:
+        store.save_and_push()
+    return released
+
+
 def free_slots() -> list[str]:
     """Start the threads that wait for a local or cloud slot, longest waiting first, while slots are free. Returns
     them. A pool that fills on the way (another run took its slot) is skipped from then on: the other pools' waiting
     threads still start."""
+    check_slot_waits()                           # a holder that died without releasing its slot is let go first
     started: list[str] = []
     blocked: set[str] = set()                    # pools found full in this pass
     for _ in range(len(store.state["threads"]) + 1):
@@ -1798,6 +1877,9 @@ def _read_run(
                 else:
                     # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
+        # a stop that landed after the reviewer's whole verdict was read (the run's end not yet saved) does not undo
+        # it: the findings are saved and handed back once, as if the stop had come just after (it overwrote them before)
+        kept = not unresolved and reviews.verdict_before_stop(msg, final, errored)
         at_limit = "" if unresolved or msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         src_cloud = cloud.provider(t) if t.get("cloud") else ""
@@ -1826,7 +1908,10 @@ def _read_run(
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         # Pop toCloud BEFORE marking msg finished so a committed finished row is never mutated later.
         to_cloud = bool(msg.pop("toCloud", None) if not store.message_finished(msg) else msg.get("toCloud"))
-        if msg.get("state") == "stopped":
+        if kept:
+            msg["state"], msg["stoppedAfterVerdict"] = "answered", True
+            msg["answer"] = textrules.split_closing(final)
+        elif msg.get("state") == "stopped":
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
                     "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
             msg["answer"] = msg.get("answer") or note
@@ -2183,6 +2268,8 @@ def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
     if (store.state["threads"].get(tid) or {}).get("waitingWinVerify"):
         queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
+    if tid == "ORCH":                    # one lane per thread: what the intake run holds waits for it to end
+        queued = [m for m in queued if not intake.claimed(m)]
     return next((m for m in queued if m.get("now")), queued[0] if queued else None)
 
 

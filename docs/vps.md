@@ -96,7 +96,9 @@ again with a fresh key.
 For a machine that needs SSH from the internet after all, give `--admin-ip <the PC's public IPv4>` instead of
 `--no-public-ssh`: the firewall then lets SSH in from that one address.
 
-Running the script again changes nothing that is already there, except the firewall's rules. User-data runs on the
+Running the script again changes nothing that is already there, except the firewall's rules. With `--no-public-ssh` it refuses a VPS that already
+exists, because removing its SSH rule could lock it out: once `tailscale status` shows the machine, add
+`--force-close-ssh` to close public SSH on it. User-data runs on the
 first boot only: an existing VPS is not changed by it. The script checks the VPS's attached firewall ID and requires
 status `applied`. If it fails, inspect the VPS's firewalls at the provider and correct the attachment before
 continuing. The script never detaches other firewalls.
@@ -155,7 +157,7 @@ ssh -t board@board-1 "bash -lc 'az login --use-device-code'"
 ```
 
 There is no sign-in for the VPS provider on the machine: servers are created from the owner's PC (see
-[Create a server](#create-a-server-reachable-over-the-tailnet-only)).
+[Create a server](#create-a-server)).
 
 On Windows, when ssh refuses `~/.ssh/config` ("Bad permissions": a sandbox group may write to it), add `-F NUL`:
 these commands need no config.

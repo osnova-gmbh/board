@@ -73,6 +73,7 @@ provider.main()
         ]
         self.job_name = "tests (ubuntu-latest)"
         self.prs = []
+        self.closed = []
         self.pr_error = False
         self.run_error = False
         self.jobs_error = False
@@ -105,10 +106,14 @@ provider.main()
             }
         elif args[0] == "api" and any("/issues" in arg for arg in args[1:]):
             value = self.leases(args[1:])
+        elif args[:2] == ["api", "-i"] and "/pulls?state=closed" in args[2]:
+            return 0, headers + "[]", ""      # branchmerge: no closed pull request for the branch, nothing merged
         elif args[:2] == ["api", "-i"] and "/actions/runs?" in args[2]:
             if self.run_error:
                 return 1, "", "remote GitHub unavailable"
             return 0, headers + json.dumps({"workflow_runs": self.main}), ""
+        elif args[:2] == ["api", "-i"] and "/pulls?state=closed" in args[2]:
+            return 0, headers + json.dumps(self.closed), ""
         elif args[:2] == ["pr", "view"]:
             value = {**self.prs[0], "state": "OPEN", "mergeable": "MERGEABLE"}
         elif args[:2] == ["pr", "list"]:
