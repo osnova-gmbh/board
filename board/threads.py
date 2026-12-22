@@ -409,7 +409,7 @@ def ensure_orch() -> bool:
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-        "model": "", "effort": "high", "tier": "ultrafast",
+        "model": "", "effort": "", "tier": "ultrafast",      # its effort: the setting "effort"."orch" (agents.default_effort)
         "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
     }
     from . import cloud
@@ -484,7 +484,8 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
-SIZES = ("small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+SIZES = ("tiny", "small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+# tiny: a chore (a status text, a label, a one-line doc fix); runs on Haiku at low effort by default (agents.CLAUDE_ROUTES)
 LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
 
 
@@ -499,18 +500,34 @@ def estimate_size(first: str) -> str:
     return "medium" if len(text) < 4000 else "large"
 
 
+DRAIN_FILE = "drain"      # in the data folder: the fleet tool puts it there, and this board takes no new threads (docs/fleet.md)
+
+
+class Draining(ValueError):
+    """The board has a drain marker: threads that run go on, no new thread starts."""
+
+
+def draining() -> bool:
+    return (config.DATA / DRAIN_FILE).exists()
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
-               admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, **extra: Any) -> str:
+               admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, effort: str = "",
+               **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
     With start_when (conditions checked by startwhen.check) the thread waits to start: its first message is kept and
-    nothing runs until the board sees the conditions hold (board/startwhen.py)."""
+    nothing runs until the board sees the conditions hold (board/startwhen.py).
+    effort: the brief's own reasoning effort ('' by default: the run takes the one its size gives, agents.thread_effort);
+    a brief's ultracode comes in extra (ultracode=True)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
+    if draining():
+        raise Draining("this board is draining: it takes no new threads until the drain marker is removed")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
     if not cloud_launch:
@@ -539,7 +556,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "mode": "default", "allowed": [],
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
-            "effort": "high", "tier": "ultrafast", "steering": True,
+            "effort": effort, "tier": "ultrafast", "steering": True,
             "created": store.now(), **extra, "uuid": str(uuid.uuid4()), "displayId": tid,
         }
         if callable(first):

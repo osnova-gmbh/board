@@ -226,7 +226,7 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
                 continue
             _, use = resolved.get(rid, (None, None))
             usd: float | None = None
-            source = "usage-ledger"
+            price_source = "usage-ledger"
             if use:
                 # A Codex or Antigravity model with no price of its own (a resumed Codex run's empty model key) is
                 # priced at the engine's default model, so one such run no longer blanks the cohort's cost.
@@ -242,7 +242,7 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
                         else:
                             priced_vals.append(est)
                             if how == pricing.FALLBACK_SOURCE:
-                                source = "usage-ledger+" + how
+                                price_source = "usage-ledger+" + how
                 if priced_vals and not has_unpriced:
                     usd = round(sum(priced_vals), 6)
             elif isinstance(r.get("spend"), (int, float)):
@@ -254,7 +254,7 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
                 "allocation", f"{eid}:run:{rid}", min(r_at, at), "usage-ledger",
                 repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"run:{rid}", weight=1.0,
                 usd=usd, basis="api" if priced else "subscription_unpriced",
-                priceSource=source if priced else "", engine=str(r.get("engine") or ""),
+                priceSource=price_source if priced else "", engine=str(r.get("engine") or ""),
             )
         _, _, uses = tokenstats._ledger()
         for idx, c in enumerate(uses):

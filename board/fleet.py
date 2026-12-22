@@ -232,7 +232,7 @@ def health(reg: Registry, name: str, *, timeout: float = 10) -> dict[str, Any]:
 
 BUSY_SCRIPT = r"""set -u
 running=$(sudo -u board -H bash -lc 'cd ~/board && .venv/bin/python -I scripts/running_threads.py --json --data ~/board-data' 2>/dev/null) || running='"unreadable"'
-unpushed=$(sudo -u board -H bash -lc 'for g in $(find ~ -maxdepth 5 -name .git -prune 2>/dev/null); do d=${g%/.git}; if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ] || [ -n "$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null | head -1)" ]; then echo "$d"; fi; done')
+unpushed=$(sudo -u board -H bash -lc 'for g in $(find ~ -maxdepth 8 -name .git -prune 2>/dev/null); do d=${g%/.git}; if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ] || [ -n "$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null | head -1)" ]; then echo "$d"; fi; done')
 printf '{"running": %s, "unpushed": [' "$running"
 sep=''; for d in $unpushed; do printf '%s"%s"' "$sep" "${d##*/}"; sep=', '; done
 printf ']}\n'
