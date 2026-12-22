@@ -79,9 +79,10 @@ How (the route a board thread proved on 11 Dec 2026):
           not be read, and the result line carries {"board_incomplete": {...}} (the board keeps it on the message as
           "incomplete"). (Until 19 Dec the parts were 1,400 characters of base64: the log kept 400 of each, so every
           long answer came back "part 1 came back unreadable", or wrong parts that broke later.)
-  brief   the board's message goes in whole or the thread says it didn't. A message longer than a command line holds
-          (ARG_LIMIT) goes in as several messages, one after the other: each but the last asks the session to keep it
-          and reply "part k kept", and the next goes only after that reply. Every message's arrival is checked in the
+  brief   the board's message goes in whole or the thread says it didn't. It goes to the session on the CLI's stdin
+          (`claude -p --cloud <session>` reads its prompt from stdin when no prompt argument is given), never on the
+          command line: a command line holds about 32,767 characters on Windows, and it shows in process listings.
+          Whatever its length, the message is one send; there is no temp file. Every message's arrival is checked in the
           log: its user event shows how many characters the session got ("… [+N chars]" counts the rest), and a
           message that arrived shorter than it went is said in the thread and on the result ({"board_incomplete":
           {"brief": {...}}}). A send that fails on the way (19 Dec: "read ECONNRESET") is tried again, unless the log
@@ -125,7 +126,6 @@ if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
     subprocess.Popen.__init__ = _quiet_init  # type: ignore[method-assign]
     subprocess.Popen._board_no_window = True  # type: ignore[attr-defined]
 HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
-ARG_LIMIT = 30000                         # a Windows command line holds 32767 characters
 LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT[\d:.]+)Z?\] ([^:]+): ?(.*)$")
 CUT = re.compile(r"…\s*\[\+\d+ chars\]\s*$")
 PAGES = 25                                # get_run_log pages read back at most (200 events each)
@@ -273,12 +273,13 @@ BRIEF_NOTE = ("\n\n(board: the cloud session got only {got} of the {sent} charac
               "message was cut on its way in, so this answer may miss what the rest asked.)")
 SEND_TRIES = 4                             # sends that failed on the way (ECONNRESET, a timeout) before the run gives up
 SEND_RETRY = float(os.environ.get("BOARD_CLOUD_SEND_RETRY_S") or 10)   # first wait before a send is tried again
+# a long message went in as parts until 22 Dec 2026 (a command line held 30,000 characters); the board still recognises
+# these lines in a session that took one, so its log is never taken for the task
 PART_KEEP = ("(board: this message is too long to go in at once, so it comes in {n} parts, one after the other. This "
              "is part {k} of {n}: keep it, do no work on it yet and use no tool, and reply with exactly: part {k} "
              "kept.)\n\n")
 PART_LAST = ("(board: this is part {n} of {n}, the last. The message is parts 1 to {n} together, in order, with "
              "nothing between them: now work on the whole of it.)\n\n")
-PART_WAIT = float(os.environ.get("BOARD_CLOUD_PART_WAIT_S") or 10 * 60)   # longest wait for "part k kept"
 READY = re.compile(r"\W*ready\W*", re.I)    # an answer that says nothing but the opener's "ready."
 # an answer that is nothing but the board's own bookkeeping line: the session repeated its usage command's output as
 # its reply, so the task's report never came; it is asked for once
@@ -1147,17 +1148,17 @@ def arrived(cfg, sid, since, sent):
 def send(cfg, sid, text):
     """Put `text` into the session as one message; returns the time just before it went in. A send that fails on the
     way is tried again, but never when the log shows the message arrived after all, and never on the account's limit."""
-    if len(text) > ARG_LIMIT:                   # deliver() splits long messages: this never cuts one silently
-        raise RuntimeError(f"a message of {len(text)} characters is longer than a command line holds")
     since = stamp()
     said = ""
     for attempt in range(resumed_attempts(cfg, "send"), SEND_TRIES):
         try:
-            p = subprocess.run([cfg["claude"], "-p", text, "--cloud", sid, "--output-format", "json"],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-            said = (p.stdout + p.stderr)[-300:].strip()
+            # the text goes in on stdin, as bytes (no line break is turned into CRLF on Windows); no prompt argument
+            p = subprocess.run([cfg["claude"], "-p", "--cloud", sid, "--output-format", "json"],
+                               input=text.encode("utf-8", "replace"), capture_output=True, timeout=180)
+            stdout, stderr = (x.decode("utf-8", errors="replace") for x in (p.stdout, p.stderr))
+            said = (stdout + stderr)[-300:].strip()
             try:
-                ok = json.loads(p.stdout.strip().splitlines()[-1]).get("ok")
+                ok = json.loads(stdout.strip().splitlines()[-1]).get("ok")
             except (ValueError, IndexError, AttributeError):
                 ok = False
         except subprocess.TimeoutExpired:
@@ -1176,55 +1177,11 @@ def send(cfg, sid, text):
     raise RuntimeError("the message did not reach the cloud session: " + said)
 
 
-def split_message(text, room):
-    """`text` in pieces of at most `room` characters, cut at a line break where one is near."""
-    out = []
-    while len(text) > room:
-        at = text.rfind("\n", room // 2, room)
-        at = at + 1 if at > 0 else room
-        out.append(text[:at])
-        text = text[at:]
-    return [*out, text]
-
-
-def wait_kept(cfg, sid, since, k, sent):
-    """Wait for the session's turn on part k of a long message to end; its arrival is checked on the way."""
-    end, seen_user = time.time() + PART_WAIT, False
-    while time.time() < end:
-        time.sleep(cfg.get("poll", 45))
-        try:
-            lines = read_since(cfg, sid, since)
-        except (RuntimeError, subprocess.TimeoutExpired) as e:
-            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": str(e)[:300]})
-            continue
-        for at, kind, text in lines:
-            if at <= since:
-                continue
-            if kind == "user" and not seen_user and same_message(text, sent):
-                seen_user = True
-                check_arrival(text, sent)
-            elif kind == "result" and seen_user:
-                return
-        emit({"type": "board.alive", "session": sid})
-    raise RuntimeError(f"the cloud session did not take part {k} of the message within {int(PART_WAIT)} s")
-
-
 def deliver_whole(cfg, sid, text, tail=""):
-    """The board's message (`text`, then `tail`) into the session, whole: in one message when it fits a command line,
-    else in parts that each wait for the session's "part k kept". Returns (the time just before the last message
-    went in, that message)."""
+    """The board's message (`text`, then `tail`) into the session, whole, in one send however long it is. Returns (the
+    time just before it went in, the message)."""
     whole = text + tail
-    if len(whole) <= ARG_LIMIT:
-        return send(cfg, sid, whole), whole
-    room = ARG_LIMIT - len(tail) - max(len(PART_KEEP), len(PART_LAST)) - 20
-    pieces = split_message(text, room)
-    n = len(pieces)
-    say(f"· the message is {len(whole)} characters, more than one send holds: it goes in as {n} parts")
-    for k, piece in enumerate(pieces[:-1], 1):
-        part = PART_KEEP.format(k=k, n=n) + piece
-        wait_kept(cfg, sid, send(cfg, sid, part), k, part)
-    last = PART_LAST.format(n=n) + pieces[-1] + tail
-    return send(cfg, sid, last), last
+    return send(cfg, sid, whole), whole
 
 
 def with_handover(cfg, text):
