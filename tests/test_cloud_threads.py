@@ -115,6 +115,28 @@ class ARun(unittest.TestCase):
         self.assertIn("carry on", cfg["text"])
         self.assertFalse(store.state["threads"]["T5"]["runner"])     # a message typed meanwhile waits for the next run
 
+    def test_a_new_threads_first_payload_has_its_first_message_once_and_no_handover(self):
+        # 22 Dec: a brand-new cloud thread got the handover (which holds its whole first message) in front of the same
+        # message: a 22,079-character brief went out as 48,353 characters, and the thread was told it ran on the user's PC
+        brief = "BRIEF-START " + "x" * 22000 + " BRIEF-END"
+        t = thread(cloud=True)
+        store.state["threads"][t["id"]] = t
+        msg = {"id": "m1", "thread": t["id"], "text": brief, "state": "queued", "at": store.now()}
+        store.state["messages"].append(msg)
+        seen = {}
+
+        def fake_spawn(args, cwd, log, env, prompt=None):
+            seen.update(args=args)
+            raise OSError("not started in a test")
+        with mock.patch.object(runs, "spawn", fake_spawn), mock.patch.object(cloud.ownbranches, "of", return_value=frozenset()), \
+                mock.patch.object(cloud, "_git", side_effect=lambda cwd, *a: "https://github.com/osnova-gmbh/agent-db"
+                                  if a[0] == "remote" else ""):
+            runs.start_run(t["id"], msg)
+        cfg = json.loads(pathlib.Path(seen["args"][-1]).read_text(encoding="utf-8"))
+        self.assertEqual(cfg["text"].count("BRIEF-START"), 1)
+        self.assertNotIn("You continue board thread", cfg["text"])
+        self.assertNotIn("ran on the user's PC", cfg["text"])
+
     def test_the_folders_branch_is_named_only_when_the_thread_made_it(self):
         t = thread()
         with mock.patch.object(cloud, "_git", return_value="codex/primary-main"), \

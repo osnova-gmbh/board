@@ -193,9 +193,10 @@ def close(tids: list[str], quote: str, why: str = "") -> tuple[int, dict[str, An
             grants.closed(t)                         # every go-ahead ends with the thread
     for k in waiting:
         startwhen.discard(k, "orchestrator")
-    from . import local_worktree
+    from . import local_worktree, scratch
     for k in todo:
         local_worktree.cleanup(k)
+        scratch.cleanup(k)
         store.log_decision({"thread": k, "decision": "discarded-on-user-words", "source": "orchestrator",
                             "quote": textrules.short(quote, 300), "user_message": said.get("id"),
                             "reason": why or "the user's own message told the orchestrator to drop it"})
