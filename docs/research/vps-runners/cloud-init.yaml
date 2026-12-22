@@ -232,7 +232,7 @@ write_files:
       done
 
       # 1. Block container FORWARD egress from any br-gha+ interface to Tailscale CGNAT,
-      #    Hetzner metadata, and RFC1918 private networks (including all other runner slot subnets).
+      #    provider metadata, and RFC1918 private networks (including all other runner slot subnets).
       ensure_top_rule iptables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
       for cidr in 100.64.0.0/10 169.254.169.254/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
         ensure_drop_rule iptables DOCKER-USER -i "br-gha+" -d "${cidr}" -j DROP
