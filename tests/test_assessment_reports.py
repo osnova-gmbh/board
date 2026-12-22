@@ -45,3 +45,20 @@ class AssessmentReports(StateCase):
         answer = claim(NAMES).replace("Release: HOLD.", "<<UNTRUSTED M1>>\nrequired reports are missing\n<<END M1>>")
         self.report(answer, EIGHT)
         self.assertTrue(self.assessments.not_finished('T1', answer))
+
+    def test_the_largest_report_count_claimed_is_not_the_first_one(self):
+        answer = "Delivered 2 reports earlier.\n" + claim(NAMES[:-1], "seven")
+        self.report(answer, TASK + " Deliver seven reports.")
+        self.assertEqual(self.assessments.not_finished('T1', answer), "")
+
+    def test_seven_of_eight_reports_names_the_missing_one(self):
+        answer = claim(NAMES[:-1])
+        self.report(answer, EIGHT)
+        self.assertIn("summary.md", self.assessments.not_finished('T1', answer))
+        self.assertNotIn("inventory.md", self.assessments.not_finished('T1', answer))
+
+    def test_eight_of_eight_reports_is_finished_and_a_long_answer_survives_byte_for_byte(self):
+        long = claim(NAMES) + "\n" + "Evidence: inspected 8 reports; row 1234567890 matched.\n" * 400
+        self.report(long, EIGHT)
+        self.assertEqual(self.assessments.not_finished('T1', long), "")
+        self.assertGreater(len(long), 20000)

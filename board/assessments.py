@@ -39,6 +39,7 @@ MISSING = re.compile(r"(?i)\b(?:missing|undelivered|unwritten|unfinished|unsuppo
 MISSING_EVIDENCE = re.compile(r"(?i)\b(?:missing|unsupported)\s+(?:evidence|citations?)\b"
                               r"|\b(?:evidence|citations?|claims?)\s+(?:is\s+|are\s+)?(?:missing|unsupported)\b")
 DELIVERY_WORDS = re.compile(r"(?i)\b(?:reports?|deliverables?|artifacts?|citations?|required|LEFT|DONE|NEEDS YOU|GOAL REACHED)\b")
+REPORT_FILE = re.compile(r"[\w][\w./-]*\.md\b")
 COUNTS = {word: i for i, word in enumerate(('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'))}
 REPORT_COUNT = re.compile(r"(?i)\b(?:deliver(?:ed)?|provid(?:e|ed)|produc(?:e|ed)|writ(?:e|ten))\s*:?\s+(?:all\s+)?"
                           r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+reports?\b")
@@ -151,14 +152,22 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
     if MISSING.search(_raw(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
         return "assessment still names missing deliverables or unsupported evidence"
     original = str(_assignment_messages(tid)[0].get("text") or "")
-    requested = REPORT_COUNT.search(_plain(original, assignment=True))
+    assignment = _plain(original, assignment=True)
+    requested = REPORT_COUNT.search(assignment)
     if requested:
-        reported = REPORT_COUNT.search(_plain(answer))
         def count(match: re.Match[str]) -> int:
             value = match[1].lower()
             return int(value) if value.isdigit() else COUNTS[value]
-        if not reported or count(reported) < count(requested):
+        # Any claim in the report may state the delivered count; the largest one counts.
+        reported = max((count(m) for m in REPORT_COUNT.finditer(_plain(answer))), default=0)
+        if reported < count(requested):
             return "assessment has not delivered the requested report count"
+        # A count is a claim: when the assignment lists the report files, each one must appear in the report.
+        listed = re.split(r"\n\s*\n", assignment[requested.end():], maxsplit=1)[0]
+        written = _plain(answer).lower()
+        missing = [n for n in dict.fromkeys(REPORT_FILE.findall(listed)) if n.lower() not in written]
+        if missing:
+            return "assessment has not delivered the requested reports: " + ", ".join(missing)
     # Closing fields and unlabelled unfinished obligations still veto completion.
     # The original contract forbids operational work and requires no live trial.
     return textrules._open_items(_delivery_text(answer), _delivery_text(note))
