@@ -538,7 +538,10 @@ MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API 
               "The board merges it from the PC when the pull request is your own and goes into the repository's target branch, "
               "every check of that head is green and the head contains the current target branch or touches no file it changed "
               "since, and tells you the merge commit in its next message, or why it refused. Then watch that target branch's "
-              "run for the merge commit through REST, as that message says, and report its result.)")
+              "run for the merge commit through REST, as that message says, and report its result. Before you push, run only the "
+              "tests of the files you changed or created and the tests that cover the files you touched, not the whole suite, "
+              "and put the command and its result in the pull request. CI into staging runs only lint, type checks and those "
+              "unit tests; the full suite runs only for main.)")
 
 # A Linux cloud session cannot run Windows-only checks (win32/nt, ACLs, restart scripts, board_env, cmd/ps1).
 # The board runs a bounded verification helper in a clean detached staging worktree when requested (board/winverify.py).
