@@ -27,6 +27,21 @@ POLICY_FILE = HERE / "policy.json"                  # the user's own (stays out 
 EXAMPLE_FILE = HERE / "policy.example.json"         # shipped; copied on first start
 FORCED: dict[str, Any] | None = None                # tests set this instead of a file
 
+
+def provider_cli() -> str:
+    """The VPS provider's CLI. Its name is written only in the adapter file in deploy/vps, which the command check's
+    runtime copy holds next to this file. Without a name this file does not load: the command check then asks instead of
+    letting provider commands through unchecked."""
+    for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "deploy" / "vps").glob("*.py")):
+        found = re.search(r'^CLI = "([\w.-]+)"', path.read_text(encoding="utf-8"), re.M)
+        if found:
+            return found.group(1)
+    raise RuntimeError("no provider CLI named: the adapter file in deploy/vps is missing")
+
+
+PROVIDER_CLI = provider_cli()
+_PC = re.escape(PROVIDER_CLI)
+
 TIERS = ("thread", "orchestrator", "user")
 PRESETS = ("hands-off", "balanced", "strict")
 PRESET_ABOUT = {
@@ -1290,7 +1305,7 @@ SH_VALUE = re.compile(r"(?s)^(?:\"[^\"]*\"|'[^']*'|[^\s;&|<>()`\"']*)$")        
 PS_VALUE = re.compile(r"(?is)^(?:-?\d+(?:\.\d+)?|\"[^\"]*\"|'[^']*'|\$(?:true|false|null)|\$(?:(?:env|global|script):)?\w+)$")
 SECRET = re.compile(
     r"(?i)(^|[\\/\s\"'=:@<])(\.ssh[\\/]|\.aws[\\/]|\.azure[\\/]|\.gnupg|\.kube[\\/]config|\.docker[\\/]config\.json|"
-    r"\.codex[\\/]auth\.json|hcloud[\\/]cli\.toml|\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|_?\.?netrc|\.pgpass|"
+    r"\.codex[\\/]auth\.json|" + _PC + r"[\\/]cli\.toml|" r"\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|_?\.?netrc|\.pgpass|"
     r"pgpass\.conf|\.vault-token|\.credentials\.json|credentials\.(json|ya?ml|toml|ini|txt|csv)|"
     r"application_default_credentials\.json|accessTokens\.json|msal_token_cache[\w.]*|(secrets?|credentials?)[\\/]|"
     r"secrets?\.(json|ya?ml|toml|ini|txt|env)|[\w.*-]*keys\.json|client_secret[\w.-]*\.json|"
@@ -1348,12 +1363,12 @@ SIMPLE: dict[str, list[str]] = {
     "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[a-zA-Z]*[lFHRyY][a-zA-Z]*)\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
                            r"aws\s+configure\b(?!\s+(list|get))", r"aws\s+sso\s+login\b", r"gcloud\s+auth\s+(login|"
                            r"application-default\s+login|activate-service-account)\b", r"docker\s+login\b",
-                           r"(npm|pnpm|yarn)\s+(login|adduser)\b", r"hcloud\s+context\s+create\b", r"doctl\s+auth\s+init\b",
+                           r"(npm|pnpm|yarn)\s+(login|adduser)\b", _PC + r"\s+context\s+create\b", r"doctl\s+auth\s+init\b",
                            r"gh\s+(secret|variable)\s+set\b", r"az\s+keyvault\s+secret\s+set\b",
                            r"aws\s+(secretsmanager\s+(create-secret|put-secret-value)|ssm\s+put-parameter)\b",
                            r"(vercel|netlify)\s+env\s+(add|set)\b", r"(fly|flyctl)\s+secrets\s+set\b",
                            r"wrangler\s+secret\s+put\b", r"kubectl\s+create\s+secret\b", r"heroku\s+config:set\b",
-                           r"hcloud\s+ssh-key\s+create\b", r"az\s+ad\s+(sp|app)\s+create\b", r"aws\s+iam\s+create-access-key\b",
+                           _PC + r"\s+ssh-key\s+create\b", r"az\s+ad\s+(sp|app)\s+create\b", r"aws\s+iam\s+create-access-key\b",
                            r"gcloud\s+iam\s+service-accounts\s+keys\s+create\b", r"(codex|claude)\s+(login|auth\s+login)\b(?!\s+status\b)"],     # "codex login status" only reads the sign-in
     "change-credentials": [r"gh\s+auth\s+(logout|token|switch)\b", r"ssh-add\b", r"gh\s+(secret|variable)\s+(delete|remove)\b",
                            r"az\s+keyvault\s+secret\s+(delete|purge|show)\b", r"az\s+account\s+get-access-token\b",
@@ -1362,7 +1377,7 @@ SIMPLE: dict[str, list[str]] = {
                            r"print-access-token|print-identity-token)\b", r"docker\s+logout\b", r"(npm|pnpm|yarn)\s+logout\b",
                            r"kubectl\s+get\s+secrets?\b.*-o\s*(yaml|json)", r"kubectl\s+delete\s+secret\b",
                            r"(fly|flyctl)\s+secrets\s+unset\b", r"(vercel|netlify)\s+env\s+(rm|remove|pull)\b",
-                           r"hcloud\s+context\s+(delete|use)\b", r"cmdkey\b", r"git\s+credential(-\w+)?\s+(reject|erase|fill)\b",
+                           _PC + r"\s+context\s+(delete|use)\b", r"cmdkey\b", r"git\s+credential(-\w+)?\s+(reject|erase|fill)\b",
                            r"(codex|claude)\s+(logout|auth\s+logout)\b"],
     "real-people": [r"send-mailmessage\b", r"sendmail\b", r"(mailx?|mutt|msmtp|swaks|ssmtp)\s",
                     r"twilio\b.*\b(send|create)\b", r"slack\s+chat\s+send\b"],      # and ISSUE_REPO, below
@@ -1477,7 +1492,7 @@ CODE_FILE = re.compile(r"(?i)\.(?:py|js|mjs|ts)$")
 # all that follows a script is a question for its help text: nothing is deployed
 HELP_ONLY = re.compile(r"(?i)^\s*(?:--help|-h|--version)\s*(?:\d?>&?\s*\S+\s*)*$")
 WORKFLOW_DEPLOYS = re.compile(r"(?i)deploy|release|publish|rollout|promote|ship|migrat|go-?live|provision")
-CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|hcloud|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
+CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|" + _PC + r"|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
 CLOUD_LOGIN = re.compile(r"(?i)^(login|logout|configure|auth|sso|account\s+(set|clear)|context|config\s+set|init)\b")
 IAC = re.compile(r"(?i)^(terraform|tofu|pulumi|terragrunt|cdk|bicep|az\s+bicep)(\.exe)?\s+(?P<verb>apply|up|import|refresh|"
                  r"deploy|state\s+(rm|mv|push)|taint|untaint)\b")
@@ -2128,7 +2143,7 @@ def _git_config_hooks_change(command: str, depth: int = 0) -> str:
                 continue
             appends_args = bool(re.match(r"(?i)^\s*(?:xargs(?:\.exe)?|parallel)\b", WRAPPER.sub("", piece)))
             for cand in dict.fromkeys(t for t in (piece, WRAPPER.sub("", piece).strip(), _bare(piece), _bare(piece, wide=True)) if t):
-                h = HCLOUD_SSH.match(cand)
+                h = PROVIDER_SSH.match(cand)
                 r = REMOTE.match(cand)
                 if h:
                     hit = _git_config_hooks_change(_unquote(h.group("payload")), depth + 1)
@@ -2627,7 +2642,7 @@ READ_ONLY = {"get-content", "gc", "cat", "type", "select-string", "sls", "get-ch
 READ_ONLY_SUB = re.compile(r"(?i)^(?:wsl(?:\.exe)?\s+(?:-l|--list|--status|-v|--version)\b|"
                            r"systemctl\s+(?:status|is-active|is-enabled|is-failed|show|list-\w+|cat)\b)")
 RUNS_PAYLOAD = re.compile(r"(?is)^(?:eval|iex|invoke-expression(?:\s+-command)?)\s+(?P<payload>.+)$")
-HCLOUD_SSH = re.compile(r"(?is)^hcloud(?:\.exe)?\s+server\s+ssh\s+(?:-\S+\s+(?:\S+\s+)?)*?(?P<host>[^\s-]\S*)\s+(?P<payload>.+)$")
+PROVIDER_SSH = re.compile(r"(?is)^" + _PC + r"(?:\.exe)?\s+server\s+ssh\s+(?:-\S+\s+(?:\S+\s+)?)*?(?P<host>[^\s-]\S*)\s+(?P<payload>.+)$")
 SSH_VALUE_OPTS = {"-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-m", "-S", "-W", "-w", "-P"}
 
 
@@ -2699,7 +2714,7 @@ def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local
           out: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """The commands a command line really starts, split where its shell splits it (quotes kept whole), each with its
     wrappers off, sorted by where they run (see GUARDED). A shell's command line (bash -c "...", cmd /c, iex) is read
-    again inside; a command sent to another machine (ssh host '...', hcloud server ssh) runs there."""
+    again inside; a command sent to another machine (ssh host '...', the provider CLI's server ssh) runs there."""
     out = out if out is not None else {"local": [], "protected": [], "remote": []}
     if depth > 4:
         return out
@@ -2721,7 +2736,7 @@ def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local
                 m = SHELL_C.match(f) or RUNS_PAYLOAD.match(f)
                 if m:
                     _runs(_unquote(m.group("payload")), pol, depth + 1, where, out)
-                h = HCLOUD_SSH.match(f)
+                h = PROVIDER_SSH.match(f)
                 r = REMOTE.match(f)
                 if h:
                     _runs(_unquote(h.group("payload")), pol, depth + 1, "remote", out)
@@ -3482,7 +3497,7 @@ EXAMPLE_DIRS = {"example", "examples", "sample", "samples", "fixture", "fixtures
                 "test-data", "test_data", "template", "templates"}
 EXAMPLE_NAME = re.compile(r"(?i)(?:^|[._-])(?:example|sample|template|dist)(?:[._-]|$)")
 # folders that hold only keys and sign-ins (not ~/.codex or ~/.config: projects and worktrees live under them too)
-KEY_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", "hcloud", "secret", "secrets", "credential",
+KEY_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", PROVIDER_CLI, "secret", "secrets", "credential",
             "credentials"}
 PATH_WORD = re.compile(r"[^\s\"'=;&|<>()`,]+")
 

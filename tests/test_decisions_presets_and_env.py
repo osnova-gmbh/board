@@ -48,6 +48,9 @@ def _isolated_board_copy(dst: Path) -> Path:
             shutil.copy2(src, dst / src.name)
     for folder in ("board", "static", "prompts"):
         shutil.copytree(ROOT / folder, dst / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (dst / "deploy" / "vps").mkdir(parents=True)
+    for src in (ROOT / "deploy" / "vps").glob("*.py"):      # policy.py reads the provider CLI's name from its adapter
+        shutil.copy2(src, dst / "deploy" / "vps" / src.name)
     return dst
 
 

@@ -446,7 +446,7 @@ def test_the_adapter_never_snapshots_or_deletes_a_server_without_the_board_label
     """A server of the same name that the board's deployment did not make (missing managed-by=board-deploy or role=board)
     is refused by the real adapter file before any snapshot or delete reaches the provider CLI."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("hetzner_under_test", ROOT / "deploy/vps/hetzner.py")
+    spec = importlib.util.spec_from_file_location("adapter_under_test", ROOT / "deploy/vps/hetzner.py")
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
     cli = tmp_path / "provider-cli"
@@ -459,7 +459,7 @@ def test_the_adapter_never_snapshots_or_deletes_a_server_without_the_board_label
                {"name": "board-2", "id": 4, "image": "ubuntu-24.04",
                 "labels": {"role": "board", "managed-by": "board-deploy"}}]
     state.write_text(json.dumps({"servers": servers, "images": [], "next": 100, "log": []}))
-    monkeypatch.setenv("HCLOUD", str(cli))
+    monkeypatch.setenv(adapter.CLI_PATH_ENV, str(cli))
     monkeypatch.setenv("FAKE_PROVIDER_STATE", str(state))
     for name in ("db-1", "half-1", "role-1"):
         with pytest.raises(RuntimeError, match="lacks the labels"):

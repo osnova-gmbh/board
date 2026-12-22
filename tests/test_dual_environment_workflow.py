@@ -447,6 +447,9 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
         for folder in ("board", "static", "prompts"):
             if (ROOT / folder).is_dir():
                 shutil.copytree(ROOT / folder, server_dir / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        (server_dir / "deploy" / "vps").mkdir(parents=True)
+        for item in (ROOT / "deploy" / "vps").glob("*.py"):  # policy.py reads the provider CLI's name from its adapter
+            shutil.copy2(item, server_dir / "deploy" / "vps" / item.name)
 
         port = _free_port()
         data_dir = (server_dir / "data").resolve()
