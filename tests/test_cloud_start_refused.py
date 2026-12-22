@@ -45,6 +45,12 @@ class RefusedSandbox(unittest.TestCase):
         self.assertTrue(any(e.get("type") == "board.waiting" and e.get("why") == "too many tasks" for e in events))
         # the wait was this run's own: the board's other runs may still create sessions at once
         self.assertEqual(json.loads(launch.read_text(encoding="utf-8")).get("limited", 0), 0)
+        # the refused trigger is switched off, so the cloud never fires it again; the working one stays as it is
+        refused, working = (run / "fake" / "triggers.txt").read_text(encoding="utf-8").split()
+        updates = [json.loads(x) for x in (run / "fake" / "updates.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(updates, [{"trigger": refused, "body": {"enabled": False}}])
+        self.assertNotIn(working, [u["trigger"] for u in updates])
+        self.assertIn(f"the cloud task {refused} is switched off (refused)", out)
 
     def test_replacement_runner_does_not_repeat_spent_session_attempts(self):
         run = pathlib.Path(tempfile.mkdtemp(prefix="resume-", dir=TMP))
@@ -52,9 +58,19 @@ class RefusedSandbox(unittest.TestCase):
         ctl = run / "ctl.json"
         ctl.write_text(json.dumps({"dir": str(run / "fake"), "busy_creates": 1}), encoding="utf-8")
         settings = run / "settings.json"
-        settings.write_text(json.dumps({"cloud_helper": False}), encoding="utf-8")
+        # The attempts are this test's subject: the overflow to Codex cloud (cloudoverflow.allowed) would end the run at
+        # the first busy refusal wherever a Codex CLI is installed, so the result depended on the machine, not the code.
+        settings.write_text(json.dumps({"cloud_helper": False, "cloud_overflow": False}), encoding="utf-8")
+        # A Codex cloud client stands ready on every machine here, as on a PC that has one installed: without the
+        # setting above the first busy refusal ends the run as an overflow, wherever the test runs.
+        help_text = run / "codex_help.py"
+        help_text.write_text("print('Usage: codex-exec [--cloud] [--json]')\n", encoding="utf-8")
+        codex = stand_in.make_python_cli(run / "bin", help_text, name="codex-exec")
         env = dict(os.environ, BOARD_CLAUDE=str(claude), BOARD_SETTINGS=str(settings), BOARD_DATA=str(run / "data"),
-                   FAKE_CLAUDE_CTL=str(ctl), **FAST)
+                   FAKE_CLAUDE_CTL=str(ctl), BOARD_CODEX_CLOUD=codex, **FAST)
+        seen = subprocess.check_output([sys.executable, "-c", "from board import cloud; print(cloud.available('codex'))"],
+                                       cwd=HERE, env=env, text=True)
+        self.assertEqual(seen.split()[-1], "True")
         # Use the actual launcher with the message fields from continue_cut_off.
         # A first launch has no session to attach to, even after a restart.
         plan = """

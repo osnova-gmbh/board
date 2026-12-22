@@ -159,6 +159,18 @@ def _continuity_own_order(kind: str = "") -> list[str]:
     return []
 
 
+def orch_engines() -> list[str]:
+    """The engines the settings let the orchestrator run on, best first: continuity.order.orch, else the "agents"
+    engine, else any own-run order. [] when the settings name none (the orchestrator then stays where it is)."""
+    cont = _continuity_own_order("orch")
+    if cont:
+        return cont
+    explicit = config.settings().get("agents")
+    if isinstance(explicit, str) and explicit in _own_run_engines():
+        return [explicit]
+    return _continuity_own_order()
+
+
 def agents_setting() -> str:
     """board-settings.json "agents": "codex" (default), "claude", "pi", "antigravity" (or "fixture-agent" when enabled)."""
     v = config.settings().get("agents")

@@ -141,6 +141,11 @@ request would lose duplicate-execution protection. The page explains that refusa
 Abandonment records a `cloud-request-abandoned` user decision and archives the receipt/guard under
 `BOARD_DATA/cloud-requests/abandoned/`. It retains permanent message replay identities, stops queued
 messages, and persists a user stop hold before releasing the guard. If saving fails, the guard stays blocked.
+The audit and tombstones are saved first, in their own board.db transaction; a failed save of the hold or the
+board ending before the release leaves that audit in `abandoning` with the guard still active. Board finishes such
+an abandonment at its next start (the hold is put and saved again first), and repeating the page's request on it
+completes it while keeping the first request's audit (who, why, the hold before it). Only the abandoned run's own
+guard is ever released: a guard of a newer run stays active.
 Existing user holds and provider/model/environment/session settings are preserved; an orchestrator hold is
 superseded by the user stop hold, with the previous hold retained in the audit. No remote request is submitted,
 resumed or cancelled, no session is replaced, and remote status remains **unknown**. Old message IDs cannot run

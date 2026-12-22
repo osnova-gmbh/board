@@ -358,6 +358,21 @@ def _gone_within(pid: int, secs: float) -> bool:
         time.sleep(0.1)
 
 
+# Windows lets go of a dead process's file locks some time after the process has ended ("the time it takes ... depends
+# on available system resources", LockFileEx): a board reported gone can hold its data folder's lock a little longer.
+LOCK_RELEASE_S = 10.0
+
+
+def _released(folder: pathlib.Path, secs: float) -> bool:
+    """The stopped board's data-folder lock is let go within secs: only then is its folder no longer in use."""
+    end = time.monotonic() + secs
+    while _lock_held(folder):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _alive(pid: int) -> bool:
     from . import runs
     try:
@@ -591,6 +606,8 @@ def run_once(
                         still.add(b["folder"])
                     continue
             gone = [_stop(q, b["started"].get(q)) for q in b["pids"]]   # the board and any server its launcher started
+            if all(gone) and b["folder"] and not _released(pathlib.Path(b["folder"]), LOCK_RELEASE_S):
+                still.add(b["folder"])                         # stopped, but its folder still reads as in use: kept
             if all(gone):
                 stopped.append({k: b[k] for k in ("pid", "port", "thread", "stop")})
             elif b["folder"]:

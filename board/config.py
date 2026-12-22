@@ -128,7 +128,10 @@ def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[s
     return loaded
 
 
-load_dotenv()
+# BOARD_DOTENV=0: the folder's .env is not read (the test suite sets it, so a live board's own .env in the checkout,
+# such as Staging's BOARD_PAGE_FROM_DISK=1, never changes a test's result; 22 Dec: four page tests failed there only)
+if os.environ.get("BOARD_DOTENV") != "0":
+    load_dotenv()
 
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _FOLDER / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
@@ -246,9 +249,42 @@ _refused: dict[str, float] = {}         # mapped Codex and Claude models the acc
 REFUSED_SECS = 6 * 3600
 
 
+def _refused_file() -> pathlib.Path:
+    return DATA / "refused-models.json"
+
+
+def load_refused() -> None:
+    """The refusals a board before this start saw and that have not expired (REFUSED_SECS): a restart no longer asks the
+    account for a refused model again. Called once when this module loads."""
+    try:
+        raw = json.loads(_refused_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    now = time.time()
+    if isinstance(raw, dict):
+        for model, until in raw.items():
+            if isinstance(model, str) and isinstance(until, (int, float)) and not isinstance(until, bool) \
+                    and now < until <= now + REFUSED_SECS:
+                _refused[model] = float(until)
+
+
+def _save_refused() -> None:
+    now = time.time()
+    live = {m: u for m, u in list(_refused.items()) if u > now}
+    path = _refused_file()
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(live), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass                                 # the refusal still holds in this process
+
+
 def refuse_codex_model(model: str) -> None:
     """A real run said the account refuses this model: codex_pick takes the last-resort model until REFUSED_SECS pass."""
     _refused[model] = time.time() + REFUSED_SECS
+    _save_refused()
 
 
 def refuse_claude_model(model: str) -> bool:
@@ -256,6 +292,7 @@ def refuse_claude_model(model: str) -> bool:
     pass. True when that is news."""
     news = _refused.get(model, 0) <= time.time()
     _refused[model] = time.time() + REFUSED_SECS
+    _save_refused()
     return news
 
 
@@ -505,3 +542,6 @@ GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL" if os.name 
 
 
 NO_FAST = '{"fastMode": false}'   # never fast mode on board runs: it bills extra credits beyond the subscription (user, 3 Dec)
+
+
+load_refused()

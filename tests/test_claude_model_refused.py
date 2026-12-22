@@ -474,12 +474,33 @@ class StaleMarkAtStart(Board):
         self.assertEqual(limits.resume_due(), ["T1"])                               # at once, not at the old reset
         self.assertEqual((self.t["engine"], self.started), ("claude", ["T1"]))
 
+    def test_the_orchestrator_hears_once_that_claude_is_back(self):
+        comeback.begin()
+        self.probe_says("OK", {})
+        self.probe_says("OK", {})
+        lines = [e["line"] for e in events.events_box()["pending"] if "claude is back" in e["line"]]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("restEvents", store.state)
+
     def test_it_moves_once_the_probe_finds_claude_still_out(self):
         comeback.begin()
         self.assertEqual(continuity.rehome_due(), [])
         self.probe_says("", {"usage_limit": "unknown time"})
         self.assertEqual(continuity.rehome_due(), ["T1"])
         self.assertEqual(self.t["engine"], "codex")
+
+    def test_a_waiting_cloud_thread_stays_on_claude_until_the_probe_answers(self):
+        self.t.update(cloud=True, cloudProvider="claude")
+        ready = frozenset({"claude", "codex"})
+        with mock.patch.object(cloud, "available_providers", return_value=ready):
+            comeback.begin()
+            self.assertEqual(continuity.rehome_due(), [])
+            self.assertEqual(runs.engine_known_out("T1", self.msg), (True, None))
+            self.assertEqual((cloud.provider(self.t), self.msg["state"]), ("claude", "queued"))
+            self.assertEqual(self.started, [])
+            comeback._awaited.clear()                    # the probe found it still out: it moves by its order
+            self.assertEqual(continuity.rehome_due(), ["T1"])
+        self.assertEqual(cloud.provider(self.t), "codex")
 
     def test_the_orchestrator_starts_where_it_is_instead_of_moving_on_the_old_mark(self):
         self.thread("ORCH")

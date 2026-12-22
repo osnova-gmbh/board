@@ -73,6 +73,18 @@ if args[:2] == ["api", "user"]:
 if args[:2] == ["api", "repos/osnova-gmbh/board"]:
     reply({"default_branch": state["default"]})
 if args[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]:
+    if state.get("branch_sleep"):                      # a read that outlasts the caller's deadline: a real timeout
+        time.sleep(float(state["branch_sleep"]))
+    failures = state.get("branch_failures") or []   # one stderr text per failing read, consumed in order; "" = bad JSON
+    if failures:
+        state["branch_failures"] = failures[1:]
+        with open(os.environ["FAKE_GH_STATE"], "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+        if failures[0] == "malformed":
+            print("[]")
+            raise SystemExit(0)
+        print(failures[0], file=sys.stderr)
+        raise SystemExit(1)
     reply({} if state["protection"] is None else {"protected": state["protection"]})
 if args and args[0] == "api" and len(args) > 1 and "/compare/" in args[1]:
     reply({"behind_by": state["behind_by"]})

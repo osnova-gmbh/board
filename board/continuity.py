@@ -53,6 +53,7 @@ KINDS = ("limit", "quota", "auth", "model", "capacity")   # what ends a run on a
 SESSION = "session"
 # a handoff the orchestrator left unresolved for three rounds: the thread's engine could not take it further
 GAVE_UP = "handoff"
+THREAD_SCOPE = "thread"             # a signal's "scope": the failure is the thread's own, the account is not marked out
 THREAD_KINDS = (SESSION, GAVE_UP)   # the thread's own, never the account's: nothing is marked out for other threads
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
        "capacity": "running-environment limit", SESSION: "session lost", GAVE_UP: "handoff left unresolved"}
@@ -211,7 +212,10 @@ def repeated_failure(tid: str, t: Thread, engine: str, run: str = "") -> dict[st
     store.log_decision({"thread": tid, "decision": "engine-failing", "engine": engine, "fails": n, "source": "rule",
                         "reason": f"{engine} failed {n} runs in a row with an ending the board does not know: "
                                   f"it counts as out for {OUT_SECS['capacity'] // 60} min and the next engine takes over"})
-    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"])}
+    # Only the orchestrator's failures count against the engine for everyone (it must always have an engine to run on).
+    # A work thread's own unknown endings are that thread's: it moves on, no other thread is held back for them.
+    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"]),
+            **({} if tid == "ORCH" else {"scope": THREAD_SCOPE})}
 
 
 def note_unclassified(tid: str, engine: str, text: str) -> None:
@@ -994,7 +998,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
         return False                       # before a start, on an old mark: the probe answers first whether it still holds
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
-    if sig["kind"] not in ("observation", *THREAD_KINDS):  # a lost session or a given-up handoff is the thread's
+    if sig["kind"] not in ("observation", *THREAD_KINDS) and sig.get("scope") != THREAD_SCOPE:  # a lost session or a given-up handoff is the thread's
         mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
@@ -1051,6 +1055,30 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
                         **({"wip": wip} if wip else {}), **({"branch": branch} if branch else {}),
                         "reason": f"{old} ended at its {why}; the user's {kind} order goes on with {new}",
                         "inputs": {"run": msg.get("id")}})
+    return True
+
+
+def orch_realign(t: Thread) -> bool:
+    """The orchestrator's engine is not one the settings name (agents, continuity.order): it moves to the first engine
+    of the configured list that is in and installed (else the first that is in; else it stays). True when moved. Under
+    the lock, between runs."""
+    from . import threads
+    listed = agents.orch_engines()
+    cur = engine_of(t)
+    if not listed or t.get("orchListed") == listed or t.get("cloud"):
+        return False                     # nothing is named, or the settings are as when this engine was chosen
+    t["orchListed"] = listed
+    if cur in listed:
+        return False
+    pick = next((e for e in listed if not is_out(e) and not agents.engine_missing(e)), "") \
+        or next((e for e in listed if not is_out(e)), "")
+    if not pick:
+        return False
+    engine, model, bad = agents.pick_engine(pick, None)
+    if bad or threads.change_engine("ORCH", engine, model, source="rule"):
+        return False
+    store.log_decision({"thread": "ORCH", "decision": "orch-engine", "from": cur, "to": engine, "source": "rule",
+                        "reason": f"the settings do not list {cur} for the orchestrator: it runs on {engine}"})
     return True
 
 

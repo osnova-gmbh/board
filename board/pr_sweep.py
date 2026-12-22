@@ -1,5 +1,6 @@
 """Standing recovery for same-repository PRs in Board's own organizations."""
 import hashlib
+import logging
 import os
 import re
 import subprocess
@@ -158,12 +159,17 @@ def idle(tid, *, allow_parked=False, pr_key=""):
     return True
 
 
+NO_REPAIR_ENGINE = "no engine of the configured order can run a cloud thread"
+
+
 def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
-    """Choose a healthy cloud engine for PR repair, honoring settings and continuity."""
+    """Choose a healthy cloud engine for PR repair from the configured engines only: the primary engine and the
+    continuity order for work. ("", "") when none of them can run a cloud thread (the caller skips and says why).
+    An engine the settings left out is never started here."""
     blocked = {str(x or "").strip().lower() for x in (exclude or set()) if x}
     primary = agents.agents_engine()
     order = continuity.order("work") if continuity.enabled() else []
-    candidates = list(dict.fromkeys([primary, *order, "antigravity", "codex", "claude"]))
+    candidates = list(dict.fromkeys([primary, *order]))
     cloud_candidates = [e for e in candidates if e in cloud.PROVIDERS and e not in blocked]
     if not blocked and primary in cloud_candidates and not (continuity.enabled() and continuity.is_out(primary)):
         return primary, primary
@@ -175,7 +181,8 @@ def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
     for eng in cloud_candidates:
         if not (continuity.enabled() and continuity.is_out(eng)):
             return eng, eng
-    return (cloud_candidates[0], cloud_candidates[0]) if cloud_candidates else ("antigravity", "antigravity")
+    # every configured engine is out: the thread starts on the first and waits for its reset like any thread
+    return (cloud_candidates[0], cloud_candidates[0]) if cloud_candidates else ("", "")
 
 
 def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None):
@@ -244,6 +251,9 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
             threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=adopted)
             return tid
         eng, prov = _repair_engine(exclude=exclude_engines)
+        if not eng:
+            logging.getLogger(__name__).warning("repair of %s skipped: %s", key, NO_REPAIR_ENGINE)
+            return ""
         return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
                                   engine=eng, cloud=True, cloudProvider=prov, adoptedPr=key, adoptedHead=head,
                                   on_created=lease.bind, eligible=eligible, msg_flags={"auto": True, "by_orch": True})

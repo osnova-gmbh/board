@@ -146,8 +146,10 @@ def continue_cut_off() -> list[str]:
             store.save_and_push()
             limits.flush_rest_events()
             continue
-        attach = ({"attachSince": cut_msg.get("startedAt") or cut_msg.get("at")}
-                  if t.get("cloud") and (cut_msg.get("startedAt") or cut_msg.get("at")) else {})
+        # the time of the first run of this task: a second restart in a row must not move it to the start of the run that
+        # only looked at the session, or an answer that came in between lies before it and is missed
+        began = cut_msg.get("attachSince") or cut_msg.get("startedAt") or cut_msg.get("at")
+        attach = {"attachSince": began} if t.get("cloud") and began else {}
         msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True, **attach,
                               eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
                               on_admit=partial(_admit_restart, t, cut_msg))
@@ -336,6 +338,7 @@ def main() -> None:
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
     from . import delivery
+    cloudturns.resume_abandons()                  # abandonments saved before a failed save or a restart finish now
     delivery.backfill()                           # reads guard/request.json outside store.lock
     with store.lock:
         cloud_checks = [(_tid, dict(_t)) for _tid, _t in store.state["threads"].items()
