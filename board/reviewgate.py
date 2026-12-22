@@ -33,7 +33,7 @@ from . import config, engines, ownbranches, status, store, textrules, visual_rev
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large
-SIZE_WORDS = {"small": "small", "medium": "medium", "large": "large", "hierarchical": "large"}
+SIZE_WORDS = {"tiny": "small", "small": "small", "medium": "medium", "large": "large", "hierarchical": "large"}
 # code files / changed code lines: at most the first pair is small, more than the second pair is large
 SMALL_DIFF = (3, 150)
 LARGE_DIFF = (15, 800)

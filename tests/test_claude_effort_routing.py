@@ -139,9 +139,27 @@ class BriefsOwn(unittest.TestCase):
             self.assertEqual(agents.thread_effort("T1", thread(size="small", effort="low", ultracode=True)), "xhigh")
             self.assertEqual(agents.claude_effort("ultracode"), "xhigh")      # never silently "high"
 
-    def test_speed_fast_turns_on_fast_mode(self):
+    def test_speed_fast_is_fast_mode_on_opus_5_5_and_normal_with_a_note_elsewhere(self):
         with settings():
-            self.assertTrue(json.loads(flag(argv_of(thread(size="small", speed="fast")), "--settings"))["fastMode"])
+            t = thread(size="large", speed="fast")
+            self.assertTrue(json.loads(flag(argv_of(t), "--settings"))["fastMode"])
+            self.assertEqual(t["runNotes"], [])
+            t = thread(size="small", speed="fast")                           # Sonnet: Claude Code has no fast mode there
+            self.assertFalse(json.loads(flag(argv_of(t), "--settings"))["fastMode"])
+            self.assertIn("speed fast ran as normal", t["runNotes"][0])
+            # an older thread's "tier": "ultrafast" was Codex's: it never turns on Claude's fast mode
+            self.assertFalse(json.loads(flag(argv_of(thread(size="large", tier="ultrafast")), "--settings"))["fastMode"])
+
+    def test_the_ledger_row_says_what_the_engine_left_out(self):
+        usage.LEDGER = TMP / "usage-notes.jsonl"
+        t = thread(size="small", speed="fast", briefNotes=["ultracode left out: pi local has no ultracode"])
+        with settings():
+            argv = argv_of(t)
+        usage.record_start("T7", "r-notes", t, None, **{k: v for k, v in usage.facts_of(argv).items()
+                                                        if k in ("engine", "model", "effort")})
+        row = usage.load()[0]["r-notes"]
+        self.assertEqual(row["notes"][0], "ultracode left out: pi local has no ultracode")
+        self.assertIn("speed fast ran as normal", row["notes"][1])
 
 
 class TypedBrief(unittest.TestCase):
@@ -162,18 +180,34 @@ class TypedBrief(unittest.TestCase):
     def test_unknown_and_wrong_typed_fields_are_named(self):
         self.assertIn("unknown field colour", brief.check(good_brief(colour="red")))
         self.assertEqual(brief.check(good_brief(cloud="yes")), "cloud must be true or false (true or false)")
-        self.assertIn("size is small, medium, large, hierarchical", brief.check(good_brief(size="tiny")))
+        self.assertEqual(brief.check(good_brief(size="tiny")), "")
+        self.assertIn("size is tiny, small, medium, large, hierarchical", brief.check(good_brief(size="huge")))
         self.assertIn("effort is", brief.check(good_brief(effort="turbo")))
         self.assertIn("speed is normal, fast", brief.check(good_brief(speed="ludicrous")))
         self.assertIn("repos must be a list", brief.check(good_brief(repos="o/r")))
         self.assertIn("ultracode must be true or false", brief.check(good_brief(ultracode=1)))
         self.assertIn("title must be a string", brief.check(good_brief(title=True)))
 
-    def test_each_engine_s_features(self):
-        self.assertEqual(brief.ignored("claude", {"ultracode": True, "speed": "fast"}), [])
-        self.assertEqual(brief.ignored("claude", {"ultracode": True, "speed": "fast"}, cloud=True), ["speed"])
-        for engine in ("codex", "antigravity", "pi"):
-            self.assertEqual(brief.ignored(engine, {"effort": "ultracode", "speed": "fast"}), ["ultracode", "speed"])
+    def test_each_engine_s_plan(self):
+        ask = {"effort": "max", "ultracode": True, "speed": "fast"}
+        # Claude local: everything kept (fast mode is checked against the model when the run starts)
+        self.assertEqual(brief.plan("claude", False, ask, SONNET),
+                         ("", {"effort": "max", "briefEffort": True, "ultracode": True, "speed": "fast"}, []))
+        # Claude cloud: ultracode at xhigh, no fast mode
+        why, fields, notes = brief.plan("claude", True, ask, SONNET)
+        self.assertEqual((why, "speed" in fields), ("", False))
+        self.assertEqual([n.split()[0] for n in notes], ["ultracode", "speed"])
+        # a Claude model without xhigh can't take ultracode: refused
+        self.assertIn("has none", brief.plan("claude", False, {"ultracode": True}, "claude-haiku-4-5")[0])
+        # Codex Cloud: no effort, no ultracode, no speed
+        why, fields, notes = brief.plan("codex", True, ask, "gpt-x")
+        self.assertEqual((why, fields), ("", {}))
+        self.assertEqual([n.split()[0] for n in notes], ["effort", "ultracode", "speed"])
+        # Pi and Antigravity: effort kept, ultracode and speed left out
+        for engine in ("antigravity", "pi"):
+            why, fields, notes = brief.plan(engine, False, ask)
+            self.assertEqual(fields, {"effort": "max", "briefEffort": True}, engine)
+            self.assertEqual([n.split()[0] for n in notes], ["ultracode", "speed"], engine)
             self.assertIn("effort", brief.ENGINE_FEATURES[engine])
 
 
@@ -245,7 +279,7 @@ class Route(unittest.TestCase):
         self.assertEqual(store.state["threads"], {})                                  # nothing was made
 
     def test_an_engine_without_ultracode_or_fast_mode_runs_without_them_and_says_so(self):
-        code, out = self.post(good_brief(engine="codex", ultracode=True, speed="fast"))
+        code, out = self.post(good_brief(engine="pi", ultracode=True, speed="fast"))
         self.assertEqual(code, 200, out)
         t = store.state["threads"][out["thread"]]
         self.assertNotIn("ultracode", t)
@@ -253,6 +287,15 @@ class Route(unittest.TestCase):
         said = [d for d in self.decisions if d.get("decision") == "brief-field-ignored"]
         self.assertEqual(sorted(d["message"].split()[0] for d in said), ["speed", "ultracode"])
         self.assertTrue(all(d["thread"] == out["thread"] for d in said))
+        self.assertEqual(t["briefNotes"], [d["message"] for d in said])          # its runs' ledger rows say it too
+
+    def test_pi_in_the_cloud_and_ultracode_on_a_model_without_it_are_refused(self):
+        code, out = self.post(good_brief(engine="pi", cloud=True))
+        self.assertEqual(code, 400, out)
+        code, out = self.post(good_brief(model="claude-haiku-4-5", ultracode=True))
+        self.assertEqual(code, 400, out)
+        self.assertIn("xhigh", out["error"])
+        self.assertEqual(store.state["threads"], {})
 
 
 def load_runner():
