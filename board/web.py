@@ -474,6 +474,7 @@ class H(BaseHTTPRequestHandler):
             ipid = intake.pid()
             if ipid:
                 roots[ipid] = intake.LANE                # the orchestrator's intake run (board/intake.py)
+        self._lane = ""                  # set below for the intake run only; a kept-alive connection starts each request fresh
         addr = getattr(getattr(self, "server", None), "server_address", None)
         client = getattr(self, "client_address", None)
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
@@ -2222,7 +2223,8 @@ class H(BaseHTTPRequestHandler):
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
                     skip = self._page_or_supervisor() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
-                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(caller or "", "")
+                    # (_agent() reports the intake run as "ORCH" and keeps its lane in self._lane)
+                    who = "" if skip or caller != "ORCH" else "intake" if getattr(self, "_lane", "") == "intake" else "orchestrator"
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
