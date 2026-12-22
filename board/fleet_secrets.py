@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import posixpath
 import re
 import shlex
 import subprocess
@@ -126,7 +127,7 @@ class FleetSettings:
     vault: str
     ssh_user: str = "root"
     board_user: str = "board"
-    board_home: str = "/home/board"
+    board_home: str = ""  # "": the board user's home under /home, as setup-server.sh makes it
     refresh_url: str = ""
     names: dict[str, str] = dataclasses.field(default_factory=lambda: dict(DEFAULT_NAMES))
 
@@ -143,9 +144,9 @@ def fleet_settings(raw: dict[str, Any] | None = None) -> FleetSettings:
             "credentials there; there is no default, so nothing was read or pushed.")
     names = dict(DEFAULT_NAMES)
     names.update({k: str(v) for k, v in (fleet.get("secret_names") or {}).items() if k in DEFAULT_NAMES and v})
-    s = FleetSettings(vault=vault, ssh_user=str(fleet.get("ssh_user") or "root"),
-                      board_user=str(fleet.get("board_user") or "board"),
-                      board_home=str(fleet.get("board_home") or "/home/board").rstrip("/"),
+    board_user = str(fleet.get("board_user") or "board")
+    s = FleetSettings(vault=vault, ssh_user=str(fleet.get("ssh_user") or "root"), board_user=board_user,
+                      board_home=str(fleet.get("board_home") or posixpath.join("/home", board_user)).rstrip("/"),
                       refresh_url=str(fleet.get("refresh_url") or "").strip(), names=names)
     for label, v in (("fleet.ssh_user", s.ssh_user), ("fleet.board_user", s.board_user)):
         if not SSH_USER_RE.fullmatch(v):

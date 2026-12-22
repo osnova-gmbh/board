@@ -26,14 +26,14 @@ def stamp(ago_s=0):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
 
 
-LONG = ("Allow the live board folder update, then restart; Hetzner deletion choice for s-w1e3ab9c6 and "
+LONG = ("Allow the live board folder update, then restart; VPS deletion choice for s-w1e3ab9c6 and "
         "s-c30bcb85d, both idle since Thursday")
 ANSWER = ("Two threads are ready to accept as done: T172 and T286.\n\n"
           "`C:/ai/_experiments/board/.worktrees/a-very-long-worktree-name-without-any-break-in-it/board/rounds.py`\n\n"
           "DONE: reviewed the open threads\nLEFT: nothing\nNEEDS YOU: " + LONG + "\nGOAL REACHED: no\nCHECKPOINT: none\n"
           "OPTION: Update and restart the board now | Update the live board folder to main and restart the board.\n"
-          "OPTION: Delete the idle Ubuntu factory worker | Yes: delete Hetzner server s-w1e3ab9c6; keep s-c30bcb85d.\n"
-          "OPTION: Keep both servers running for now | Keep both Hetzner servers; ask again next week.")
+          "OPTION: Delete the idle Ubuntu factory worker | Yes: delete VPS server s-w1e3ab9c6; keep s-c30bcb85d.\n"
+          "OPTION: Keep both servers running for now | Keep both VPS servers; ask again next week.")
 
 
 def state():

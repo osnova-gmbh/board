@@ -1103,6 +1103,9 @@ def slot_clock(at: float) -> str:
     return time.strftime("%H:%M", time.localtime(at))
 
 
+WAIT_LINES = ("· waiting for a cloud slot:", "· waiting for a cloud launch slot", "· waiting for the cloud task to start")
+
+
 def slot_note(act: "RunActivity") -> str:
     if act.slot_why == "task start":            # the session is made; the cloud runs its task at that time
         return f"· waiting for the cloud task to start until {slot_clock(act.slot_until)}"
@@ -1615,9 +1618,10 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                slot_lines = ("· waiting for a cloud launch slot", "· waiting for a cloud slot")
-                if live and live[-1].startswith(slot_lines) and note.startswith(slot_lines):
-                    live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
+                # each kind of wait replaces only its own line: the queue's, the launch slot's, the task start's
+                wait_kind = next((k for k in WAIT_LINES if note.startswith(k)), note)
+                if live and live[-1].startswith(wait_kind):
+                    live[-1] = note                      # the same wait moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)
                 if not quiet:

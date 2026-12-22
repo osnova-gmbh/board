@@ -1,4 +1,4 @@
-"""Behavioral regression tests for Hetzner runner security hardening & inventory scripts."""
+"""Behavioral regression tests for VPS runner security hardening & inventory scripts."""
 
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RUNNER_DIR = REPO_ROOT / "docs" / "research" / "hetzner-runners"
+RUNNER_DIR = REPO_ROOT / "docs" / "research" / "vps-runners"
 CLOUD_INIT_PATH = RUNNER_DIR / "cloud-init.yaml"
-PROVISION_SCRIPT = RUNNER_DIR / "provision-hetzner-runner.sh"
+PROVISION_SCRIPT = RUNNER_DIR / "provision-vps-runner.sh"
 INVENTORY_SCRIPT = RUNNER_DIR / "inventory-private-repos.sh"
 
 POSIX_ONLY = pytest.mark.skipif(
@@ -703,7 +703,7 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
             "orgs/osnova-gmbh/actions/runner-groups": {
                 "runner_groups": [
                     {"id": 1, "name": "Default", "visibility": "all", "allows_public_repositories": True, "default": True},
-                    {"id": 42, "name": "hetzner-private", "visibility": "selected", "allows_public_repositories": False, "default": False},
+                    {"id": 42, "name": "vps-private", "visibility": "selected", "allows_public_repositories": False, "default": False},
                 ]
             },
             "orgs/osnova-gmbh/settings/billing/actions": {
@@ -866,11 +866,11 @@ def test_provision_script_firewall_fail_closed_and_console_bootstrap(tmp_path: P
                     json.dump({"name": args[2], "rules": rules}, f)
                 sys.exit(0)
             if args[:2] == ["server-type", "describe"]:
-                print(json.dumps({"name": args[2], "locations": [{"name": "nbg1", "deprecation": None}, {"name": "hel1", "deprecation": None}]}))
+                print(json.dumps({"name": args[2], "locations": [{"name": "loc-a", "deprecation": None}, {"name": "loc-b", "deprecation": None}]}))
                 sys.exit(0)
             if args[:2] == ["server", "create"]:
                 loc = args[args.index("--location") + 1]
-                if loc == "nbg1":
+                if loc == "loc-a":
                     sys.stderr.write("resource_unavailable\\n")
                     sys.exit(1)
                 sys.exit(0)
@@ -888,7 +888,7 @@ def test_provision_script_firewall_fail_closed_and_console_bootstrap(tmp_path: P
     }
 
     r_drift = subprocess.run(
-        [str(PROVISION_SCRIPT), "--types", "cx33", "--locations", "nbg1,hel1"],
+        [str(PROVISION_SCRIPT), "--types", "type-a", "--locations", "loc-a,loc-b"],
         env=env,
         capture_output=True,
         text=True,
@@ -898,7 +898,7 @@ def test_provision_script_firewall_fail_closed_and_console_bootstrap(tmp_path: P
     assert "unexpected inbound rules" in r_drift.stderr
 
     r_ok = subprocess.run(
-        [str(PROVISION_SCRIPT), "--reconcile-firewall", "--types", "cx33", "--locations", "nbg1,hel1"],
+        [str(PROVISION_SCRIPT), "--reconcile-firewall", "--types", "type-a", "--locations", "loc-a,loc-b"],
         env=env,
         capture_output=True,
         text=True,

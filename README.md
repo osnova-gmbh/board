@@ -150,7 +150,7 @@ what `policy.json` can hold:
 |---|---|
 | `preset` | one of the three above |
 | `classes` | single kinds moved: `{"merge-pr": "user", "provision": "orchestrator"}` |
-| `production_names` | what counts as production for you, by name: a product, a repository, a host. a merge or a push to main in a repository named here is a production step |
+| `production_names` | what counts as production for you, by name: a product, a repository, a host. a merge or a push to main in a repository named here is a production step. an entry `{"name": "invoice processor", "decider": "orchestrator"}` gives the production steps that name only that system to its own decider (`orchestrator` or `user`); plain names keep the decider of `production` |
 | `own_orgs` | github owners that are yours; an issue opened anywhere else is a message to real people |
 | `commands` | your own command patterns per kind (regular expressions), checked before mine |
 | `limits` | money per step and per thread that counts as "within your limit", steps in a row without you, decisions and spend per hour |

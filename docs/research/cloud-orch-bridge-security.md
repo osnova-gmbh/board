@@ -36,7 +36,7 @@ However, inspecting the current codebase (`2f4a97e`) reveals that while Settings
 Every technical statement in this document is tagged by provenance:
 
 - **`[Repo-verified]`** — Directly inspected in `osnova-gmbh/board` at `main` (`2f4a97e`), with exact file paths and line numbers.
-- **`[Prior-research-verified]`** — Established and primary-doc verified in repository blueprints (`docs/research/hetzner-runners-keyhole-blueprint.md`, `docs/design/remote-boards.md`, `docs/design/peer-connections.md`, `docs/mobile-auth-contract.md`, `docs/subscription-cloud.md`).
+- **`[Prior-research-verified]`** — Established and primary-doc verified in repository blueprints (`docs/research/vps-runners-keyhole-blueprint.md`, `docs/design/remote-boards.md`, `docs/design/peer-connections.md`, `docs/mobile-auth-contract.md`, `docs/subscription-cloud.md`).
 - **`[Proposed]`** — New architectural component, wire contract, or control recommended for phased implementation.
 
 ---
@@ -71,7 +71,7 @@ Every technical statement in this document is tagged by provenance:
 
 ### 2.1 High-Level Topologies
 
-Board should support a single, clean **Bridge Protocol (`/orch/v1/*`)** deployable in two network topologies depending on whether the user already operates the Hetzner Keyhole control-plane VPS (`docs/research/hetzner-runners-keyhole-blueprint.md`), plus an explicit comparison against an asynchronous fallback:
+Board should support a single, clean **Bridge Protocol (`/orch/v1/*`)** deployable in two network topologies depending on whether the user already operates the VPS provider Keyhole control-plane VPS (`docs/research/vps-runners-keyhole-blueprint.md`), plus an explicit comparison against an asynchronous fallback:
 
 ```text
 ================================================================================
@@ -133,7 +133,7 @@ TOPOLOGY A (Default / Laptop-Only — Zero VPS Required)
 TOPOLOGY B (Hardened Multi-Board / Control-Plane Keyhole VPS)
 ================================================================================
 [Cloud VM] -> [Provider Egress Proxy injects Caller Bearer]
-           -> [CF Tunnel + WAF] -> [Hetzner Keyhole VPS (blind proxy)]
+           -> [CF Tunnel + WAF] -> [VPS provider Keyhole VPS (blind proxy)]
               * Validates Caller Bearer, enforces global rate/revocation
               * Strips Caller Bearer
               * Signs `X-Board-Driver` v2 (Ed25519 over kid, board, ts, nonce,
@@ -155,7 +155,7 @@ TOPOLOGY B (Hardened Multi-Board / Control-Plane Keyhole VPS)
 
 ### 2.2 Provider Egress-Proxy Compatibility (`[Prior-research-verified]`)
 
-Verified against `docs/research/hetzner-runners-keyhole-blueprint.md:102-108`:
+Verified against `docs/research/vps-runners-keyhole-blueprint.md:102-108`:
 
 | Cloud Provider | Verified Network-Secret Mechanism | Critical Constraint Designed Around |
 |---|---|---|
@@ -439,7 +439,7 @@ Each phase is independently testable, backward-compatible, and delivers immediat
 Before starting Phase 1–3 implementation, three explicit owner choices shape defaults:
 
 1. **Default behavior when `orch_where` is switched to `"cloud"`:** Should switching `ORCH` to the cloud automatically default `allow_local_agents` to `false` (strictest zero-local-access posture), or keep it `true` / `"confirm"` until manually toggled? *(Recommendation: default `allow_local_agents: false` when `orch_where == "cloud"`, with an explicit toggle to `"confirm"` or `true` when local PC work is wanted.)*
-2. **Initial bridge transport topology:** Start with **Topology A** (local `cloudflared` + Cloudflare WAF → PC `127.0.0.1:7829`, zero VPS required) or wait for **Topology B** (Hetzner Keyhole VPS + WireGuard/Tailscale + Ed25519)? *(Recommendation: implement the shared `BridgeHandler` in Phase 2 so Topology A works immediately and Topology B plugs in cleanly once Keyhole is deployed.)*
+2. **Initial bridge transport topology:** Start with **Topology A** (local `cloudflared` + Cloudflare WAF → PC `127.0.0.1:7829`, zero VPS required) or wait for **Topology B** (VPS provider Keyhole VPS + WireGuard/Tailscale + Ed25519)? *(Recommendation: implement the shared `BridgeHandler` in Phase 2 so Topology A works immediately and Topology B plugs in cleanly once Keyhole is deployed.)*
 3. **Remote `winverify` behavior under `allow_local_agents: false`:** Confirm that `allow_local_agents: false` should also block local `winverify` staging pytest runs (since pytest executes repository code on the PC), rather than carving out an exception by default. *(Recommendation: block `winverify` whenever `allow_local_agents: false`.)*
 
 ---
