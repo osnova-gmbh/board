@@ -155,6 +155,56 @@ def _remember_store(path: pathlib.Path, sig: tuple[str, int, int, int], repo: Sq
             del _board_stores[other]
 
 
+DECISION_INDEX = "permissions_thread_state"
+
+
+def ensure_decision_threads(path: pathlib.Path) -> bool:
+    """The decision records (the permission cards and their answers, board.db's permissions table) are read per thread
+    (decisions.recorded_decisions: an answer stands for its thread until it closes), so each row must name its thread
+    by a foreign key to the threads table. A database whose table lacks that key is rebuilt with it: a row's thread is
+    its thread_id when that is a thread, else the thread its body names (code or UUID), else none. Adds the index the
+    per-thread filter uses. Idempotent; True when the table was rebuilt."""
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as con:
+        def has_key() -> bool:
+            return any(r[2] == "threads" and r[3] == "thread_id"
+                       for r in con.execute("PRAGMA foreign_key_list(permissions)").fetchall())
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "permissions" not in tables or "threads" not in tables:
+            return False
+        if has_key() and con.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                                     (DECISION_INDEX,)).fetchone():
+            return False
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            rebuilt = False
+            if not has_key():
+                cols = {r[1] for r in con.execute("PRAGMA table_info(permissions)").fetchall()}
+                display = "display_id" in {r[1] for r in con.execute("PRAGMA table_info(threads)").fetchall()}
+                named = "json_extract(p.body_json, '$.thread')"
+                by_body = (f"(SELECT id FROM threads WHERE display_id={named} OR id={named})" if display
+                           else f"(SELECT id FROM threads WHERE id={named})")
+                kept = (f"CASE WHEN p.thread_id IN (SELECT id FROM threads) THEN p.thread_id ELSE {by_body} END"
+                        if "thread_id" in cols else by_body)
+                pick = lambda c, other: f"p.{c}" if c in cols else other  # noqa: E731
+                con.execute("""CREATE TABLE permissions_keyed (
+                    id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL,
+                    state TEXT, created_at TEXT, body_json TEXT NOT NULL)""")
+                con.execute(f"""INSERT INTO permissions_keyed (id, thread_id, seq, state, created_at, body_json)
+                    SELECT p.id, {kept}, {pick('seq', 'p.rowid')}, {pick('state', "json_extract(p.body_json, '$.state')")},
+                           {pick('created_at', 'NULL')}, p.body_json FROM permissions p""")  # noqa: S608
+                con.execute("DROP TABLE permissions")
+                con.execute("ALTER TABLE permissions_keyed RENAME TO permissions")
+                rebuilt = True
+            con.execute(f"CREATE INDEX IF NOT EXISTS {DECISION_INDEX} ON permissions(thread_id, state)")
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+    return rebuilt
+
+
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
     db_path = config.STATE_FILE.with_name("board.db")
@@ -165,6 +215,7 @@ def board_store() -> BoardStore:
             if cached is not None and cached[0] == sig and cached[1] is not None:
                 return cached[1]
     repo = SqliteBoardStore(db_path)
+    ensure_decision_threads(db_path)
     new_sig = _db_file_sig(db_path)
     if new_sig is not None:
         with _board_store_lock:

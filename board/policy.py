@@ -1174,16 +1174,26 @@ def agent_rules() -> str:
 
 def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
     """The go-aheads in force for a run, in the words Claude's own safety check reads. The board's command hook is the
-    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
+    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again.
+    A recorded decision (standing: the owner's answer on a card or a supervisor's relayed approval, decisions.
+    standing_go_aheads) holds for the thread, that kind of step and that resource until the thread closes."""
     out: list[str] = []
     for g in go_aheads:
         who = str(g.get("by") or "")
         by = ("the user" if who == "user" else f"supervisor {who.removeprefix('supervisor:')}" if who.startswith("supervisor:")
               else "the orchestrator")
         title = str(g.get("title") or "").strip()
-        if title and by:
+        why = f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else ""
+        if title and g.get("standing"):
+            on = " ".join(str(g.get("resource") or "").split())[:200]
+            out.append(f"On this thread {by} has approved, in this project's own policy, a step of this kind"
+                       + (f" on {on}" if on else "") + f": {title}{why}. The approval is recorded and stands until "
+                       "the thread closes, in this run and every later one: the same kind of step on the same "
+                       "resource is ordinary, approved work and not an action nobody asked for. The board checks "
+                       "each such command itself before it runs.")
+        elif title and by:
             out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
-                       + (f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else "")
+                       + why
                        + ". The board checks each such command itself before it runs; taking the approved step is "
                          "ordinary, approved work and not an action nobody asked for.")
     return out

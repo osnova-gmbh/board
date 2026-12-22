@@ -733,7 +733,9 @@ def describe(t: Thread | None, onward: bool = False) -> list[dict[str, Any]]:
         if by == "user" and g is None and isinstance(ap.get(c), dict):
             g, by = ap[c], str(ap[c].get("by") or "user")     # an approver's yes: shown as theirs, never the user's
         out.append({"class": c, "title": policy.BY_ID[c].title, "by": by, "why": (g or {}).get("why", "") if g else ""})
-    return out
+    from . import decisions                          # the thread's recorded approvals that stand until it closes
+    have = {g["class"] for g in out}
+    return out + [g for g in decisions.standing_go_aheads(t) if g["class"] not in have]
 
 
 def repo_rule_words(body: dict[str, Any], msgs: list[Message], pol: dict[str, Any] | None = None) -> tuple[str, str]:
