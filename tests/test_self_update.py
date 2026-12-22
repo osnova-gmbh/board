@@ -402,7 +402,7 @@ class SelfUpdate(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git") and (HERE / ".git").exists(), "needs the board's own git folder")
 class WrongFolderStart(unittest.TestCase):
-    """A board told to run a branch its folder does not hold starts nothing and says why (real server.py process)."""
+    """A board told to run a branch its folder does not hold starts nothing and says why (a real board process)."""
     def test_start_in_a_folder_of_another_branch_runs_nothing(self):
         import socket
         data = pathlib.Path(tempfile.mkdtemp(prefix="board-wrong-folder-"))
@@ -414,7 +414,8 @@ class WrongFolderStart(unittest.TestCase):
                "BOARD_SELF_UPDATE_BRANCH": "no-such-branch-for-this-test"}
         for name in ("BOARD_ALLOW_OTHER_BRANCH", "BOARD_CANARY", "BOARD_SUPERVISED", "BOARD_SESSION_FILE"):
             env.pop(name, None)
-        r = subprocess.run([sys.executable, "-I", str(HERE / "server.py")], cwd=HERE, env=env, capture_output=True,
+        code = "import sys; sys.path.insert(0, sys.argv[1]); from board import app; app.main()"
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(HERE)], cwd=HERE, env=env, capture_output=True,
                            text=True, timeout=120)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("set to run no-such-branch-for-this-test", r.stderr)
