@@ -8,6 +8,8 @@ delayed start, board/startwhen.py) and wakes the thread itself, once:
                              Continue: <the instruction recorded with the wait>"
   one can no longer happen   "Board: what you waited for can no longer happen: PR o/r#414 was closed without a merge.
                              ..."  (the thread decides what now)
+  one can't happen by itself  the same wake with the reason (startwhen.stalled: no checks and no merge rule, red
+                             checks on a merge wait, an idle thread whose PR closed or merged, a date for a merged PR)
 
 The wake goes through threads.enqueue as the orchestrator's instruction, so a step only the user may take (a merge
 the policy keeps for them) is not sent but held for the user as one question, at the moment it can be done. A wait
@@ -272,7 +274,8 @@ def due(now_s: float | None = None) -> list[str]:
             if not w or not _available(tid, t, now_s):
                 continue                             # (a question that is the user's stays open until they answer)
             conds = w.get("conds") or []
-            gone = "; ".join(x for x in (startwhen.impossible(c) for c in conds) if x)
+            gone = "; ".join(x for x in [*(startwhen.impossible(c) for c in conds),
+                                         *(startwhen.stalled(c, now_s) for c in conds)] if x)
             then = w.get("then") or "Continue with your task."
             if gone:
                 text = (f"Board: what you waited for can no longer happen: {gone}. Decide what to do now with that "

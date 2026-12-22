@@ -57,7 +57,9 @@ jobs:
           retention-days: 14
 
   uat:
-    name: Playwright UAT & Gemini video review
+    # records and uploads the walkthrough only; its review runs on the board PC through a board engine on the
+    # subscription (scripts/nightly_video_review.py --record), so this job needs no API key
+    name: Playwright UAT & walkthrough recording
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -88,21 +90,6 @@ jobs:
           fi
       - name: Run nightly browser UAT and low-res walkthrough
         run: uv run --python 3.11 --with "pydantic>=2.0,<3" --with tzdata --with pytest --with pytest-xdist --with playwright python -m pytest tests/browser/ -n auto --dist worksteal -v -p no:cacheprovider
-      - name: Gemini video review
-        if: success()
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_VIDEO_MODEL: ${{ vars.GEMINI_VIDEO_MODEL || 'gemini-2.5-flash' }}
-        run: |
-          STRICT_FLAG=""
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ github.repository }}" = "osnova-gmbh/board" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            STRICT_FLAG="--strict"
-          fi
-          uv run --no-project --python 3.11 python -I scripts/gemini_video_review.py \
-            --uat-dir uat-artifacts \
-            --out uat-artifacts/gemini-video-review.json \
-            --model "$GEMINI_VIDEO_MODEL" \
-            $STRICT_FLAG
       - uses: actions/upload-artifact@v4
         if: always()
         with:

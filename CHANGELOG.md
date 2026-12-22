@@ -7,6 +7,10 @@ is on `staging` since then.
 
 ### Fixed
 
+- A board that is told which branch to run (self-update on, or a branch set by name) no longer starts from a folder
+  that holds another branch: it starts nothing and names the mismatch. `/api/health` now shows the running build,
+  the folder's head and GitHub's head (`github`), plus `branchMismatch` when the folder is on the wrong branch.
+  `BOARD_ALLOW_OTHER_BRANCH=1` skips the check for a work branch run on purpose.
 - The real-gateway interop workflow no longer reports success when it could not run: without the cogit-core read
   token a token job says so (warning and step summary) and the interop job shows as skipped.
 - Work done by the zero-cost fixture agent no longer starts an automatic review on a real, paid reviewer engine;

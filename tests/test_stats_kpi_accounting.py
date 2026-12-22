@@ -381,7 +381,8 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
 
             # Cost per clean merged PR: PR #10 is mature + covered + API priced at $4.00
             cpm = metrics["costPerCleanMergedPR"]
-            assert cpm["value"] == 4.0
+            # the whole metric: a None value says why (a missing allocation, no clean merge, no mature merge)
+            assert cpm["value"] == 4.0, cpm
             assert cpm["knownUSD"] == 4.0
             assert cpm["cleanMerges"] == 1
 

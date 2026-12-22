@@ -404,3 +404,15 @@ def test_offline_board_thread_starts_from_the_last_known_target(boards, monkeypa
     assert pathlib.Path(t["cwd"]) == staging_dir / ".worktrees" / "T648"
     assert git(t["cwd"], "rev-parse", "HEAD") == known
     assert git(main_dir, "branch", "--show-current") == "main"
+
+
+def test_mismatch_wording_differs_between_the_start_and_a_running_board():
+    from board import selfupdate
+    start = selfupdate.mismatch_text("work/x", "abcdef1234", "staging")
+    running = selfupdate.mismatch_text("work/x", "abcdef1234", "staging", running=True)
+    for text in (start, running):                       # both name the folder's branch and commit and the branch to run
+        assert "work/x (abcdef1)" in text and "set to run staging" in text and "switch staging" in text
+    assert "Nothing was started" in start
+    assert "Nothing was started" not in running
+    assert "keeps serving the code it started with" in running
+    assert "detached commit (abcdef1)" in selfupdate.mismatch_text("HEAD", "abcdef1234", "staging", running=True)

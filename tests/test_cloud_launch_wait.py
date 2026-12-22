@@ -119,6 +119,31 @@ class WaitingForTheLaunchSlot(Base):
         self.assertLessEqual(state["next"], slot + GAP + 1)
         self.assertIsNone(t.get("limit"))                                  # no retry queued
 
+    def test_a_run_whose_task_has_not_fired_yet_is_waiting_not_silent(self):
+        """After the create, the cloud runs the task at its run time; until the first look finds the session the
+        runner had nothing to say (22 Dec: 20 s of quiet right after the launch slot, longer than a loaded Windows
+        runner left before the board's silence clock closed the run). The runner now says it waits for the task."""
+        runs.STALL_QUIET, runs.SLOT_MARGIN = 3, 1        # far shorter than the runner's first look for its session
+        t, msg = self.thread()
+        cfg = {**cloud.run_config("T5", t, "write the report"), "claude": str(self.claude), "session": "", "poll": 1,
+               "skills_check": None}
+        (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        log = self.dir / "T5-r2.jsonl"
+        log.write_text("", encoding="utf-8")
+        with mock.patch.dict(os.environ, BOARD_CLOUD_START_POLL_S="8"):
+            p = self.spawn([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")], log)
+        made = time.time()
+        self.board_reads(msg, p, log)
+        events = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
+        self.assertNotIn("stalled", msg, msg.get("live"))
+        self.assertEqual(msg["state"], "answered", msg.get("answer"))
+        starts = [e for e in events if e["type"] == "board.waiting" and e.get("why") == "task start"]
+        self.assertTrue(starts, events[:8])
+        # the task's own run time (a minute and a half after the create), not the moment of the look
+        self.assertGreater(starts[0]["until"], made + 60, starts[0])
+        self.assertIn("waiting for the cloud task to start until", msg["live"])
+        self.assertEqual(self.creates(), 1)
+
     def test_a_run_whose_slot_passed_with_no_session_is_closed_as_silent_and_frees_its_slot(self):
         runs.STALL_QUIET, runs.SLOT_MARGIN = 2, 2
         for ago, bound in ((3600, 0), (-4, 4 + 2)):     # its slot long gone; its slot 4 s ahead, never followed

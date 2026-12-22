@@ -1101,6 +1101,8 @@ def slot_clock(at: float) -> str:
 
 
 def slot_note(act: "RunActivity") -> str:
+    if act.slot_why == "task start":            # the session is made; the cloud runs its task at that time
+        return f"· waiting for the cloud task to start until {slot_clock(act.slot_until)}"
     if act.slot_why == "too many tasks":        # held in the board's launch queue (cloud_runner.py, queue): no end time
         return "· waiting for a cloud slot: the cloud runs too many tasks at once" + (
             f" ({act.slot_ahead} launch{'es' if act.slot_ahead != 1 else ''} ahead)" if act.slot_ahead else "")
