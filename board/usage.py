@@ -208,7 +208,7 @@ def effort_of(t: dict[str, Any]) -> str:
         return CLOUD_EFFORT
     if engine_of(t) == engines.CLAUDE:
         from . import agents
-        return agents.claude_effort(t.get("effort"))
+        return agents.thread_effort(str(t.get("id") or ""), t)     # its size's, or its brief's (agents.thread_effort)
     return str(t.get("effort") or "high")
 
 

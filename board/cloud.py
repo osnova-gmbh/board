@@ -441,8 +441,8 @@ def session(t: dict[str, Any]) -> str:
         same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
         return str(t.get("cloudSid") or "") if same else ""
     from . import agents
-    if t.get("effort") and t.get("cloudEffort") != agents.claude_effort(t["effort"]):
-        return ""
+    if t.get("cloudEffort") and t["cloudEffort"] != agents.thread_effort(str(t.get("id") or ""), t):
+        return ""   # a session keeps the effort it was made with: another effort (a brief's, the size's) is a new one
     if t.get("cloudSkills") and t["cloudSkills"] != t.get("cloudSessionSkills"):
         return ""  # the existing session never passed this plugin opener
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
@@ -590,7 +590,11 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
              if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
+            "model": model(t), "effort": agents.thread_effort(tid, t), "env_id": env_id(t),
+            # a brief's ultracode: the session runs at xhigh with the Workflow tool; "ultracode" goes into its
+            # session_context only with the setting cloud_ultracode (not documented for cloud sessions yet)
+            **({"ultracode": True, "ultracode_context": config.setting("cloud_ultracode", False) is True}
+               if agents.thread_ultracode(t) else {}), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
             # the thread's place in the board's launch queue: a run started again for it (a restart) keeps it
             "queue_key": tid,
