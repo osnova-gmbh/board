@@ -530,6 +530,17 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
              "branch. Never push to main.)")
 
 
+# The "no attribution" setting lives only in this PC's local agent settings; a cloud session has none, and its tool
+# added Co-Authored-By, Claude-Session and "Generated with" lines to commits and pull request text (22 Dec: six pull
+# requests rebuilt by hand). The cloud session takes no such setting from the board (its session context has no
+# attribution field), so the rule travels in the payload, for every cloud provider.
+ATTRIBUTION_RULE = ("(board: no attribution lines. Never put `Co-Authored-By:`, `Claude-Session:` or "
+                    "\"Generated with ...\" lines, or any other generated-by footer, into a commit message or a pull "
+                    "request title or body. If your tool adds one by itself, remove it before you push: amend a commit "
+                    "that is not pushed yet; on a branch that is already pushed, add a new commit or edit the pull "
+                    "request text instead, and never force-push a shared branch.)")
+
+
 def _target_branch_note(thread: dict[str, Any]) -> str:
     from . import prompts
     cwd = str(thread.get("cwd") or "")
@@ -550,7 +561,7 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
         text += "\n\nThis request is read-only: inspect and report only. Do not edit files, commit, push or publish."
     else:
         target_note = _target_branch_note(thread)
-        text += "\n\n" + PUSH_RULE + "\n\n" + WIN_VERIFY_RULE + "\n\n" + MERGE_RULE + (f"\n\n{target_note}" if target_note else "")
+        text += ("\n\n" + PUSH_RULE + "\n\n" + ATTRIBUTION_RULE + "\n\n" + WIN_VERIFY_RULE + "\n\n" + MERGE_RULE) + (f"\n\n{target_note}" if target_note else "")
     return text
 
 # A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
@@ -588,7 +599,7 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     from . import agents, cloudhelper, cloudoverflow, continuity            # (they import this module)
     target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
-             if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
+             if agents.read_only(t) else f"{PUSH_RULE}\n\n{ATTRIBUTION_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "effort": agents.thread_effort(tid, t), "env_id": env_id(t),
             # a brief's ultracode: the session runs at xhigh with the Workflow tool; "ultracode" goes into its
