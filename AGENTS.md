@@ -11,6 +11,7 @@ Claude, Codex, Antigravity and Pi should follow these rules.
 - Windows fixes in Linux cloud VMs: pass lint/mypy/Linux tests, push branch and emit `stop` so a local Staging (`../board-staging`) helper verifies Windows tests before PRs.
 
 - Public repos: commits and PR text carry no attribution lines (`Co-Authored-By:`, `Claude-Session:`, generated-by footers).
+- Public repositories carry no provider, server, host or location names (no VPS provider, machine names, region or data-centre codes); the provider adapter in `deploy/vps/` is the one exception.
 - Run everything local through `.venv`: `uv sync`, then `uv run …`. New dependencies go in `pyproject.toml` and `uv.lock`.
 
 ```sh
