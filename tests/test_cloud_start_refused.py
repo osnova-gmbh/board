@@ -85,11 +85,16 @@ print(json.dumps([ENGINE.plan_run(RunContext("T1", thread, m, name, "continue"))
 """
         replacement, fresh = json.loads(subprocess.check_output([sys.executable, "-c", plan], cwd=HERE, env=env))
         self.assertNotIn("attach_since", json.loads(pathlib.Path(replacement[-1]).read_text(encoding="utf-8")))
-        p = subprocess.run(replacement, capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
-        self.assertEqual((run / "fake" / "creates.txt").read_text(), "1")
-        result = json.loads(p.stdout.splitlines()[-1])
-        self.assertTrue(result["is_error"])
-        self.assertIn("12 times", result["result"])
+        p = subprocess.run(replacement, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
+        events = [json.loads(x) for x in p.stdout.splitlines() if x.startswith("{")]
+        # the spent attempts are not repeated: the count goes on from them (the 12th refusal) ...
+        self.assertEqual([(e["failure"], e["attempt"]) for e in events if e["type"] == "board.retry"],
+                         [("session-refused", 12)], p.stdout[-2000:])
+        # ... and no count ends the run any more: it waits in the board's launch queue and launches again
+        self.assertEqual((run / "fake" / "creates.txt").read_text(), "2")
+        result = events[-1]
+        self.assertFalse(result["is_error"], result)
+        self.assertNotIn("12 times", result["result"])
         self.assertFalse(json.loads(pathlib.Path(fresh[-1]).read_text(encoding="utf-8")).get("relay_retry"))
 
     def test_new_sessions_are_created_at_once_not_queued_board_wide(self):
