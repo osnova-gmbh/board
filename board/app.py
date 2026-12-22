@@ -448,6 +448,7 @@ def main() -> None:
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
+    start_housekeeping()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
@@ -478,6 +479,16 @@ def start_cleanup() -> bool:
     if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
         return False
     threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
+    return True
+
+
+def start_housekeeping() -> bool:
+    """The memory housekeeping's schedule (board/housekeeping.py): its jobs run only once board-settings.json switches
+    them on, and never on a test board. True when it started."""
+    if cleanup.is_test_data() or os.environ.get("BOARD_HOUSEKEEPING") == "0":
+        return False
+    from . import housekeeping
+    threading.Thread(target=housekeeping.loop, daemon=True, name="housekeeping").start()
     return True
 
 

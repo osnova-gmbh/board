@@ -944,7 +944,11 @@ def names_listed_system(text: str, pol: dict) -> bool:
     if not names or not text:
         return False
     with_names, without = {**pol, "production_names": names}, {**pol, "production_names": []}
-    return "production" in affirmed(text, with_names) and "production" not in affirmed(text, without)
+    if "production" in affirmed(text, with_names) and "production" not in affirmed(text, without):
+        return True
+    # an upload or a send of project data to the listed system is read as outside sending: the same limit holds
+    return any(_name_matches(sentence, with_names) and {"production", "external-send"} & set(affirmed(sentence, with_names))
+               for _, sentence in _sentences(text))
 
 
 def _step_matches(s: str, pol: dict | None = None) -> list[re.Match]:
