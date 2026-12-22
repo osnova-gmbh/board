@@ -223,7 +223,7 @@ else:
             elif pr_text_answer(args) is not None:
                 result = pr_text_answer(args)
             elif "/commits?" in args[1]:
-                result = [{"sha": info["headRefOid"], "commit": {"message": "cloud work"}}]
+                result = [{"sha": info["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "cloud work"}}]
             else:
                 result = {"default_branch": "develop", "visibility": "public"}
             self.send_response(200)

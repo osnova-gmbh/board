@@ -124,10 +124,10 @@ def _read_protection(repo: str, branch: str, cwd: str) -> tuple[bool | None, str
 
 
 def attribution_refusal(repo: str, pr: int, sha: str, cwd: str, target: str,
-                        pr_info: dict | None = None, tid: str = "") -> str:
+                        pr_info: dict | None = None, tid: str = "", *, squash: bool = True) -> str:
     """'' when the pull request may land as far as attribution goes, else the reason (policy.attribution_check). An
     unreadable visibility, commit list or description is temporary: nothing merges and the board looks again itself."""
-    got = policy.attribution_check(repo, pr, sha, cwd, target, VIEW)
+    got = policy.attribution_check(repo, pr, sha, cwd, target, VIEW, squash=squash)
     if got["temporary"] and pr_info is not None:
         pr_info["mergeTemporary"] = True
     if got["kind"]:
@@ -250,7 +250,9 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
 
 def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info, tid=""):
     """Shared attribution, protection, base freshness and CI gates after the caller verifies authority."""
-    if why := attribution_refusal(repo, pr, sha, cwd, default, pr_info, tid):
+    # Trunk's queue and GitHub's auto-merge squash; a direct merge keeps the commits as they are (mergequeue.land)
+    squash = mergequeue.is_trunk_mode(mode) or mode == "github"
+    if why := attribution_refusal(repo, pr, sha, cwd, default, pr_info, tid, squash=squash):
         return why, ""
     # GitHub's protected flag covers classic protection and applicable rulesets.
     protected, failed = _read_protection(repo, default, cwd)

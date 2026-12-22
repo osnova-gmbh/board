@@ -602,10 +602,10 @@ def test_watchdog_and_sweep_enqueue_green_pr_requeue_stale_receipt_and_wake_conf
             elif f"repos/{REPO}/branches/main" in args:
                 data = {"protected": True}
             elif re.fullmatch(r"repos/[\w.-]+/[\w.-]+/pulls/\d+", str(args[1]) if len(args) > 1 else ""):
-                data = {"title": "work", "body": ""}
+                data = {"title": "work", "body": "", "user": {"login": "owner"}}
             elif "/commits?" in str(args):
                 num = int(str(args).split("/pulls/")[1].split("/")[0])
-                data = [{"sha": make_pr(num)["headRefOid"], "commit": {"message": "work"}}]
+                data = [{"sha": make_pr(num)["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "work"}}]
             elif f"repos/{REPO}" in args:
                 data = {"default_branch": "main", "visibility": "public"}
             elif f"/compare/main...{head_503}" in str(args):

@@ -15,9 +15,9 @@ def clean_pr_answer(args: list[str], head: str, *, repository: dict[str, Any] | 
     if len(args) != 2 or args[0] != "api":
         return None
     if COMMITS.fullmatch(args[1]):
-        return [{"sha": head, "commit": {"message": "work"}}]
+        return [{"sha": head, "author": {"login": "owner"}, "commit": {"message": "work", "author": {"name": "owner"}}}]
     if m := PULL.fullmatch(args[1]):
-        return {"number": int(m.group(1)), "title": "work", "body": "A clean description."}
+        return {"number": int(m.group(1)), "title": "work", "body": "A clean description.", "user": {"login": "owner"}}
     if repository is not None and REPOSITORY.fullmatch(args[1]):
         return {**repository, "visibility": "public"}
     return None
@@ -26,7 +26,7 @@ def clean_pr_answer(args: list[str], head: str, *, repository: dict[str, Any] | 
 def pr_text_answer(args: list[str]) -> Any:
     """GitHub's REST view of a pull request with a clean title and description, or None for another request."""
     if len(args) == 2 and args[0] == "api" and (m := PULL.fullmatch(args[1])):
-        return {"number": int(m.group(1)), "title": "work", "body": "A clean description."}
+        return {"number": int(m.group(1)), "title": "work", "body": "A clean description.", "user": {"login": "owner"}}
     return None
 
 

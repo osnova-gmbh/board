@@ -74,7 +74,7 @@ if len(args) == 2 and args[0] == "api" and args[1] == "repos/osnova-gmbh/board/p
         print(state["pr_text_error"], file=sys.stderr)
         raise SystemExit(1)
     pr = state.get("pr") or {}
-    reply({"number": 12, "title": pr.get("title", "work"), "body": pr.get("body")})
+    reply({"number": 12, "title": pr.get("title", "work"), "body": pr.get("body"), "user": {"login": pr.get("login", "owner")}})
 if len(args) == 2 and args[0] == "api" and args[1].startswith("repos/osnova-gmbh/board/pulls/12/commits?"):
     # GitHub's REST list of the pull request's commits, oldest first, 100 per page; state["commits"] = [[sha, message]]; unset: the head's one plain commit
     if state.get("commits_error"):
@@ -85,7 +85,9 @@ if len(args) == 2 and args[0] == "api" and args[1].startswith("repos/osnova-gmbh
     commits = state.get("commits")
     if commits is None:                            # unscripted: one plain commit at the pull request's head
         commits = [[(state.get("pr") or {}).get("headRefOid"), "feature"]]
-    listed = [{"sha": sha, "commit": {"message": message}} for sha, message in commits]
+    # [sha, message] or [sha, message, author login]; GitHub's `author` is null for an e-mail no account claims
+    listed = [{"sha": c[0], "author": None if len(c) > 2 and c[2] is None else {"login": c[2] if len(c) > 2 else "owner"},
+               "commit": {"message": c[1], "author": {"name": c[2] if len(c) > 2 and c[2] else "Someone"}}} for c in commits]
     reply(listed[(page - 1) * size:page * size])
 if args[:2] == ["api", "rate_limit"]:
     quota = {"limit": 5000, "remaining": 4999, "reset": 4102444800}

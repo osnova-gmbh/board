@@ -636,13 +636,52 @@ class CloudMerge(CloudMergeCase):
         self.assertTrue(result["ok"] and result["queued"], result)
         self.assertEqual([c[-1] for c in self.queue_requests()], ["/trunk merge"])
 
+    def test_a_squash_route_refuses_commits_whose_author_would_become_a_co_author_trailer(self):
+        # The real case: Trunk's squash added `Co-authored-by: Claude <noreply@anthropic.com>` because the pull
+        # request's own clean commit had Claude as its author, not the account that opened the pull request.
+        for author in ("claude", None):              # another account, or an e-mail no GitHub account claims
+            for mode in ("trunk", "trunk-direct", "github"):
+                with self.subTest(author=author, mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
+                    self.commits = [[self.sha, "feature", author]]
+                    result = self.request_merge()
+                    self.assertFalse(result["ok"], result)
+                    for text in ("squash merge", "Co-authored-by:", "not the pull request's author (owner)",
+                                 self.sha[:10], "authored as owner's account", "new branch from the current main",
+                                 "close #12", "never force-push"):
+                        self.assertIn(text, result["reason"])
+                    self.assertEqual(self.queue_requests(), [])
+        logged = [e for e in self.store.recent_decisions("T9") if e["decision"] == "cloud-merge-attribution-refused"]
+        self.assertEqual({e["where"] for e in logged}, {"co-authors"})
+        # A direct merge keeps the commits as they are: no trailer is made, so it merges.
+        with patch.dict(os.environ, BOARD_MERGE_QUEUE="direct"):
+            self.assertTrue(self.request_merge()["ok"])
+        # On the Trunk route, commits by the pull request's author queue.
+        self.commits = [[self.sha, "feature", "owner"]]
+        with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk"):
+            result = self.request_merge()
+        self.assertTrue(result["ok"] and result["queued"], result)
+
+    def test_an_agents_own_trunk_comment_is_refused_for_a_co_author_trailer(self):
+        from board import policy
+        self.commits = [[self.sha, "feature", "claude"]]
+        self.publish_github_state()
+        got = policy.command_verdict('gh pr comment 12 --body "/trunk merge"', str(self.repo), own_branches=["feat/mine"])
+        self.assertEqual(got.action, "refuse")
+        self.assertIn("Co-authored-by:", got.why)
+        # Its own admin merge is a merge commit: the commits keep their authors and no trailer is made.
+        self.publish_github_state()
+        got = policy.command_verdict(f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}", str(self.repo),
+                                     own_branches=["feat/mine"])
+        self.assertEqual(got.action, "allow")
+        self.assertEqual(self.queue_requests(), [])
+
     def test_an_unreadable_description_merges_nothing_and_the_board_looks_again(self):
         self.pr_text_error = "HTTP 502: Bad Gateway"
         info = {}
         self.publish_github_state()
         result = self.cm.request("T9", "osnova-gmbh/board", 12, self.sha, _info_out=info)
         self.assertFalse(result["ok"])
-        self.assertIn("title and description of pull request #12", result["reason"])
+        self.assertIn("title, description and author of pull request #12", result["reason"])
         self.assertTrue(info.get("mergeTemporary"))
         self.assertEqual(self.mutations, [])
 

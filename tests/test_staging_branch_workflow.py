@@ -359,7 +359,7 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
             if pr_text_answer(args) is not None:
                 return 0, json.dumps(pr_text_answer(args)), ""
             if args[0] == "api" and args[1].startswith(f"repos/{BOARD_REPO}/pulls/") and "/commits?" in args[1]:
-                return 0, json.dumps([{"sha": pr_state["headRefOid"], "commit": {"message": "staging change"}}]), ""
+                return 0, json.dumps([{"sha": pr_state["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "staging change"}}]), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/staging"]:
                 return 0, json.dumps({"name": "staging", "protected": False}), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/main"]:
@@ -471,7 +471,7 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
                 return 0, json.dumps(pr_text_answer(args)), ""
             if args[0] == "api" and args[1].startswith(f"repos/{BOARD_REPO}/pulls/") and "/commits?" in args[1]:
                 listed = staging_pr if "/pulls/50/" in args[1] else promo_pr
-                return 0, json.dumps([{"sha": listed["headRefOid"], "commit": {"message": "staging change"}}]), ""
+                return 0, json.dumps([{"sha": listed["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "staging change"}}]), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/staging"]:
                 return 0, json.dumps({"name": "staging", "protected": False}), ""
             if args[0] == "api" and "/compare/" in args[1]:
