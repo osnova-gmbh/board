@@ -215,7 +215,7 @@ def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: p
     assert _git(custom_hooks_repo, "config", "--local", "--get", "core.hooksPath", check=False).stdout.strip() == ""
 
 
-def test_light_selection_keeps_the_tests_of_touched_files_and_drops_transitive_ones() -> None:
+def test_light_selection_keeps_changed_tests_and_symbol_matches_and_drops_imports_and_mentions() -> None:
     reasons = {
         "tests/test_new.py": ["changed test file"],
         "tests/test_symbol.py": ["symbol compute_total"],
@@ -225,7 +225,7 @@ def test_light_selection_keeps_the_tests_of_touched_files_and_drops_transitive_o
         "tests/test_text.py": ["references app.py"],
     }
     kept = pre_pr_check.light_tests(list(reasons), reasons)
-    assert kept == ["tests/test_new.py", "tests/test_symbol.py", "tests/test_route.py", "tests/test_imports.py"]
+    assert kept == ["tests/test_new.py", "tests/test_symbol.py", "tests/test_route.py"]
     assert pre_pr_check.light_tests(["tests/test_unknown.py"], {}) == []
 
 

@@ -1566,12 +1566,14 @@ def _is_high_priority_test(reasons: list[str]) -> bool:
     return _reason_priority(reasons)[0] <= 1
 
 
-LIGHT_TIER = 2   # the tests of the touched files: changed or new tests, symbol/route matches, direct imports or names
+LIGHT_TIER = 1   # changed or new tests, and tests that call a changed symbol or route; imports and text mentions are left to the wide run
 
 
 def light_tests(test_files: list[str], reasons: dict[str, list[str]]) -> list[str]:
-    """The light selection (--light): the tests a change touches or that cover a touched file directly. Transitive
-    callers and importers (tier 3) are left to the wide run of the promotion to main."""
+    """The light selection (--light): the tests a change touches or creates, and the tests that call a changed symbol
+    or route. Imports, path and name mentions (tier 2) and transitive callers (tier 3) are left to the wide run of the
+    promotion to main: on 22 Dec a three-file change selected about 300 files through imports alone, and a test that
+    only mentions a workflow's file name was pulled into a change of that workflow."""
     return [t for t in test_files if _reason_priority(reasons.get(t, []))[0] <= LIGHT_TIER]
 
 
@@ -2750,8 +2752,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--light",
         action="store_true",
-        help="Run lint, types and only the tests of the touched files (changed or new tests, symbol and route "
-        "matches, direct imports): no transitive callers, domain tests or browser tests. The pre-push hook uses it "
+        help="Run lint, types and only the tests of the change (changed or new tests, and tests that call a "
+        "changed symbol or route): no imports, name mentions, transitive callers, domain tests or browser tests. The pre-push hook uses it "
         "for feature branches and CI for pull requests into staging; the wide run stays for main.",
     )
     parser.add_argument(
