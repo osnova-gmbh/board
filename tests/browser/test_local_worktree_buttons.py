@@ -36,7 +36,7 @@ def test_offline_buttons(tmp_path):
             page = browser.new_page(base_url=url)
             page.goto(url)
             response = page.request.post("/api/threads/new", headers={"Origin": url}, data={
-                "cwd": str(repo), "first_message": "Implement a small change. FAKE-SLOW 60", "cloud": False, "engine": "claude"})
+                "title": "Small change", "cwd": str(repo), "first_message": "Implement a small change. FAKE-SLOW 60", "cloud": False, "engine": "claude", "size": "small"})
             assert response.ok, response.text()
             state = page.request.get("/api/state").json()
             tid = next(k for k in state["threads"] if k != "ORCH")
