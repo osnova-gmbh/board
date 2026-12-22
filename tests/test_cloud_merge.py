@@ -22,6 +22,9 @@ class CloudMergeCase(BoardCase):
 
     def setUp(self):
         super().setUp()
+        # Runs before the data folder is removed (cleanups run last-registered first).
+        self._threads_before = set(threading.enumerate())
+        self.addCleanup(self.join_board_threads)
         from board import cloudmerge, config, ghcalls, measurements, ownbranches
         # Merge telemetry writes to the disposable ledger on a worker thread.
         self.addCleanup(measurements._pending.join)
@@ -66,6 +69,38 @@ class CloudMergeCase(BoardCase):
         self.publish_github_state()
         self.addCleanup(lambda: self.assertEqual([c for c in self.gh_calls() if isinstance(c, dict)], []))
         self.store.flush()
+
+    # A merge worker's reads and its landing each run under their own 30 s gh deadline (cloudmerge.request and
+    # land_verified): it ends by then, however slowly its gh processes start.
+    MERGE_WORKER_BOUND_S = 2 * 30.0 + 5
+
+    def join_merge_workers(self, before):
+        """Wait until every merge worker started since `before` has ended, within the worker's own deadline."""
+        for worker in threading.enumerate():
+            if worker not in before and getattr(worker, "_target", None) is self.cm._work:
+                worker.join(timeout=self.MERGE_WORKER_BOUND_S)
+                self.assertFalse(worker.is_alive(), f"Merge worker still running: {worker.name}")
+
+    def settle_merge_threads(self):
+        """Wait until the merge threads this test started have all ended: a worker, and the timer of the board's own
+        look again, which starts a worker that may set the next timer. Each ends within the worker's own deadline."""
+        while True:
+            alive = [t for t in threading.enumerate() if t not in self._threads_before and t.is_alive()
+                     and getattr(getattr(t, "function", None) or getattr(t, "_target", None), "__module__", "")
+                     == "board.cloudmerge"]
+            if not alive:
+                return
+            for worker in alive:
+                worker.join(timeout=self.MERGE_WORKER_BOUND_S)
+                self.assertFalse(worker.is_alive(), f"Merge thread still running: {worker.name}")
+
+    def join_board_threads(self):
+        """Every merge thread this test started ends before its data goes: a merge worker or the timer of the board's
+        own look again keeps saving to board.db after the outcome is in memory, and Windows refuses to remove the open
+        file (22 Dec 2026: WinError 32 on board.db in two of these tests)."""
+        self.settle_merge_threads()
+        # what they left to save is written now, as the board's own writer does (a conflict a test keeps is isolated)
+        self.store.flush(isolate_conflicts=True)
 
     def install_gh(self):
         """Put a real `gh` executable first on PATH; production runs it through its normal subprocess path."""
@@ -319,16 +354,15 @@ class CloudMerge(CloudMergeCase):
         msg = {"id": "finished", "thread": "T9", "state": "answered", "text": "work", "at": self.store.now(),
                "answer": f"DONE: work\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"}
         self.store.state["messages"].append(msg)
+        before = set(threading.enumerate())
         self.assertTrue(self.cm.handle("T9", msg))
         self.assertFalse(self.cm.handle("T9", msg))
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            saved = self.store.load()
-            outcomes = [m for m in saved["messages"] if m["id"] != "finished"]
-            if outcomes:
-                break
-            time.sleep(0.02)
-        else:
+        # The outcome is saved when the worker ends: wait for that, not for a fixed time. Its gh processes took over
+        # 5 s on a loaded Windows runner (22 Dec 2026) and the outcome came after the test had given up.
+        self.join_merge_workers(before)
+        saved = self.store.load()
+        outcomes = [m for m in saved["messages"] if m["id"] != "finished"]
+        if not outcomes:
             self.fail("merge outcome was not durably enqueued")
         self.assertEqual(len(outcomes), 1)
         self.assertIn(self.sha, outcomes[0]["text"])
@@ -456,9 +490,7 @@ class CloudMerge(CloudMergeCase):
             self.cm._work("T9", reqs)
             self.assertEqual(self.store.state["messages"], [])      # nothing for an agent while the board looks again
             self.assertFalse(self.mutations)
-            deadline = time.monotonic() + 15
-            while not self.store.state["messages"] and time.monotonic() < deadline:
-                time.sleep(0.05)
+            self.settle_merge_threads()          # the board's look again and its landing, however slow gh starts
         self.assertEqual(len(self.mutations), 1)
         self.assertEqual(len(self.branch_reads()), 4)             # 3 failed reads, then the board's own look
         self.assertEqual(len(self.store.state["messages"]), 1)
@@ -474,9 +506,7 @@ class CloudMerge(CloudMergeCase):
         self.publish_github_state()
         with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)), patch.object(limits, "RETRY_SECS_RUN", (0.05, 0.05, 0.05)):
             self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
-            deadline = time.monotonic() + 15
-            while not self.pending_handoffs() and time.monotonic() < deadline:
-                time.sleep(0.05)
+            self.settle_merge_threads()          # every look again, then the one handoff
         self.assertEqual(len(self.pending_handoffs()), 1)
         self.assertIn("no permission (HTTP 403)", str(self.pending_handoffs()[0]))
         self.assertEqual(len(self.branch_reads()), 12)            # the first look and three more, three reads each
@@ -673,10 +703,7 @@ class CloudMerge(CloudMergeCase):
         before = set(threading.enumerate())
         with patch.object(self.store, "background", True):
             cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
-            for worker in threading.enumerate():
-                if worker not in before and getattr(worker, "_target", None) is self.cm._work:
-                    worker.join(timeout=10)
-                    self.assertFalse(worker.is_alive(), f"Merge worker still running: {worker.name}")
+            self.join_merge_workers(before)
         self.assertFalse(cloudturns.has_guard("T9"))
         outcomes = [m for m in self.store.state["messages"] if m["thread"] == "T9" and m["state"] == "queued"]
         self.assertEqual(len(outcomes), 1)
