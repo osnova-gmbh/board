@@ -63,6 +63,16 @@ class FixtureWorkReviews(unittest.TestCase):
         self.assertEqual(self.review_threads(), [])
         self.assertEqual(msg["state"], "answered")
 
+    def test_the_gates_deep_review_of_fixture_work_ends_without_a_reviewer_and_is_not_asked_again(self):
+        t = store.state["threads"]["T1"]
+        gate = reviewgate.gate("T1", t)
+        self.assertEqual((gate.get("review"), gate.get("level")), ("quality", "deep"))      # the gate asks, as for any work
+        # the review the decision engine queues for that gate (decisions.py: by_orch, orch_kind review, its level)
+        msg = self.ask(by_orch=True, orch_kind="review", reviewLevel=gate["level"])
+        self.assertEqual(reviews.spawn_review("T1", msg, gate["review"]), "")
+        self.assertEqual(self.review_threads(), [])
+        self.assertNotIn("review", reviewgate.gate("T1", t))        # the same work is never sent to a reviewer again
+
     def test_the_rule_is_only_for_fixture_work_the_board_started(self):
         t = store.state["threads"]["T1"]
         self.assertTrue(reviews.skip_fixture_review("T1", t, {"by_orch": True}, "security"))
