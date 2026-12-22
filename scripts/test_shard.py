@@ -33,6 +33,8 @@ WEIGHTS: dict[str, int] = {
 # Ordered heaviest-first so xdist workers start process-heavy files at t=0 (~1m on windows-latest).
 # Full 3,300+ test Windows coverage runs in `.github/workflows/nightly-windows.yml`.
 WINDOWS_SMOKE_FILES: tuple[str, ...] = (
+    "tests/test_cloud_merge_repeated_refusals.py",
+    "tests/test_cloud_merge_repeated_requests.py",
     "tests/test_retry_restart.py",
     "tests/test_cloud_overflow.py",
     "tests/test_review_empty_verdict.py",
