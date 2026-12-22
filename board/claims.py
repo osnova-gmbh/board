@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 
-from . import config, ghcalls, store
+from . import config, ghcalls, production, store
 
 TTL = 3600
 MARK = "<!-- board-repair-v1 "
@@ -120,6 +120,8 @@ def claim(repo, scope, tid="", sha=""):
             (re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch(r"main|nightly-\d+-[\w-]+", lease.scope))
         ):
             raise ValueError("invalid claim target")
+        if production.skip(lease.repo, "repair lease"):
+            raise ValueError("production repository")      # no tracker issue, no lease comment there
         if sha:
             lease.issue = _tracker(lease.repo)
         first, token = lease.winner()

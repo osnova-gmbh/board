@@ -7,7 +7,7 @@ import threading
 import time
 from .db import SqliteBoardStore
 
-from . import claims, config, events, ghcalls, ownbranches, policy, reviewgate, status, store, threads
+from . import claims, config, events, ghcalls, ownbranches, policy, production, reviewgate, status, store, threads
 
 BATCH = 16
 LIMIT = 3
@@ -72,7 +72,7 @@ def reconcile(row, now):
         t = dict(store.state["threads"].get(tid) or {})
     from . import pr_sweep
     scope = f"repair:{repo}#{pr}"
-    if not pr_sweep.enabled() or pr_sweep.excluded(repo) or t.get("adoptedPr"):
+    if not pr_sweep.enabled() or pr_sweep.excluded(repo) or t.get("adoptedPr") or production.skip(repo, "PR recovery"):
         return
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
@@ -246,7 +246,7 @@ def discover():
                         owners[branch] = "" if branch in owners else tid
         from . import mergequeue, pr_sweep
         for repo, owners in claims.items():
-            if pr_sweep.excluded(repo):
+            if pr_sweep.excluded(repo) or production.skip(repo, "PR recovery"):
                 continue
             page = 1
             while owners:

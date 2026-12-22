@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
-from . import claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, rounds, store, textrules, threads
+from . import claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, store, textrules, threads
 
 EVERY_MIN = 3                   # minutes between two looks
 NIGHTLY_POLL_S = 180.0          # minimum seconds between watchdog nightly CI polls unless forced
@@ -232,7 +232,7 @@ def watched(now_s: float | None = None) -> dict[str, dict[str, Any]]:
         if not repo:
             return
         if repo not in scope:
-            scope[repo] = pr_sweep.excluded(repo), pr_sweep.own(repo)
+            scope[repo] = pr_sweep.excluded(repo) or production.skip(repo, "CI watch"), pr_sweep.own(repo)
         excluded, sweep = scope[repo]
         if excluded or (not active_folder and not sweep):
             return
@@ -478,6 +478,8 @@ def orch_busy() -> bool:
 
 def _admit_red(item: dict[str, Any], stack: ExitStack) -> bool:
     repo, owner = item["repo"], item["owner"]
+    if production.skip(repo, "CI watch"):
+        return False
     scope = item["key"].partition("#")[2] or "main"
     lease = stack.enter_context(claims.claim(repo, scope, owner, item.get("sha", "")))
     if not lease:
@@ -837,6 +839,8 @@ def dispatch_nightly_signal(signal: dict[str, Any], cwd: str) -> dict[str, Any]:
 
     if not nightly_autodispatch_on() or not pr_sweep.enabled():
         return {"action": "skipped", "key": key, "reason": "disabled", "thread": ""}
+    if production.skip(repo, "nightly CI watch"):
+        return {"action": "skipped", "key": key, "reason": "production", "thread": ""}
 
     with store.lock:
         n = _nightly_box()
