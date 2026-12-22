@@ -81,7 +81,8 @@ class CloudMerge(BoardCase):
         self.state_file.write_text(json.dumps({
             "pr": self.pr, "protection": self.protection, "default": self.default, "base": self.base,
             "behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main")),
-            "remote_error": self.remote_error, "hold": self.hold}), encoding="utf-8")
+            "remote_error": self.remote_error, "hold": self.hold,
+            "branch_failures": getattr(self, "branch_failures", [])}), encoding="utf-8")
 
     def gh_calls(self):
         return [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
@@ -339,6 +340,114 @@ class CloudMerge(BoardCase):
                 release.touch()
             self.assertTrue(future.result(timeout=10)["ok"])
 
+
+    def branch_reads(self):
+        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]]
+
+    def pending_handoffs(self):
+        from board import events
+        return [e for e in events.events_box()["pending"] if e["decision"] == "handoff"]
+
+    def test_177_identical_requests_give_one_handoff_one_review_and_no_agent_start(self):
+        from board import quiet
+        quiet.RESTARTING.set()           # admitted messages stay queued: no model starts
+        self.addCleanup(quiet.RESTARTING.clear)
+        self.store.state["threads"]["T9"].pop("reviewOk")
+        repo = "osnova-gmbh/board"
+        for _ in range(177):
+            self.cm._work("T9", [(repo, 12, self.sha)])
+        reviews = [m for m in self.store.state["messages"] if m.get("review")]
+        self.assertEqual(len(self.store.state["messages"]), 1)
+        self.assertEqual([m["recoveryHead"] for m in reviews], [self.sha])
+        self.assertFalse(self.mutations)
+        # A new head is evaluated once, with its own single review.
+        other = "c" * 40
+        self.pr["headRefOid"] = other
+        self.publish_github_state()
+        for _ in range(177):
+            self.cm._work("T9", [(repo, 12, other)])
+        self.assertEqual([m["recoveryHead"] for m in self.store.state["messages"]], [self.sha, other])
+        self.assertFalse(self.mutations)
+
+    def test_177_identical_refusals_with_a_handoff_notice_hand_off_once_per_head(self):
+        self.pr["statusCheckRollup"] = []                 # checks pending: a handoff notice, no agent message
+        repo = "osnova-gmbh/board"
+        for head in (self.sha, "d" * 40):
+            self.pr["headRefOid"] = head
+            self.publish_github_state()
+            for _ in range(177):
+                self.cm._work("T9", [(repo, 12, head)])
+        self.assertEqual(len(self.pending_handoffs()), 2)
+        self.assertEqual(self.store.state["messages"], [])
+        self.assertFalse(self.mutations)
+
+    def test_a_failed_branch_read_is_retried_and_named_and_never_merges(self):
+        for failures, named in ((["HTTP 403: Resource not accessible by integration"] * 3, "no permission (HTTP 403)"),
+                                (["HTTP 502: Bad Gateway"] * 3, "HTTP 502"),
+                                (["timed out"] * 3, "timed out"),
+                                (["malformed"] * 3, "no protected flag")):
+            self.log_file.write_text("", encoding="utf-8")
+            self.branch_failures = failures
+            with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)):
+                res = self.request_merge()
+            self.assertFalse(res["ok"], named)
+            self.assertIn(named, res["reason"])
+            self.assertNotIn("could not verify branch protection.", res["reason"])
+            self.assertEqual(len(self.branch_reads()), 3)
+            self.assertEqual(self.mutations, [])
+        # Unprotected is only ever a read answer, also when no admin-merge rule exists.
+        self.write_policy(admin=False)
+        self.branch_failures = ["HTTP 500: boom"] * 3
+        with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)):
+            res = self.request_merge()
+        self.assertFalse(res["ok"])
+        self.assertIn("HTTP 500", res["reason"])
+        self.assertEqual(self.mutations, [])
+
+    def test_one_failed_branch_read_does_not_refuse_a_finished_pull_request(self):
+        self.branch_failures = ["HTTP 502: Bad Gateway"]
+        with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)):
+            self.assertTrue(self.request_merge()["ok"])
+        self.assertEqual(len(self.branch_reads()), 2)
+        self.assertEqual(len(self.mutations), 1)
+
+    def test_a_temporary_refusal_goes_to_no_agent_and_the_board_lands_it_on_its_own_look(self):
+        from board import limits, quiet
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
+        self.branch_failures = ["HTTP 502: Bad Gateway"] * 3
+        self.publish_github_state()
+        reqs = [("osnova-gmbh/board", 12, self.sha)]
+        with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)), patch.object(limits, "RETRY_SECS_RUN", (0.05, 0.05, 0.05)):
+            self.cm._work("T9", reqs)
+            self.assertEqual(self.store.state["messages"], [])      # nothing for an agent while the board looks again
+            self.assertFalse(self.mutations)
+            deadline = time.monotonic() + 15
+            while not self.store.state["messages"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+        self.assertEqual(len(self.mutations), 1)
+        self.assertEqual(len(self.branch_reads()), 4)             # 3 failed reads, then the board's own look
+        self.assertEqual(len(self.store.state["messages"]), 1)
+        self.assertIn("board merged", self.store.state["messages"][-1]["text"])
+        self.assertNotIn("mergeRefusals", self.store.state["threads"]["T9"])
+        self.assertFalse(self.pending_handoffs())
+
+    def test_a_branch_read_that_keeps_failing_hands_off_once_after_the_board_looked_again(self):
+        from board import limits, quiet
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
+        self.branch_failures = ["HTTP 403: Resource not accessible"] * 60
+        self.publish_github_state()
+        with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)), patch.object(limits, "RETRY_SECS_RUN", (0.05, 0.05, 0.05)):
+            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
+            deadline = time.monotonic() + 15
+            while not self.pending_handoffs() and time.monotonic() < deadline:
+                time.sleep(0.05)
+        self.assertEqual(len(self.pending_handoffs()), 1)
+        self.assertIn("no permission (HTTP 403)", str(self.pending_handoffs()[0]))
+        self.assertEqual(len(self.branch_reads()), 12)            # the first look and three more, three reads each
+        self.assertEqual(self.store.state["messages"], [])
+        self.assertEqual(self.mutations, [])
 
     def test_every_merge_queue_mode_posts_its_real_command_and_records_its_decision(self):
         modes = (("direct", "merge commit", "cloud-merge"), ("trunk", "Trunk Merge Queue", "cloud-merge-queued"),

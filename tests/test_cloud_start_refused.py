@@ -52,7 +52,9 @@ class RefusedSandbox(unittest.TestCase):
         ctl = run / "ctl.json"
         ctl.write_text(json.dumps({"dir": str(run / "fake"), "busy_creates": 1}), encoding="utf-8")
         settings = run / "settings.json"
-        settings.write_text(json.dumps({"cloud_helper": False}), encoding="utf-8")
+        # The attempts are this test's subject: the overflow to Codex cloud (cloudoverflow.allowed) would end the run at
+        # the first busy refusal wherever a Codex CLI is installed, so the result depended on the machine, not the code.
+        settings.write_text(json.dumps({"cloud_helper": False, "cloud_overflow": False}), encoding="utf-8")
         env = dict(os.environ, BOARD_CLAUDE=str(claude), BOARD_SETTINGS=str(settings), BOARD_DATA=str(run / "data"),
                    FAKE_CLAUDE_CTL=str(ctl), **FAST)
         # Use the actual launcher with the message fields from continue_cut_off.

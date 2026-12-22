@@ -17,11 +17,13 @@ the configured merge or queue request here with this PC's gh login:
 The thread gets the merge commit and instructions to watch the target branch, or a fixable refusal.
 External blockers go to the orchestrator once per PR, head and reason."""
 from urllib.parse import quote
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -40,6 +42,8 @@ AFTER_SENTENCE = re.compile(r"(?i)(?:[.!?)]|\bGOAL REACHED[*_]*[ \t]*:[*_]*[ \t]
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
+PROTECTION_WAITS = (0.5, 1.5)     # s before the 2nd and 3rd read of the branch's protection; then the refusal is temporary
+_LOOKING: set[tuple[str, int, str]] = set()   # (repo, pull request, head) with a board re-look already waiting
 
 
 def _gh(args: list[str], cwd: str) -> tuple[int, str]:
@@ -75,6 +79,45 @@ def parse(answer: str) -> list[tuple[str, int, str]]:
 def _ends_sentence(before: str) -> bool:
     """The text before a request on its line ends a sentence (or a GOAL REACHED value) and quotes nothing open."""
     return before.count("`") % 2 == 0 and AFTER_SENTENCE.search(before) is not None
+
+
+def _failure_name(err: str) -> str:
+    """What failed in a gh call, in words for a refusal."""
+    text = (err or "").strip()
+    if "timed out" in text.lower():
+        return "the read timed out"
+    if re.search(r"(?i)rate limit", text):
+        return "GitHub's rate limit"
+    if m := re.search(r"HTTP (\d{3})", text):
+        code = m.group(1)
+        return f"no permission (HTTP {code})" if code in ("401", "403") else f"HTTP {code}"
+    return "gh could not read it" if text else "gh did not answer"
+
+
+def _read_protection(repo: str, branch: str, cwd: str) -> tuple[bool | None, str]:
+    """(the branch's protected flag, "") or (None, what failed). A failed or malformed read is never a flag. No lock is held."""
+    from . import ghcalls
+    path = f"repos/{repo}/branches/{quote(branch, safe='')}"
+    why = ""
+    for attempt in range(len(PROTECTION_WAITS) + 1):
+        if attempt:
+            time.sleep(PROTECTION_WAITS[attempt - 1])
+        memo = policy._GH_MEMO.get()           # the request's own deadline, as for every other merge-check read
+        remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
+        if remaining <= 0:
+            return None, why or "the request ran out of time"
+        out, err = ghcalls.call_with_error("merge-check", ["api", path], cwd=cwd or None, timeout=remaining)
+        if out is None:
+            why = _failure_name(err)
+            continue
+        try:
+            data = json.loads(out or "null")
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("protected"), bool):
+            return data["protected"], ""
+        why = "GitHub's answer had no protected flag"
+    return None, why
 
 
 def _handoff(pr_info: dict | None, notice: str) -> None:
@@ -171,11 +214,14 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
 def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
     """Shared protection, base freshness and CI gates after the caller verifies authority."""
     # GitHub's protected flag covers classic protection and applicable rulesets.
-    protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
-    ordinary = isinstance(protection, dict) and protection.get("protected") is False
+    protected, failed = _read_protection(repo, default, cwd)
+    if protected is None and (mode == "direct" or not rules):
+        # Unknown is neither protected nor unprotected: nothing merges, and the board looks again by itself.
+        if pr_info is not None:
+            pr_info["mergeTemporary"] = True
+        return f"the board could not verify branch protection: {failed}; it looks again by itself", ""
+    ordinary = protected is False
     state, base = policy.pr_check(str(pr), repo, cwd, sha, pr_data=info if isinstance(info, dict) else None)
-    if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
-        return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
         _handoff(pr_info, "no admin-merge rule")
         return f"{repo} has no admin-merge rule and ordinary landing eligibility was not verified", ""
@@ -345,6 +391,9 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                 _handoff(info_out, "saved review does not provide independent approval for this thread")
             else:
                 _handoff(info_out, "independent approval required, review limit reached")
+        if not res["ok"] and info_out.get("mergeTemporary"):
+            _look_again(tid, repo, pr, sha, res["reason"])
+            continue
         duplicate = False
         if not res["ok"]:
             notice_key = [repo.lower(), pr, sha.lower(), res["reason"]]
@@ -372,6 +421,7 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
             key = f"merge:{repo.lower()}#{pr}"
             if res.get("ok"):
                 retries.reset(t, key)
+                retries.reset(t, f"merge-look:{repo.lower()}#{pr}")
                 t.get("retry", {}).get("mergeRefusals", {}).pop(key, None)
             elif tid != "ORCH":
                 r = retries.state(t)
@@ -410,6 +460,44 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
             for notice_key in reserved:
                 if notice_key in notices:
                     notices.remove(notice_key)
+
+
+def _look_again(tid: str, repo: str, pr: int, sha: str, reason: str) -> None:
+    """A temporary refusal goes to no agent: the board asks again itself after the usual waits, then hands off once."""
+    from . import limits
+    scope, ref = f"merge-look:{repo.lower()}#{pr}", (repo.lower(), pr, sha.lower())
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if t is None:
+            return
+        seen = retries.state(t).setdefault("mergeLook", {})
+        if seen.get(scope) != sha.lower():
+            retries.reset(t, scope)
+            seen[scope] = sha.lower()
+        n = retries.count(t, scope)
+        if ref in _LOOKING:
+            return
+        if n < len(limits.RETRY_SECS_RUN):
+            wait = limits.RETRY_SECS_RUN[n]
+            retries.record(t, scope, "merge-lookup-failed", n + 1, store.now())
+            _LOOKING.add(ref)
+        else:
+            wait = -1
+            notices = t.setdefault("mergeRefusals", [])
+            notice_key = [repo.lower(), pr, sha.lower(), reason]
+            if notice_key in notices:
+                return
+            notices.append(notice_key)
+    if wait < 0:
+        events.record_event(tid, "handoff", f"{repo}#{pr} {reason}", "soon")
+        return
+
+    def again() -> None:
+        _LOOKING.discard(ref)
+        _work(tid, [(repo, pr, sha)])
+    timer = threading.Timer(wait, again)
+    timer.daemon = True
+    timer.start()
 
 
 def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
