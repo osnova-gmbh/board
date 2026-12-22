@@ -436,7 +436,9 @@ class AgyAdapter(Adapter):
                 self._said(body.get("response") or "".join(self.texts.values()))
             self.last = ""                           # reset per-turn dedup so a later steered turn's reply isn't dropped
             self.texts.clear()                       # no partial text leaks into the next turn
-            emit({"type": "turn.completed", "model": self.model, "usage": {
+            # agy's result.usage is the whole conversation's running total, not this turn's: say so, with the session,
+            # so the board keeps the last total and subtracts the previous run's instead of adding every turn again
+            emit({"type": "turn.completed", "model": self.model, "cumulative": True, "session": self.sid or "", "usage": {
                 "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
                 "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
                 "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
