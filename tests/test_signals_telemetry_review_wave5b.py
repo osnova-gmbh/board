@@ -16,6 +16,9 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-wave5b-"))
 os.environ["BOARD_DATA"] = str(TMP)
+# the examples apply, never the settings of the checkout the test runs in (a board with Codex out of its order
+# made the reviewer pairing and the vendor fallback fail there)
+os.environ["BOARD_SETTINGS"] = str(TMP / "no-settings.json")
 sys.path.insert(0, str(ROOT))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
