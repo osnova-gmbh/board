@@ -191,6 +191,33 @@ def broke_off(msg):
     return msg.get("state") != "answered" or not str(msg.get("answer") or "").strip()
 
 
+LAUNCH_TRIES = 3        # launches of one cloud review that may start no session before it is reported as "launch failed"
+NO_SESSION_LAUNCH = re.compile(r"never started a session", re.I)
+
+
+def launch_without_session(rt: Thread, msg: Message) -> bool:
+    """The cloud review's launch made a trigger but no session ever came (T1848: counted as engines exhausted, sat 9 h).
+    The engine did not fail, so nothing is marked out and no other engine is tried: the same review is launched again
+    through the launch queue, LAUNCH_TRIES times in all; after that the review is reported once as "launch failed"
+    (review_handback). True when it is queued again. Under the lock."""
+    from . import retries
+    tries = retries.count(rt, "launch") + 1
+    due = tries < LAUNCH_TRIES
+    retries.record(rt, "launch", "no-session", tries, store.now() if due else "")
+    if not due:
+        rt["launchFailed"] = True
+        return False
+    store.preserve_finished(msg, carry_authority=True)
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete", "stalled"):
+        msg.pop(key, None)
+    msg.update(state="queued", now=True)
+    rt.update(status="working", needs="")
+    store.log_decision({"thread": rt.get("reviewOf") or "", "decision": "review-launch-retry", "child": msg.get("thread"),
+                        "source": "rule", "reason": f"the review's cloud launch started no session (try {tries} of {LAUNCH_TRIES}); "
+                                                    "it is launched again through the launch queue"})
+    return True
+
+
 def engine_fallback(
     tid: str,
     rt: Thread,
@@ -207,6 +234,8 @@ def engine_fallback(
     providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
+    if rt.get("cloud") and NO_SESSION_LAUNCH.search(str(msg.get("answer") or "")):
+        return launch_without_session(rt, msg)
     if sig and continuity.model_before(tid, rt, msg, sig):
         rt["status"] = "working"
         return True                    # the account refuses the model, not the engine: the review stays on Claude
@@ -582,9 +611,16 @@ def review_handback(rtid, t, msg):
     s["answer_id"] = msg.get("id")
     if msg.get("state") in ("answered", "stopped"):
         t.pop("reviewExhausted", None)
+        t.pop("launchFailed", None)
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
-    if t.get("reviewExhausted"):
+    if t.get("launchFailed"):
+        from . import retries
+        t.update(status="need", complete=False, reviewDone=False)
+        retries.exhaust(rtid, t, msg, "launch", "no-session", retries.count(t, "launch") or 1,
+                        f"The review of {t.get('reviewOf') or rtid} could not start a cloud session after {LAUNCH_TRIES} launches. "
+                        "Launch it again or route it.", "launch failed")
+    elif t.get("reviewExhausted"):
         from . import retries
         t.update(status="need", complete=False, reviewDone=False)
         retries.exhaust(rtid, t, msg, "review", "review-failure", len(t.get("engineTries") or []) or 1,

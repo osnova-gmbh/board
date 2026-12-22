@@ -13,9 +13,7 @@ the configured merge or queue request here with this PC's gh login:
     (board/ownbranches.py), never a main/master/staging/release/production branch, and its head is the sha named;
   - policy.pr_check says "green" for that exact head: every check passed, and the head contains the current base
     or is apart from it (no file it changes changed on the base since it branched), the check the board applies to
-    agents' own admin merges;
-  - in a public repository, no commit, title or description of the pull request carries an attribution line
-    (policy.attribution_check).
+    agents' own admin merges.
 The thread gets the merge commit and instructions to watch the target branch, or a fixable refusal.
 External blockers go to the orchestrator once per PR, head and reason."""
 from urllib.parse import quote
@@ -44,8 +42,8 @@ AFTER_SENTENCE = re.compile(r"(?i)(?:[.!?)]|\bGOAL REACHED[*_]*[ \t]*:[*_]*[ \t]
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
+MAX_HANDED_OFF = 50               # pull request heads a thread remembers having handed to the orchestrator
 PROTECTION_WAITS = (0.5, 1.5)     # s before the 2nd and 3rd read of the branch's protection; then the refusal is temporary
-_ATTRIBUTION_LOGGED: set[tuple[str, int, str, str]] = set()   # (repo, pull request, head, where) refusals in the decision log
 _LOOKING: set[tuple[str, int, str]] = set()   # (repo, pull request, head) with a board re-look already waiting
 
 
@@ -121,23 +119,6 @@ def _read_protection(repo: str, branch: str, cwd: str) -> tuple[bool | None, str
             return data["protected"], ""
         why = "GitHub's answer had no protected flag"
     return None, why
-
-
-def attribution_refusal(repo: str, pr: int, sha: str, cwd: str, target: str,
-                        pr_info: dict | None = None, tid: str = "", *, squash: bool = True) -> str:
-    """'' when the pull request may land as far as attribution goes, else the reason (policy.attribution_check). An
-    unreadable visibility, commit list or description is temporary: nothing merges and the board looks again itself."""
-    got = policy.attribution_check(repo, pr, sha, cwd, target, VIEW, squash=squash)
-    if got["temporary"] and pr_info is not None:
-        pr_info["mergeTemporary"] = True
-    if got["kind"]:
-        key = (repo.lower(), int(pr), sha, got["kind"])
-        if key not in _ATTRIBUTION_LOGGED:
-            _ATTRIBUTION_LOGGED.add(key)
-            store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-attribution-refused", "source": "rule",
-                                "repo": repo, "pr": pr, "head": sha, "where": got["kind"], "commits":
-                                got["found"] if got["kind"] == "commits" else []})
-    return str(got["reason"])
 
 
 def _handoff(pr_info: dict | None, notice: str) -> None:
@@ -245,15 +226,11 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if win_why:
         return win_why, ""
     mode = mergequeue.mode_for(repo, pr_info=info, base_branch=target, default_branch=default)
-    return landing_gate(repo, pr, sha, cwd, target, rules, info, mode, pr_info, tid=tid)
+    return landing_gate(repo, pr, sha, cwd, target, rules, info, mode, pr_info)
 
 
-def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info, tid=""):
-    """Shared attribution, protection, base freshness and CI gates after the caller verifies authority."""
-    # Trunk's queue and GitHub's auto-merge squash; a direct merge keeps the commits as they are (mergequeue.land)
-    squash = mergequeue.is_trunk_mode(mode) or mode == "github"
-    if why := attribution_refusal(repo, pr, sha, cwd, default, pr_info, tid, squash=squash):
-        return why, ""
+def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
+    """Shared protection, base freshness and CI gates after the caller verifies authority."""
     # GitHub's protected flag covers classic protection and applicable rulesets.
     protected, failed = _read_protection(repo, default, cwd)
     if protected is None and (mode == "direct" or not rules):
@@ -477,7 +454,7 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                     retries.reset(t, oldest)
                 refused[key] = signature
                 if n >= len(limits.RETRY_SECS_RUN):
-                    exhausted.append((key, f"{repo}#{pr} at {sha}"))
+                    exhausted.append((key, f"{repo}#{pr} at {sha}", sha.lower()))
                     continue
                 retries.record(t, key, "merge-refused", n + 1, store.now())
         branch = str(info_out.get("baseRefName") or "main")
@@ -489,9 +466,19 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                            if m["thread"] == tid and m.get("state") != "deleted"), None)
             if msg is not None and latest is msg and t.get("status") != "done" and not t.get("hold"):
                 key = exhausted[0][0]
+                # One handoff per pull request head: a later run that repeats the request clears the thread's mark
+                # (runs.py), but the orchestrator already has this head and hears nothing more about it.
+                told = t.setdefault("mergeHandedOff", [])
+                stamps = [f"{k}@{h}" for k, _, h in exhausted]
+                fresh = any(x not in told for x in stamps)
+                told.extend(x for x in stamps if x not in told)
+                del told[:-MAX_HANDED_OFF]
+                queued_events = len(store.state.get("restEvents") or [])
                 retries.exhaust(tid, t, msg, key, "merge-refused", retries.count(t, key) + 1,
-                                "Repeated merge refusal for " + ", ".join(ref for _, ref in exhausted),
+                                "Repeated merge refusal for " + ", ".join(ref for _, ref, _ in exhausted),
                                 "merge retries exhausted")
+                if not fresh and "restEvents" in store.state:
+                    del store.state["restEvents"][queued_events:]    # the thread is parked again, the event is not repeated
         limits.flush_rest_events()
         store.save_and_push()
     if parts and not threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True):

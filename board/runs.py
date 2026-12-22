@@ -1101,6 +1101,8 @@ def slot_clock(at: float) -> str:
 
 
 def slot_note(act: "RunActivity") -> str:
+    if act.slot_why == "task start":            # the session is made; the cloud runs its task at that time
+        return f"· waiting for the cloud task to start until {slot_clock(act.slot_until)}"
     if act.slot_why == "too many tasks":        # held in the board's launch queue (cloud_runner.py, queue): no end time
         return "· waiting for a cloud slot: the cloud runs too many tasks at once" + (
             f" ({act.slot_ahead} launch{'es' if act.slot_ahead != 1 else ''} ahead)" if act.slot_ahead else "")
@@ -1610,7 +1612,8 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                if live and live[-1].startswith(("· waiting for a cloud launch slot", "· waiting for a cloud slot")):
+                slot_lines = ("· waiting for a cloud launch slot", "· waiting for a cloud slot")
+                if live and live[-1].startswith(slot_lines) and note.startswith(slot_lines):
                     live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)
@@ -2618,8 +2621,9 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
-        if t.get("status") == "done":        # a closed thread is reopened by its owner, never by an old automatic notice
-            queued = [m for m in queued if m.get("principal") == "user"]
+        if t.get("status") == "done":        # a closed thread is reopened by its owner or by a relayed supervisor order,
+                                             # never by an old automatic notice
+            queued = [m for m in queued if _orders_a_closed_thread(m)]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
         if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
@@ -2629,6 +2633,12 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
                 and float(nxt.get("sweepNext") or 0) <= now_s:
             out.append((tid, nxt))
     return out
+
+
+def _orders_a_closed_thread(m: dict) -> bool:
+    """Only an order may start queued work in a Done thread: the user's own message or a relayed supervisor order."""
+    p = str(m.get("principal") or "")
+    return p == "user" or p.startswith("supervisor:")
 
 
 SWEEP_TRIES = 3                              # starts the sweep tries for one queued message before it asks the user

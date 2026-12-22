@@ -37,12 +37,15 @@ How (the route a board thread proved on 11 Dec 2026):
           ({"type": "board.waiting", "until": <epoch>, "why": "queue" | "rate limit", "slot", "file"}): it has no
           session yet and nothing else to say, and the board took that silence for a dead run (19 Dec: runs waiting
           up to 53 min for a slot were closed as silent and retried, each retry claiming one more slot).
-  queue   a launch the cloud refuses as busy ("Too many tasks at once") puts the board in queue mode: the launch file's
+  queue   a launch the cloud refuses as busy ("Too many tasks at once") pauses the board's launches: the launch file's
           "queue" holds that launch and every later new launch or retry, oldest first, instead of each run trying again
-          on its own clock (22 Dec: ~250 refused sessions from runs retrying by themselves). While the cloud refuses,
-          only one launch goes out at a time, the oldest, as a probe after a doubling wait (BUSY_FIRST .. BUSY_MAX); a
-          probe that gets through, or a cloud turn that ends anywhere on the board (a slot frees), lets the next queued
-          launch go at once. A queued run never ends for waiting: it says so ({"type": "board.waiting", "why":
+          on its own clock (22 Dec: ~250 refused sessions from runs retrying by themselves). While paused, only one
+          launch goes out at a time, the oldest, as a probe after a doubling wait (BUSY_FIRST .. BUSY_MAX), and a cloud
+          turn that ends anywhere on the board (a slot frees) lets the oldest queued launch go at once. The first start
+          the cloud accepts (a probe or any launch that gets through, or a task that begins) resumes the queue: every
+          held launch goes at once (spaced by LAUNCH_GAP like any launch), and a refusal pauses it again. No fixed number: logs of 19-22 Dec showed
+          refusals from about 20 open board runs, starts accepted up to 53 on one day and refused from 30 on another,
+          with 17-33 slots held outside the board's own runs (the refusal census logs what the account shows). A queued run never ends for waiting: it says so ({"type": "board.waiting", "why":
           "too many tasks", "queue": launches ahead}) every WAIT_REPORT seconds, and beats its entry; an entry whose run
           stopped beating for QUEUE_STALE is dropped, and a run started again for the same thread (queue_key, after a
           board restart) takes its old place. No cap on running sessions: the queue only holds while the cloud refuses.
@@ -614,9 +617,10 @@ def _queue(state, now):
     q = {str(k): v for k, v in q.items() if isinstance(v, dict) and isinstance(v.get("seen"), (int, float))
          and isinstance(v.get("since"), (int, float)) and now - float(v["seen"]) <= QUEUE_STALE} if isinstance(q, dict) else {}
     if not q:
-        return {**state, "queue": {}, "refusals": 0, "free": 0, "probe_at": 0}
+        return {**state, "queue": {}, "refusals": 0, "free": 0, "probe_at": 0, "paused": False}
+    # a queue from a board before "paused" was kept was always paused while it held launches
     return {**state, "queue": q, "refusals": int(state.get("refusals") or 0), "free": min(int(state.get("free") or 0), len(q)),
-            "probe_at": float(state.get("probe_at") or 0)}
+            "probe_at": float(state.get("probe_at") or 0), "paused": state.get("paused", True) is not False}
 
 
 def _queue_change(path, change):
@@ -633,13 +637,14 @@ def _queue_change(path, change):
 
 
 def queue_held(path):
-    """The board holds launches: the cloud refused one and the queue has not run empty since."""
-    return bool(path) and bool(_queue_change(path, lambda state, now: len(state["queue"])))
+    """The board holds launches: the cloud refused one and accepted no start since."""
+    return bool(path) and bool(_queue_change(path, lambda state, now: bool(state["queue"]) and state["paused"]))
 
 
 def queue_wait(cfg, since):
-    """Wait in the board's launch queue until this run's launch may go: it is the oldest launch waiting and a freed slot
-    is there, or no launch is out and the probe's wait has passed. Never ends for waiting (module docstring, queue)."""
+    """Wait in the board's launch queue until this run's launch may go: the queue was resumed (the cloud accepted a start),
+    or it is the oldest launch waiting and a freed slot is there, or no launch is out and the probe's wait has passed.
+    Never ends for waiting (module docstring, queue)."""
     global queued
     path, key = cfg.get("launch_file"), queue_key or cfg.get("name") or "run"
     queued = path
@@ -651,7 +656,9 @@ def queue_wait(cfg, since):
             q[key] = {"since": min(float(mine.get("since") or since), since), "seen": now, "out": False}
             order = sorted((v["since"], k) for k, v in q.items() if not v.get("out"))
             ahead = sum(1 for v in q.values() if v["since"] < q[key]["since"])
-            if order[0][1] == key:
+            if not state["paused"]:
+                q[key]["out"] = True             # resumed: every held launch goes
+            elif order[0][1] == key:
                 if state["free"] > 0:
                     state["free"] -= 1
                     q[key]["out"] = True
@@ -686,14 +693,14 @@ def queue_refused(cfg, since):
         mine = state["queue"].get(key) or {}
         state["queue"][key] = {"since": min(float(mine.get("since") or since), since), "seen": now, "out": False}
         state["refusals"] += 1
-        state["free"] = 0
+        state["free"], state["paused"] = 0, True
         state["probe_at"] = now + min(BUSY_FIRST * 2 ** (state["refusals"] - 1), BUSY_MAX)
         return state["probe_at"] - now
     return _queue_change(path, refuse) or 0.0
 
 
 def queue_done(cfg):
-    """This run's launch got through: its entry goes and the next queued launch may go at once."""
+    """This run's launch got through (or its task began): its entry goes and the queue resumes, every held launch goes."""
     global queued
     path, key = cfg.get("launch_file"), queue_key or cfg.get("name") or "run"
     if not path:
@@ -701,7 +708,7 @@ def queue_done(cfg):
 
     def done(state, now):
         state["queue"].pop(key, None)
-        state["refusals"], state["probe_at"] = 0, now
+        state["refusals"], state["probe_at"], state["paused"] = 0, now, False
         if not state["queue"]:
             state.update(free=0, probe_at=0)
     if queued or queue_held(path):
@@ -823,6 +830,14 @@ def create(cfg, body):
     raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
 
 
+def task_fires(body):
+    """When the cloud runs the one-off task (its run_once_at, epoch seconds); a minute and a half from now if unreadable."""
+    try:
+        return datetime.datetime.strptime(body["run_once_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return time.time() + 90
+
+
 def first_turn(lines):
     """The session's first turn from its log: (tool names called, reply text, whether it ended)."""
     tools, reply = [], []
@@ -911,7 +926,11 @@ def start(cfg):
         if not trig:
             raise RuntimeError("the cloud task was not created: " + json.dumps(made)[:300])
         refused, found = "", None
+        fires = task_fires(body)
         for _ in range(40):                                   # it fires about 90 s from now
+            # reported, so the board never closes a run whose task has not fired yet as silent (22 Dec: the 20 s
+            # before the first look were the run's only quiet stretch after its launch slot, and a slow look closed it)
+            emit({"type": "board.waiting", "for": "start", "until": round(fires, 3), "why": "task start"})
             time.sleep(START_POLL)
             queue_beat(cfg)
             runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
