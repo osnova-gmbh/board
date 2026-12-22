@@ -216,6 +216,7 @@ class Ctx:
     settings: dict[str, Any] = field(default_factory=dict)
     in_board: bool = False                                           # the board's own process runs the job
     log: Callable[[dict[str, Any]], None] | None = None              # one line per action (housekeeping.record)
+    only_owner: str = ""                                             # a bounded run: act only on what this owner left
 
     def finished(self, tid: str) -> bool | None:
         """True: done or no longer on the board; False: not done; None: the threads can't be read."""
@@ -372,7 +373,11 @@ def result(job: str, dry: bool) -> dict[str, Any]:
 
 
 def act(ctx: Ctx, res: dict[str, Any], dry: bool, item: dict[str, Any], do: Callable[[], tuple[bool, int, str]]) -> None:
-    """One action: listed in a dry run; otherwise done, and its decision-log line written whatever came of it."""
+    """One action: listed in a dry run; otherwise done, and its decision-log line written whatever came of it. A run
+    limited to one owner (only_owner) leaves everything else, also what has no owner."""
+    if ctx.only_owner and str(item.get("owner") or "") != ctx.only_owner:
+        leave(res, item, f"not {ctx.only_owner}'s (this run is limited to it)")
+        return
     if dry:
         res["actions"].append({**item, "would": True})
         return

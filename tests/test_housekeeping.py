@@ -380,6 +380,13 @@ class OrphanProcesses(unittest.TestCase):
         self.assertEqual(host.stopped, [])
         self.assertTrue(res2["error"])
 
+    def test_a_run_limited_to_one_owner_leaves_every_other_orphan(self):
+        ps = [proc(111, "claude.exe", claude_run("T1"), 2 * HOUR), proc(112, "python.exe", runner("T77"), 2 * HOUR)]
+        host, res, logged = self.run_job(ps, only_owner="T77")
+        self.assertEqual(host.stopped, [112])
+        self.assertEqual([x["why"] for x in res["left"]], ["not T77's (this run is limited to it)"])
+        self.assertEqual(len(logged), 1)
+
     def test_a_dry_run_lists_the_orphan_and_stops_nothing(self):
         host, res, logged = self.run_job([proc(901, "claude.exe", claude_run("T1"), 2 * HOUR)], dry=True)
         self.assertEqual(host.stopped, [])

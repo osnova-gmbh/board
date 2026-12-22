@@ -472,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("command", choices=("list", "run", "dry-run"))
     ap.add_argument("job", nargs="?")
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
+    ap.add_argument("--owner", default="", help="act only on what this thread left (a bounded trial); the rest is listed")
     a = ap.parse_args(argv)
     if a.command == "list":
         v = view()
@@ -486,7 +487,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.job not in BY_NAME:
         ap.error(f"job must be one of: {', '.join(BY_NAME)}")
-    res = run(a.job, dry=a.command == "dry-run")
+    dry = a.command == "dry-run"
+    ctx = None
+    if BY_NAME[a.job].kind == "memory":
+        ctx = context(log=not dry)
+        ctx.only_owner = a.owner.strip()
+    res = run(a.job, dry=dry, ctx=ctx)
     if a.json:
         print(json.dumps(res, indent=2, default=str))
     else:
