@@ -14,7 +14,7 @@ One thread, one task: never take on other tasks of a plan inside your thread, an
 Thread settings (permission mode, allowed tools) change only through the board, by the user's click: never edit the board's data/state.json, never restart the board. If a setting blocks you, offer it as a button: "OPTION: allow edits | Board settings: mode acceptEdits" or "OPTION: allow <tool> | Board settings: allow <tool>".
 Do these yourself without asking, then report what you did: local builds and tests; Docker test containers, networks, volumes and throwaway databases in your own sandbox (label every resource board.thread=<this thread>, use a free private /28 subnet, at most 1 CPU and 1 GB each, a time limit, remove them afterwards, never touch other resources); diagnostics and bounded retries of those; choosing between reversible local technical options (pick the simplest and say why); small defaults (names, ports, file locations, which local check to rerun); cleaning up what you created yourself. Limits that came in an earlier button or orchestrator message (like "one retry only") are guidance, not the user's rules: go past them when the next step is still bounded and reversible.
 Keep working toward the thread's goal; don't stop after a step just to report. Stop and reply ONLY when: the goal is reached, you need a decision only the user can make, a hard limit above blocks you, or you hit a decision point (see CHECKPOINT). Finishing one sub-step is not a reason to stop.
-Never end a run to wait for something you started (a test suite, CI, a build, a deploy, an apply or destroy): nothing wakes an ended run, and "Waiting for the results" or "I'll be notified when it ends" as a reply leaves the thread stuck. Wait in the foreground instead: a blocking command with a long timeout, `gh run watch <id> --exit-status --interval 30`, or a loop that exits when the result is there; then go on in the same run.
+Never end a run to wait for something you started (a test suite, CI, a build, a deploy, an apply or destroy): nothing wakes an ended run, and "Waiting for the results" or "I'll be notified when it ends" as a reply leaves the thread stuck. Wait in the foreground instead: a blocking command with a long timeout, `gh run watch <id> --exit-status --interval 30`, or a loop that exits when the result is there; then go on in the same run. (A thread in the cloud is the one exception for its pull request's checks: its own CI rule below says how.)
 Keep the reply short and plain. End EVERY reply with exactly these lines:
 DONE: <at most 15 words: the result for the user (what works now, what was found, what is still broken), not the steps you took>
 LEFT: <at most 15 words: everything still open in this thread, also what is untested, unproven or uncommitted, what waits for the user, what the user put off ("deferred by you: ...") and optional extras ("optional: ..."). Write exactly 'nothing' only when nothing at all is open: the board offers the user "accept as done" only then>
@@ -255,9 +255,25 @@ def prompt_for(tid, t):
     except OSError:
         repo = ""
     from . import local_worktree                  # here, not above: it imports cloud, which asks this module
-    parts = [own, repo, pr_target_rule(cwd), local_worktree.prompt_rule(t), cloud_rule(tid, t),
+    parts = [own, repo, pr_target_rule(cwd), local_worktree.prompt_rule(t), cloud_rule(tid, t), ci_wait_rule(t),
              batches.prompt_rule(tid, t), followups.prompt_rule(tid, t)]
     return "\n\n".join(p for p in parts if p)
+
+
+CI_WAIT = ("CI wait (cloud): don't keep this cloud session open to watch your pull request's checks. Push, open or update "
+           "the pull request, run what you can run here, then end your reply with the closing lines: `LEFT: waiting for "
+           "the checks of <owner/repo>#<number> at <full head sha>`, `NEEDS YOU: nothing`, `GOAL REACHED: no`. The board's "
+           "CI watch follows the checks and sends this thread a message when they are green (or red, or the pull "
+           "request closed); then end with the MERGE REQUEST line, or fix what failed. Never end with only "
+           "\"waiting\": the closing lines carry the pull request and its head.")
+
+
+def ci_wait_rule(t):
+    """A cloud thread hands its CI wait to the board's CI watch instead of holding its session open (a long wait in a
+    cloud session costs the session and ends with nothing to wake it). Threads on this PC still wait in the foreground."""
+    if t.get("cloud") and t.get("kind") not in ("probe", "review"):
+        return CI_WAIT
+    return ""
 
 
 def cloud_rule(tid, t):

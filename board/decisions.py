@@ -2660,6 +2660,7 @@ def mark_complete_if_ready(
     pr_ref: str = "",
     pr_verified: bool = True,
     save: bool = True,
+    finished: bool = False,
 ) -> dict[str, Any]:
     """Set complete=True (clearing stale Continue options) or immediately auto-accept when eligible.
 
@@ -2725,7 +2726,7 @@ def mark_complete_if_ready(
         raw_ld = t.get("lastDecision")
         ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
         ld_complete = ld.get("kind") == "complete"
-        if not pr_merged and not ld_complete:
+        if not pr_merged and not ld_complete and not finished:
             return {"changed": False, "complete": False, "auto_accepted": False}
 
         # Respect explicit user reopen of a previously closed thread.
@@ -2740,6 +2741,8 @@ def mark_complete_if_ready(
              and not m.get("review") and not m.get("compact")),
             None,
         )
+        if finished and not pr_merged and not ld_complete and not (last_msg or {}).get("answer"):
+            return {"changed": False, "complete": False, "auto_accepted": False}    # nothing reported: nothing to close on
         if not pr_merged and ld_complete:
             ld_at = store.ts(ld.get("at"))
             if last_msg is not None:

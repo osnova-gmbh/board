@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
-from . import claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, store, textrules, threads
+from . import branchmerge, claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, store, textrules, threads
 
 EVERY_MIN = 3                   # minutes between two looks
 NIGHTLY_POLL_S = 180.0          # minimum seconds between watchdog nightly CI polls unless forced
@@ -354,6 +354,9 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
         if prs is None:
             continue                                 # gh could not tell: what was found before stays as it is
         prs_read.add(repo)
+        if w["branches"]:
+            open_branches = {pr["branch"] for pr in prs}
+            branchmerge.notice(repo, {b: tid for b, tid in w["branches"].items() if b not in open_branches})
         if w["sweep"]:
             pr_sweep.sweep(repo, w, prs, now_s)
         _pr_backoff(repo, prs, w, now_s)

@@ -531,6 +531,9 @@ class TheRunner(unittest.TestCase):
                    "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}',
                    "get_run_log": lambda i: LOG}
         out, sent = self.run_main(cfg, answers)
+        # before its first look for the session the runner says it waits for the task to start, once here
+        self.assertEqual([e.get("why") for e in out if e.get("type") == "board.waiting"], ["task start"])
+        out = [e for e in out if e.get("type") != "board.waiting"]
         self.assertEqual(made["job_config"]["ccr"]["session_context"]["effort"], "low")
         srcs = made["job_config"]["ccr"]["session_context"]["sources"]
         self.assertEqual([s["git_repository"]["url"] for s in srcs], cfg["repos"])
