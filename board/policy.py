@@ -3289,13 +3289,13 @@ GREP_VALUE_OPTS = {"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--regexp", "
                    "--exclude-dir"}
 
 
-def _grep_files(args: list[str]) -> list[str] | None:
-    """The files a grep call reads: its operands after the pattern (all of them when -e or -f gives the pattern), and
-    a pattern file (-f). None for a recursive grep: it reads every file under its operands (or the folder it runs in),
-    a key file among them."""
+def _grep_files(args: list[str]) -> list[str]:
+    """The files a grep call reads: its operands after the pattern (all of them when -e or -f gives the pattern), a
+    pattern file (-f) and the names a recursive grep takes in (--include). A recursive grep reads the files under its
+    operands whatever its pattern says: the pattern naming a key file adds no read (22 Dec: grep -rn "\\.env" src)."""
     files: list[str] = []
     positional: list[str] = []
-    by_option = recursive = False
+    by_option = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -3304,20 +3304,17 @@ def _grep_files(args: list[str]) -> list[str] | None:
             break
         if a.startswith("--"):
             name, eq, value = a.partition("=")
-            recursive |= name in ("--recursive", "--dereference-recursive")
             if name in GREP_VALUE_OPTS:
                 if not eq:
                     value = args[i + 1] if i + 1 < len(args) else ""
                     i += 1
                 by_option |= name in ("--regexp", "--file")
-                if name == "--file":
+                if name in ("--file", "--include"):
                     files.append(value)
         elif a.startswith("-") and len(a) > 1:
             # short flags, perhaps bundled (-iE, -rn); the first one that takes a value takes the rest of the word,
             # or the next word when it ends the bundle (-e PATTERN, -A3, -ie PATTERN)
             for k, ch in enumerate(a[1:], 1):
-                if ch in "rR":
-                    recursive = True
                 if ch in "efmABCdD":
                     value = a[k + 1:]
                     if not value:
@@ -3331,7 +3328,72 @@ def _grep_files(args: list[str]) -> list[str] | None:
             positional.append(a)
         i += 1
     files += positional if by_option else positional[1:]
-    return None if recursive else files
+    return files
+
+
+# ripgrep's options that take a value (-g/--glob and --iglob name the files it reads: they count as files)
+RG_VALUE_SHORT = "efgtTmABCMjErd"
+RG_VALUE_LONG = {"--regexp", "--file", "--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear",
+                 "--max-count", "--after-context", "--before-context", "--context", "--max-columns", "--threads",
+                 "--encoding", "--replace", "--max-depth", "--max-filesize", "--sort", "--sortr", "--pre", "--pre-glob",
+                 "--path-separator", "--colors", "--color", "--context-separator", "--field-match-separator",
+                 "--field-context-separator", "--ignore-file", "--engine", "--dfa-size-limit", "--regex-size-limit"}
+
+
+def _rg_files(args: list[str]) -> list[str]:
+    """The files an rg call reads, read like _grep_files: the operands after the pattern, a pattern file (-f), an
+    ignore file and the globs that pick files (-g '*.env'; a negated glob, !x, picks none)."""
+    files: list[str] = []
+    positional: list[str] = []
+    by_option = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        name, value = "", ""
+        if a == "--":
+            positional += args[i + 1:]
+            break
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in RG_VALUE_LONG and not eq:
+                value = args[i + 1] if i + 1 < len(args) else ""
+                i += 1
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in RG_VALUE_SHORT:
+                    name, value = "-" + ch, a[k + 1:]
+                    if not value:
+                        value = args[i + 1] if i + 1 < len(args) else ""
+                        i += 1
+                    break
+        else:
+            positional.append(a)
+        by_option |= name in ("-e", "-f", "--regexp", "--file")
+        if name in ("-f", "--file", "--ignore-file") or (name in ("-g", "--glob", "--iglob") and not value.startswith("!")):
+            files.append(value)
+        i += 1
+    files += positional if by_option else positional[1:]
+    return files
+
+
+# git commands that print names and never a file's content: a key file named in them is a name
+GIT_NAMES_ONLY = {"ls-files", "check-ignore", "check-attr"}
+# find's predicates that read, change or run something on what it finds: without them it only lists names
+FIND_ACTIONS = re.compile(r"(?i)(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)(?=\s|$)")
+# programs that print, copy, change or delete a file they are given: a key file handed to one is surely read out or
+# changed. Any other program given a key file (a script, a hash, a tool the rules don't know) may only use it: the
+# decision engine looks at what it really does first (keys_in_doubt)
+SURE_READERS = {"cat", "type", "more", "less", "head", "tail", "bat", "get-content", "gc", "sed", "awk", "gawk", "cut",
+                "strings", "xxd", "od", "hexdump", "format-hex", "base64", "certutil", "openssl", "gpg", "keytool",
+                "cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "erase", "remove-item", "ri", "tar", "zip",
+                "7z", "curl", "wget", "nc", "ncat", "scp", "rsync", "git", "tee", "sort", "uniq", "diff", "cmp", "comm",
+                "jq", "yq", "grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr", "source", ".", "nano",
+                "vi", "vim", "notepad", "code", "chmod", "chown", "icacls", "attrib", "takeown", "ln", "mklink",
+                "truncate", "shred", "dd", "install", "touch", "set-content", "add-content", "out-file",
+                "clear-content", "new-item", "rename-item", "ren", "rename", "xcopy", "robocopy", "sponge", "paste",
+                "tr", "iconv", "dos2unix", "unix2dos", "nl", "fold", "rev", "tac", "column", "pr", "ssh-add"}
+
+
 LISTERS = {"ls", "dir", "get-childitem", "gci", "test-path", "stat", "file", "du", "wc", "test", "[", "[[", "get-item",
            "get-acl", "cygpath", "realpath", "readlink", "dirname", "basename", "resolve-path"}     # paths, not content
 WRITERS = {"echo", "printf", "write-output"}     # text of their own: a key's path in it is no key
@@ -3371,9 +3433,23 @@ def without_examples(text: str) -> str:
     return PATH_WORD.sub(lambda m: " " if example_path(m.group(0)) else m.group(0), text or "")
 
 
+# Code and regex text that only looks like a key file's name (22 Dec: a grep for process\.env\['AGENTDB_PORT'\] and
+# a list of search words with 'secret\|credential' in it were cards for reading out credentials). process.env,
+# import.meta.env, Deno.env and Bun.env are a program's variables, not a .env file; \| in a basic regex is "or", and
+# no file name holds a |.
+CODE_ENV = re.compile(r"(?i)\b(?:process|import\\?\.meta|deno|bun)\\?\.env\b")
+REGEX_OR = re.compile(r"\\\|")
+
+
+def key_text(text: str) -> str:
+    """The text as the key-file checks read it: templates and fixtures, code variables named env and regex "or"s
+    taken out (see CODE_ENV). The permission check reads text through it too (permissions.mentions_secret)."""
+    return REGEX_OR.sub("|", CODE_ENV.sub("process_env", without_examples(text or "")))
+
+
 def names_keys(text: str) -> bool:
     """The text names a file or folder that holds keys, tokens or sign-ins (a template or a fixture is none)."""
-    text = without_examples(text or "")
+    text = key_text(text)
     return bool(SECRET.search(text) or KEYS_TEXT.search(text))
 
 
@@ -3457,41 +3533,52 @@ def _substituted_read_out(piece: str) -> bool:
 
 def _key_part(piece: str, command: str) -> str:
     """The credentials class of one part of a command that names a key file."""
+    return _key_part_sure(piece, command)[0]
+
+
+def _key_part_sure(piece: str, command: str) -> tuple[str, bool]:
+    """The credentials class of one part of a command that names a key file, and whether the rules are sure of it:
+    a key file printed, copied, written over or read into a variable is surely read out or changed; one handed to a
+    program the rules don't know (a script, a hash) is change-credentials in doubt (keys_in_doubt)."""
     piece, command = _paths_of(piece), _paths_of(command)     # $(cygpath -w x.env) is the path, not the file
     if any(p.search(_bare(piece, wide=True)) for p in _SIMPLE["create-credentials"]):
-        return "create-credentials"                      # ssh-keygen -f ~/.ssh/id_new: a new key
+        return "create-credentials", True                # ssh-keygen -f ~/.ssh/id_new: a new key
     if any(_value_keys(t) for t in (m.group(1) for m in WRITE_TARGET.finditer(piece))):
-        return "change-credentials"                      # writing over a key that exists
+        return "change-credentials", True                # writing over a key that exists
     if _captured(piece, command) or re.match(r"(?i)^\s*(?:source|\.)\s", piece):
-        return "use-credentials"                         # into a variable, or loaded into the environment
+        return "use-credentials", True                   # into a variable, or loaded into the environment
     if _substituted_read_out(piece):
-        return "change-credentials"                      # $(cat key): read out, wherever its output goes
+        return "change-credentials", True                # $(cat key): read out, wherever its output goes
     if ASSIGN_STMT.match(piece) and SUBSTITUTION.search(piece):
-        return "change-credentials"                      # a whole file read into a variable
+        return "change-credentials", True                # a whole file read into a variable
     seg = _bare(piece, wide=True)
     words = _words(seg)
     prog = _prog(words)
     rest = " ".join(words[1:])
     if not names_keys(seg) or prog in LISTERS or prog in WRITERS:
-        return "use-credentials"                         # in an assignment in front, a listing, a text of its own
+        return "use-credentials", True                   # in an assignment in front, a listing, a text of its own
+    if prog == "git" and _git_sub(words) in GIT_NAMES_ONLY:
+        return "use-credentials", True                   # git ls-files '*credentials.json', git check-ignore .env: names
+    if prog == "find" and not FIND_ACTIONS.search(" " + rest):
+        return "use-credentials", True                   # find . -name .env: names, as a listing
     if prog == "ssh-keygen" and re.search(r"(?-i:\s-[a-zA-Z]*[lyFY])", " " + rest):
-        return "use-credentials"                         # a fingerprint, the public half, a host key looked up, a signature
+        return "use-credentials", True                   # a fingerprint, the public half, a host key looked up, a signature
     if prog in KEY_USERS and not _value_keys(KEY_ARG.sub(" ", KEY_MOUNT_RO.sub(" ", KEY_OPTION.sub(" ", " " + rest)))):
-        return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env, -v key:/k:ro
+        return "use-credentials", True                   # ssh -i key, scp -F config, docker --env-file .env, -v key:/k:ro
     if prog not in COPIERS and KEY_ARG.search(" " + rest) and not _value_keys(KEY_ARG.sub(" ", " " + rest)):
-        return "use-credentials"                         # any program handed the key's path: tool --profile x.env
+        return "use-credentials", True                   # any program handed the key's path: tool --profile x.env
     if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or SEARCH_NAMES_ONLY.search(" " + rest)
                               or not _value_keys(rest, search=True)):
-        return "use-credentials"                         # grep -q, grep Host ~/.ssh/config
-    grep_files = _grep_files(words[1:]) if prog in GREPS else None
-    if grep_files is not None and not any(_value_keys(f, search=True) for f in grep_files):
-        # the key file's name is only the pattern: grep reads its input or other files, never the key file
+        return "use-credentials", True                   # grep -q, grep Host ~/.ssh/config
+    search_files = _grep_files(words[1:]) if prog in GREPS else _rg_files(words[1:]) if prog == "rg" else None
+    if search_files is not None and not any(_value_keys(f, search=True) for f in search_files):
+        # the key file's name is only the pattern: the search reads its input or other files, never the key file
         # (19 Dec, T587: `ls -a board | grep -E "^\.env$"` checked that no .env was in a copy and was carded as reading
-        # out credentials)
-        return "use-credentials"
+        # out credentials; 22 Dec: grep -rhoE "process\.env\[...\]" tests)
+        return "use-credentials", True
     if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
-        return "use-credentials"                         # reading a public key or a host key
-    return "change-credentials"
+        return "use-credentials", True                   # reading a public key or a host key
+    return "change-credentials", prog in SURE_READERS
 
 
 # The board's own rights. Its routes other than the ones open to agents are the user's page: an agent that calls them,

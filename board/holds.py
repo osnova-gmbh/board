@@ -83,3 +83,34 @@ def user_message(m: Message | dict[str, Any]) -> bool:
 def log(tid: str, decision: str, h: dict[str, Any] | None, source: str, **extra: Any) -> None:
     store.log_decision({"thread": tid, "decision": decision, "source": source,
                         "reason": (h or {}).get("why", ""), **extra})
+
+
+_HARD_WORDS = re.compile(r"(?i)(?<![a-z0-9])(customers?|kunden?|clients?|production|prod|live|websites?|web-?sites?)(?![a-z0-9])")
+
+
+def hard_reason(t: Thread | dict[str, Any] | None) -> str:
+    """Why a hold is never lifted by a bulk resume ("" when it may be): a hold the owner set, a stop order, or a thread
+    on customer systems, production or a website (named in its folder, title, repository or hold reason, or one of the
+    user's own production names, or a folder the user's never-touch list covers). A bulk "resume" lifts only the
+    rest: the holds the board or a supervisor set for flow. One thread's own Resume button is the user's choice and
+    is not limited by this."""
+    h = hold_of(t)
+    if not h or not t:
+        return ""
+    by = str(h.get("by") or "")
+    if by == "user":
+        return "owner hold"
+    if h.get("stop"):
+        return "stop order"
+    text = " ".join(str(x or "") for x in (t.get("title"), t.get("cwd"), t.get("repo"), h.get("why")))
+    if _HARD_WORDS.search(text):
+        return "customer, production or website"
+    try:
+        from . import policy
+        pol = policy.load()
+        if policy.prod_name(text, pol) or policy.is_production_repo(str(t.get("repo") or ""), pol) \
+                or policy.never_folder_holds(pol["never_touch"], str(t.get("cwd") or "")):
+            return "production or protected folder"
+    except Exception:
+        return "unreadable policy"        # when unsure, the hold stays
+    return ""
