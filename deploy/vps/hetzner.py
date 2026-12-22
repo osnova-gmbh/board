@@ -6,6 +6,7 @@ argument or a file in the repository."""
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -70,9 +71,11 @@ def server_exists(name: str) -> bool:
     return name in {s["name"] for s in hc("server", "list", want_json=True) or []}
 
 
-def create_server(name: str, size: str, location: str, ssh_key: str, firewall: str, user_data: str | None) -> None:
-    """Raises RuntimeError when this location cannot take the machine (the caller tries the next one)."""
-    hc("server", "create", "--name", name, "--type", size, "--image", "ubuntu-24.04", "--location", location,
+def create_server(name: str, size: str, location: str, ssh_key: str, firewall: str, user_data: str | None,
+                  image: str | None = None) -> None:
+    """Raises RuntimeError when this location cannot take the machine (the caller tries the next one). image: a
+    snapshot id from snapshot_server(); the stock Ubuntu image when empty."""
+    hc("server", "create", "--name", name, "--type", size, "--image", image or "ubuntu-24.04", "--location", location,
        "--ssh-key", ssh_key, "--firewall", firewall, *(["--user-data-from-file", user_data] if user_data else []),
        "--label", "role=board", "--label", "managed-by=board-deploy")
 
@@ -85,3 +88,23 @@ def firewall_applied(name: str, firewall_id: int) -> bool:
 
 def server_ip(name: str) -> str:
     return hc("server", "ip", name)
+
+
+def snapshot_server(name: str, description: str) -> str:
+    """Take a snapshot image of the server and return its id. Raises RuntimeError when there is no such server or the
+    provider refuses."""
+    if not server_exists(name):
+        raise RuntimeError(f"no server named {name}")
+    out = hc("server", "create-image", "--type", "snapshot", "--description", description, name)
+    found = re.search(r"Image (\d+) created", out)
+    if not found:
+        raise RuntimeError(f"snapshot of {name}: the provider did not report an image id")
+    return found.group(1)
+
+
+def delete_server(name: str) -> bool:
+    """Delete the server (it stops billing only when deleted, not when shut down). False when there was none."""
+    if not server_exists(name):
+        return False
+    hc("server", "delete", name)
+    return True

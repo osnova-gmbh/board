@@ -57,6 +57,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--admin-ip", help="the IPv4 address SSH may come from (not with --no-public-ssh)")
     ap.add_argument("--no-public-ssh", action="store_true",
                     help="no SSH rule at all: SSH reaches the machine over the tailnet only (needs --user-data)")
+    ap.add_argument("--image", help="a snapshot id taken by server_lifecycle.py (default: the stock Ubuntu image)")
     ap.add_argument("--user-data", help="a filled cloud-init file (deploy/vps/render_cloud_init.py) run on first boot")
     a = ap.parse_args(argv)
     vps = load_provider()
@@ -104,7 +105,7 @@ def main(argv: list[str]) -> int:
         for loc in [x.strip() for x in a.location.split(",") if x.strip()]:
             print(f"creating {a.name} ({a.type} in {loc}) ...")
             try:
-                vps.create_server(a.name, a.type, loc, key, fw, user_data)
+                vps.create_server(a.name, a.type, loc, key, fw, user_data, *([a.image] if a.image else []))
                 break
             except RuntimeError as e:
                 print(f"  not in {loc}: {e}", file=sys.stderr)
