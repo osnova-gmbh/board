@@ -51,6 +51,30 @@ finally:
                 if not pid: break
             time.sleep(.02)
         assert not children(),'whole-Board fixture descendants leaked'
+    elif sys.platform == 'win32':
+        # As on Linux, the whole tree ends before the data folder goes: a run, a hook or a fresh server started by a
+        # restart outlives a terminated root and keeps board.db open (WinError 32 when the folder is removed).
+        import ctypes,json as _json
+        query=("$all=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId); $want=@(%d); "
+               "do { $n=$want.Count; $want=@($want + ($all | Where-Object { $want -contains $_.ParentProcessId } | "
+               "ForEach-Object { $_.ProcessId }) | Select-Object -Unique) } while ($want.Count -gt $n); "
+               "ConvertTo-Json @($want)" % root.pid)
+        try:
+            out=subprocess.run(['powershell','-NoProfile','-NonInteractive','-Command',query],capture_output=True,text=True,
+                               timeout=120).stdout
+            tree=[int(p) for p in _json.loads(out or '[]') if int(p)!=os.getpid()]
+        except (OSError,ValueError,subprocess.SubprocessError):
+            tree=[root.pid]
+        k32=ctypes.WinDLL('kernel32')
+        k32.OpenProcess.restype=ctypes.c_void_p
+        handles=[h for h in (k32.OpenProcess(0x00100001,False,pid) for pid in tree) if h]   # SYNCHRONIZE|TERMINATE
+        for h in handles:
+            k32.TerminateProcess(ctypes.c_void_p(h),1)
+        for h in handles:
+            k32.WaitForSingleObject(ctypes.c_void_p(h),15000)   # TerminateProcess returns before the process is gone
+            k32.CloseHandle(ctypes.c_void_p(h))
+        if root.poll() is None:
+            root.wait(timeout=10)
     elif root.poll() is None:
         root.terminate()
         root.wait(timeout=10)
