@@ -331,6 +331,65 @@ class BlockedContinue(Base):
         self.assertEqual(self.decisions()[-1]["decision"], "rest")
 
 
+class HeldMergeRoute(Base):
+    """22 Dec: the board held an agent's `gh pr merge 1267 --admin --merge`, and the engine sent it to post `/trunk
+    merge` instead; the queue landed the pull request outside the board's merge path. After a held or refused merge
+    step the engine's instruction never names another merge route."""
+
+    HELD = "gh pr merge 1267 --admin --merge --match-head-commit " + "a" * 40
+    DONE = "Fixed the parser.\nDONE: fixed\nLEFT: merge\nNEEDS YOU: nothing\nGOAL REACHED: no"
+
+    def hold(self, state="waiting"):
+        store.state["permissions"].append({"id": "p1", "thread": "T1", "run": "r1", "tool": "Bash", "state": state,
+                                           "input": {"command": self.HELD}, "at": stamp(30),
+                                           "policy": {"classes": ["merge-pr", "skip-checks"], "why": "held"}})
+
+    def test_the_engine_is_told_never_to_name_another_merge_route(self):
+        self.reply = "DECISION: park\nREASON: waits\nPUT OFF: outside\nWAITS FOR: the user"
+        self.decide(self.answered(self.DONE))
+        prompt = self.engine_calls[-1]
+        self.assertIn("When the board held back or refused a merge step of this thread, never name another merge route", prompt)
+        self.assertIn("`/trunk merge` or `/trunk merge --direct` comment", prompt)
+
+    def test_a_queue_comment_around_a_held_merge_is_taken_out_and_the_rest_is_sent(self):
+        for state in ("waiting", "deciding", "denied"):
+            with self.subTest(state=state):
+                store.state["permissions"].clear()
+                self.started.clear()
+                self.hold(state)
+                self.reply = ("DECISION: continue\nREASON: green\nMESSAGE: Rerun pytest tests/test_parser.py and fix what "
+                              "fails in parser.py. Then post a `/trunk merge` comment on PR #1267 so the queue lands it.")
+                self.assertEqual(self.decide(self.answered(self.DONE)), "continue")
+                sent = self.started[-1]["text"]
+                self.assertIn("Rerun pytest tests/test_parser.py", sent)
+                self.assertNotIn("so the queue lands it", sent)
+                self.assertIn("don't merge another way", sent)
+                self.assertIn("gh pr merge 1267 --admin", sent)
+                self.assertNotIn("/trunk merge", str(store.state["threads"]["T1"].get("heldAsk") or ""))
+                store.state["messages"][-1]["state"] = "answered"
+
+    def test_a_continue_that_is_only_another_merge_route_parks_on_the_held_step(self):
+        self.hold()
+        for route in ("Post `/trunk merge --direct` on PR #1267.", "Enable auto-merge on PR #1267 with gh pr merge --auto.",
+                      "Call gh api -X PUT repos/o/r/pulls/1267/merge to land it."):
+            with self.subTest(route=route):
+                self.reply = f"DECISION: continue\nREASON: green\nMESSAGE: {route}"
+                self.assertEqual(self.decide(self.answered(self.DONE)), "park")
+                self.assertEqual(self.started, [])
+                t = store.state["threads"]["T1"]
+                self.assertIn("merge step the board held back", t.get("waitsFor") or self.decisions()[-1].get("waits_for") or "")
+                store.state["messages"][-1]["state"] = "answered"
+
+    def test_without_a_held_merge_step_the_instruction_is_left_as_it_is(self):
+        store.state["permissions"].append({"id": "p0", "thread": "T1", "state": "allowed", "input": {"command": self.HELD},
+                                           "policy": {"classes": ["merge-pr", "skip-checks"]}})
+        self.assertIsNone(decisions.merge_held("T1"))            # it went through: nothing is held
+        msg = "Rerun pytest tests/test_parser.py and fix what fails in parser.py."
+        self.assertEqual(decisions.without_merge_routes(msg), msg)
+        self.assertEqual(decisions.without_merge_routes("Rerun pytest tests/test_parser.py now. Post `/trunk merge`."),
+                         "Rerun pytest tests/test_parser.py now.")
+
+
 class Prompts(Base):
     def test_engine_prompt_asks_one_sentence_and_knows_extras(self):
         store.state["messages"].append({"principal": "user", "id": "u0", "thread": "T1", "text": "Publishing waits for my go-ahead.",

@@ -433,7 +433,10 @@ class TrunkWebhooksTest(unittest.TestCase):
             "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
         }
         with (
-            patch.object(cloudmerge, "VIEW", side_effect=lambda args, cwd: pr_info if args[0] == "pr" else ({"default_branch": "main"} if args[1].startswith("repos/") else {"login": "dhosno"})),
+            patch.object(cloudmerge, "VIEW", side_effect=lambda args, cwd: pr_info if args[0] == "pr" else (
+                [{"sha": HEAD1, "author": {"login": "owner"}, "commit": {"message": "cloud work"}}] if "/commits?" in args[1] else
+                {"title": "work", "body": None, "user": {"login": "owner"}} if args[1].endswith("/pulls/730") else
+                {"default_branch": "main", "visibility": "public"} if args[1].startswith("repos/") else {"login": "dhosno"})),
             patch.object(cloudmerge, "RUN", return_value=(0, "")),
             patch("board.policy.load", return_value={"repo_rules": []}),
             patch("board.policy.rules_for", return_value=[{"repo": REPO, "allow": ["admin-merge"]}]),

@@ -381,7 +381,7 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
         if mode == "direct" and not rules and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
             return False
-        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info)
+        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info, tid=tid)
     if why:
         if "does not contain the current" in why:
             repair(repo, cwd, p, "behind base with overlapping changes", key, tid)

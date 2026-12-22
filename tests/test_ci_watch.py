@@ -21,6 +21,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import agents, ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
 import policy_hook                   # the board's folder is on the path above
+from clean_pr_github import with_clean_pr
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 BOARD = TMP / "board"
@@ -190,7 +191,8 @@ class MergeCheck(unittest.TestCase):
               "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
         mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
         moved = {"files": [{"filename": "board/policy.py"}]}
-        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
+        policy._gh_json = with_clean_pr(
+            lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved), SHA)
         self.assertEqual(self.verdict().action, "allow")
         moved["files"].append({"filename": "docs/a.md"})
         v = self.verdict()
@@ -226,7 +228,8 @@ class MergeCheck(unittest.TestCase):
               "baseRefName": "main", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
         mine = {"behind_by": 5, "merge_base_commit": {"sha": "b" * 40}, "files": [{"filename": "docs/a.md"}]}
         moved = {"files": [{"filename": "board/policy.py"}]}
-        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved)
+        policy._gh_json = with_clean_pr(
+            lambda args, cwd: pr if args[0] == "pr" else (mine if f"main...{SHA}" in args[1] else moved), SHA)
         cmd = MERGE + " 2>&1 | tail -3"
         self.assertEqual(policy.command_verdict(cmd, str(BOARD)).action, "allow", "apart")
         moved["files"].append({"filename": "docs/a.md"})
