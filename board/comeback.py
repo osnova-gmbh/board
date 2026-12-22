@@ -103,6 +103,16 @@ def awaited(engine: str) -> bool:
     return _awaited.get(continuity.account(engine), 0) > time.time()
 
 
+def wait_probed() -> None:
+    """Returns once no engine waits for its first probe any more (it answered, or AWAIT_SECS passed)."""
+    while True:
+        with store.lock:
+            now = time.time()
+            if not any(until > now for until in _awaited.values()):
+                return
+        time.sleep(1)
+
+
 def wanted(eng: str) -> bool:
     """An engine of one of the user's orders (every engine when there is none): one left out gets no call. An engine no
     order can name (the fixture engine of a scratch board) is never left out by them."""
@@ -153,7 +163,7 @@ def probe(eng: str) -> bool:
                         del current[name]
                 line = f"{eng} is back: a probe call worked before the reset its notice named ({secs} s)"
                 store.state.setdefault("restEvents", []).append(
-                    {"thread": "ORCH", "kind": "rest",
+                    {"thread": "BOARD", "kind": "rest",     # events.record_event drops anything about ORCH itself
                      "line": line + "; its threads can run on it again. Nothing for the user to do"})
         if cleared:
             LOG.info("%s", line)
