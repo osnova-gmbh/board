@@ -614,6 +614,47 @@ class SqliteBoardStore:
                 con.rollback()
                 raise
 
+    DECISION_INDEX = "permissions_thread_state"
+
+    def ensure_decision_threads(self) -> bool:
+        """The decision records (permissions rows) name their thread by a foreign key to the threads table, and the
+        per-thread filter has its index. A table without the key (an older board's) is rebuilt with it: a row keeps its
+        thread_id when that is a thread, else gets the thread its body names (code or UUID), else none. Idempotent;
+        True when the table was rebuilt."""
+        def has_key(con: sqlite3.Connection) -> bool:
+            return any(r[2] == "threads" and r[3] == "thread_id"
+                       for r in con.execute("PRAGMA foreign_key_list(permissions)").fetchall())
+
+        def indexed(con: sqlite3.Connection) -> bool:
+            return con.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                               (self.DECISION_INDEX,)).fetchone() is not None
+
+        with self._connection() as con:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"permissions", "threads"} <= tables or (has_key(con) and indexed(con)):
+                return False
+        rebuilt = False
+        with self._transaction() as con:
+            if not has_key(con):
+                # every board wrote these columns (schema 1); a schema-3 board has threads.display_id
+                con.execute("""CREATE TABLE permissions_keyed (
+                    id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL,
+                    state TEXT, created_at TEXT, body_json TEXT NOT NULL)""")
+                con.execute("""INSERT INTO permissions_keyed (id, thread_id, seq, state, created_at, body_json)
+                    SELECT p.id,
+                           CASE WHEN p.thread_id IN (SELECT id FROM threads) THEN p.thread_id
+                                ELSE (SELECT t.id FROM threads t WHERE t.display_id = json_extract(p.body_json, '$.thread')
+                                      OR t.id = json_extract(p.body_json, '$.thread')) END,
+                           p.seq, p.state, p.created_at, p.body_json
+                    FROM permissions p""")
+                con.execute("DROP TABLE permissions")
+                con.execute("ALTER TABLE permissions_keyed RENAME TO permissions")
+                rebuilt = True
+            con.execute(f"CREATE INDEX IF NOT EXISTS {self.DECISION_INDEX} ON permissions(thread_id, state)")
+            if con.execute("PRAGMA foreign_key_check(permissions)").fetchone():
+                raise ValueError("Invalid thread reference in the decision records")
+        return rebuilt
+
     def backfill_principals(self) -> None:
         """One-way metadata migration, including otherwise immutable finished rows."""
         from .senders import legacy
