@@ -14,6 +14,9 @@ are kept, with short lower-case values; a value that looks like a site or region
 call (its options and output), or contains a word from `BOARD_FLEET_HIDDEN_WORDS` (comma-separated) is dropped. What
 `status` shows (`fleet.view`) never includes the address.
 
+A machine is shut down by draining it, taking a snapshot and deleting the server; see
+[Drain, snapshot, delete, recreate](#drain-snapshot-delete-recreate).
+
 ## Commands
 
 ```sh
@@ -37,6 +40,46 @@ uv run python -I scripts/fleet.py delete board-2
   folders in the board user's home hold uncommitted changes or commits on no remote. It refuses while there is any,
   and when it can't ask. Otherwise it retires the machine in the registry; remove the server itself with the
   deployment folder's tools.
+
+## Drain, snapshot, delete, recreate
+
+The deployment scripts name no default provider: set `BOARD_VPS_PROVIDER` to the adapter's file name (without `.py`) in
+`deploy/vps/` before `create`, `snapshot`, `delete --server` or `recreate`; unset, they stop with an error.
+
+A stopped VPS still bills at this provider, so "shut down" means a snapshot and then deleting the server. The steps are in
+`board/fleet_lifecycle.py` and enforce their own order:
+
+```sh
+uv run python -I scripts/fleet.py drain board-2 [--wait 3600]
+uv run python -I scripts/fleet.py snapshot board-2
+uv run python -I scripts/fleet.py delete board-2 --server
+uv run python -I scripts/fleet.py recreate board-2 --ssh-key ~/.ssh/id_board.pub --admin-ip 203.0.113.7
+uv run python -I scripts/fleet.py undrain board-2
+```
+
+- **drain** writes a `drain` marker (`~/board-data/drain` of the board user) over SSH, then looks every `--interval`
+  seconds (default 15), for at most `--wait` seconds, for threads with a live run (`scripts/running_threads.py`). It
+  exits 0 once none runs and 1 while some still do (run it again). The board reads the marker: while it exists in the board's data folder, `threads.new_thread` refuses
+  (`POST /api/threads/new` answers 409 "this board is draining"), threads that already exist keep running, and the
+  background watches that would make a thread (CI watch, PR sweep) report a failure until `undrain` (intended). Snapshot and delete
+  still look for running threads themselves and refuse.
+- **snapshot** needs a settled drain and no running thread, then asks `deploy/vps/server_lifecycle.py snapshot` (the
+  provider adapter in `deploy/vps/`, chosen by `BOARD_VPS_PROVIDER`) for an image, and records its id and the pinned
+  commit in the `fleet_snapshots` table.
+- **delete --server** needs a settled drain, a snapshot taken after that drain (`--without-snapshot` waives this, and
+  the disk is gone for good), no running thread and no unpushed work in any git folder of the board user's home (up to 8 levels down; a clone nested deeper is not looked at, a deliberate limit that keeps the look short). Only
+  then does it run `server_lifecycle.py delete` and retire the registry row. Without `--server`, `delete` is what it
+  was: it retires the registry row only, and the server keeps billing.
+- **recreate** works on a retired machine that has a snapshot: it runs the create script with `--image <latest snapshot>`
+  and registers the new server under the same name, tailnet name and labels, pinned to the commit the snapshot held.
+  The snapshot was taken while drained, so the new machine is drained too, and it carries the old machine's tailnet
+  identity: rejoin the tailnet as `deploy/linux/enable-tailnet.sh` describes, run `undrain`, then `health`.
+
+Drain state and snapshots live in two tables of their own in `board.db` (`fleet_drains`, `fleet_snapshots`), created on
+first use; the registry table is unchanged. Every step, refusals and failures included, appends one line to
+`fleet-decisions.jsonl` in the data folder: `at`, `decision` (`fleet-drain`, `fleet-undrain`, `fleet-snapshot`,
+`fleet-delete`, `fleet-recreate`), `machine`, `outcome` (`done`, `waiting`, `refused`, `failed`) and `why`. No address
+or key is written there.
 
 ## Scaling
 
@@ -73,15 +116,16 @@ saturated.
 Details: below `min` it grows without waiting; it never goes above `max` (hand-made machines count) or while a machine
 is still coming up; the quota being red blocks a scale-up. Only machines it made itself (label `pool=auto`) are ever
 scaled down, never below `min`, longest idle first, one change per look. Scale-down calls `drain_and_delete(reg, name)`
-of `board.fleet_lifecycle` when that module has it (it is not on `staging` yet, so today the fallback runs), and
-otherwise `fleet.delete`, which refuses while a thread runs on
-the machine or work there is unpushed. A refusal is a `blocked-down` line, written once while it stays the same.
+of `board.fleet_lifecycle`: drain, then delete the server without a snapshot, refusing while a thread runs on the
+machine or work there is unpushed (and then taking the drain marker off again). A refusal is a `blocked-down` line, written once while it stays the same.
 
 ## Tests
 
-`uv run pytest -q tests/test_fleet.py` runs every command against stand-ins: a create script in a throwaway
+`uv run pytest -q tests/test_fleet.py tests/test_fleet_lifecycle.py` runs every command against stand-ins: a create script in a throwaway
 `deploy/vps`, an `ssh` (`BOARD_FLEET_SSH`) that runs the remote script in a local fake machine home, and a local HTTP
-server for `/api/health`. No provider API is called and no server is created or deleted.
+server for `/api/health`. The lifecycle tests add a stand-in for `server_lifecycle.py`, and run the real
+`server_lifecycle.py`, `create_board_server.py` and provider adapter against an executable that stands in for the
+provider's CLI. No provider API is called and no server is created, snapshotted or deleted. That is by design: the lifecycle is verified against stand-ins and a real local board process, never against a real provider account or a real server over SSH.
 
 `uv run pytest -q tests/test_fleet_autoscale.py` covers the scaling rules with stand-in signals, a real registry and
 ledger in a throwaway `board.db`, and `create` and `retire` stand-ins that only record: scale up under a queue, none

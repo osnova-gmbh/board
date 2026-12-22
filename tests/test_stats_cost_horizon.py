@@ -53,7 +53,11 @@ if args[:2] == ["pr", "list"]:
     if not answer.exists():
         sys.stderr.write("GraphQL: Could not resolve to a Repository\\n")
         raise SystemExit(1)
-    print(answer.read_text(encoding="utf-8"))
+    search = args[args.index("--search") + 1]
+    first, _, last = search.removeprefix("merged:").partition("..")
+    # GitHub search's merged:A..B is inclusive UTC days
+    items = [p for p in json.loads(answer.read_text(encoding="utf-8")) if first <= p["mergedAt"][:10] <= last]
+    print(json.dumps(items))
     raise SystemExit(0)
 raise SystemExit(1)
 """
@@ -72,8 +76,8 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
     monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv("GH_FIXTURES", str(fixtures))
     ghcalls.reset()
-    usage.LEDGER = DATA / "usage-horizon.jsonl"
-    quality.LEDGER = DATA / "quality-horizon.jsonl"
+    monkeypatch.setattr(usage, "LEDGER", DATA / "usage-horizon.jsonl")
+    monkeypatch.setattr(quality, "LEDGER", DATA / "quality-horizon.jsonl")
 
     t10, t20, t30, t40 = now - 2 * DAY, now - 2 * DAY + 100, now - 0.5 * DAY, now - 1.5 * DAY
     codex_use = {"in": 60_000, "cw": 0, "out": 8_000, "cr": 400_000, "usd": None}
@@ -141,7 +145,40 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
     calls = (fixtures / "calls.log").read_text(encoding="utf-8").splitlines()
     assert hotfixsweep.sweep(now) == {"due": 0, "checked": 0, "hotfixes": 0, "unanswered": 0}
     assert (fixtures / "calls.log").read_text(encoding="utf-8").splitlines() == calls
-    assert all("--state merged" in c and "..*" in c for c in calls), calls
+    assert all("--state merged" in c and "..*" not in c for c in calls), calls
+
+
+def test_hotfix_sweep_reads_a_backlog_in_bounded_windows(tmp_path, monkeypatch):
+    """A backlog of due merges over many days is read in small search windows, not one search since the oldest."""
+    now = time.time()
+    fixtures = tmp_path / "gh"
+    fixtures.mkdir()
+    _make_gh_fixture(tmp_path / "bin", GH)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("GH_FIXTURES", str(fixtures))
+    ghcalls.reset()
+    monkeypatch.setattr(quality, "LEDGER", tmp_path / "quality-backlog.jsonl")
+    ats = {100 + d: now - d * DAY for d in range(2, 12)}       # one merge a day, from 2 to 11 days ago
+    for pr, at in ats.items():
+        m.emit_merge_and_allocations(REPO, pr, thread=f"T{pr}", commit=f"{pr:040d}", merged_at=at)
+    m._pending.join()
+    (fixtures / "osnova-gmbh__board.json").write_text(json.dumps([
+        {"number": 200, "title": "Revert six days ago", "body": "Reverts osnova-gmbh/board#106", "headRefName": "revert-106",
+         "mergedAt": _iso(ats[106] + 3600)},
+        {"number": 201, "title": "Hotfix nine", "body": "Fixes #109", "headRefName": "hotfix/109", "mergedAt": _iso(ats[109] + 7200)},
+    ]), encoding="utf-8")
+
+    report = hotfixsweep.sweep(now)
+    m._pending.join()
+    assert report == {"due": 10, "checked": 10, "hotfixes": 2, "unanswered": 0}, report
+    calls = (fixtures / "calls.log").read_text(encoding="utf-8").splitlines()
+    spans = []
+    for c in calls:
+        first, _, last = c.split("--search merged:")[1].split()[0].partition("..")
+        spans.append((time.mktime(time.strptime(last, "%Y-%m-%d")) - time.mktime(time.strptime(first, "%Y-%m-%d"))) / DAY)
+    assert len(calls) == 5 and all(s <= 3 for s in spans), (calls, spans)
+    hot = sorted((r["pr"], r["byPr"], r["kind"]) for r in _ledger_rows() if r["metric"] == "hotfix")
+    assert hot == [(106, 200, "revert"), (109, 201, "hotfix")], hot
 
 
 def test_resumed_codex_run_without_a_model_gets_the_default_price():
@@ -217,7 +254,7 @@ def test_watchdog_records_first_pass_on_an_open_pull_request(tmp_path):
         store.state.clear()
         store.state.update(threads={
             "ORCH": {"id": "ORCH", "title": "orch", "status": "done", "run": "idle", "driver": "board"},
-            "T3": {"id": "T3", "title": "open pr", "cwd": os.environ["WD_REPO_DIR"], "driver": "board", "status": "need",
+            "T3": {"id": "T3", "episodeId": "ep-t3-open-pr", "title": "open pr", "cwd": os.environ["WD_REPO_DIR"], "driver": "board", "status": "need",
                    "run": "idle", "updated": old, "done": "Opened https://github.com/osnova-gmbh/watchdog-demo/pull/43"},
         }, messages=[{"id": "m3", "thread": "T3", "state": "answered", "at": old, "answeredAt": old,
                       "answer": "Opened https://github.com/osnova-gmbh/watchdog-demo/pull/43"}], permissions=[])
@@ -228,5 +265,6 @@ def test_watchdog_records_first_pass_on_an_open_pull_request(tmp_path):
         fp = [r for r in rows if r["metric"] == "firstPassGreenRate"]
         assert [(r["eventId"], r["numerator"], r["denominator"]) for r in fp] == [("osnova-gmbh/watchdog-demo#43", 0, 1)], fp
         assert [r["eventId"] for r in rows if r["metric"] == "pr"] == ["osnova-gmbh/watchdog-demo#43"], rows
+        assert {r.get("episodeId") for r in rows if r["metric"] in ("pr", "green", "firstPassGreenRate")} == {"ep-t3-open-pr"}, rows
     """, extra_env={"PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), "WD_REPO_DIR": str(repo_dir)},
         settings={})

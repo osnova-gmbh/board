@@ -185,6 +185,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     # prs_of reads each thread's messages from one grouping instead of scanning all of them per thread.
     with store.lock, rounds.indexed():
         active_threads: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, list[str], bool]] = []
+        episodes: dict[str, str] = {}
         for tid, t in store.state["threads"].items():
             if (
                 tid == "ORCH"
@@ -204,6 +205,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             refs = rounds.prs_of(tid, t)
             if tq or bound_pr or refs:
                 active_threads.append((tid, cwd, tq, bound_pr, refs, bool(t.get("complete"))))
+                episodes[tid] = str(t.get("episodeId") or tid)
         tw_raw = store.state.get("trunkWebhooks")
         trunk_box = dict(tw_raw.get("tracked") or {}) if isinstance(tw_raw, dict) and isinstance(tw_raw.get("tracked"), dict) else {}
 
@@ -429,7 +431,8 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             continue
         # first-pass green is the first complete check run of the open pull request, seen here (outside store.lock),
         # not only once it reaches the merge gate: by then a red first run may have been fixed and pushed over
-        measurements.emit_pr_observation(repo, pr_num, thread=tid, info=info, source="GitHub")
+        measurements.emit_pr_observation(repo, pr_num, thread=tid, episode_id=episodes.get(tid) or tid, info=info,
+                                         source="GitHub")
         with store.lock:
             live = store.state["threads"].get(tid)
             if isinstance(live, dict):

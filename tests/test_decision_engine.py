@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-engine-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -340,12 +341,21 @@ class EngineRetry(Base):
         log = TMP / "fake-run.jsonl"
         log.write_text(json.dumps({"type": "result", "result": ANSWER, "total_cost_usd": 0.42}) + "\n", encoding="utf-8")
         store.procs["T1"] = object()
-        runs.read_run("T1", msg, 999_999, log)
-        for _ in range(100):
-            if self.decisions():
-                break
-            time.sleep(0.1)
-        time.sleep(0.3)
+        # read_run hands the finished run to one decision thread; wait for that thread to end (a bounded join, not
+        # a poll plus a fixed sleep: under load the decision was logged before the start of the next run had happened)
+        threads_seen, real = [], decisions.decide_next
+
+        def decide_and_note(*a, **kw):
+            threads_seen.append(threading.current_thread())
+            return real(*a, **kw)
+        with mock.patch.object(decisions, "decide_next", decide_and_note):
+            runs.read_run("T1", msg, 999_999, log)
+            deadline = time.time() + 60
+            while not threads_seen and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(threads_seen), 1, "one finished run goes to the decision engine once")
+            threads_seen[0].join(60)
+            self.assertFalse(threads_seen[0].is_alive(), "the decision ended")
         ds = [d for d in self.decisions() if d["decision"] != "superseded"]
         self.assertEqual(len(ds), 1)
         self.assertEqual(ds[0]["decision"], "continue")
@@ -670,6 +680,10 @@ class Events(Base):
         self.assertFalse(events.record_event("T1", "continue", "x"))
 
     def test_not_while_orch_running_then_merged(self):
+        # with the intake lane off for board notes (W2.4: a free lane takes them at once, tests/test_orch_intake.py)
+        saved = config.setting
+        self.addCleanup(setattr, config, "setting", saved)
+        config.setting = lambda name, default=None: False if name == "orch_intake_board" else saved(name, default)
         t0 = time.time()
         events.record_event("T1", "ask-user", "first", "now", now_s=t0)
         store.procs["ORCH"] = object()

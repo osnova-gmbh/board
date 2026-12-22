@@ -268,3 +268,15 @@ def test_the_command_line_shows_status_and_exits_one_on_a_busy_delete(machine):
     refused = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/fleet.py"), "delete", "board-2"],
                              env=env, capture_output=True, text=True)
     assert refused.returncode == 1 and "running threads: T9" in refused.stderr
+
+
+def test_delete_finds_unpushed_work_in_a_clone_nested_six_folders_deep(machine):
+    create(machine)
+    work = machine["home"] / "work/a/b/c/d/e/project"      # its .git is 8 levels below the home
+    work.mkdir(parents=True)
+    git(work, "init", "-q")
+    (work / "a.txt").write_text("a")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "local only")
+    with pytest.raises(fleet.FleetError, match="unpushed work in: project"):
+        fleet.delete(machine["reg"], "board-2")
