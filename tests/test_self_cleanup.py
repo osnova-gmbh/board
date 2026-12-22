@@ -461,10 +461,9 @@ class TestBoards(unittest.TestCase):
 
     def test_an_old_board_without_marker_goes_by_the_thread_folder_its_server_runs_from(self):
         work = self.root / "clone"
-        work.mkdir()
-        (work / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(work / "server.py")])
-        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(10)))
+        # (listed once the process has started its script: asked at once after the start, a busy system listed it
+        # without its command line yet, and the test was skipped as if the system told none)
+        p = self.server_like(work)
         if not cleanup._cmdlines().get(p.pid):
             self.skipTest("this system doesn't tell command lines")
         store.state["threads"] = {"T5": {"status": "working", "cwd": str(work)}}
