@@ -42,7 +42,7 @@ def iso(at):
 
 
 class Reattach(unittest.TestCase):
-    def run_runner(self, events, cut_started, poll=1, control=None, **more):
+    def run_runner(self, events, cut_started, poll=1, control=None, env=None, **more):
         run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
         claude = stand_in.make_claude(run / "bin")
         ctl = run / "ctl.json"
@@ -55,7 +55,7 @@ class Reattach(unittest.TestCase):
         (run / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(run / "run.json")],
                            capture_output=True, text=True, encoding="utf-8", timeout=180,
-                           env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), BOARD_CLOUD_SEND_RETRY_S="0.2"))
+                           env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), BOARD_CLOUD_SEND_RETRY_S="0.2", **(env or {})))
         inbox = run / "fake" / f"inbox-{SID}.jsonl"
         sent = inbox.read_text(encoding="utf-8").splitlines() if inbox.exists() else []
         events_out = [json.loads(x) for x in p.stdout.splitlines() if x.startswith("{")]
@@ -188,6 +188,16 @@ class Reattach(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(out[-1]["result"], "DONE: fixed", p.stdout[-1500:])
 
+    def test_the_answer_that_came_between_two_restarts_is_read_from_the_tasks_own_start(self):
+        """Two restarts in a row: the board looks from where the task began, so an answer that came while the second
+        run was not looking yet is found and nothing is sent."""
+        now = time.time()
+        sent, out, p = self.run_runner([*opened(now - 1000), [now - 900, "user", TASK], [now - 800, "assistant", "Working."],
+                                        [now - 500, "user", CONTINUE], [now - 300, "assistant", "DONE: fixed"],
+                                        [now - 299, "result", "success is_error=false — DONE: fixed"]], cut_started=now - 910)
+        self.assertEqual(sent, [])
+        self.assertEqual(out[-1]["result"], "DONE: fixed", p.stdout[-1500:] + p.stderr[-1500:])
+
     def test_the_answer_to_the_message_before_is_not_the_tasks(self):
         """The PC's clock is behind the cloud's: the turn before looks as if it ended after the cut-off run began."""
         now = time.time()
@@ -197,15 +207,15 @@ class Reattach(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(out[-1]["result"], "DONE: fixed", p.stdout[-1500:])
 
-    def unreadable(self, failures, log):
-        """The session's log answers HTTP 503 `failures` times after the restart, then `log`."""
+    def unreadable(self, failures, log, status=503, **run):
+        """The session's log answers HTTP `status` `failures` times after the restart, then `log`."""
         reads = []
 
         class Log(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 reads.append(self.path)
                 down = len(reads) <= failures
-                self.send_response(503 if down else 200)
+                self.send_response(status if down else 200)
                 self.end_headers()
                 self.wfile.write(b"Service unavailable" if down else log(time.time()).encode())
 
@@ -216,7 +226,8 @@ class Reattach(unittest.TestCase):
             thread.start()
             try:
                 now = time.time()
-                return (*self.run_runner([], cut_started=now - 200, poll=0.2, control={"log_port": server.server_port}), reads)
+                return (*self.run_runner(**{"events": [], "cut_started": now - 200, "poll": 0.2,
+                                            "control": {"log_port": server.server_port}, **run}), reads)
             finally:
                 server.shutdown()
                 thread.join()
@@ -233,6 +244,30 @@ class Reattach(unittest.TestCase):
         self.assertEqual(out[-1]["result"], "DONE: fixed", p.stdout[-1500:])
         self.assertEqual([e["said"] for e in out if e["type"] == "board.unread"], ["HTTP 503", "HTTP 503"])
         self.assertGreaterEqual(len(reads), 3)
+
+    def test_a_log_that_answers_http_500_is_never_empty_or_alive(self):
+        began = time.time()
+
+        def log(at):
+            lines = [[began - 100, "user", TASK], [began - 10, "assistant", "DONE: fixed"],
+                     [began - 9, "result", "success is_error=false — DONE: fixed"]]
+            return "\n".join(f"[{iso(t)}] {kind}: {text}" for t, kind, text in lines)
+        sent, out, p, reads = self.unreadable(3, log, status=500)
+        self.assertEqual(sent, [])
+        self.assertEqual([e["said"] for e in out if e["type"] == "board.unread"], ["HTTP 500"] * 3)
+        first_alive = next((i for i, e in enumerate(out) if e["type"] == "board.alive"), len(out))
+        last_unread = max(i for i, e in enumerate(out) if e["type"] == "board.unread")
+        self.assertGreater(first_alive, last_unread, "no sign of life while the log could not be read")
+        self.assertEqual(out[-1]["result"], "DONE: fixed", p.stdout[-1500:])
+
+    def test_a_new_session_whose_log_answers_http_500_is_not_taken_for_one_that_opened(self):
+        """Nothing is known of a session whose log can't be read: the task is not sent into it."""
+        sent, out, p, reads = self.unreadable(10 ** 6, lambda at: "", status=500, session="",
+                                              env={"BOARD_CLOUD_READY_POLL_S": "0.05", "BOARD_CLOUD_START_POLL_S": "0.05"})
+        self.assertEqual(sent, [])
+        self.assertTrue(out[-1]["is_error"], p.stdout[-1500:] + p.stderr[-1500:])
+        self.assertIn("could not be read", out[-1]["result"])
+        self.assertNotIn("board.alive", [e["type"] for e in out])
 
     def test_a_log_that_stays_unreadable_gets_the_continue_in_the_end(self):
         def log(at):
