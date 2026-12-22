@@ -3,8 +3,10 @@
 12 Dec: messages sent to the orchestrator while it was in a long turn sat in its queue for many minutes; a request and
 two corrections piled up, and the user's unrelated work could not be dispatched until the turn ended. Now a message
 from the user or a thread that comes while the main run is busy goes, after a short settle, to a parallel intake run;
-what waits together goes into one run, read as one request (a later message corrects an earlier one); board-made
-messages keep the main lane; the intake run's threads are its own batch, and the main run hears what it did, once.
+what waits together goes into one run, read as one request (a later message corrects an earlier one); board events,
+review rounds and CI-watch notes take the intake lane too when the threads they name are not the main run's, one lane
+per thread at a time (other board-made messages keep the main lane); the intake run's threads are its own batch, and
+the main run hears what it did, once.
 Run:  python -I tests\\test_orch_intake.py
 """
 import json
@@ -835,6 +837,202 @@ class Fork(Base):
         intake.finish(intake.run_id() or "x", [a], None, None, "", False)
         self.assertEqual(a["state"], "stopped")
         self.assertEqual(len(self.argv), 1, "a stopped fork is not retried")
+
+
+REPLAY = json.loads((HERE / "tests" / "fixtures" / "orch_lanes" / "busy_day.json").read_text(encoding="utf-8"))
+NOTE_HEAD = {"events": "Events (board, 10:00)", "review-round": "Review round (board, 10:00)",
+             "ci-watch": "CI watch (board, 10:00)"}
+
+
+class BoardNotesLanes(Base):
+    """Board events, review rounds and CI-watch notes go to the parallel lane; never two lanes on one thread."""
+
+    def setUp(self):
+        super().setUp()
+        with store.lock:
+            for k in ("T5", "T6", "T7"):
+                store.state["threads"][k] = {"id": k, "title": k, "status": "running"}
+
+    def note(self, kind, tid, age=30, **flags):
+        return self.queue(f"{NOTE_HEAD[kind]}: 1 thread needs attention.\n- {tid} is red", age=age, by_orch=True,
+                          event=True, auto=True, orch_kind=kind, **flags)
+
+    def test_events_rounds_and_ci_watch_take_the_intake_lane(self):
+        self.busy()
+        ev, rd, ci = self.note("events", "T5", age=3), self.note("review-round", "T6"), self.note("ci-watch", "T7")
+        self.assertTrue(intake.tick(), "no settle wait for board notes: they are batched already")
+        self.assertEqual({ev["state"], rd["state"], ci["state"]}, {"intake", "merged"})
+        self.assertEqual(intake.running()["claims"], ["T5", "T6", "T7"])
+        text = self.spawned[0]
+        self.assertIn("the board's own review-round note, not the user's words", text)
+        self.assertIn("the main run leaves those threads to you", text)
+        self.assertEqual(self.decisions("intake")[0]["claims"], ["T5", "T6", "T7"])
+
+    def test_a_note_about_the_main_runs_thread_stays_in_the_main_lane(self):
+        self.busy()
+        with store.lock:
+            store.state["messages"][0]["text"] = "watch CI of T5's pull request until green"
+        mine, other = self.note("ci-watch", "T5"), self.note("events", "T6")
+        self.assertTrue(intake.tick())
+        self.assertEqual(mine["state"], "queued", "two lanes never act on one thread")
+        self.assertEqual(other["state"], "intake")
+        self.assertEqual(intake.running()["claims"], ["T6"])
+
+    def test_a_note_naming_no_thread_stays_in_the_main_lane(self):
+        self.busy()
+        ev = self.queue("Events (board, 10:00): the board restarted", age=60, by_orch=True, orch_kind="events", event=True)
+        self.assertFalse(intake.tick())
+        self.assertEqual(ev["state"], "queued")
+
+    def test_the_main_lane_leaves_a_claimed_thread_to_the_intake_run(self):
+        self.busy()
+        self.note("events", "T5")
+        self.assertTrue(intake.tick())
+        later, free = self.note("review-round", "T5", age=5), self.note("review-round", "T7", age=4)
+        with store.lock:
+            self.assertIs(runs._next_queued("ORCH"), free, "the main lane skips what the intake run holds")
+            store.state["messages"].remove(free)
+            self.assertIsNone(runs._next_queued("ORCH"))
+            store.procs.pop("ORCH")
+            store.state["threads"]["ORCH"]["run"] = "idle"
+            store.state["messages"][0]["state"] = "answered"
+        sent = threads.enqueue("ORCH", f"{NOTE_HEAD['ci-watch']}: - T5 is red", by_orch=True, auto=True, event=True,
+                               orch_kind="ci-watch")
+        self.assertEqual(sent["state"], "queued", "an idle main run does not start on a thread the intake run holds")
+        self.assertEqual(self.started, [])
+        intake.finish(intake.run_id(), [m for m in store.state["messages"] if m.get("lane") == "intake"],
+                      "DONE: T5 rerun asked", 0.1, "", False)
+        self.assertEqual(self.started, [later["id"]], "the lane is free again: the main lane goes on with T5")
+
+    def test_setting_keeps_board_notes_in_the_main_lane(self):
+        saved = config.setting
+        config.setting = lambda name, default=None: False if name == "orch_intake_board" else saved(name, default)
+        self.busy()
+        ev = self.note("events", "T5")
+        self.assertFalse(intake.tick())
+        self.assertEqual(ev["state"], "queued")
+
+    def test_a_settling_user_message_takes_the_board_notes_along(self):
+        self.busy()
+        ev = self.note("events", "T5", age=40)
+        user = self.queue("and make a docs thread", age=1)
+        self.assertFalse(intake.tick(), "the user's correction window holds them both")
+        with store.lock:
+            user["at"] = ago(30)
+        self.assertTrue(intake.tick())
+        self.assertEqual((ev["state"], user["state"]), ("intake", "merged"))
+        self.assertIn("the user's own words:\nand make a docs thread", self.spawned[0])
+
+    def test_events_are_sent_to_a_busy_orchestrator_when_its_intake_lane_is_free(self):
+        self.busy()
+        from board import events
+        with store.lock:
+            events.events_box()["pending"] = [{"at": time.time() - 3600, "level": "info", "thread": "T6",
+                                               "decision": "answered", "line": "T6 finished"}]
+        offered = []
+        intake.offer = lambda *, immediate=False: offered.append(immediate)
+        self.assertTrue(orch.flush_events())
+        ev = next(m for m in store.state["messages"] if m.get("orch_kind") == "events")
+        self.assertEqual((ev["state"], ev["about"]), ("queued", ["T6"]))
+        self.assertEqual(offered, [True])
+        self.assertTrue(intake.tick())
+        self.assertEqual(ev["state"], "intake")
+        with store.lock:
+            events.events_box()["pending"] = [{"at": time.time() - 3600, "level": "info", "thread": "T7",
+                                               "decision": "answered", "line": "T7 finished"}]
+        self.assertIsNone(orch.flush_events(), "the intake lane is taken: events merge for later, as before")
+
+
+class BusyDayReplay(Base):
+    """The wait from a board note to the orchestrator's answer on a busy day, replayed through the real lane code
+    (tests/fixtures/orch_lanes/busy_day.json): before, with board notes in the main lane only, and now."""
+
+    def replay(self, lanes: bool) -> list[float]:
+        saved = config.setting
+        config.setting = lambda name, default=None: (lanes if name == "orch_intake_board" else saved(name, default))
+        with store.lock:
+            for n in REPLAY["notes"] + REPLAY["main"]:
+                for k in [x for x in n["text"].split() if x.startswith("T")] if "text" in n else [n["thread"]]:
+                    k = k.split("'")[0]
+                    store.state["threads"].setdefault(k, {"id": k, "title": k, "status": "running"})
+        clock = {"t": 0.0}
+        main = {"msg": None, "end": None}
+        lane = {"end": None}
+        arrived, answered, length = {}, {}, {}
+
+        def start_main(tid, m):
+            m.update(state="running")
+            store.procs["ORCH"] = FakeProc(1111)
+            store.state["threads"]["ORCH"]["run"] = "running"
+            main.update(msg=m, end=clock["t"] + length[m["id"]])
+
+        def lane_started():
+            if intake.running() and lane["end"] is None:
+                lane["end"] = clock["t"] + REPLAY["intake_s"]
+
+        runs.start_run = start_main
+        todo = sorted([(n["at"], "main", i, n) for i, n in enumerate(REPLAY["main"])] +
+                      [(n["at"], "note", i, n) for i, n in enumerate(REPLAY["notes"])], key=lambda x: x[0])
+        while todo or main["end"] is not None or lane["end"] is not None:
+            nxt = min([x for x in (todo[0][0] if todo else None, main["end"], lane["end"]) if x is not None])
+            clock["t"] = nxt
+            if main["end"] == nxt:
+                m = main["msg"]
+                with store.lock:
+                    m.update(state="answered")
+                    intake.settle_merged(m)
+                    for x in intake.members(m):
+                        answered[x["id"]] = nxt
+                    store.procs.pop("ORCH", None)
+                    store.state["threads"]["ORCH"]["run"] = "idle"
+                    main.update(msg=None, end=None)
+                    nxt_msg = runs._next_queued("ORCH")
+                if nxt_msg:
+                    with store.lock:
+                        intake.merge_queued(nxt_msg)
+                    start_main("ORCH", nxt_msg)
+            elif lane["end"] == nxt:
+                cur = intake.running()
+                msgs = [m for m in store.state["messages"] if m.get("id") in cur["msgs"]]
+                for m in msgs:
+                    answered[m["id"]] = nxt
+                lane["end"] = None
+                intake.finish(cur["run"], msgs, "DONE: acted on each item", 0.1, "", False)
+            else:
+                _, what, _i, n = todo.pop(0)
+                if what == "main":
+                    m = self.queue(n["text"], age=0)
+                    length[m["id"]] = n["s"]
+                else:
+                    m = self.queue(f"{NOTE_HEAD[n['kind']]}: - {n['thread']} needs attention", age=0, by_orch=True,
+                                   event=True, auto=True, orch_kind=n["kind"])
+                    length[m["id"]] = REPLAY["board_turn_s"]
+                    arrived[m["id"]] = nxt
+                with store.lock:
+                    idle = main["msg"] is None and not intake.claimed(m)
+                if idle:
+                    start_main("ORCH", m)
+            intake.tick()
+            lane_started()
+        return sorted(answered[k] - arrived[k] for k in arrived)
+
+    @staticmethod
+    def median(xs):
+        n = len(xs)
+        return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+    def test_median_wait_from_board_note_to_answer_is_under_two_minutes(self):
+        before = self.replay(lanes=False)
+        self.tearDown()                  # a clean board for the second replay, with the same stand-ins
+        self.setUp()
+        after = self.replay(lanes=True)
+        self.assertEqual(len(before), len(REPLAY["notes"]))
+        self.assertEqual(len(after), len(REPLAY["notes"]))
+        print(f"\nbusy-day replay, {len(after)} board notes: median wait before {self.median(before):.0f} s, "
+              f"after {self.median(after):.0f} s (max {max(before):.0f} s -> {max(after):.0f} s)")
+        self.assertGreater(self.median(before), 600, "before: board notes waited for the main run's long turns")
+        self.assertLess(self.median(after), 120)
+        self.assertTrue(self.decisions("intake"), "the parallel lane ran")
 
 
 class RealArgs(unittest.TestCase):

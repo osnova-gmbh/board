@@ -225,6 +225,9 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
         waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
                    or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
+        if tid == "ORCH" and not busy:
+            from . import intake         # one lane per thread: a note about a thread the intake run holds waits for it
+            busy = intake.claimed(msg)
     store.save_and_push()
     if not busy:
         runs.start_run(tid, msg)
