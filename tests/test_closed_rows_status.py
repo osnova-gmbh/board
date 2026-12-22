@@ -58,7 +58,7 @@ class ClosedRows(FullBoard):
         before = self.until(self.server_pid, lambda pid: isinstance(pid, int))
         self.request('/api/restart', {})
         self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != before)
-        self.until(lambda: self.tabs(), lambda tabs: tabs['P'] == 'need')
+        self.until(lambda: self.tabs(), lambda tabs: tabs['D2'] == 'done')
         time.sleep(3)
         self.check_closed_and_open_rows()
 
