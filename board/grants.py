@@ -24,6 +24,14 @@ A class the policy gives to the orchestrator or to the user needs a go-ahead bef
                        decision log's "held-approved"). Never for a kind that stays the user's alone (USER_ALONE:
                        production, merging or pushing to the main branch, rewriting shared history or skipping its
                        checks, credentials, money, deleting data, this PC's setup, and what only the user has or decides).
+                       A signed supervisor's relay counts as the user's for the kinds the user keeps for themselves in
+                       that one thread (the owner's call, 22 Dec): keys and sign-ins, deleting data, this PC's setup,
+                       reading production, and their questions to the thread. It stays attributed to the supervisor.
+                       What the owner keeps for themselves alone stays so for a supervisor too (SUPERVISOR_NEVER:
+                       production of their systems, pushing or merging to the main branch, money, secrets in clear,
+                       and the thread's goal, settings and closing).
+                       A held card that named no kind of step (the agent's own safety check stopped it) is approved as
+                       that exact command (FLAGGED), never as a kind.
 Runs are told apart by the run id the board gives each one (thread["runId"], the same id the permission bridge sends).
 The board checks every shell command of an agent against these (permissions.py, through the command hook), and every
 instruction the board itself writes before it is sent (decisions.py, threads.py).
@@ -54,6 +62,17 @@ PER_STEP = ("production", "rewrite-history", "spend-small", "spend-big", "real-p
 USER_ALONE = ("own-cleanup", "production", "production-read", "push-default", "merge-pr", "rewrite-history", "skip-checks",
               "use-credentials", "create-credentials", "change-credentials", "spend-small", "spend-big", "delete-data",
               "machine-setup", "only-you", "thread-settings", "goal-change", "close-thread")
+# what a signed supervisor's relay never approves, though it counts as the user's for the rest of USER_ALONE in its
+# thread: production of the user's systems, pushing or merging to the main branch and what reaches it another way,
+# money, and the thread's goal, settings and closing. Secrets in clear (IN_CLEAR) stay the user's as well
+SUPERVISOR_NEVER = ("production", "push-default", "merge-pr", "rewrite-history", "skip-checks", "spend-small",
+                    "spend-big", "thread-settings", "goal-change", "close-thread")
+# a credentials step that shows a secret's value: reading it out, printing it, sending it in plain text
+IN_CLEAR = re.compile(r"(?i)\b(?:read(?:s|ing)?\s+(?:\w+\s+){0,3}out|print(?:s|ing|ed)?|echo(?:es|ing)?|show(?:s|ing)?\s+"
+                      r"(?:\w+\s+){0,3}(?:value|secret|token|key|password)|reveal(?:s|ing)?|in\s+(?:the\s+)?clear|"
+                      r"plain\s*-?text|cat)\b")
+# the kind an approval of a held card without kinds is booked under: it covers that card's exact command only
+FLAGGED = "flagged-step"
 # classes that are about the board or the thread's direction, not about a step an agent takes
 NOT_STEPS = ("only-you", "close-thread", "thread-settings", "goal-change", "start-thread")
 
@@ -196,27 +215,58 @@ def _yes_to_asked(text: str, asked: list[str]) -> bool:
     return _answers_step(text, "") or set(asked).issubset(useronly.go_ahead_classes(text))
 
 
+def is_supervisor(by: object) -> bool:
+    """A named supervisor: a sender that signs with the board's relay credential ("supervisor:<via>")."""
+    return str(by or "").startswith("supervisor:") and bool(APPROVER.fullmatch(str(by)))
+
+
+def alone_for(by: str, classes: list[str] | tuple[str, ...], step: object = "") -> list[str]:
+    """The kinds of these that this approver may not approve: for the orchestrator every kind that stays the user's
+    alone (USER_ALONE); for a signed supervisor, whose relay counts as the user's in its thread, only what the owner
+    keeps for themselves alone (SUPERVISOR_NEVER, and a credentials step that shows a secret in clear)."""
+    if is_supervisor(by):
+        return [c for c in classes if c in SUPERVISOR_NEVER
+                or (c == "change-credentials" and IN_CLEAR.search(" ".join(str(step or "").split())))]
+    return [c for c in classes if c in USER_ALONE]
+
+
+def _card_kinds(card: dict[str, Any]) -> list[str]:
+    """The kinds a held card is approved as: its classes, or FLAGGED (its exact command) when it named none."""
+    return [c for c in card.get("classes") or [] if c in policy.BY_ID] or [FLAGGED]
+
+
+def _supervisor_yes(text: str, asked: list[str]) -> bool:
+    """A supervisor's answer reads as a yes to what was asked, as the user's own words would: a firm yes, a plain yes
+    without a question, or words that name the asked kinds as a go-ahead; never a no or a yes that puts it off."""
+    if useronly.REFUSAL.match(text.replace("’", "'")) or _puts_off(text) or set(asked) & _held_back(text):
+        return False
+    return bool(FIRM_YES.match(text) or (YES.match(text) and "?" not in text)) or _yes_to_asked(text, asked)
+
+
 def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[list[str], list[str]]:
     """The orchestrator ("ORCH") or a named supervisor ("supervisor:<via>") answers the step the board held back and
-    asked about (askedClasses). A yes covers the asked kinds in the approver's own name, as long as none of them stays
-    the user's alone: returns (the kinds it approved, []). When one does, nothing is approved and the question stays
-    the user's: ([], the kinds only the user may approve). Anything that is no yes to a held step: ([], []). Under the
-    lock."""
+    asked about (askedClasses, and the cards of askedStep). A yes covers the asked kinds in the approver's own name, as
+    long as none of them stays the user's alone for that approver (alone_for): returns (the kinds it approved, []).
+    When one does, nothing is approved and the question stays the user's: ([], the kinds only the user may approve).
+    Anything that is no yes to a held step: ([], []). The orchestrator's yes must answer the held step itself; a
+    supervisor's, which counts as the user's, may be any yes the user's own would be. Under the lock."""
+    target = t.get("askedStep") or {}
+    cards = [k for k in target.get("cards") or [] if isinstance(k, dict) and k.get("command")]
     asked = [c for c in t.get("askedClasses") or [] if c in policy.BY_ID]
+    if any(not [c for c in k.get("classes") or [] if c in policy.BY_ID] for k in cards) and FLAGGED not in asked:
+        asked.append(FLAGGED)                        # a card without kinds: approved as its exact command
     if not APPROVER.fullmatch(by or "") or not asked or not text:
         return [], []
     step = _asked_text(t)
-    exact = _answers_step(text, step)
-    alone = [c for c in asked if c in USER_ALONE]
-    if not exact and not (alone and _yes_to_asked(text, asked)):
+    yes = _answers_step(text, step) or (is_supervisor(by) and _supervisor_yes(text, asked))
+    alone = alone_for(by, asked, step)
+    if not yes and not (alone and _yes_to_asked(text, asked)):
         return [], []
     if alone:
         return [], alone
-    if refusal_of(t, classes=asked):
+    if refusal_of(t, classes=[c for c in asked if c != FLAGGED]) or any(refusal_of(t, step=str(k["command"])) for k in cards):
         return [], asked
-    target = t.get("askedStep") or {}
-    cards = target.get("cards") or []
-    if cards and any(not card.get("classes") or not set(card["classes"]).issubset(asked) for card in cards):
+    if cards and any(not set(_card_kinds(card)).issubset(asked) for card in cards):
         return [], []
     ap = t.setdefault("goAheads", {}).setdefault("approved", {})
     for c in asked:
@@ -225,7 +275,7 @@ def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[
         if _spent(c, user.get(c), run_now(t), True):
             user.pop(c, None)
         # a held command (an unanswered card) is approved as that command, never as every step of its kind
-        commands = [str(k["command"]) for k in cards if c in (k.get("classes") or [])]
+        commands = [str(k["command"]) for k in cards if c in _card_kinds(k)]
         if not cards and step:
             commands = [step[5:-1] if step.startswith("run `") and step.endswith("`") else step]
         ap[c] = {"at": at or store.now(), "by": by, "step": step, "why": f"{by}: " + textrules.short(text, 120),
@@ -244,6 +294,15 @@ def by_words(by: str) -> str:
     if by.startswith("supervisor:"):
         return f"supervisor {by.removeprefix('supervisor:')}, approving a held step in its own name"
     return "the orchestrator"
+
+
+def approved_command(t: Thread | None, command: str, run: str | None = None) -> str:
+    """Who approved this exact command on a held card that named no kind of step (FLAGGED), while that yes stands, or
+    ''. Under the lock."""
+    g = (((t or {}).get("goAheads") or {}).get("approved") or {}).get(FLAGGED)
+    if not isinstance(g, dict) or command not in [str(c) for c in g.get("commands") or []]:
+        return ""
+    return "" if _approval_spent(g, run or run_now(t), False) else str(g.get("by") or "")
 
 
 def approved_by(t: Thread | None, c: str) -> str:
@@ -639,13 +698,16 @@ def current(t: Thread | None, run: str | None = None, onward: bool = False,
         if c in policy.BY_ID and not _spent(c, g, run, onward):
             out[c] = "user"
     # a held step an approver said yes to in its own name stands like the user's yes for its kinds ("user" here is the
-    # level of the go-ahead; who gave it is approved_by), never for a kind that stays the user's alone
+    # level of the go-ahead; who gave it is approved_by), never for a kind that stays the user's alone for that approver
     for c, g in (ga.get("approved") or {}).items():
-        if c in policy.BY_ID and c not in USER_ALONE and out.get(c) != "user" and not _approval_spent(g, run, onward):
-            cmds = g.get("commands") if isinstance(g, dict) else None
-            if command is not None and (not cmds or command not in cmds):
-                continue                             # approved as another command: not this one
-            out[c] = "user"
+        if not isinstance(g, dict) or c not in policy.BY_ID or out.get(c) == "user" or _approval_spent(g, run, onward):
+            continue
+        if alone_for(str(g.get("by") or "ORCH"), [c], g.get("step")):
+            continue                                 # a kind this approver may never approve
+        cmds = g.get("commands")
+        if command is not None and (not cmds or command not in cmds):
+            continue                                 # approved as another command: not this one
+        out[c] = "user"
     said_no = {c for r in refused(t) for c in r.get("classes") or []}
     for c in everywhere()["classes"]:                # "always, in every thread" on a card; a no here still stands
         if c not in said_no:

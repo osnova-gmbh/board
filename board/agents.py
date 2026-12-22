@@ -22,7 +22,10 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # start them from a copy the board makes when it starts, never from the working folder: agents may edit the board's
 # code, and their change takes effect when the user restarts the board, like every other change to it.
 # board/ghcalls.py is there because policy.py loads it by its path (merge check), the one board file it uses.
-RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts")
+# The adapter file in deploy/vps is there because policy.py reads the provider CLI's name from it (the only place that names it).
+ADAPTER_FILES = tuple(sorted(f"deploy/vps/{p.name}" for p in (config.HERE / "deploy" / "vps").glob("*.py")
+                             if re.search(r'^CLI = "', p.read_text(encoding="utf-8"), re.M)))
+RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts", *ADAPTER_FILES)
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 
