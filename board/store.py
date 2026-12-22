@@ -155,6 +155,20 @@ def _remember_store(path: pathlib.Path, sig: tuple[str, int, int, int], repo: Sq
             del _board_stores[other]
 
 
+def ensure_decision_threads(repo: BoardStore) -> bool:
+    """The decision records (the permission cards and their answers, board.db's permissions table) are read per thread
+    (decisions.recorded_decisions: an answer stands for its thread until it closes), so each row names its thread by a
+    foreign key to the threads table: an existing database without that key is upgraded here, once (the SQL stays in
+    SqliteBoardStore.ensure_decision_threads). True when the table was rebuilt."""
+    if not isinstance(repo, SqliteBoardStore):
+        return False
+    try:
+        return repo.ensure_decision_threads()
+    except OSError as e:          # a busy or read-only database: decided as before, tried again at the next open
+        print("could not add the thread key to the decision records:", e, flush=True)
+        return False
+
+
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
     db_path = config.STATE_FILE.with_name("board.db")
@@ -165,6 +179,7 @@ def board_store() -> BoardStore:
             if cached is not None and cached[0] == sig and cached[1] is not None:
                 return cached[1]
     repo = SqliteBoardStore(db_path)
+    ensure_decision_threads(repo)
     new_sig = _db_file_sig(db_path)
     if new_sig is not None:
         with _board_store_lock:
