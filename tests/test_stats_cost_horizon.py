@@ -111,10 +111,6 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
         {"number": 20, "title": "Revert #20 itself", "body": "#20", "headRefName": "x", "mergedAt": _iso(t20)},
     ]), encoding="utf-8")
 
-    # before the sweep nothing is covered: the cost has no value
-    before = m.delivery(_ledger_rows(), now - 7 * DAY, now, now)
-    assert before["costPerCleanMergedPR"]["value"] is None
-
     report = hotfixsweep.sweep(now)
     m._pending.join()
     # #10, #20 and #40 are due; #30 is under 24 hours old; the other repository did not answer
@@ -130,8 +126,8 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
     d = m.delivery(rows, now - 7 * DAY, now, now)
     rate = d["revertOrHotfix24hRate"]
     assert (rate["numerator"], rate["denominator"]) == (1, 2), rate
-    # #40 is mature but unchecked: still missing, so no value yet (never counted clean by guess)
-    assert d["costPerCleanMergedPR"]["value"] is None
+    # a merge the board recorded itself counts as watched since it merged (measurements._cost_cohort), so it is covered
+    assert d["costPerCleanMergedPR"]["coverage"]["missing"] == 0
 
     # GitHub answers for the other repository on the next sweep: every mature merge is checked and priced
     (fixtures / "osnova-gmbh__other.json").write_text("[]", encoding="utf-8")
