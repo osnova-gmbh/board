@@ -169,6 +169,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  'PR owner/repo#N green' (the board turns such a continue into this wait itself when it can).",
         "  A next step that is the user's (a merge the policy keeps for them) still goes to them, as one question, at the",
         "  moment it can be done: put it in MESSAGE as the step, the board asks.",
+        "  When the board held back or refused a merge step of this thread, never name another merge route as the way",
+        "  on: no `/trunk merge` or `/trunk merge --direct` comment, auto-merge, merge-queue request or API merge. Each is",
+        "  the same merge step; it waits for the go-ahead of whoever decides it (ask-user for the user's, or park).",
         *([] if useronly.legacy() else [
             "  The board parks a thread only on a ground it can check, named in PUT OFF: the user's own words that put the",
             "  rest off, or the word outside when it waits for something outside the thread. Their no on a permission",
@@ -1141,6 +1144,31 @@ def own_choice(d: Decision) -> Decision:
                            + "the policy leaves this to the orchestrator: decided instead of asked"})
 
 
+# a sentence that sends the agent to merge a pull request some way: the queue's comment, auto-merge, an API merge
+MERGE_ROUTE = re.compile(r"(?i)/trunk\s+merge\b|\bgh\s+pr\s+merge\b|\bauto-?merge\b|\bmerge[\s-]+queue\b|"
+                         r"pulls/\d+/merge\b|\bgh\s+api\b[^.]*issues/\d+/comments\b[^.]*\btrunk\b")
+
+
+def merge_held(tid: str) -> dict[str, Any] | None:
+    """This thread's latest merge step, when the board held it back or refused it (waiting for a card, for the
+    orchestrator, or denied); None when there is none or it went through. Under the lock."""
+    for req in reversed(store.state.get("permissions") or []):
+        classes = (req.get("policy") or {}).get("classes") or req.get("classes") or []
+        if req.get("thread") == tid and "merge-pr" in classes:
+            return req if req.get("state") in ("waiting", "deciding", "denied") else None
+    return None
+
+
+def without_merge_routes(message: str) -> str:
+    """A continue message with the sentences that send the agent to merge some way taken out ('' when nothing
+    concrete is left)."""
+    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n", message or "") if s.strip()]
+    keep = " ".join(s for s in parts if not MERGE_ROUTE.search(s))
+    if keep == " ".join(parts):
+        return message
+    return "" if len(keep) < 20 or GENERIC.match(keep) else keep
+
+
 def without_refused(message: str, t: Thread, declared: tuple[str, ...] | list[str] = ()) -> tuple[str, dict[str, Any] | None]:
     """A continue message with what the user refused on a card taken out: (what is left of it, the refusal it ran
     into). The sentences that carry the refused step word for word, or tell the agent to do a kind of step the user
@@ -1859,6 +1887,24 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             else:
                 kind, reason = "park", reason + " · the user said no to this step on a card: not sent and not asked again"
                 d["waits_for"], d["options"] = waits_for_no(no), []
+    if kind == "continue" and message and not GENERIC.match(message):
+        with store.lock:
+            held_merge = merge_held(tid)
+        rest = without_merge_routes(message) if held_merge else message
+        if held_merge and rest != message:
+            # the board held back or refused this thread's merge step: no other merge route is the way on (22 Dec:
+            # after `gh pr merge --admin` was held, the engine named `/trunk merge` and the queue landed the PR)
+            step = textrules.short(permissions.step_text(held_merge), 120)
+            d["blocked"] = step
+            if rest:
+                message = rest
+                refused += (f" The board held back this thread's merge step ({step}): don't merge another way (no "
+                            "/trunk merge comment, auto-merge, merge queue or API merge); it waits for its go-ahead.")
+                reason += " · the board took out another merge route around a held merge step"
+            else:
+                kind, reason = "park", reason + " · the board held back the merge step: no other merge route is sent"
+                d["waits_for"] = f"The go-ahead for the merge step the board held back ({step})."
+                d["options"] = []
     if kind == "continue":
         with store.lock:
             need = {} if not message or GENERIC.match(message) else grants.missing(preview, message, declared)

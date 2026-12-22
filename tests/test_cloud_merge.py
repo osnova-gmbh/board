@@ -675,6 +675,55 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(got.action, "allow")
         self.assertEqual(self.queue_requests(), [])
 
+    def test_an_agents_trunk_comment_is_the_same_merge_step_as_its_admin_merge(self):
+        """22 Dec: the board held an agent's admin merge, the agent posted `/trunk merge`, and the queue landed it.
+        Each of the queue's comments is the admin merge's step for policy: the same classes, the same verdict."""
+        from board import policy
+
+        def verdict(command):
+            self.publish_github_state()
+            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"])
+
+        admin = f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}"
+        comments = ['gh pr comment 12 --body "/trunk merge"', 'gh pr comment 12 --body "/trunk merge --direct"',
+                    "gh pr comment 12 --body 'LGTM\n/trunk merge'"]
+        api = ['gh api repos/osnova-gmbh/board/issues/12/comments -f body="/trunk merge"',
+               "gh api -X POST repos/osnova-gmbh/board/issues/12/comments --raw-field 'body=/trunk merge --direct'"]
+        # No admin-merge rule: the admin merge waits for the user, and so does every queue comment.
+        self.write_policy(admin=False)
+        held = verdict(admin)
+        self.assertEqual((held.action, set(held.classes)), ("user", {"merge-pr", "skip-checks"}))
+        for command in comments + api:
+            with self.subTest(command=command):
+                got = verdict(command)
+                self.assertEqual((got.action, set(got.classes)), (held.action, set(held.classes)))
+        # A red head: the admin merge is refused, and so is the queue comment, with the same reason.
+        self.write_policy(admin=True)
+        self.pr["statusCheckRollup"] = [{"name": "tests", "conclusion": "FAILURE"}]
+        refused = verdict(admin)
+        self.assertEqual(refused.action, "refuse")
+        for command in comments:
+            with self.subTest(command=command, head="red"):
+                self.assertEqual((verdict(command).action, verdict(command).why), ("refuse", refused.why))
+        # A green head under the rule: the admin merge goes through, and so does the comment (the API comment is
+        # read by no green check, so it stays with the user: stricter, never looser).
+        self.pr["statusCheckRollup"] = [{"name": "tests", "conclusion": "SUCCESS"}]
+        self.assertEqual(verdict(admin).action, "allow")
+        for command in comments:
+            self.assertEqual(verdict(command).action, "allow", command)
+        for command in api:
+            self.assertEqual(verdict(command).action, "user", command)
+        # Words about the queue are no request: an ordinary comment is no merge step.
+        self.assertEqual(verdict('gh pr comment 12 --body "Please do not run /trunk merge yet"').action, "none")
+        self.assertEqual(self.queue_requests(), [])
+
+    def test_the_boards_own_trunk_submission_still_queues(self):
+        for mode in ("trunk", "trunk-direct"):
+            with self.subTest(mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
+                result = self.request_merge()
+                self.assertTrue(result["ok"] and result["queued"], result)
+        self.assertEqual([c[-1] for c in self.queue_requests()], ["/trunk merge", "/trunk merge --direct"])
+
     def test_an_unreadable_description_merges_nothing_and_the_board_looks_again(self):
         self.pr_text_error = "HTTP 502: Bad Gateway"
         info = {}
