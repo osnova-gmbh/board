@@ -22,8 +22,9 @@ def flush_events(now_s: float | None = None) -> str | None:
             return None
         if min(e["at"] + events.level_delay(str(e.get("level"))) for e in box["pending"]) > now_s:
             return None                                  # nothing is due yet
-        if "ORCH" in store.procs or o.get("run") == "running" or any(isinstance(m, dict) and m.get("thread") == "ORCH" and m.get("state") == "queued" for m in store.state["messages"]):
-            return None                                  # never interrupt ORCH; events keep merging meanwhile
+        if ("ORCH" in store.procs or o.get("run") == "running" or any(isinstance(m, dict) and m.get("thread") == "ORCH" and m.get("state") == "queued" for m in store.state["messages"])) \
+                and not intake.takes_board(o):
+            return None                                  # never interrupt ORCH; events keep merging meanwhile (unless its intake lane is free)
         evs = sorted(box["pending"], key=lambda e: (events.level_delay(str(e.get("level"))), e["at"]))
         mk = fence.new_marker()
         text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}). {fence.RULE}\n" + fence.block("The events", " · ".join(
@@ -36,7 +37,11 @@ def flush_events(now_s: float | None = None) -> str | None:
                   "levels": [e.get("level") for e in evs]})
     done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
     extra: dict[str, Any] = {"batches": done} if done else {}
+    about = list(dict.fromkeys(str(e["thread"]) for e in evs if e.get("thread") and e.get("thread") != "ORCH"))
+    if about:
+        extra["about"] = about                           # the threads they concern: one lane per thread (board/intake.py)
     threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", **extra)
+    intake.offer(immediate=True)                         # a busy main run: its intake lane takes them now
     return text
 
 

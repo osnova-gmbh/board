@@ -670,6 +670,10 @@ class Events(Base):
         self.assertFalse(events.record_event("T1", "continue", "x"))
 
     def test_not_while_orch_running_then_merged(self):
+        # with the intake lane off for board notes (W2.4: a free lane takes them at once, tests/test_orch_intake.py)
+        saved = config.setting
+        self.addCleanup(setattr, config, "setting", saved)
+        config.setting = lambda name, default=None: False if name == "orch_intake_board" else saved(name, default)
         t0 = time.time()
         events.record_event("T1", "ask-user", "first", "now", now_s=t0)
         store.procs["ORCH"] = object()
