@@ -215,6 +215,53 @@ def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: p
     assert _git(custom_hooks_repo, "config", "--local", "--get", "core.hooksPath", check=False).stdout.strip() == ""
 
 
+def test_light_selection_keeps_changed_tests_and_symbol_matches_and_drops_imports_and_mentions() -> None:
+    reasons = {
+        "tests/test_new.py": ["changed test file"],
+        "tests/test_symbol.py": ["symbol compute_total"],
+        "tests/test_route.py": ["route /api/widget-ping"],
+        "tests/test_imports.py": ["imports app"],
+        "tests/test_caller.py": ["caller of app.compute_total via billing"],
+        "tests/test_text.py": ["references app.py"],
+    }
+    kept = pre_pr_check.light_tests(list(reasons), reasons)
+    assert kept == ["tests/test_new.py", "tests/test_symbol.py", "tests/test_route.py"]
+    assert pre_pr_check.light_tests(["tests/test_unknown.py"], {}) == []
+
+
+def test_pre_push_hook_is_light_for_feature_branches_and_wide_for_main(tmp_path: pathlib.Path) -> None:
+    origin, local = _setup_mini_repo(tmp_path)
+    assert cloud.ensure_hooks(str(local)) is True
+    _git(local, "push", "origin", "main:staging")
+    _git(local, "fetch", "origin")
+    _git(local, "checkout", "-b", "feat/light-push")
+    (local / "app.py").write_text(
+        'def compute_total(value: int) -> int:\n    return value + 1\n\n\n'
+        'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong-light"\n    return "miss"\n',
+        encoding="utf-8",
+    )
+    _git(local, "commit", "-am", "light change")
+    feature = _git(local, "push", "-u", "origin", "feat/light-push", check=False, safe=False)
+    out = feature.stdout + feature.stderr
+    assert feature.returncode == 0, out
+    assert "light run" in out
+    feature_batches = [line for line in out.splitlines() if "-m pytest" in line]
+    assert feature_batches and all("tests/test_app.py" not in line for line in feature_batches), out
+    # A feature branch is compared with staging, where it lands, when the clone knows origin/staging.
+    evidence_doc = json.loads((local / ".git" / "pre-pr-evidence.json").read_text(encoding="utf-8"))
+    assert evidence_doc["base"]["ref"] == "origin/staging", evidence_doc["base"]
+    assert _git(origin, "rev-parse", "refs/heads/feat/light-push").stdout.strip() == _git(local, "rev-parse", "HEAD").stdout.strip()
+
+    # The same tree pushed to main is judged by the wide selection: the light receipt does not cover it, so the
+    # wide set, with the import-only tests/test_app.py, runs instead of a cache hit.
+    to_main = _git(local, "push", "origin", "HEAD:refs/heads/main", check=False, safe=False)
+    out_main = to_main.stdout + to_main.stderr
+    assert to_main.returncode == 0, out_main
+    assert "light run" not in out_main
+    assert "Pass cache rejected" in out_main and "Pass cache hit" not in out_main, out_main
+    assert any("-m pytest" in line and "tests/test_app.py" in line for line in out_main.splitlines()), out_main
+
+
 def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_deletes(tmp_path: pathlib.Path) -> None:
     origin, local = _setup_mini_repo(tmp_path)
     assert cloud.ensure_hooks(str(local)) is True
@@ -1251,3 +1298,41 @@ def test_chromium_probe_honours_an_installed_board_chromium(tmp_path, monkeypatc
         chrome.chmod(0o644)
         monkeypatch.setenv("BOARD_CHROMIUM", str(chrome))
         assert pre_pr_check.playwright_chromium_available() is False
+
+
+def test_light_selection_keeps_users_of_a_changed_helper_and_names_what_it_leaves(tmp_path: pathlib.Path) -> None:
+    """A broken shared helper must fail the light run, and what light leaves to main shows as a deferred risk."""
+    _origin, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "tests/support_widgets.py", "def make_widget() -> str:\n    return 'w'\n", "helper")
+    _commit_change(local, "tests/test_uses_helper.py",
+                   "from support_widgets import make_widget\n\n\ndef test_widget() -> None:\n    assert make_widget() == 'w'\n",
+                   "helper user")
+    _commit_change(local, "settings.yml", "level: 1\n", "settings")
+    _commit_change(local, "tests/test_settings_file.py",
+                   "import pathlib\n\n\ndef test_settings_file() -> None:\n    assert pathlib.Path('settings.yml').name\n",
+                   "settings mention")
+    _git(local, "push", "origin", "main")
+
+    _git(local, "checkout", "-b", "feat/helper")
+    _commit_change(local, "tests/support_widgets.py", "def make_widget() -> str:\n    return 'w2'\n", "helper edit")
+    wide = _paths(_evidence(local)["selected_tests"])
+    light = _evidence(local, "--light")
+    assert "tests/test_uses_helper.py" in wide
+    assert "tests/test_uses_helper.py" in _paths(light["selected_tests"])
+
+    _git(local, "checkout", "-b", "feat/settings", "main")
+    _commit_change(local, "settings.yml", "level: 2\n", "settings edit")
+    wide = _paths(_evidence(local)["selected_tests"])
+    light = _evidence(local, "--light")
+    left = [t for t in wide if t not in _paths(light["selected_tests"])]
+    assert left, (wide, light["selected_tests"])
+    assert any(r.startswith("light run: ") and left[0] in r for r in light["deferred_risks"]), light["deferred_risks"]
+
+
+def test_light_list_json_prints_only_json_on_stdout() -> None:
+    """The affected-tests job parses `--light --list --json` output: the light-run note goes to stderr."""
+    out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "pre_pr_check.py"), "--light", "--list", "--json",
+                          "--base", "HEAD^1"],
+                         cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    json.loads(out.stdout)
