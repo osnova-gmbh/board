@@ -74,12 +74,13 @@ Send `POST <base_url>/api/threads/new` with:
     existing folder path on the Board host when targeting a specific repo.
   - `cloud` (required): `true` unless the task needs the PC (`false` + `local_why`).
   - `engine` (required): `"claude"`, `"codex"`, `"antigravity"` or `"pi"`.
-  - `size` (required): `"small"`, `"medium"`, `"large"`, `"hierarchical"` (Claude:
-    small/medium Sonnet, large/hierarchical Opus).
+  - `size` (required): `"tiny"`, `"small"`, `"medium"`, `"large"`, `"hierarchical"`
+    (Claude: tiny/small/medium Sonnet, large/hierarchical Opus).
   - `model`: optional (or `cloud_model`); `"haiku"` only for really small work with
     nothing to get wrong (a status text, a label, a one-line doc fix).
   - `effort` (`low`..`max`), `ultracode` (bool), `speed` (`normal`/`fast`): optional;
-    effort follows the model by default (Opus medium, Sonnet high, Haiku high).
+    effort follows the model by default (Opus medium, Sonnet high, Haiku high); what an
+    engine can't do is refused or left out with a note (docs/relay.md has the table).
   - `research`: optional boolean (`true` for research/report/review threads so
     Board extracts a digest and recommended follow-up actions).
   - `start_when`: optional list of conditions for deferred dispatch, e.g.:

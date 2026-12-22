@@ -7,11 +7,12 @@ The page's own new-thread form is no brief: it sends the user's message and the 
 
 ultracode and speed are mapped per engine (ENGINE_FEATURES): an engine without the feature runs the thread anyway and
 the board writes one decision-log line that it ignored the field (ignored())."""
+import re
 from typing import Any
 
 from . import engines
 
-SIZES = ("small", "medium", "large", "hierarchical")
+SIZES = ("tiny", "small", "medium", "large", "hierarchical")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 SPEEDS = ("normal", "fast")
 
@@ -46,16 +47,19 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
 }
 REQUIRED = tuple(k for k, v in FIELDS.items() if v[1])
 
-# What each engine does with a brief's effort, ultracode and speed. effort: how the engine takes it (Claude --effort,
-# Codex model_reasoning_effort as agents.codex_effort maps it today); ultracode, speed: whether the engine has it.
-# Codex, Antigravity and Pi are left as they run today until the research note on their options lands.
+# What each engine does with a brief's effort, ultracode and speed, locally and in its cloud (docs/relay.md has the
+# table). effort: how the engine takes it; ultracode, speed: whether it has the feature there.
 ENGINE_FEATURES: dict[str, dict[str, Any]] = {
-    engines.CLAUDE: {"effort": "claude --effort (agents.thread_effort)", "ultracode": True,
-                     "speed": True},          # fast: "fastMode" in --settings, local runs only
-    engines.CODEX: {"effort": "model_reasoning_effort (agents.codex_effort: max -> xhigh)", "ultracode": False, "speed": False},
-    engines.ANTIGRAVITY: {"effort": "agy --effort (engines/antigravity.py EFFORT)", "ultracode": False, "speed": False},
-    engines.PI: {"effort": "pi --thinking (engines/pi.py THINKING)", "ultracode": False, "speed": False},
+    engines.CLAUDE: {"effort": "--effort / session_context.effort", "ultracode": "--settings ultracode / xhigh in the cloud",
+                     "speed": "--settings fastMode on Opus 5.5 and Fable 5.2, local runs only"},
+    engines.CODEX: {"effort": "model_reasoning_effort, passed through (none in the cloud)",
+                    "ultracode": "effort ultra where the model advertises it (local only)",
+                    "speed": "service_tier: ultrafast where the model advertises it, else priority (local only)"},
+    engines.ANTIGRAVITY: {"effort": "agy --effort / ACP thought_level", "ultracode": "", "speed": ""},
+    engines.PI: {"effort": "pi --thinking (Pi clamps it)", "ultracode": "", "speed": ""},
 }
+# Claude models without the xhigh effort ultracode needs (Haiku 4.5 has no effort levels at all)
+CLAUDE_NO_XHIGH = re.compile(r"claude-(haiku|sonnet|opus)-[1-4]\b|claude-[1-4]")
 
 
 def _type_name(kind: Any) -> str:
@@ -90,16 +94,44 @@ def check(body: Any) -> str:
     return ""
 
 
-def ignored(engine: str, body: dict[str, Any], cloud: bool = False) -> list[str]:
-    """The brief's fields the engine has no feature for (ultracode, speed fast): the thread runs without them. A
-    Claude cloud session has ultracode (at xhigh) but no fast mode."""
-    have = dict(ENGINE_FEATURES.get(engine, {}))
-    if cloud:
-        have["speed"] = False
-    out = []
-    if body.get("ultracode") is True or str(body.get("effort") or "").lower() == "ultracode":
-        if not have.get("ultracode"):
-            out.append("ultracode")
-    if str(body.get("speed") or "").lower() == "fast" and not have.get("speed"):
-        out.append("speed")
-    return out
+def plan(engine: str, cloud: bool, body: dict[str, Any], model: str = "") -> tuple[str, dict[str, Any], list[str]]:
+    """What the engine makes of the brief's effort, ultracode and speed: (why it is refused, '' when it is not; the
+    thread's fields; notes for the decision log and the run's ledger row). Refused: ultracode where the model can't take
+    it. Ignored with a note: what the engine (or its cloud) has no control for. model: the one the thread will start on,
+    '' when unknown."""
+    effort = str(body.get("effort") or "").strip().lower()
+    ultracode = body.get("ultracode") is True or effort == "ultracode"
+    effort = "" if effort == "ultracode" else effort
+    speed = str(body.get("speed") or "").strip().lower()
+    fields: dict[str, Any] = {}
+    notes: list[str] = []
+    where = f"{engine} {'cloud' if cloud else 'local'}"
+    if effort:
+        if engine == engines.CODEX and cloud:
+            notes.append(f"effort {effort} left out: Codex Cloud takes no effort")
+        else:
+            fields["effort"], fields["briefEffort"] = effort, True     # (older threads all carry a written "high")
+    if ultracode:
+        if engine == engines.CLAUDE:
+            if CLAUDE_NO_XHIGH.search(model):
+                return f"ultracode needs a model with xhigh effort, and {model} has none", {}, []
+            fields["ultracode"] = True
+            if cloud:
+                notes.append("ultracode in a cloud session runs at xhigh (the cloud documents no ultracode)")
+        elif engine == engines.CODEX and not cloud:
+            from . import config
+            efforts = config.codex_efforts(model) if model else None
+            if efforts is not None and "ultra" not in efforts:
+                return f"ultracode on Codex runs at effort ultra, and {model} doesn't offer it", {}, []
+            fields["ultracode"] = True
+            notes.append("ultracode runs as Codex effort ultra" + (f" (in place of effort {effort})" if effort else ""))
+        else:
+            notes.append(f"ultracode left out: {where} has no ultracode")
+    if speed:
+        if speed == "fast" and (cloud or engine in (engines.PI, engines.ANTIGRAVITY)):
+            notes.append(f"speed fast left out: {where} has no speed control")
+        elif speed == "normal" and engine in (engines.PI, engines.ANTIGRAVITY):
+            pass
+        else:
+            fields["speed"] = speed
+    return "", fields, notes

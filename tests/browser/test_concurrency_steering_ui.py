@@ -373,7 +373,8 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
                 resp = page.request.post(
                     f"{url}/api/threads/new",
                     headers={"Origin": url},
-                    data={"title": f"{eng} work", "cwd": str(work_dir), "first_message": msg_txt, "engine": eng, "cloud": False},
+                    data={"title": f"{eng} work", "cwd": str(work_dir), "first_message": msg_txt, "engine": eng, "size": "small",
+                          "cloud": False},
                 )
                 assert resp.ok, resp.text()
                 tid = resp.json()["thread"]
@@ -497,7 +498,8 @@ def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
             resp = page.request.post(
                 f"{url}/api/threads/new",
                 headers={"Origin": url},
-                data={"title": "Held worker", "cwd": str(work_dir), "first_message": "HOLD_OPEN worker task", "engine": "codex", "cloud": False},
+                data={"title": "Held worker", "cwd": str(work_dir), "first_message": "HOLD_OPEN worker task", "engine": "codex",
+                      "size": "small", "cloud": False},
             )
             assert resp.ok, resp.text()
             work_tid = resp.json()["thread"]

@@ -298,6 +298,10 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
+        # what of the thread's brief its engine left out or ran weaker (board/brief.py), so the stats show what ran
+        notes = [*(t.get("briefNotes") or []), *((t.get("runNotes") or []) if row["engine"] == engines.CLAUDE else [])]
+        if notes:
+            row["notes"] = notes
         if gen := _safe(generations.record):
             row["gen"] = gen
         gone = missing(row)
