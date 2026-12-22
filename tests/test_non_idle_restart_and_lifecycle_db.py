@@ -465,16 +465,16 @@ def test_failed_restart_resumes_paused_log_readers_without_losing_output(tmp_pat
                 assert "before failed restart" in (m.get("live") or "")
 
                 # Force a genuine OS error during _restart_board() AFTER _wait_readers_paused() pauses readers:
-                # turning board-server.log into a directory causes open(..., "a") to raise OSError.
-                blocker = config.LOGS / "board-server.log"
-                blocker.mkdir(parents=True, exist_ok=True)
+                # A file in place of the handoff directory prevents creation of the session file.
+                blocker = config.DATA / "runtime"
+                blocker.touch(exist_ok=False)
                 raised_type = ""
                 try:
                     runs.restart_board(wait_s=2.0, reason="simulated-failure")
                 except OSError as exc:
                     raised_type = type(exc).__name__
                 finally:
-                    blocker.rmdir()
+                    blocker.unlink()
 
                 assert raised_type, "restart_board must propagate the OSError"
                 assert not quiet.RESTARTING.is_set(), "RESTARTING must clear after failed restart"
