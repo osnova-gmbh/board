@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import assessments, agents, buttons, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, config, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -37,8 +37,10 @@ def summary_engines(thread_eng: Any = "") -> list[str]:
     the primary one. An engine the settings left out is never started for it."""
     configured = continuity.order("work") if continuity.enabled() else []
     if not configured:
-        eng = str(thread_eng or "") or agents.agents_engine()
-        configured = [eng]
+        if not isinstance(config.settings().get("agents"), str):
+            # the settings name no engine at all: every engine this PC has may write the note, the paid one last
+            return continuity.paid_last([engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI])
+        configured = [str(thread_eng or "") or agents.agents_engine()]
     return list(dict.fromkeys(configured))
 
 

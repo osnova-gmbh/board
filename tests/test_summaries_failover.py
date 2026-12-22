@@ -61,6 +61,12 @@ class SummaryFailover(unittest.TestCase):
         self.assertEqual(calls, ["claude", "antigravity"])
         self.assertIn("claude: usage limit", str(ctx.exception))
 
+    def test_with_no_engine_named_in_the_settings_claude_may_write_the_note(self):
+        settings()
+        self.assertEqual(summaries.summary_engines(""), ["claude", "codex", "antigravity", "pi"])
+        settings(agents="claude")
+        self.assertEqual(summaries.summary_engines(""), ["claude"])
+
     def test_none_left_in_the_order_says_why(self):
         settings(continuity={"enabled": True, "order": {"work": ["claude"]}})
         with patch.object(continuity, "is_out", return_value=True), patch.object(engines, "get") as get:
