@@ -61,6 +61,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--admin-ip", help="the IPv4 address SSH may come from (not with --no-public-ssh)")
     ap.add_argument("--no-public-ssh", action="store_true",
                     help="no SSH rule at all: SSH reaches the machine over the tailnet only (needs --user-data)")
+    ap.add_argument("--force-close-ssh", action="store_true",
+                    help="with --no-public-ssh on a VPS that already exists: remove its SSH rule anyway (only when it is "
+                         "already in the tailnet: its user-data does not run again)")
     ap.add_argument("--image", help="a snapshot id taken by server_lifecycle.py (default: the stock Ubuntu image)")
     ap.add_argument("--user-data", help="a filled cloud-init file (deploy/vps/render_cloud_init.py) run on first boot")
     a = ap.parse_args(argv)
@@ -82,8 +85,11 @@ def main(argv: list[str]) -> int:
         print("--admin-ip is required (or --no-public-ssh with --user-data)", file=sys.stderr)
         return 2
     else:
-        ip = ipaddress.ip_address(a.admin_ip)
-        if ip.version != 4 or not ip.is_global:
+        try:
+            ip = ipaddress.ip_address(a.admin_ip)
+        except ValueError:
+            ip = None
+        if ip is None or ip.version != 4 or not ip.is_global:
             print("--admin-ip: a public IPv4 address", file=sys.stderr)
             return 2
     user_data = None
@@ -98,12 +104,18 @@ def main(argv: list[str]) -> int:
             return 2
         user_data = str(ud)
 
+    existed = vps.server_exists(a.name)
+    if existed and a.no_public_ssh and not a.force_close_ssh:
+        # its firewall would lose the SSH rule, and user-data runs on a new machine's first boot only: nothing would
+        # join an existing VPS to the tailnet, so it could end up unreachable
+        print(f"{a.name} already exists: --no-public-ssh would remove its SSH rule, and --user-data does not run on it "
+              f"again. Check that {a.name} shows in `tailscale status`, then add --force-close-ssh.", file=sys.stderr)
+        return 2
     key = vps.ensure_ssh_key(pub, f"owner-{time.strftime('%Y%m%d')}")
     print(f"ssh key: {key}")
     fw = f"{a.name}-fw"
     firewall_id = vps.ensure_firewall(fw, rules(None if a.no_public_ssh else a.admin_ip))
 
-    existed = vps.server_exists(a.name)
     if not existed:
         for loc in [x.strip() for x in a.location.split(",") if x.strip()]:
             print(f"creating {a.name} ({a.type} in {loc}) ...")
