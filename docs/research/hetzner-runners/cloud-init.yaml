@@ -422,7 +422,7 @@ write_files:
         --tmpfs /tmp:rw,nosuid,nodev,size=2g \
         -e "RUNNER_NAME=${RUNNER_NAME}" \
         "${RUNNER_IMAGE}" \
-        /bin/sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG && export ACTIONS_RUNNER_INPUT_JITCONFIG && exec /home/runner/run.sh' \
+        /bin/sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG && export ACTIONS_RUNNER_INPUT_JITCONFIG && exec /home/person/run.sh' \
         < <(printf '%s\n' "${ENCODED_JIT}")
 
   - path: /etc/systemd/system/gha-runner@.service

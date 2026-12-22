@@ -24,7 +24,7 @@ HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"],
              "commands": {"production": [r"^docker\s+restart\s+shop-live\b"]}}
 STRICT = {"preset": "strict"}
 COHORT = "python scripts/ci/release_cohort.py; echo gate=$?"           # T04, 9 Dec: read as production
-HASH = "sha256sum /c/Users/me/.codex/auth.json"                         # T03, 9 Dec: read as reading out a key
+HASH = "sha256sum /c/Users/person/.codex/auth.json"                         # T03, 9 Dec: read as reading out a key
 
 
 def stamp():

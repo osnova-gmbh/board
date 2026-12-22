@@ -3,8 +3,8 @@
 # Stage the reviewed deployment bundle under /root/board-deploy as described in docs/vps.md before every update.
 #   BOARD_BRANCH=main bash /root/board-deploy/setup-server.sh
 # What it does: system packages (git, gh, Node 22, Tailscale, Azure CLI, hcloud, build tools), a `board` user without
-# sudo, uv, Claude Code, Codex and Antigravity for that user, the board's checkout in /home/board/board (BOARD_BRANCH,
-# default main), its data in /home/board/board-data, the board.service unit, and the board-relay command. It signs
+# sudo, uv, Claude Code, Codex and Antigravity for that user, the board's checkout in the board user's home, ~/board (BOARD_BRANCH,
+# default main), its data in ~/board-data, the board.service unit, and the board-relay command. It signs
 # nothing in: the owner signs in to Tailscale, GitHub, Claude, Codex, Antigravity, Azure and Hetzner afterwards
 # (docs/vps.md, "Sign-ins").
 set -euo pipefail
@@ -77,7 +77,8 @@ systemctl reload ssh || systemctl reload sshd || true
 step "the board's user ($U, no sudo)"
 id "$U" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$U"
 # Only the unprivileged user writes below its home, including on repeat installs.
-sudo -u "$U" -H install -d -m 0700 /home/board/{.ssh,board-data,work}
+BH=$(getent passwd "$U" | cut -d: -f6)
+sudo -u "$U" -H install -d -m 0700 "$BH"/{.ssh,board-data,work}
 if [ -s /root/.ssh/authorized_keys ]; then
     sudo -u "$U" -H sh -c 'umask 077; cat > "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys"' < /root/.ssh/authorized_keys
 fi
@@ -108,7 +109,8 @@ as_board 'cd ~/board && uv sync --no-dev -q && .venv/bin/python -c "import pydan
 step "service and relay command"
 install -d -m 0755 /etc/board
 [ -f /etc/board/board.env ] || printf '# BOARD_TAILNET_HOST and BOARD_TAILNET_USERS: written by deploy/linux/enable-tailnet.sh\n' > /etc/board/board.env
-install -m 0644 "$D/board.service" /etc/systemd/system/board.service
+sed "s|@BOARD_HOME@|$BH|g" "$D/board.service" > /etc/systemd/system/board.service
+chmod 0644 /etc/systemd/system/board.service
 install -m 0755 "$D/board-relay" /usr/local/bin/board-relay
 install -m 0755 "$D/hcloud-use-token" /usr/local/bin/hcloud-use-token
 systemctl daemon-reload

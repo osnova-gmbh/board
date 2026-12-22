@@ -416,11 +416,11 @@ class ReadsAndSecrets(unittest.TestCase):
         for tool, inp in (("Read", {"file_path": ".env"}), ("Read", {"file_path": "src/.env.local"}),
                           ("Read", {"file_path": "certs/server.pem"}), ("Read", {"file_path": "deploy.key"}),
                           ("Read", {"file_path": "~/.ssh/id_ed25519"}), ("Read", {"file_path": "id_rsa"}),
-                          ("Read", {"file_path": "/home/u/.aws/credentials"}), ("Read", {"file_path": ".git-credentials"}),
+                          ("Read", {"file_path": "/home/person/.aws/credentials"}), ("Read", {"file_path": ".git-credentials"}),
                           ("Read", {"file_path": ".npmrc"}), ("Read", {"file_path": ".pypirc"}),
-                          ("Read", {"file_path": r"C:\Users\u\AppData\Roaming\GitHub CLI\hosts.yml"}),
-                          ("Read", {"file_path": "/home/u/.config/gh/hosts.yml"}), ("Read", {"file_path": "/home/u/.codex/auth.json"}),
-                          ("Read", {"file_path": "/home/u/.claude/.credentials.json"}), ("Grep", {"pattern": "x", "glob": "*.pem"}),
+                          ("Read", {"file_path": r"C:\Users\person\AppData\Roaming\GitHub CLI\hosts.yml"}),
+                          ("Read", {"file_path": "/home/person/.config/gh/hosts.yml"}), ("Read", {"file_path": "/home/person/.codex/auth.json"}),
+                          ("Read", {"file_path": "/home/person/.claude/.credentials.json"}), ("Grep", {"pattern": "x", "glob": "*.pem"}),
                           ("Glob", {"pattern": "**/.env"}), ("Bash", {"command": "cat .env"}), ("Bash", {"command": "type .npmrc"})):
             self.assertTrue(permissions.secret_request(tool, inp), (tool, inp))
             self.assertFalse(permissions.auto_allow(t, self.req(tool, **inp)), (tool, inp))
@@ -435,7 +435,7 @@ class ReadsAndSecrets(unittest.TestCase):
         for cmd in ("cat src/a.py", "ls", "rg -n TODO src", "head -n 5 README.md", "grep -rn x ."):
             self.assertTrue(permissions.safe_command(cmd, cwd), cmd)
         for cmd in ("cat /etc/passwd", "cat ../x", "cat .env", "rg --glob=*.pem x", "rg -f ~/.ssh/id_rsa x",
-                    "Get-Content -Path:C:\\Users\\u\\.ssh\\id_rsa", "ls ~", "cat %USERPROFILE%\\x", "find / -name x"):
+                    "Get-Content -Path:C:\\Users\\person\\.ssh\\id_rsa", "ls ~", "cat %USERPROFILE%\\x", "find / -name x"):
             self.assertFalse(permissions.safe_command(cmd, cwd), cmd)
         self.assertFalse(permissions.safe_command("cat src/a.py"), "without a known folder, nothing passes")
 
@@ -480,7 +480,7 @@ class NetworkPaths(Server):
     def test_is_unc(self):
         for p in (r"\\server\share", "//server/share", r"\\?\UNC\server\share", r"\??\UNC\server\share"):
             self.assertTrue(config.is_unc(p), p)
-        for p in (r"C:\work", "/home/u", "relative/x", ""):
+        for p in (r"C:\work", "/home/person", "relative/x", ""):
             self.assertFalse(config.is_unc(p), p)
 
     def test_endpoints_refuse_them(self):

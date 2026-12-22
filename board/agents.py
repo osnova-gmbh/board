@@ -724,7 +724,7 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
     folder, policy_sha = runtime()
     edits = edit_rules(never=False)
 
-    def path(rule: str) -> str:                 # "Edit(//c/x/y)" -> "c:/x/y"; "Edit(///home/x)" -> "/home/x"
+    def path(rule: str) -> str:                 # "Edit(//c/x/y)" -> "c:/x/y"; "Edit(///home/person)" -> "/home/person"
         s = rule[rule.index("(") + 1:-1]
         s = s[1:] if s.startswith("//") else s
         m = re.match(r"^/([a-z])/(.*)$", s)

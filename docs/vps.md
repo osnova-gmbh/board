@@ -7,8 +7,8 @@
 | Piece | Where | Reached how |
 |---|---|---|
 | The board (`board.service`, user `board`, no sudo) | the server, `127.0.0.1:7820` only | never from the internet |
-| Its checkout and data | `/home/board/board`, `/home/board/board-data` | over SSH |
-| Agent runs (Claude Code, Codex) | the server, as user `board`, folders under `/home/board/work` | through the board |
+| Its checkout and data | `/home/person/board`, `/home/person/board-data` | over SSH |
+| Agent runs (Claude Code, Codex) | the server, as user `board`, folders under `/home/person/work` | through the board |
 | Cloud threads | Anthropic's and OpenAI's clouds, started by the board on the server | through the board |
 | The page and the app | the owner's laptop and phone | `https://<server>.<tailnet>.ts.net` over Tailscale |
 | The owner's relay (their Claude chats) | the owner's PC | `ssh board@<server> board-relay ...` |
@@ -178,7 +178,7 @@ echo "what is running?" | ssh -i ~/.ssh/id_board board@<tailnet IP> board-relay 
 ssh -i ~/.ssh/id_board board@<tailnet IP> board-relay post /api/threads/new - < body.json
 ```
 
-`body.json`: `title`, `first_message`, `cwd` (a folder on the server, e.g. `/home/board/work/<repo>`), `engine`,
+`body.json`: `title`, `first_message`, `cwd` (a folder on the server, e.g. `/home/person/work/<repo>`), `engine`,
 `cloud`, `size`. Reads: `GET https://<server>.<tailnet>.ts.net/` for the cookie, then `/api/state`. Writes go
 through `board-relay`, not the page cookie: over Tailscale the board cannot tell the owner's browser from another
 program on the owner's device.

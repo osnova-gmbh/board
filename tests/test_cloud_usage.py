@@ -81,7 +81,7 @@ LOG = """HTTP 200
 {"session_id":"cse_1","events_fetched":9,"events_shown":7,"next_cursor":null}
 
 [2026-12-11T16:26:01.735508Z] user: carry on
-[2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/user
+[2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/person
 [2026-12-11T16:26:04.100000Z] tool_use Bash: {"command":"git status"}
 [2026-12-11T16:26:04.200000Z] tool_result: On branch feat/x nothing to commit, working tree clean
 [2026-12-11T16:26:04.711433Z] assistant: Pushed feat/x; the pull request is open.
@@ -166,7 +166,7 @@ class TheRunner(unittest.TestCase):
         real = REAL_HEAD
         for other in ['tool_use Bash: {"command":"echo BOARD_USAGE',
                       "tool_use Bash: {\"command\":\"python3 - '2026-12-11T16:25:00.000000' 'ffffffffffffffff' <<'EOF'",
-                      'tool_use Read: {"file_path":"/home/user/notes.txt']:
+                      'tool_use Read: {"file_path":"/home/person/notes.txt']:
             with self.subTest(other=other):
                 out, _ = self.run_main(LOG.replace(real, other, 1))
                 self.assertFalse(any(e.get("type") == "turn.completed" for e in out))

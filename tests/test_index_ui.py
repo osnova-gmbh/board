@@ -510,8 +510,8 @@ class BareLinks(unittest.TestCase):
         self.assertIn(">the PR</a>", html)
 
     def test_bare_windows_path_uses_the_open_action(self):
-        html = self.md(r"written to C:\Users\me\board\index.html.")
-        self.assertIn(r'<a href="#" class="loc" data-open="C:\Users\me\board\index.html"', html)
+        html = self.md(r"written to C:\Users\person\board\index.html.")
+        self.assertIn(r'<a href="#" class="loc" data-open="C:\Users\person\board\index.html"', html)
         self.assertIn("</a>.", html)
 
     def inl(self, s):
