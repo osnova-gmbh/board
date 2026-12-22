@@ -82,9 +82,24 @@ def record(c, kind, text, **extra):
     d = pathlib.Path(c.get("dir") or ".")
     try:
         d.mkdir(parents=True, exist_ok=True)
-        with open(d / "calls.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps({"at": time.time(), "kind": kind, "limited": limited(c), "cwd": os.getcwd(),
-                                "text": text, **extra}, ensure_ascii=False) + "\n")
+        line = json.dumps({"at": time.time(), "kind": kind, "limited": limited(c), "cwd": os.getcwd(),
+                           "text": text, **extra}, ensure_ascii=False) + "\n"
+        if os.name != "nt":
+            with open(d / "calls.jsonl", "a", encoding="utf-8") as f:
+                f.write(line)                         # O_APPEND: one write lands whole at the end
+        else:
+            # Windows has no atomic append: its C runtime seeks to the end, then writes, so calls running together
+            # (26 cloud runs at once) wrote over each other's lines. One writer at a time, through a lock file.
+            import msvcrt
+            with open(d / "calls.jsonl.lock", "a+b") as lock:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)    # retries for 10 s, then OSError (the call goes unrecorded)
+                try:
+                    with open(d / "calls.jsonl", "a", encoding="utf-8") as f:
+                        f.write(line)
+                finally:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
     except OSError:
         pass
 
