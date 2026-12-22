@@ -63,7 +63,7 @@ class Base(unittest.TestCase):
             store.DECISIONS_LOG.unlink()
         self.started, self.engine_calls, self.stopped = [], [], []
         for mod, name, fake in ((runs, "start_run", lambda tid, msg: self.started.append(msg)),
-                                (runs, "stop_run", lambda tid: self.stopped.append(tid)),
+                                (runs, "stop_run", lambda tid, by="user": self.stopped.append(tid)),
                                 (summaries, "summarize", lambda msg: None),
                                 (store, "save_and_push", lambda *a, **k: None),
                                 (decider, "ENGINE", self.fake_engine)):
@@ -115,38 +115,44 @@ class StopOrder(Base):
                 **({"why": why} if why else {})}
         return call("/api/send", body, **({"cookie": False, "agent": "ORCH"} | kw))
 
-    def test_t114_stop_then_reply_is_not_resumed(self):
-        """The orchestrator relays the user's stop order with stop_order: true; the thread commits, pushes and
-        replies; the engine would answer "Resume ...", but it is never asked."""
-        self.assert_sent(self.send(STOP), text=STOP)
+    def test_a_stop_order_ends_the_run_and_starts_no_turn(self):
+        """The orchestrator relays the user's stop order with stop_order: true to a running thread: the run ends as
+        the stop button ends it, the order is queued as no prompt, and nothing is left that could answer it."""
+        store.state["threads"]["T114"]["run"] = "running"
+        store.procs["T114"] = object()
+        store.state["messages"].append({"id": "q1", "thread": "T114", "text": "Orchestrator: carry on", "state": "queued",
+                                        "principal": "orchestrator", "by_orch": True, "at": stamp(5)})
+        code, out = self.send(STOP, why="moved to the cloud")
+        self.assertEqual((code, out["stopped"], out["dropped"]), (200, True, 1), out)
+        self.assertNotIn("message", out)
+        self.assertEqual(self.stopped, ["T114"])                  # the run ended, once
+        self.assertEqual(self.started, [])                       # no turn
         t = store.state["threads"]["T114"]
-        self.assertEqual(t["hold"]["by"], "orchestrator")
-        self.assertIn("Stop now", t["hold"]["why"])
-        self.assertEqual(len(self.started), 1)                    # the stop order itself runs: commit, push, reply
-        msg = self.started[0]
-        self.assertTrue(msg["stop_order"])
-        msg.update(state="answered", answer=REPLY, answeredAt=stamp())
-        self.assertEqual(self.decide(msg), "held")
-        self.assertEqual(self.engine_calls, [])                  # not even asked: no "Resume ..." can come back
-        self.assertEqual(len(self.started), 1)
+        self.assertEqual((t["hold"]["by"], t["hold"]["why"], t["hold"]["stop"]), ("orchestrator", "moved to the cloud", True))
         self.assertFalse([m for m in store.state["messages"] if m["state"] == "queued"])
+        self.assertFalse([m for m in store.state["messages"] if STOP in str(m.get("text"))])   # the order is no prompt
+        logged = [d for d in store.recent_decisions("T114", n=99) if d["decision"] == "hold"]
+        self.assertTrue(logged and logged[-1]["stopped"], logged)
+
+    def test_a_stop_order_to_an_idle_thread_holds_it_and_starts_no_turn(self):
+        """T1372: a stop order held the thread with stop: false and queued "stop" as a prompt, which started a turn."""
+        code, out = self.send(STOP)
+        self.assertEqual((code, out["stopped"], out["hold"]["stop"]), (200, False, True), out)
+        self.assertEqual((self.started, self.stopped), ([], []))
+        t = store.state["threads"]["T114"]
         self.assertEqual(t["status"], "need")
-        self.assertNotIn("deciding", t)
-        self.assertNotIn("continue", self.kinds())
-        # and later: a check-in, a restart's continue or the orchestrator's message don't start it either
+        self.assertIn("Stop now", t["hold"]["why"])
         self.assertIsNone(threads.enqueue("T114", "Orchestrator: Resume the task.", by_orch=True, orch_kind="continue"))
         self.assertIsNone(threads.enqueue("T114", "continue where you stopped", auto=True, resumed=True))
         self.assertEqual(call("/api/send", {"thread": "T114", "text": "Scheduled: continue."}, cookie=False, agent="ORCH")[0], 409)
-        self.assertEqual(len(self.started), 1)
+        self.assertEqual(self.started, [])
 
-    def test_a_stop_order_to_a_running_thread_waits_its_turn_and_still_runs(self):
-        store.state["threads"]["T114"]["run"] = "running"
-        store.procs["T114"] = object()
-        self.assert_sent(self.send(STOP, why="moved to the cloud"), text=STOP)
-        t = store.state["threads"]["T114"]
-        self.assertEqual(t["hold"]["why"], "moved to the cloud")
-        self.assertFalse(t["hold"]["stop"])                      # what is queued (this order) still runs at the run's end
-        self.assertEqual([m["state"] for m in store.state["messages"]], ["queued"])
+    def test_a_stop_order_to_a_finished_thread_changes_nothing(self):
+        store.state["threads"]["T114"]["status"] = "done"
+        code, out = self.send(STOP)
+        self.assertEqual((code, out["stopped"], out["hold"]), (200, False, None), out)
+        self.assertNotIn("hold", store.state["threads"]["T114"])
+        self.assertEqual((self.started, self.stopped), ([], []))
 
     def test_stop_now_without_the_flag_is_no_hold(self):
         """The words are not read: "Stop now" without stop_order is an ordinary message, decided as any other."""
@@ -162,7 +168,7 @@ class StopOrder(Base):
         self.assertEqual(self.send(STOP, agent="T2")[0], 403)
         self.assertEqual(self.send(STOP, flag="yes")[0], 400)
         self.assertNotIn("hold", store.state["threads"]["T114"])
-        self.assert_sent(self.send("Stop: I take over.", cookie=True, agent=""), text="Stop: I take over.")
+        self.assertEqual(self.send("Stop: I take over.", cookie=True, agent="")[0], 200)
         self.assertEqual(store.state["threads"]["T114"]["hold"]["by"], "user")   # the page's own: the user's hold
         self.assertEqual(self.send("Orchestrator: stop, again")[0], 409)          # the user holds it already
 
@@ -224,6 +230,82 @@ class Held(Base):
             line = orch.thread_now("T114")
         self.assertIn("on hold (moved to the cloud)", line)
         self.assertIn("Don't push it", line)
+
+
+class GroupStop(Base):
+    """One call stops every thread of a batch or of a repository."""
+
+    def repo(self, name):
+        d = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        (d / ".git").mkdir()
+        (d / ".git" / "config").write_text(f'[remote "origin"]\n\turl = https://github.com/acme/{name}.git\n', encoding="utf-8")
+        return str(d)
+
+    def group(self):
+        mine, other = self.repo("agentdb"), self.repo("elsewhere")
+        for tid in ("T10", "T11", "T12", "T13", "T14"):
+            store.state["threads"][tid] = {"id": tid, "title": tid, "goal": "g", "cwd": mine, "driver": "board",
+                                           "status": "working", "run": "running", "options": [], "needs": "", "batch": "B1"}
+            store.procs[tid] = object()
+        store.state["threads"]["T12"].update(status="done", run="idle")          # finished: left alone
+        store.procs.pop("T12")
+        store.state["threads"]["T13"].update(cwd=other, batch="B2")              # another repository and batch
+        store.state["threads"]["T14"].update(run="idle", status="need")          # idle: held, nothing to end
+        store.procs.pop("T14")
+        store.state["messages"].append({"id": "q1", "thread": "T11", "text": "Orchestrator: go on", "state": "queued",
+                                        "principal": "orchestrator", "by_orch": True, "at": stamp()})
+
+    def stop(self, **group):
+        return call("/api/threads/hold", {"why": "all stopped", "stop": True, **group}, cookie=False, agent="ORCH")
+
+    def check(self, out):
+        self.assertEqual(out["threads"], ["T10", "T11", "T14"], out)
+        self.assertEqual(out["stopped"], ["T10", "T11"])
+        self.assertEqual(sorted(self.stopped), ["T10", "T11"])                    # every run ended once
+        for tid in ("T10", "T11", "T14"):
+            self.assertTrue(store.state["threads"][tid]["hold"]["stop"], tid)
+        for tid in ("T12", "T13"):
+            self.assertNotIn("hold", store.state["threads"][tid])
+        self.assertEqual(self.started, [])
+        self.assertEqual([m["state"] for m in store.state["messages"] if m["id"] == "q1"], ["deleted"])
+
+    def test_a_batch_is_stopped_in_one_call(self):
+        self.group()
+        code, out = self.stop(batch="B1")
+        self.assertEqual(code, 200, out)
+        self.check(out)
+
+    def test_a_repository_is_stopped_in_one_call(self):
+        self.group()
+        store.state["threads"]["T13"]["batch"] = "B1"
+        code, out = self.stop(repo="Acme/AgentDB")
+        self.assertEqual(code, 200, out)
+        self.check(out)
+
+    def test_a_second_call_ends_no_run_again(self):
+        self.group()
+        self.stop(batch="B1")
+        for tid in ("T10", "T11"):
+            store.procs.pop(tid, None)                     # the runs have ended
+            store.state["threads"][tid]["run"] = "idle"
+        code, out = self.stop(batch="B1")
+        self.assertEqual((code, out["stopped"]), (200, []))
+        self.assertEqual(sorted(self.stopped), ["T10", "T11"])
+
+    def test_a_group_must_be_named_once(self):
+        self.group()
+        for group in ({}, {"batch": "B1", "repo": "acme/agentdb"}):
+            self.assertEqual(self.stop(**group)[0], 400)
+        self.assertEqual(self.stop(batch="nobody")[1]["threads"], [])
+        self.assertEqual(self.stopped, [])
+
+    def test_the_user_hold_stays_theirs_and_an_agent_may_not(self):
+        self.group()
+        store.state["threads"]["T10"]["hold"] = {"why": "mine", "by": "user", "at": stamp(), "stop": False}
+        code, _out = self.stop(batch="B1")
+        self.assertEqual(code, 200)
+        self.assertEqual(store.state["threads"]["T10"]["hold"]["by"], "user")
+        self.assertEqual(call("/api/threads/hold", {"batch": "B1", "why": "x", "stop": True}, cookie=False, agent="T2")[0], 403)
 
 
 class Api(Base):
