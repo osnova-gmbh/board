@@ -156,11 +156,9 @@ def _load_state_for_check(data_dir: pathlib.Path) -> dict[str, Any] | None:
     db = data_dir / "board.db"
     if db.is_file():
         try:
-            state = SqliteBoardStore(db).read_state()
-            if isinstance(state, dict):
-                return state
+            return SqliteBoardStore(db).read_state()
         except (OSError, ValueError):
-            pass
+            return None
     legacy = data_dir / "state.json"
     if legacy.is_file():
         try:
@@ -194,6 +192,9 @@ def inspect_idle(data_dir: pathlib.Path) -> dict[str, Any]:
     for tid, t in state["threads"].items():
         if not isinstance(t, dict):
             continue
+        lane = t.get("intakeLane")
+        if isinstance(lane, dict) and lane.get("cur"):
+            blockers.append(f"intake:{tid}")
         if t.get("deciding"):
             blockers.append(f"deciding:{tid}")
         if t.get("run") != "running":
@@ -211,7 +212,7 @@ def inspect_idle(data_dir: pathlib.Path) -> dict[str, Any]:
         blockers.append(f"deciding-cards:{len(deciding_cards)}")
     return {
         "ok": True,
-        "idle": len(busy) == 0,
+        "idle": not busy and not blockers,
         "can_safe_restart": len(blockers) == 0,
         "running": len(busy),
         "busy": sorted(busy),

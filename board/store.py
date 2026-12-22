@@ -283,7 +283,7 @@ def _attach_identities() -> None:
         t["uuid"] = ids.get(code) or thread_ids.identity(t.get("uuid"))
 
 
-if not CANARY:
+if not CANARY and not config.RESTARTED:
     _attach_identities()
 
 
@@ -376,9 +376,15 @@ def _log_has_unread_completion(log_path: str, offset: int) -> bool:
             return False
         with p.open("rb") as f:
             f.seek(start)
-            chunk = f.read(min(size - start, 1_048_576))
-        text = chunk.decode("utf-8", errors="replace")
-        return any(marker in text for marker in _TERMINAL_LOG_MARKERS)
+            markers = tuple(m.encode() for m in _TERMINAL_LOG_MARKERS)
+            overlap = max(map(len, markers)) - 1
+            prev = b""
+            while chunk := f.read(1_048_576):
+                window = prev + chunk
+                if any(marker in window for marker in markers):
+                    return True
+                prev = window[-overlap:]
+        return False
     except (OSError, TypeError, ValueError):
         return False
 
@@ -518,6 +524,7 @@ def reload_after_claim() -> None:
         return
     with lock:
         state = load()
+        _attach_identities()
         prepare_startup_state()
 
 

@@ -80,34 +80,16 @@ while ((Get-Date) -lt $deadline) {
   if (-not (Test-Idle)) { continue }
   Start-Sleep -Seconds 5
   if (-not (Test-Idle)) { continue }
-  $readyInfo = Get-BoardReadiness
-  $activeRuns = if ($null -ne $readyInfo -and $readyInfo.ok) { [int]$readyInfo.running } else { 0 }
-  Write-Lifecycle "restarting" "restarting board server" @("old_pid=$OldPid", "port=$port", "active_runs=$activeRuns")
-  if ($SafeNonIdle -and $activeRuns -gt 0) {
-    # Graceful handoff via POST /api/restart detaches Windows Job Objects and flushes SQLite before spawning replacement.
-    & $py -I $lifecyclePy request-restart --port $port *> $null
-    if ($LASTEXITCODE -eq 0) {
-      "$(Get-Date -Format s) requested graceful non-idle restart of the board server ($activeRuns active runs)" | Add-Content $log
-      Write-Lifecycle "restarted" "graceful non-idle restart requested via /api/restart" @("port=$port", "active_runs=$activeRuns")
-      exit 0
-    }
-    "$(Get-Date -Format s) graceful /api/restart failed while $activeRuns runs active; waiting instead of force-killing" | Add-Content $log
-    Write-Lifecycle "graceful_restart_failed" "graceful /api/restart failed with active runs" @("port=$port", "active_runs=$activeRuns")
-    Start-Sleep -Seconds 30; continue
+  # Even an idle board can accept work after the final check. Always use its graceful handoff.
+  Write-Lifecycle "restarting" "requesting graceful restart" @("old_pid=$OldPid", "port=$port")
+  & $py -I $lifecyclePy request-restart --port $port *> $null
+  if ($LASTEXITCODE -eq 0) {
+    "$(Get-Date -Format s) requested graceful restart of the board server" | Add-Content $log
+    Write-Lifecycle "requested" "server accepted graceful restart" @("port=$port")
+    exit 0
   }
-  # the server may have been restarted by someone else meanwhile: stop whoever holds the port now, never start a second one
-  $owner = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-  foreach ($id in @($OldPid) + $owner) { if ($id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }
-  Start-Sleep -Seconds 2
-  if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
-    "$(Get-Date -Format s) port $port is still in use after stopping the server; not starting a second one" | Add-Content $log
-    Write-Lifecycle "port_busy" "port remained in use after stopping server" @("port=$port")
-    exit 1
-  }
-  Start-Process -FilePath $py -ArgumentList "-I","server.py" -WorkingDirectory $dir -WindowStyle Hidden
-  "$(Get-Date -Format s) restarted the board server" | Add-Content $log
-  Write-Lifecycle "restarted" "started replacement board server" @("port=$port")
-  exit 0
+  Write-Lifecycle "graceful_restart_failed" "restart request failed; waiting" @("port=$port")
+  Start-Sleep -Seconds 30
 }
 "$(Get-Date -Format s) gave up: board was not ready after 3 hours" | Add-Content $log
 Write-Lifecycle "timeout" "gave up waiting after 3 hours" @("old_pid=$OldPid", "port=$port")

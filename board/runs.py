@@ -814,7 +814,7 @@ def _wait_readers_paused(timeout_s: float) -> int:
 
 
 def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None = None, *,
-         process: subprocess.Popen[Any] | None = None) -> Iterator[Line]:
+         process: subprocess.Popen[Any] | None = None, pause_on_restart: bool = False) -> Iterator[Line]:
     """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it).
     From byte `start` on (a run re-attached after a restart goes on where the board before it stopped). Read as bytes:
     a text file's position can't be counted on, and each line says where it ends (Line.end).
@@ -828,11 +828,12 @@ def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None
         if not alive:
             return
         raise
+    wake = quiet.RESTARTING if pause_on_restart else threading.Event()
     with f:
         f.seek(start)
         pos, buf, idle = start, b"", 0
         while True:
-            if _restarting():
+            if wake.is_set():
                 return
             if pid in ABANDONED:
                 ABANDONED.discard(pid)
@@ -852,12 +853,12 @@ def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None
             # Reattached processes retain the conservative PID-only checks.
             exited = process is not None and process.poll() is not None
             if exited or (process is None and idle % 10 == 0 and not _pid_alive(pid, started)
-                          and (quiet.RESTARTING.wait(1) or not _pid_alive(pid, started))):
-                if _restarting():
+                          and (wake.wait(1) or not _pid_alive(pid, started))):
+                if wake.is_set():
                     return
                 yield from _lines(buf + f.read(), pos)
                 return
-            quiet.RESTARTING.wait(0.2)
+            wake.wait(0.2)
 
 
 SUMMARY_LINE = re.compile(r"(?m)^\W*DONE:")       # a run's report: the board reads its DONE / LEFT / NEEDS YOU lines
@@ -1453,12 +1454,9 @@ def _read_run(
     with store.lock:
         _t_cur = store.state["threads"].get(tid) or {}
         pid_started = _t_cur.get("pidStarted") if _t_cur.get("pid") == pid else None
-    if pid_started is not None:
-        try:
-            _stream = tail(log_path, pid, start, started=pid_started)
-        except TypeError:
-            _stream = tail(log_path, pid, start) if start else tail(log_path, pid)
-    else:
+    try:
+        _stream = tail(log_path, pid, start, started=pid_started, pause_on_restart=True)
+    except TypeError:
         _stream = tail(log_path, pid, start) if start else tail(log_path, pid)
     for line in _stream:
         end = getattr(line, "end", None)

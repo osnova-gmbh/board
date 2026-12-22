@@ -550,17 +550,13 @@ def test_real_http_restart_records_lifecycle_events_in_board_db(tmp_path: pathli
             time.sleep(0.05)
         assert get_health() is not None
 
-        # Grab session cookie and trigger real POST /api/restart.
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("GET", "/")
-        r = conn.getresponse()
-        r.read()
-        cookie = (r.getheader("Set-Cookie") or "").split(";", 1)[0]
-        conn.request("POST", "/api/restart", body="{}", headers={"Cookie": cookie, "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"})
-        r2 = conn.getresponse()
-        r2.read()
-        conn.close()
-        assert r2.status == 200
+        # Exercise the same graceful handoff command as restart-when-idle.ps1.
+        request = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "board" / "lifecycle.py"), "request-restart", "--port", str(port)],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert request.returncode == 0, request.stdout + request.stderr
+        assert json.loads(request.stdout)["ok"]
 
         proc.wait(timeout=15)
         # Wait for replacement server to become healthy and record restart.started in board.db.

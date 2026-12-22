@@ -223,7 +223,7 @@ def test_provider_running_environment_limit_isolates_only_rejected_thread_into_w
             "t01_in_procs": "T01" in store.procs,
             # Verify true user quota error STILL classifies as account limit/quota.
             "quota_cls": continuity.classify("antigravity", "user_quota_exhausted: daily quota spent"),
-            "slot_cls": continuity.classify("antigravity", "Antigravity Remote Agents reached its running-environment limit"),
+            "slot_cls": continuity.classify("cloud:antigravity", "Antigravity Remote Agents reached its running-environment limit"),
         }}), encoding="utf-8")
     """, settings={"cloud_runs_max": {"antigravity": 15}})
 

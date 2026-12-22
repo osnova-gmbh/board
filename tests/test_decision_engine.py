@@ -835,7 +835,8 @@ class SecurityReview2(Base):
         self.assertNotIn("\t", src, "no TAB from a mangled '\\t' in a path")
         self.assertNotRegex(src, r"(?i)C:\\Users\\", "no one's own user folder in the script")
         tests_at = src.index("foreach ($t in $suites)")
-        stop_at = src.index("Stop-Process")
+        self.assertNotIn("Stop-Process", src)
+        stop_at = src.index("request-restart --port")
         idle_after = [m.start() for m in re.finditer(r"Test-Idle\)\)", src) if tests_at < m.start() < stop_at]
         self.assertGreaterEqual(len(idle_after), 2, "idle is checked again after the tests, right before stopping")
 
