@@ -190,48 +190,6 @@ class TheMessageGoesInWhole(LongCloudAnswers):
         rows = [f"Step {i}: check module {i} and write down what you find, line by line." for i in range(n // 70)]
         return "\n".join(rows) + "\nEvidence branch: evidence/wave-3b. Push the reports there. FAKE-LONG 2300"
 
-    def calls(self):
-        """What the stand-in CLI recorded for each send: whether any text was on its command line, how much arrived."""
-        rows = [json.loads(x) for x in (self.dir / "fake" / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
-        return [r for r in rows if r["kind"] == "cloud-send"]
-
-    def test_a_brief_far_longer_than_a_command_line_arrives_whole_in_one_send(self):
-        text = self.brief(200000)
-        self.assertGreater(len(text), 200000)
-        end = self.run_runner(text=text)[-1]
-        self.assertFalse(end["is_error"], end["result"][:500])
-        self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
-        self.assertEqual(end["result"], fake_claude.long_answer(2300))
-        tasks = [t for t in self.inbox() if "BOARD_PART" not in t]           # not the runner's reads of the answer
-        self.assertEqual(len(tasks), 1, "one message, once")
-        self.assertTrue(tasks[0].startswith(text), "every character, in order")   # the usage step follows it
-        self.assertIn("Evidence branch: evidence/wave-3b", tasks[0])
-        self.assertIn("board bookkeeping", tasks[0])
-        self.assertNotIn("BOARD_PART", tasks[0].split(text, 1)[0])                 # nothing in front of it
-        sends = [c for c in self.calls() if c["chars"] >= len(text)]
-        self.assertEqual(len(sends), 1)
-        self.assertTrue(all(not c["in_argv"] for c in self.calls()), "no text is ever on the command line")
-        self.assertLess(max(c["argv_chars"] for c in self.calls()), 200, "the command line holds no text")
-        self.assertFalse(any("parts" in s for s in self.said), self.said)
-
-    def test_a_short_brief_still_goes_in_and_no_file_is_left_behind(self):
-        before = set(pathlib.Path(tempfile.gettempdir()).iterdir())
-        end = self.run_runner(text="short task FAKE-LONG 2300")[-1]
-        self.assertFalse(end["is_error"], end["result"][:500])
-        self.assertTrue(all(not c["in_argv"] for c in self.calls()))
-        tasks = [t for t in self.inbox() if "BOARD_PART" not in t]
-        self.assertEqual(len(tasks), 1)
-        self.assertIn("short task", tasks[0])
-        left = {p for p in set(pathlib.Path(tempfile.gettempdir()).iterdir()) - before if "board" in p.name.lower()}
-        self.assertEqual(left, set(), "no temp file of the send is left")
-        self.assertEqual([p.name for p in self.dir.iterdir() if p.suffix in (".txt", ".tmp", ".md")], [])
-
-    def test_a_brief_keeps_its_line_breaks_and_characters_through_the_pipe(self):
-        text = "line one\r\nline two\n\n  indented ünï ✓ 日本語 😀\nFAKE-LONG 2300"
-        end = self.run_runner(text=text)[-1]
-        self.assertFalse(end["is_error"], end["result"][:500])
-        self.assertTrue(self.inbox()[0].startswith(text), self.inbox()[0][:200])
-
     def test_a_send_that_fails_on_the_way_is_tried_again_once_only(self):
         for arrives in (False, True):
             with self.subTest(arrives=arrives):

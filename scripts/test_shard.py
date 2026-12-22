@@ -36,6 +36,7 @@ WINDOWS_SMOKE_FILES: tuple[str, ...] = (
     "tests/test_cloud_merge_repeated_refusals.py",
     "tests/test_cloud_merge_repeated_requests.py",
     "tests/test_retry_restart.py",
+    "tests/test_cloud_message_stdin.py",
     "tests/test_cloud_overflow.py",
     "tests/test_review_empty_verdict.py",
     "tests/test_continuity.py",
