@@ -37,6 +37,15 @@ How (the route a board thread proved on 11 Dec 2026):
           ({"type": "board.waiting", "until": <epoch>, "why": "queue" | "rate limit", "slot", "file"}): it has no
           session yet and nothing else to say, and the board took that silence for a dead run (19 Dec: runs waiting
           up to 53 min for a slot were closed as silent and retried, each retry claiming one more slot).
+  queue   a launch the cloud refuses as busy ("Too many tasks at once") puts the board in queue mode: the launch file's
+          "queue" holds that launch and every later new launch or retry, oldest first, instead of each run trying again
+          on its own clock (22 Dec: ~250 refused sessions from runs retrying by themselves). While the cloud refuses,
+          only one launch goes out at a time, the oldest, as a probe after a doubling wait (BUSY_FIRST .. BUSY_MAX); a
+          probe that gets through, or a cloud turn that ends anywhere on the board (a slot frees), lets the next queued
+          launch go at once. A queued run never ends for waiting: it says so ({"type": "board.waiting", "why":
+          "too many tasks", "queue": launches ahead}) every WAIT_REPORT seconds, and beats its entry; an entry whose run
+          stopped beating for QUEUE_STALE is dropped, and a run started again for the same thread (queue_key, after a
+          board restart) takes its old place. No cap on running sessions: the queue only holds while the cloud refuses.
   skills  a thread that asks for skills (skills_check) has its session opened with a check instead of "ready": one
           Skill call to skill_check.skill and a reply holding skill_check.expect, the first sentence of that skill's
           body. Anything else ends the run before the task is sent: the environment did not load the plugin (a plugin
@@ -114,9 +123,11 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 # the cloud refuses a task while the account runs too many at once ("env[error] Too many tasks at once. Try again in a
 # few minutes."): the session then sits idle with the task never begun, and nothing sends it again (19 Dec: 14 runs
-# stood like that for 1.5 h after a burst of launches). The task goes in again after a short, growing, jittered wait.
+# stood like that for 1.5 h after a burst of launches). With the board's launch file the launch waits in its queue
+# (module docstring, queue) and the probes go out after a growing wait; without one (a run started by hand) the task
+# goes in again after a short, growing, jittered wait of this run's own.
 BUSY = re.compile(r"too many tasks", re.I)
-BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
+BUSY_TRIES = 12                           # without a launch file: refusals in a row before the run ends
 BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
 BUSY_FIRST = float(os.environ.get("BOARD_CLOUD_BUSY_WAIT_S") or 60)   # the first such wait (it doubles, jittered)
 # with cfg["overflow"] the first such refusal ends the run with this text: the board starts the thread on its other
@@ -133,6 +144,12 @@ CREATE_TRIES = 6                          # creates refused with HTTP 429 before
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run waiting for its launch slot says so this often
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
+QUEUE_POLL = float(os.environ.get("BOARD_CLOUD_QUEUE_POLL_S") or 3)      # how often a queued launch looks at its turn
+QUEUE_STALE = float(os.environ.get("BOARD_CLOUD_QUEUE_STALE_S") or 300)  # a queue entry not beaten this long: its run died
+queue_key = ""                            # this run's place in the board's launch queue (run.json queue_key: the thread)
+queued = ""                               # the launch file this run holds a queue entry in ('' none)
+slot_held = False                         # this run's task began in the cloud: its end frees a slot for the queue
+run_cfg: dict = {}                        # run.json, for finish()
 OPENER = ("This cloud session is a thread of the user's board. The task arrives as the next message: wait for it. "
           "Until then reply with exactly: ready.")
 SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
@@ -356,6 +373,7 @@ def finish(text, error=False, incomplete=None):
         text += BRIEF_NOTE.format(**brief_cut)
         why = f"the message reached the cloud session cut ({brief_cut['got']} of {brief_cut['sent']} characters)"
         incomplete = {"why": why, **(incomplete or {}), "brief": dict(brief_cut)}
+    queue_leave(run_cfg, slot_held)
     cost = spent + (extra["board_usage"]["model_cost_usd"] if extra else 0.0)
     emit({"type": "result", "subtype": "error" if error else "success", "is_error": error, "result": text,
           "total_cost_usd": round(cost, 6), **extra, **({"board_incomplete": incomplete} if incomplete else {})})
@@ -578,6 +596,129 @@ def rate_limited(path, seconds):
         _launch_state(path, limit)
 
 
+def _queue(state, now):
+    """The launch file's queue made whole: entries whose run stopped beating are dropped; an empty queue is plain mode
+    again (no refusals counted, no probe wait, no freed slots)."""
+    q = state.get("queue")
+    q = {str(k): v for k, v in q.items() if isinstance(v, dict) and isinstance(v.get("seen"), (int, float))
+         and isinstance(v.get("since"), (int, float)) and now - float(v["seen"]) <= QUEUE_STALE} if isinstance(q, dict) else {}
+    if not q:
+        return {**state, "queue": {}, "refusals": 0, "free": 0, "probe_at": 0}
+    return {**state, "queue": q, "refusals": int(state.get("refusals") or 0), "free": min(int(state.get("free") or 0), len(q)),
+            "probe_at": float(state.get("probe_at") or 0)}
+
+
+def _queue_change(path, change):
+    """Run `change(state, now)` on the launch file's queue under its lock; returns what `change` returns."""
+    got = {}
+
+    def apply(state):
+        now = clock()
+        state = _queue(state, now)
+        got["v"] = change(state, now)
+        return state
+    _launch_state(path, apply)
+    return got.get("v")
+
+
+def queue_held(path):
+    """The board holds launches: the cloud refused one and the queue has not run empty since."""
+    return bool(path) and bool(_queue_change(path, lambda state, now: len(state["queue"])))
+
+
+def queue_wait(cfg, since):
+    """Wait in the board's launch queue until this run's launch may go: it is the oldest launch waiting and a freed slot
+    is there, or no launch is out and the probe's wait has passed. Never ends for waiting (module docstring, queue)."""
+    global queued
+    path, key = cfg.get("launch_file"), queue_key or cfg.get("name") or "run"
+    queued = path
+    told = 0.0
+    while True:
+        def turn(state, now):
+            q = state["queue"]
+            mine = q.get(key) or {}
+            q[key] = {"since": min(float(mine.get("since") or since), since), "seen": now, "out": False}
+            order = sorted((v["since"], k) for k, v in q.items() if not v.get("out"))
+            ahead = sum(1 for v in q.values() if v["since"] < q[key]["since"])
+            if order[0][1] == key:
+                if state["free"] > 0:
+                    state["free"] -= 1
+                    q[key]["out"] = True
+                elif not any(v.get("out") for k, v in q.items() if k != key) and now >= state["probe_at"]:
+                    q[key]["out"] = True
+            return (bool(q[key]["out"]), ahead)
+        go, ahead = _queue_change(path, turn) or (True, 0)
+        if go:
+            return
+        if clock() - told >= WAIT_REPORT:
+            told = clock()
+            emit({"type": "board.waiting", "for": "launch", "until": round(told + WAIT_REPORT, 3), "why": "too many tasks",
+                  "queue": ahead})
+        nap(QUEUE_POLL)
+
+
+def queue_beat(cfg):
+    """A launch out of the queue still goes on (it beats its entry, so no other run takes it for a dead one)."""
+    if queued:
+        key = queue_key or cfg.get("name") or "run"
+        _queue_change(queued, lambda state, now: state["queue"].get(key, {}).update(seen=now))
+
+
+def queue_refused(cfg, since):
+    """The cloud refused this run's launch as busy: it waits in the queue (keeping its place), the next probe only after a
+    doubling wait, and freed slots counted so far are spent. Returns the seconds until that probe."""
+    global queued
+    path, key = cfg.get("launch_file"), queue_key or cfg.get("name") or "run"
+    queued = path
+
+    def refuse(state, now):
+        mine = state["queue"].get(key) or {}
+        state["queue"][key] = {"since": min(float(mine.get("since") or since), since), "seen": now, "out": False}
+        state["refusals"] += 1
+        state["free"] = 0
+        state["probe_at"] = now + min(BUSY_FIRST * 2 ** (state["refusals"] - 1), BUSY_MAX)
+        return state["probe_at"] - now
+    return _queue_change(path, refuse) or 0.0
+
+
+def queue_done(cfg):
+    """This run's launch got through: its entry goes and the next queued launch may go at once."""
+    global queued
+    path, key = cfg.get("launch_file"), queue_key or cfg.get("name") or "run"
+    if not path:
+        return
+
+    def done(state, now):
+        state["queue"].pop(key, None)
+        state["refusals"], state["probe_at"] = 0, now
+        if not state["queue"]:
+            state.update(free=0, probe_at=0)
+    if queued or queue_held(path):
+        _queue_change(path, done)
+    queued = ""
+
+
+def queue_leave(cfg, freed):
+    """The run ends: its queue entry goes (a launch out of the queue no longer is), and a run whose task began frees a
+    slot, so the next queued launch goes at once. Best effort: the run ends whatever this does."""
+    path, key = cfg.get("launch_file"), queue_key or cfg.get("name") or "run"
+    if not path or not (queued or freed):
+        return
+
+    def leave(state, now):
+        mine = state["queue"].pop(key, None)
+        if mine and mine.get("out"):
+            state["probe_at"] = min(state["probe_at"], now)
+        if freed and state["queue"]:
+            state["free"] = min(state["free"] + 1, len(state["queue"]))
+        if not state["queue"]:
+            state.update(refusals=0, free=0, probe_at=0)
+    try:
+        _queue_change(path, leave)
+    except Exception:                            # noqa: S110 -- the run ends anyway
+        pass
+
+
 def create(cfg, body):
     """Create the one-off cloud task, spaced out from the board's other launches and tried again after a 429."""
     for attempt in range(resumed_attempts(cfg, "rate-limit"), CREATE_TRIES):
@@ -671,7 +812,20 @@ def start(cfg):
                                                         "uuid": str(uuid.uuid4())}}],
                                    "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
-    for busy in range(1 + resumed_attempts(cfg, "session-refused"), BUSY_TRIES + 1):
+    launch = cfg.get("launch_file")
+    first = clock()                              # this launch's place in the board's queue: when it was first asked for
+    busy = resumed_attempts(cfg, "session-refused")
+    while True:
+        busy += 1
+        if not launch and busy > BUSY_TRIES:
+            break
+        if launch and queue_held(launch):
+            if cfg.get("overflow"):
+                # the cloud refuses launches now: the board starts the thread on its other subscription cloud instead
+                say("· the cloud runs too many tasks at once (the board holds its launches); the board starts the thread on another cloud")
+                finish(OVERFLOW_TEXT, error=True)
+            say("· waiting for a cloud slot: the cloud runs too many tasks at once, the board's launches go one by one")
+            queue_wait(cfg, first)
         body["job_config"]["ccr"]["events"][0]["data"]["uuid"] = str(uuid.uuid4())
         made = create(cfg, body)
         trig = (made.get("trigger") or {}).get("id")
@@ -680,11 +834,13 @@ def start(cfg):
         refused, found = "", None
         for _ in range(40):                                   # it fires about 90 s from now
             time.sleep(START_POLL)
+            queue_beat(cfg)
             runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
             if runs:
                 found = runs[0]
                 break
         if found is None:
+            queue_leave(cfg, False)
             switch_off(cfg, trig, "no session")
             raise RuntimeError(f"the cloud task {trig} never started a session")
         sid = "session_" + found["id"].split("_", 1)[1]
@@ -692,6 +848,7 @@ def start(cfg):
         lines: list[tuple[str, str, str]] = []
         unread = ""
         for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
+            queue_beat(cfg)
             try:
                 lines = read_log(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
             except RuntimeError as e:             # a log that can't be read is not an empty one: ask again
@@ -714,13 +871,20 @@ def start(cfg):
                     say(f"· {why} ({url})")
                     finish("core skills did not load", error=True)
                 say("· the core skills loaded in the cloud session")
+            queue_done(cfg)                       # a launch got through: the next queued one goes at once
             return sid, url, trig
         switch_off(cfg, trig, "refused")              # its session was refused: the next try is a new trigger
         if cfg.get("overflow"):
             # the board starts the thread on its other subscription cloud instead of waiting here (board/cloudoverflow.py)
             say(f"· the cloud refused the new session ({refused[:120]}); the board starts the thread on another cloud")
             finish(OVERFLOW_TEXT, error=True)
-        if busy == BUSY_TRIES:
+        if launch:
+            # held in the board's queue with every other launch, never tried again on this run's own clock
+            wait = queue_refused(cfg, first)
+            retry("session-refused", busy, wait)
+            say(f"· the cloud refused the new session ({refused[:120]}); it waits for a cloud slot in the board's launch queue")
+            continue
+        if busy >= BUSY_TRIES:
             break
         wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
         # this run's own wait: a refusal never holds the board's other runs back (as with a 429)
@@ -1119,8 +1283,9 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     emits board.alive to clear read failures. Only provider events count as progress. Failed reads retry
     with backoff and report board.unread so the board can wait for an account reset. Only a result of the task's own
     turn ends the run (Turns); a task answered with nothing but "ready." goes in once more."""
-    global usage_seen
+    global usage_seen, slot_held
     seen: set[tuple[str, str]] = set()
+    refused_at = 0.0                            # when the cloud first refused this task as busy: its place in the queue
     turns, readies = Turns(since, sent), resumed_attempts(cfg, "ready")
     usage_only = resumed_attempts(cfg, "usage-only")
     last, failed = "", resumed_attempts(cfg, "read")
@@ -1152,6 +1317,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
+        queue_beat(cfg)
         try:
             lines = read_since(cfg, sid, max([since, *(a for a, _ in seen)]))
         except SessionArchived as e:
@@ -1185,6 +1351,9 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             task = turns.ours(last_ask > i)
             if task and (kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result"))):
                 started = True
+                if not slot_held:
+                    slot_held = True             # the task runs: its end frees a slot for the board's queue
+                    queue_done(cfg)
             if kind.startswith("env[error]") and last_ask > i:
                 continue                            # the message went in again after that (before a board restart)
             if kind.startswith("env[error]") and BUSY.search(text) and not started:
@@ -1192,6 +1361,15 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 if cfg.get("overflow"):
                     say("· the cloud runs too many tasks at once; the board starts the thread on another cloud")
                     finish(OVERFLOW_TEXT, error=True)
+                if cfg.get("launch_file"):
+                    refused_at = refused_at or clock()
+                    # held in the board's queue with every launch, never sent again on this run's own clock
+                    wait = queue_refused(cfg, refused_at)
+                    retry("task-refused", busy, wait)
+                    say("· the cloud runs too many tasks at once; the task waits for a cloud slot in the board's launch queue")
+                    queue_wait(cfg, refused_at)
+                    again()
+                    break
                 if busy > BUSY_TRIES:
                     finish(f"the cloud refused the task {BUSY_TRIES} times: " + text[:200], error=True)
                 wait = min(BUSY_FIRST * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
@@ -1339,8 +1517,9 @@ def attach_point(cfg, sid):
 
 
 def main():
-    global helper_file
+    global helper_file, queue_key, run_cfg
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    run_cfg, queue_key = cfg, str(cfg.get("queue_key") or cfg.get("name") or "")[:120]
     helper_file = str(cfg.get("helper_file") or "")
     if helper_file:
         cloud_helper.await_helper(helper_file, HELPER_WAIT)
