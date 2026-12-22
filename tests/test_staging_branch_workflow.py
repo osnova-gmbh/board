@@ -353,7 +353,9 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
             if args[:2] == ["pr", "view"]:
                 return 0, json.dumps(pr_state), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}"]:
-                return 0, json.dumps({"default_branch": "main"}), ""
+                return 0, json.dumps({"default_branch": "main", "visibility": "public"}), ""
+            if args[0] == "api" and args[1].startswith(f"repos/{BOARD_REPO}/pulls/") and "/commits?" in args[1]:
+                return 0, json.dumps([{"sha": pr_state["headRefOid"], "commit": {"message": "staging change"}}]), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/staging"]:
                 return 0, json.dumps({"name": "staging", "protected": False}), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/main"]:
@@ -459,6 +461,11 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
                 return 0, "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1 +1 @@\n+docs\n", ""
             if args[:2] == ["api", "-i"] and args[-1] == f"repos/{BOARD_REPO}":
                 return 0, "HTTP/2.0 200 OK\n\n" + json.dumps({"default_branch": "main"}), ""
+            if args[:2] == ["api", f"repos/{BOARD_REPO}"]:
+                return 0, json.dumps({"default_branch": "main", "visibility": "public"}), ""
+            if args[0] == "api" and args[1].startswith(f"repos/{BOARD_REPO}/pulls/") and "/commits?" in args[1]:
+                listed = staging_pr if "/pulls/50/" in args[1] else promo_pr
+                return 0, json.dumps([{"sha": listed["headRefOid"], "commit": {"message": "staging change"}}]), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/staging"]:
                 return 0, json.dumps({"name": "staging", "protected": False}), ""
             if args[0] == "api" and "/compare/" in args[1]:

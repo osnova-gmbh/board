@@ -218,8 +218,10 @@ else:
                 result = {"login": "owner"}
             elif "/compare/" in args[1]:
                 result = {"behind_by": 0}
+            elif "/commits?" in args[1]:
+                result = [{"sha": info["headRefOid"], "commit": {"message": "cloud work"}}]
             else:
-                result = {"default_branch": "develop"}
+                result = {"default_branch": "develop", "visibility": "public"}
             self.send_response(200)
             self.end_headers()
             self.wfile.write(json.dumps(result).encode())

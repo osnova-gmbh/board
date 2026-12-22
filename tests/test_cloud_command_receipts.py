@@ -153,8 +153,10 @@ def github(world, monkeypatch):
                 result = {"behind_by": 0}
             elif "/branches/" in args[1]:
                 result = {"protected": False}
+            elif "/commits?" in args[1]:
+                result = [{"sha": info["headRefOid"], "commit": {"message": "cloud work"}}]
             else:
-                result = {"default_branch": "staging"}
+                result = {"default_branch": "staging", "visibility": "public"}
             body = json.dumps(result).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))

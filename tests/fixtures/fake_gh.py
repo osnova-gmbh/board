@@ -61,17 +61,32 @@ if args[:2] == ["pr", "comment"]:
         json.dump(state, handle)
     print(url)
     raise SystemExit(0)
+REPOSITORY = {"default_branch": state["default"], "visibility": state.get("visibility", "public")}
+if state.get("visibility") == "unknown":           # an answer that names no visibility
+    REPOSITORY = {"default_branch": state["default"]}
 if args[:2] == ["api", "-i"] and len(args) > 2 and args[2] == "repos/osnova-gmbh/board":
     # `gh api -i`: the HTTP status line and headers, a blank line, then the body (no ETag: nothing is cached).
-    print("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n" + json.dumps({"default_branch": state["default"]}))
+    print("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n" + json.dumps(REPOSITORY))
     raise SystemExit(0)
+if len(args) == 2 and args[0] == "api" and args[1].startswith("repos/osnova-gmbh/board/pulls/12/commits?"):
+    # GitHub's REST list of the pull request's commits, oldest first, 100 per page; state["commits"] = [[sha, message]]; unset: the head's one plain commit
+    if state.get("commits_error"):
+        print(state["commits_error"], file=sys.stderr)
+        raise SystemExit(1)
+    query = dict(part.split("=", 1) for part in args[1].split("?", 1)[1].split("&"))
+    size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+    commits = state.get("commits")
+    if commits is None:                            # unscripted: one plain commit at the pull request's head
+        commits = [[(state.get("pr") or {}).get("headRefOid"), "feature"]]
+    listed = [{"sha": sha, "commit": {"message": message}} for sha, message in commits]
+    reply(listed[(page - 1) * size:page * size])
 if args[:2] == ["api", "rate_limit"]:
     quota = {"limit": 5000, "remaining": 4999, "reset": 4102444800}
     reply({"resources": {"core": quota, "graphql": quota}})
 if args[:2] == ["api", "user"]:
     reply({"login": "test-user"})
 if args[:2] == ["api", "repos/osnova-gmbh/board"]:
-    reply({"default_branch": state["default"]})
+    reply(REPOSITORY)
 if args[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]:
     if state.get("branch_sleep"):                      # a read that outlasts the caller's deadline: a real timeout
         time.sleep(float(state["branch_sleep"]))

@@ -600,8 +600,11 @@ def test_watchdog_and_sweep_enqueue_green_pr_requeue_stale_receipt_and_wake_conf
                 data = url
             elif f"repos/{REPO}/branches/main" in args:
                 data = {"protected": True}
+            elif "/commits?" in str(args):
+                num = int(str(args).split("/pulls/")[1].split("/")[0])
+                data = [{"sha": make_pr(num)["headRefOid"], "commit": {"message": "work"}}]
             elif f"repos/{REPO}" in args:
-                data = {"default_branch": "main"}
+                data = {"default_branch": "main", "visibility": "public"}
             elif f"/compare/main...{head_503}" in str(args):
                 data = {
                     "behind_by": 1,

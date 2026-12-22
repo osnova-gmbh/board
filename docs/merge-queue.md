@@ -5,6 +5,16 @@ Board defaults to direct, head-pinned merges. For a verified unprotected default
 `admin-merge` rule for direct bypass. Unknown protection blocks direct merges. Trunk direct still requires
 authorization. Queue failures never trigger a bypass.
 
+## Attribution lines in public repositories
+
+Before Board merges or enqueues a pull request into a public repository, it reads the pull request's commits
+(`GET /repos/{owner}/{repo}/pulls/{n}/commits`). A commit message with a `Co-Authored-By:` or `Claude-Session:`
+trailer, or a "Generated with/by Claude Code" footer, refuses the merge: history is never rewritten, so the thread
+rebuilds the same change as clean commits on a new branch from the target branch, opens a new pull request and closes
+the old one, without a force-push. Private and internal repositories are not checked. When the repository's visibility
+or the commit list cannot be read, or the list does not end at the requested head, nothing merges and Board looks again
+by itself. Each refused head is logged once as `cloud-merge-attribution-refused`.
+
 ## Connect Trunk
 
 1. Sign in at [Trunk](https://app.trunk.io/) with GitHub, select **osnova-gmbh**, and authorize the GitHub App for the repositories you want to queue. Public and private repositories use the same setup. The free tier covers up to five active human committers, excluding bots.
