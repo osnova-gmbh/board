@@ -15,7 +15,8 @@ import venv
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
-IMPORT_SERVER = "import sys; sys.path.insert(0, sys.argv[1]); import server"
+# runs the documented entry file's imports (not its main): what the start command needs before it serves anything
+LOAD_ENTRY = "import runpy, sys; runpy.run_path(sys.argv[1], run_name='board_entry')"
 
 
 def _section_block(heading: str) -> list[str]:
@@ -26,11 +27,20 @@ def _section_block(heading: str) -> list[str]:
     return [line.strip() for line in block.group(1).splitlines() if line.strip()]
 
 
+def _entry() -> pathlib.Path:
+    """The file the README's start command runs."""
+    command = _section_block("## ▶️ start me")[-1].split()
+    assert command[:4] == ["uv", "run", "python", "-I"], command
+    path = ROOT / command[4]
+    assert path.is_file(), path
+    return path
+
+
 def _third_party_imports() -> set[str]:
-    """Top-level modules the board package and server.py import that are not the standard library nor its own."""
-    own = {"board", "server", *(p.stem for p in ROOT.glob("*.py"))}
+    """Top-level modules the entry file and the board package import that are not the standard library nor its own."""
+    own = {"board", *(p.stem for p in ROOT.glob("*.py"))}
     found: set[str] = set()
-    for path in [ROOT / "server.py", *sorted((ROOT / "board").rglob("*.py"))]:
+    for path in [_entry(), *sorted((ROOT / "board").rglob("*.py"))]:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 found.update(a.name.split(".")[0] for a in node.names)
@@ -65,14 +75,14 @@ def test_the_documented_environment_starts_the_board_and_a_clean_python_does_not
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(BOARD_DATA=str(tmp_path / "data"), BOARD_NO_BROWSER="1")
     # the interpreter `uv run` gives this test is the synced .venv: the board's entry point imports there
-    ok = subprocess.run([sys.executable, "-I", "-c", IMPORT_SERVER, str(ROOT)], env=env, capture_output=True, text=True,
+    ok = subprocess.run([sys.executable, "-I", "-c", LOAD_ENTRY, str(_entry())], env=env, capture_output=True, text=True,
                         timeout=120, check=False)
     assert ok.returncode == 0, ok.stderr
-    # a python with nothing installed (what "python -I server.py" alone assumes) stops at a missing dependency
+    # a python with nothing installed (what a bare `python -I` start assumes) stops at a missing dependency
     clean = tmp_path / "clean"
     venv.EnvBuilder(with_pip=False).create(clean)
     exe = clean / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    bare = subprocess.run([str(exe), "-I", "-c", IMPORT_SERVER, str(ROOT)], env=env, capture_output=True, text=True,
+    bare = subprocess.run([str(exe), "-I", "-c", LOAD_ENTRY, str(_entry())], env=env, capture_output=True, text=True,
                           timeout=120, check=False)
     assert bare.returncode != 0
     assert "ModuleNotFoundError" in bare.stderr
