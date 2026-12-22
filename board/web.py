@@ -22,7 +22,7 @@ from collections.abc import Callable
 from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
-from . import cycle, measurements, scorecard, statscache
+from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
@@ -169,10 +169,10 @@ VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered"}
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, "
+              "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, /api/control, "
               "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -186,6 +186,7 @@ RELAY_ACTIONS = frozenset({
     "/api/continue",                                   # continue an idle thread
     "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
     "/api/engines/back",                               # an engine is back before its reset
+    "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
 })
 
 
@@ -1319,31 +1320,48 @@ class H(BaseHTTPRequestHandler):
         return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
     def _stop_thread(self, tid: str, why: str, by: str) -> dict[str, Any]:
-        """The one way a stop ends a thread's run: hold it with stop (what waits in its queue that is not the user's
-        goes), end its run the way the stop button does (a Claude cloud thread's session too), and set an idle
-        thread's row right. A thread that is done is left alone; ORCH is never held, only its runs end. A hold the user set stays theirs. Returns
-        {"stopped": a run was ended, "dropped": queued messages dropped, "hold": the hold or None}. Sends no turn."""
-        if tid == "ORCH":                    # never held: only its main and intake runs end
-            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
-            return {"stopped": True, "dropped": 0, "hold": None}
+        """The one way a stop ends a thread's run (board/threadcontrol.py stop_one). Sends no turn."""
+        return threadcontrol.stop_one(tid, why, by)
+
+    def _control(self, body):
+        """POST /api/control {op, threads | batch | repo | thread, ...}: the thread control service
+        (docs/thread-control.md). The user (the page), the orchestrator and a verified relay call it; other agents are
+        refused."""
+        if not self._may_orchestrate("use thread control at"):
+            return self._json(403, {"error": "only the orchestrator, a supervisor and the user control threads"})
+        op = str(body.get("op") or "")
+        if op not in threadcontrol.OPS:
+            return self._json(400, {"error": f"op must be one of: {', '.join(threadcontrol.OPS)}"})
+        by = self._creator()
+        why = " ".join(str(body.get("why") or "").split())[:200]
+        if op == "redispatch":
+            tid, brief = str(body.get("thread") or ""), str(body.get("brief") or "").strip()
+            if not brief:
+                return self._json(400, {"error": "brief is needed: the corrected task, as the thread should get it"})
+            got = threadcontrol.redispatch(tid, brief, by, self._message_flags(body, self._agent(), tid),
+                                           str(body.get("key") or ""))
+            if got == "unknown":
+                return self._json(400, {"error": "unknown thread"})
+            return self._json(200, {"ok": True, "threads": {tid: got}, "report": threadcontrol.report([tid])})
         with store.lock:
-            t = store.state["threads"].get(tid)
-            if t is None or t.get("status") == "done":
-                return {"stopped": False, "dropped": 0, "hold": None}
-            running = tid in store.procs or t.get("run") == "running"
-            old, dropped = holds.hold_of(t), 0
-            if not old or not old.get("stop"):
-                dropped = holds.put(tid, t, why, old["by"] if old and old.get("by") == "user" else by, stop=True)
-                holds.log(tid, "hold", holds.hold_of(t), by, stopped=running, dropped=dropped)
-        if running:
-            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
-        with store.lock:
-            t = store.state["threads"].get(tid)
-            if t is not None and tid not in store.procs and t.get("run") == "running":
-                t["run"] = "idle"
-                t["status"] = "need"
-            h = copy.deepcopy(holds.hold_of(t)) if t is not None else None
-        return {"stopped": running, "dropped": dropped, "hold": h}
+            err, ids = threadcontrol.select(body, every=op == "report")
+        if err:
+            return self._json(400, {"error": err})
+        if op == "report":
+            named = body.get("threads") is not None or body.get("batch") or body.get("repo")
+            return self._json(200, {"ok": True, "report": threadcontrol.report(ids if named else None)})
+        if op in ("stop", "hold") and not why:
+            return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
+        if op == "stop":
+            outcomes = threadcontrol.stop(ids, why, by)
+        elif op == "hold":
+            outcomes = threadcontrol.hold(ids, why, by)
+        elif op == "release":
+            outcomes = threadcontrol.release(ids, by)
+        else:
+            outcomes = threadcontrol.start(ids, str(body.get("text") or "").strip(), by, self._message_flags(body, self._agent()))
+        store.save_and_push()
+        return self._json(200, {"ok": True, "threads": outcomes, "report": threadcontrol.report(ids)})
 
     def _group_members(self, body: dict[str, Any]) -> tuple[str, list[str]]:
         """The threads of a batch ({"batch": id}) or of a repository ({"repo": "owner/name"}: the origin of the thread's
@@ -2726,6 +2744,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
+        if self.path == "/api/control":
+            return self._control(body)
         if self.path == "/api/threads/start-when":
             return self._start_when(body)
         if self.path == "/api/threads/wait":
