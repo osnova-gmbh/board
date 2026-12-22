@@ -1457,10 +1457,12 @@ def has_readonly_proof(answer: str, note: str = "") -> bool:
     return False
 
 
-def changed_no_files(tid: str, t: Thread) -> bool:
+def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     """The thread's measured work holds no file, no non-doc path and no red CI. Not under the lock: it runs git and gh."""
     if not t.get("cwd"):
         return False                      # nothing can be measured: the generic proof rule applies
+    if t.get("pr") or thread_waits.PR_IN_TEXT.search(answer or ""):
+        return False                      # a thread with a pull request is no read-only report: never measured here
     measure = reviewgate.work_of(tid, t) or {}
     paths = measure.get("paths") or []
     if measure.get("files") or paths or (measure.get("ci") and measure.get("ci") != "green"):
@@ -1636,7 +1638,7 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         if pr_code:
             return pr_code, pr_why
     if not assessment and not has_live_verification_proof(answer, note):
-        if not measured_operations and changed_no_files(tid, t):
+        if not measured_operations and changed_no_files(tid, t, answer):
             if has_readonly_proof(answer, note):
                 return "", ""
             if READONLY_COMMAND.search(answer or "") or READONLY_NOT_APPLICABLE.search(answer or ""):
