@@ -1,6 +1,6 @@
-"""Fill deploy/hetzner/cloud-init.yaml.tmpl for one VPS (docs/vps.md). Standard library only.
+"""Fill deploy/vps/cloud-init.yaml.tmpl for one VPS (docs/vps.md). Standard library only.
 
-  TAILSCALE_AUTH_KEY=tskey-auth-... python -I deploy/hetzner/render_cloud_init.py --hostname board-1 --out /dev/shm/board-1.yaml
+  TAILSCALE_AUTH_KEY=tskey-auth-... python -I deploy/vps/render_cloud_init.py --hostname board-1 --out /dev/shm/board-1.yaml
 
 The auth key comes from the environment, never from an argument: it must be a one-off key (not reusable, expiring within the
 hour). The output file is created readable by its owner only; delete it after the server is created."""

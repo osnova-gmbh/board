@@ -1,4 +1,4 @@
-"""Exercise deployment checks without a server or a Hetzner account."""
+"""Exercise deployment checks without a server or a provider account."""
 import json
 import re
 import os
@@ -60,7 +60,7 @@ print(json.dumps(responses[command]))
     env = dict(os.environ, HCLOUD=str(cli), HCLOUD_TOKEN="offline",
                SERVERS=json.dumps([{"name": "board-1"}] if existing else []), ATTACHED=json.dumps(attachments))
     result = subprocess.run(
-        [sys.executable, "-I", str(ROOT / "deploy/hetzner/create_board_server.py"),
+        [sys.executable, "-I", str(ROOT / "deploy/vps/create_board_server.py"),
          "--ssh-key", str(key), "--admin-ip", "8.8.8.8"],
         cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30,
     )
@@ -73,8 +73,8 @@ print(json.dumps(responses[command]))
         assert "board-1-fw (ID 7) is not applied" in result.stderr
 
 
-CREATE = ROOT / "deploy/hetzner/create_board_server.py"
-RENDER = ROOT / "deploy/hetzner/render_cloud_init.py"
+CREATE = ROOT / "deploy/vps/create_board_server.py"
+RENDER = ROOT / "deploy/vps/render_cloud_init.py"
 ONE_OFF_KEY = "tskey-auth-kAbC123CNTRL-0123456789abcdefghijklmnop"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -159,7 +159,7 @@ def test_create_refuses_unreachable_or_contradicting_arguments(tmp_path, args):
 
 
 def test_create_refuses_user_data_that_is_not_filled_in(tmp_path):
-    template = ROOT / "deploy/hetzner/cloud-init.yaml.tmpl"
+    template = ROOT / "deploy/vps/cloud-init.yaml.tmpl"
     result, calls = run_create(tmp_path, "--no-public-ssh", "--user-data", str(template))
     assert result.returncode == 2
     assert "@PLACEHOLDER@" in result.stderr
@@ -256,3 +256,13 @@ def test_pinned_checkout_fragment_lands_on_exactly_the_commit(tmp_path):
     done = subprocess.run(["bash", "-c", script], text=True, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert git("rev-parse", "HEAD", cwd=tmp_path / "board") == pinned
+
+
+def test_provider_calls_live_in_one_adapter_file():
+    folder = ROOT / "deploy/vps"
+    assert not (ROOT / "deploy/hetzner").exists()
+    assert (folder / "hetzner.py").is_file() and "hcloud" in (folder / "hetzner.py").read_text()
+    for path in folder.iterdir():
+        if path.name != "hetzner.py" and path.is_file():
+            assert "hcloud" not in path.read_text().lower().replace("hcloud-use-token", ""), path.name
+            assert "hetzner" not in path.read_text().lower().replace("hetzner.py", "").replace('"hetzner"', ""), path.name

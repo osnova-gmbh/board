@@ -1,4 +1,4 @@
-# A board on a Linux server (Hetzner Cloud)
+# A board on a Linux server (a VPS)
 
 *20 Dec 2026. The first step towards boards on many machines. A supervisor over several boards comes later.*
 
@@ -67,18 +67,22 @@ On the owner's PC. The VPS provider's API token stays on this PC, in the environ
 
    ```sh
    export TAILSCALE_AUTH_KEY=...      # the one-off key from step 1
-   python -I deploy/hetzner/render_cloud_init.py --hostname board-1 --out /dev/shm/board-1.yaml
+   python -I deploy/vps/render_cloud_init.py --hostname board-1 --out /dev/shm/board-1.yaml
    unset TAILSCALE_AUTH_KEY
    ```
 
 3. Create the VPS with no public SSH:
 
    ```sh
-   export HCLOUD_TOKEN=...            # from the owner's secret store; never on a command line or in a file here
-   python -I deploy/hetzner/create_board_server.py --name board-1 --type cx23 --location fsn1,nbg1 \
+   export HCLOUD_TOKEN=...            # the provider adapter's token variable (deploy/vps/hetzner.py); from the owner's secret store, never on a command line or in a file
+   python -I deploy/vps/create_board_server.py --name board-1 --type cx23 --location fsn1,nbg1 \
        --ssh-key ~/.ssh/id_board.pub --no-public-ssh --user-data /dev/shm/board-1.yaml
    shred -u /dev/shm/board-1.yaml
    ```
+
+`deploy/vps/` holds the create script, the cloud-init template and its renderer. The calls to the VPS provider are
+all in one adapter file there (`deploy/vps/hetzner.py`, chosen by `BOARD_VPS_PROVIDER`, default `hetzner`); another
+provider is another file with the same functions.
 
 This creates the SSH key at the provider (by fingerprint, once), the firewall `board-1-fw` (UDP 41641 and ping, **no
 SSH rule**) and the VPS (Ubuntu 24.04). `--no-public-ssh` needs `--user-data`: without the cloud-init file nothing

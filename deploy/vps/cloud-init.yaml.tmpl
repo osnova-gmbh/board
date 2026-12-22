@@ -1,6 +1,6 @@
 #cloud-config
 # First boot of a board's VPS (docs/vps.md): joins the owner's tailnet with a one-off auth key, then deletes every copy of
-# the key on the machine. Fill it with deploy/hetzner/render_cloud_init.py; never commit a filled copy.
+# the key on the machine. Fill it with deploy/vps/render_cloud_init.py; never commit a filled copy.
 # SSH is open on the tailnet only: the provider's firewall has no SSH rule (create_board_server.py --no-public-ssh).
 hostname: @HOSTNAME@
 manage_etc_hosts: true
