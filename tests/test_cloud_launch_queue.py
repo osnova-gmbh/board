@@ -80,6 +80,15 @@ class Queue(unittest.TestCase):
                 made.append(json.loads(e["text"])["body"]["name"].split(":")[0].split()[-1])
         return made
 
+    def create_times(self):
+        """When each run's session creations went out: {thread: [epoch, ...]}."""
+        out: dict[str, list[float]] = {}
+        for x in (self.dir / "fake" / "calls.jsonl").read_text(encoding="utf-8").splitlines():
+            e = json.loads(x)
+            if e.get("action") == "create":
+                out.setdefault(json.loads(e["text"])["body"]["name"].split(":")[0].split()[-1], []).append(e["at"])
+        return out
+
     def queue(self):
         try:
             return json.loads(self.launches.read_text(encoding="utf-8")).get("queue") or {}
@@ -99,7 +108,7 @@ class Queue(unittest.TestCase):
 
 
 class RefusalHoldsLaunches(Queue):
-    def test_a_refusal_holds_later_launches_and_only_one_probe_goes_out_oldest_first(self):
+    def test_a_refusal_pauses_every_launch_one_probe_goes_and_its_start_resumes_them_all(self):
         self.control(busy_creates=2)                       # the cloud refuses the first two sessions made
         a, a_log = self.runner("A")
         self.assertTrue(self.wait_for(lambda: "A" in self.queue()), "the refused launch never went into the queue")
@@ -108,8 +117,14 @@ class RefusalHoldsLaunches(Queue):
         c, c_log = self.runner("C")
         for p in (a, b, c):
             p.wait(timeout=180)
-        # B and C never launched while the cloud refused: A probed alone (twice refused, then through), then B, then C
-        self.assertEqual(self.creates(), ["A", "A", "A", "B", "C"])
+        # B and C never launched while the cloud refused: A probed alone (twice refused, then through) ...
+        made = self.creates()
+        self.assertEqual(made[:3], ["A", "A", "A"])
+        self.assertEqual(sorted(made[3:]), ["B", "C"])
+        # ... and its accepted start resumed the queue: B and C went together, not one after the other's start (a
+        # launch here takes 4 s or more to be accepted)
+        at = self.create_times()
+        self.assertLess(abs(at["B"][0] - at["C"][0]), 3, at)
         for log in (a_log, b_log, c_log):
             result = self.events(log)[-1]
             self.assertEqual(result["type"], "result")
@@ -122,7 +137,7 @@ class RefusalHoldsLaunches(Queue):
             self.assertFalse([e for e in evs if e["type"] == "board.retry"])   # it never retried on its own
         self.assertEqual(self.queue(), {})                               # the queue ran empty: plain mode again
 
-    def test_a_freed_slot_starts_the_oldest_queued_launch_at_once(self):
+    def test_a_task_that_begins_anywhere_on_the_board_resumes_the_held_launches(self):
         self.control(busy_creates=1)
         slow = {"BOARD_CLOUD_BUSY_WAIT_S": "600"}             # the next probe only in ten minutes
         a, a_log = self.runner("A", slow)
@@ -132,13 +147,14 @@ class RefusalHoldsLaunches(Queue):
         time.sleep(2)
         self.assertEqual(self.creates(), ["A"])                          # both held, no probe yet
         started = time.time()
-        # a message into an existing session (no launch): its turn runs and ends, which frees a slot
+        # a message into an existing session (no launch): the cloud accepts its task, so the board's launches resume
         s, _ = self.runner("S", slow, session="session_existing")
         s.wait(timeout=60)
         a.wait(timeout=60)
         b.wait(timeout=60)
         self.assertLess(time.time() - started, 120)                      # long before the ten-minute probe
-        self.assertEqual(self.creates(), ["A", "A", "B"])                # the oldest first, then the next at once
+        made = self.creates()
+        self.assertEqual((made[0], sorted(made[1:])), ("A", ["A", "B"]))  # both held launches went at once
         for log in (a_log, b_log):
             self.assertFalse(self.events(log)[-1]["is_error"])
         self.assertEqual(self.queue(), {})
