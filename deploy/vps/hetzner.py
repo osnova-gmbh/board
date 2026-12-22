@@ -77,6 +77,18 @@ def server_exists(name: str) -> bool:
     return name in {s["name"] for s in hc("server", "list", want_json=True) or []}
 
 
+MANAGED_SELECTOR = "managed-by=board-deploy,role=board"   # the labels create_server puts on every machine it makes
+
+
+def _require_managed(name: str) -> None:
+    """Refuse to snapshot or delete a server this deployment did not make: the name alone could match any server in the
+    project, so it must also carry both labels create_server sets."""
+    managed = {s["name"] for s in hc("server", "list", "--selector", MANAGED_SELECTOR, want_json=True) or []}
+    if name not in managed:
+        raise RuntimeError(f"server {name} lacks the labels {MANAGED_SELECTOR}: not made by the board's deployment, "
+                           "refusing to touch it")
+
+
 def create_server(name: str, size: str, location: str, ssh_key: str, firewall: str, user_data: str | None,
                   image: str | None = None) -> None:
     """Raises RuntimeError when this location cannot take the machine (the caller tries the next one). image: a
@@ -107,6 +119,7 @@ def snapshot_server(name: str, description: str) -> str:
     RuntimeError when there is no such server or the provider refuses."""
     if not server_exists(name):
         raise RuntimeError(f"no server named {name}")
+    _require_managed(name)
     before = _snapshot_ids(name)
     out = hc("server", "create-image", "--type", "snapshot", "--description", description,
              "--label", f"snapshot-of={name}", "--label", "managed-by=board-deploy", name)
@@ -120,8 +133,10 @@ def snapshot_server(name: str, description: str) -> str:
 
 
 def delete_server(name: str) -> bool:
-    """Delete the server (it stops billing only when deleted, not when shut down). False when there was none."""
+    """Delete the server (it stops billing only when deleted, not when shut down). False when there was none. Raises
+    RuntimeError for a server without the board's labels."""
     if not server_exists(name):
         return False
+    _require_managed(name)
     hc("server", "delete", name)
     return True

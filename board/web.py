@@ -23,7 +23,7 @@ from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
-from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -169,10 +169,10 @@ VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
+              "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, "
               "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -2649,6 +2649,12 @@ class H(BaseHTTPRequestHandler):
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
             fup = body.get("follow_up_of")
+            if fup and isinstance(first, str):
+                # a follow-up's pull request goes to the repository's integration branch (staging, where it has one),
+                # never straight into main (board/openwork.py)
+                base_line = openwork.follow_up_line(cwd)
+                if base_line and base_line not in first:
+                    first = first.rstrip() + "\n\n" + base_line
             if batch or fup:
                 def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
                     if batch:
@@ -2689,6 +2695,14 @@ class H(BaseHTTPRequestHandler):
             # anyone may record it the first time, the user and the orchestrator may change one
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
                                          replace=self._page_or_supervisor() or self._agent() == "ORCH")
+            return self._json(code, out)
+        if self.path == "/api/threads/covered":
+            # an open item of a thread's report that an open thread or pull request already does: no follow-up thread
+            # is made, its owner hears of it (board/openwork.py)
+            if not self._may_orchestrate("hand a covered item to its owner at"):
+                return self._json(403, {"error": "only the orchestrator and the user hand items to their owner"})
+            code, out = openwork.cover(str(body.get("thread") or ""), str(body.get("item") or ""),
+                                       str(body.get("owner") or ""), str(body.get("why") or ""), self._creator())
             return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
