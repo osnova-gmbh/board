@@ -502,6 +502,7 @@
       : deciding(t) ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
+      : t.federationHeld&&t.status!=="done"&&onBoard&&!isOrch(t) ? `<button class="act primary" data-act-fed="${esc(t.id)}" title="run the message another board sent on this machine">run it here</button>`
       : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
       : isOrch(t) ? optBtns
       : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
@@ -630,7 +631,7 @@
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)&&!(m.federationHeld&&!m.federationReleasedBy)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -2091,6 +2092,7 @@
     const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await scrPost(as.dataset.thread,"/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
+    const af=e.target.closest("[data-act-fed]"); if(af){ e.stopPropagation(); af.disabled=true; try{ await scrPost(af.dataset.actFed,"/api/threads/federation-run",{thread:af.dataset.actFed}); }catch(err){ af.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; markStopping(tid); renderTable();
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
@@ -2282,6 +2284,8 @@
       if(f.costs) lines.push(scrLine("Costs: "+f.costs));
       if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
     const acts=[], warn=[];
+    // a message from another board waits for this click: nothing from federation starts a run on this machine alone
+    if(t.federationHeld&&!running&&!base.orch&&onBoard) acts.push({label:"run it here", primary:true, title:"run the message another board sent on this machine", path:"/api/threads/federation-run", body:{thread:t.id}});
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
     else if(!waiting){

@@ -250,7 +250,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or t.get("slotWait") or status.cloud_blocked(t)) else (runnable | {"queued"})
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
-                            queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
+                            queued=any(m.get("state") in t_runnable and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in ms), permission=tid in cards)
         nt["effective"] = _effective_dict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older_count
         nt["autoAllowed"] = auto.get(tid, 0)
