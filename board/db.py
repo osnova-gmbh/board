@@ -354,6 +354,48 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS runs_compact_due ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL",
     )
 
+    # The fleet registry (board/fleet.py, docs/fleet.md): one row per server of the board's own fleet.
+    _FLEET_DDL = (
+        """CREATE TABLE IF NOT EXISTS fleet_machines (
+            name TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            address TEXT NOT NULL DEFAULT '',
+            tailnet_host TEXT NOT NULL DEFAULT '',
+            labels_json TEXT NOT NULL DEFAULT '{}',
+            pinned_commit TEXT NOT NULL DEFAULT '',
+            health_json TEXT NOT NULL DEFAULT '{}',
+            checked_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS fleet_machines_state ON fleet_machines(state)",
+    )
+    # The fleet autoscaler's ledger (board/fleet_autoscale.py): its timers and its decision lines.
+    _FLEET_AUTOSCALE_DDL = (
+        "CREATE TABLE IF NOT EXISTS fleet_autoscale_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        """CREATE TABLE IF NOT EXISTS fleet_decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            action TEXT NOT NULL,
+            machine TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL,
+            dry_run INTEGER NOT NULL DEFAULT 0)""",
+    )
+    # The fleet lifecycle (board/fleet_lifecycle.py): drains and snapshots.
+    _FLEET_LIFECYCLE_DDL = (
+        """CREATE TABLE IF NOT EXISTS fleet_drains (
+            name TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            settled_at TEXT NOT NULL DEFAULT '')""",
+        """CREATE TABLE IF NOT EXISTS fleet_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            image TEXT NOT NULL,
+            pinned_commit TEXT NOT NULL DEFAULT '',
+            taken_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS fleet_snapshots_name ON fleet_snapshots(name, id)",
+    )
+    _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
+
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +504,19 @@ class SqliteBoardStore:
                     self._migrate(con)
                     con.execute("PRAGMA user_version=3")
                 con.commit()
+
+            # Like the runs table: added when missing, no schema version to bump.
+            for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
+                               ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL)):
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
+                    con.execute("BEGIN IMMEDIATE")
+                    try:
+                        for stmt in ddl:
+                            con.execute(stmt)
+                        con.commit()
+                    except BaseException:
+                        con.rollback()
+                        raise
 
     @staticmethod
     def _backup(path: Path) -> None:
@@ -741,6 +796,138 @@ class SqliteBoardStore:
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
                     (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+
+    def fleet_autoscale_value(self, key: str) -> str | None:
+        """One timer or note of the fleet autoscaler (board/fleet_autoscale.py)."""
+        with self._connection() as con:
+            row = con.execute("SELECT value FROM fleet_autoscale_state WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def put_fleet_autoscale_value(self, key: str, value: str | None) -> None:
+        """Set one autoscaler value; None removes it."""
+        with self._transaction() as con:
+            if value is None:
+                con.execute("DELETE FROM fleet_autoscale_state WHERE key=?", (key,))
+            else:
+                con.execute("INSERT INTO fleet_autoscale_state(key, value) VALUES (?, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    def fleet_autoscale_keys(self, prefix: str) -> list[str]:
+        """The autoscaler keys that start with `prefix`."""
+        with self._connection() as con:
+            rows = con.execute("SELECT key FROM fleet_autoscale_state WHERE substr(key, 1, ?)=? ORDER BY key",
+                               (len(prefix), prefix)).fetchall()
+        return [r[0] for r in rows]
+
+    def add_fleet_decision(self, at: str, action: str, machine: str, reason: str, dry_run: bool) -> None:
+        """Append one decision line of the autoscaler."""
+        with self._transaction() as con:
+            con.execute("INSERT INTO fleet_decisions(at, action, machine, reason, dry_run) VALUES (?, ?, ?, ?, ?)",
+                        (at, action, machine, reason, int(dry_run)))
+
+    def fleet_decisions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """The last `limit` decision lines, oldest first."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute("SELECT at, action, machine, reason, dry_run FROM fleet_decisions "
+                               "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows][::-1]
+
+    def last_fleet_change_at(self) -> str | None:
+        """When the fleet last really changed (a dry run never counts), as written."""
+        with self._connection() as con:
+            row = con.execute("SELECT at FROM fleet_decisions WHERE dry_run=0 AND action IN ('up', 'down') "
+                              "ORDER BY id DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def last_fleet_decision(self) -> tuple[str, str, str] | None:
+        """(action, machine, reason) of the newest decision line."""
+        with self._connection() as con:
+            row = con.execute("SELECT action, machine, reason FROM fleet_decisions ORDER BY id DESC LIMIT 1").fetchone()
+        return (row[0], row[1], row[2]) if row else None
+
+    def fleet_drain(self, name: str) -> dict[str, Any] | None:
+        """The lifecycle's drain row of one machine (board/fleet_lifecycle.py)."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM fleet_drains WHERE name=?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def put_fleet_drain(self, name: str, now: str, *, settled: bool) -> None:
+        with self._transaction() as con:
+            con.execute("INSERT OR IGNORE INTO fleet_drains(name, started_at) VALUES (?, ?)", (name, now))
+            if settled:
+                con.execute("UPDATE fleet_drains SET settled_at=? WHERE name=? AND settled_at=''", (now, name))
+
+    def clear_fleet_drain(self, name: str) -> None:
+        with self._transaction() as con:
+            con.execute("DELETE FROM fleet_drains WHERE name=?", (name,))
+
+    def add_fleet_snapshot(self, name: str, image: str, pinned_commit: str, now: str) -> dict[str, Any]:
+        with self._transaction() as con:
+            con.row_factory = sqlite3.Row
+            cur = con.execute("INSERT INTO fleet_snapshots(name, image, pinned_commit, taken_at) VALUES (?, ?, ?, ?)",
+                              (name, image, pinned_commit, now))
+            return dict(con.execute("SELECT * FROM fleet_snapshots WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def latest_fleet_snapshot(self, name: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM fleet_snapshots WHERE name=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def read_only_launch_demand(path: Path) -> tuple[list[str], list[str]] | None:
+        """Thread bodies and queued message bodies of a board database opened read-only; None when it cannot be
+        read. The fleet autoscaler (board/fleet_autoscale.py) reads Main's demand this way."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            return None
+        with closing(con):
+            try:
+                threads = [r[0] for r in con.execute("SELECT body_json FROM threads")]
+                queued = [r[0] for r in con.execute("SELECT body_json FROM messages WHERE state='queued'")]
+            except sqlite3.Error:
+                return None
+        return threads, queued
+
+    @staticmethod
+    def read_only_kv(path: Path, key: str) -> str | None:
+        """One kv value_json of a board database opened read-only; None when missing or unreadable."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            return None
+        with closing(con):
+            try:
+                row = con.execute("SELECT value_json FROM kv WHERE key=?", (key,)).fetchone()
+            except sqlite3.Error:
+                return None
+        return row[0] if row else None
+
+    def fleet_machines(self, name: str | None = None) -> list[dict[str, Any]]:
+        """Rows of the fleet registry (board/fleet.py), by name; one name, or all of them."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            if name is None:
+                rows = con.execute("SELECT * FROM fleet_machines ORDER BY name").fetchall()
+            else:
+                rows = con.execute("SELECT * FROM fleet_machines WHERE name=?", (name,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def put_fleet_machine(self, name: str, fields: dict[str, Any], now: str) -> None:
+        """Insert or update one fleet row; only the known columns can be written."""
+        unknown = set(fields) - set(self._FLEET_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown fleet columns: {sorted(unknown)}")
+        with self._transaction() as con:
+            con.execute("INSERT OR IGNORE INTO fleet_machines(name, state, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                        (name, fields.get("state", "created"), now, now))
+            cols = sorted(fields)
+            assignments = "".join(f"{c}=?, " for c in cols)
+            con.execute(f"UPDATE fleet_machines SET {assignments}updated_at=? WHERE name=?",  # noqa: S608
+                        (*(fields[c] for c in cols), now, name))
 
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
         with self._connection() as con:
