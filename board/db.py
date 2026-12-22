@@ -279,6 +279,19 @@ def rollback_json(store: SqliteBoardStore, data_dir: Path) -> int:
 
 
 
+def read_thread_bodies(db: Path) -> dict[str, dict[str, Any]] | None:
+    """The thread bodies of a board.db, opened read-only without changing anything; None when it cannot be read."""
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = con.execute("SELECT display_id, body_json FROM threads").fetchall()
+        finally:
+            con.close()
+        return {str(code): json.loads(body) for code, body in rows}
+    except (sqlite3.Error, ValueError):
+        return None
+
+
 class _SnapshotReplaced(Exception):
     """A full import replaced the incremental writer's baseline."""
 
