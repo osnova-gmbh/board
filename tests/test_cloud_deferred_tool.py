@@ -22,7 +22,7 @@ class DeferredRemoteTrigger(unittest.TestCase):
         cfg = {"claude": str(claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": "say ready", "poll": 1}
         (run / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(run / "run.json")],
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(run / "run.json")],
                            capture_output=True, text=True, encoding="utf-8", timeout=180,
                            env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), BOARD_CLOUD_SEND_RETRY_S="0.2"))
         events = [json.loads(x) for x in p.stdout.splitlines() if x.startswith("{")]

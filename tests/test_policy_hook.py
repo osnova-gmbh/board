@@ -23,7 +23,7 @@ from typing import Any
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-policy-hook-test-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 HERE = pathlib.Path(__file__).resolve().parent.parent
-HOOK = HERE / "policy_hook.py"
+HOOK = HERE / "board" / "gates" / "policy_hook.py"
 
 HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}
 MERGE = "gh pr merge 12 --merge"
@@ -61,11 +61,11 @@ class HookCase(unittest.TestCase):
     def hook_copy(self, policy_module: str | None) -> pathlib.Path:
         """A copy of the hook in a folder of its own, with this text as its board/policy.py (None: without one)."""
         folder = pathlib.Path(tempfile.mkdtemp(prefix="copy-", dir=self.tmp))
-        shutil.copy(HOOK, folder / "policy_hook.py")
+        (folder / "board" / "gates").mkdir(parents=True)
+        shutil.copy(HOOK, folder / "board" / "gates" / "policy_hook.py")
         if policy_module is not None:
-            (folder / "board").mkdir()
             (folder / "board" / "policy.py").write_text(policy_module, encoding="utf-8")
-        return folder / "policy_hook.py"
+        return folder / "board" / "gates" / "policy_hook.py"
 
     def answer(self, stdin: Any, policy: str | None = None, hook: pathlib.Path = HOOK,
                env: dict[str, str] | None = None) -> dict[str, str] | None:
@@ -311,7 +311,7 @@ class FailsClosed(HookCase):
     def test_the_deadline_can_only_be_made_shorter(self):
         sys.path.insert(0, str(HERE))
         self.addCleanup(sys.path.remove, str(HERE))
-        import policy_hook
+        from board.gates import policy_hook
         longest = policy_hook.DEADLINE
         for wish, got in (("1", 1.0), ("0", longest), ("-5", longest), ("999", longest), ("soon", longest), ("", longest)):
             with self.subTest(wish=wish), unittest.mock.patch.dict(os.environ, {"BOARD_HOOK_DEADLINE": wish}):
@@ -417,16 +417,17 @@ class ErrorLog(HookCase):
         self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS)), "ask")
         self.assertEqual((self.tmp / "logs" / ERROR_LOG).stat().st_size, 1_000_001)
 
-    def test_without_board_data_the_log_is_in_data_beside_the_hook(self):
-        # Only ever with a copy of the hook: data/ beside the real one is the board's own.
+    def test_without_board_data_the_log_is_in_data_of_the_hooks_board_folder(self):
+        # Only ever with a copy of the hook: data/ of the real board folder is the board's own.
         hook = self.hook_copy(POLICY_FAILS)
-        (hook.parent / "data" / "logs").mkdir(parents=True)
+        home = hook.parents[2]                      # board/gates/policy_hook.py -> the copy's board folder
+        (home / "data" / "logs").mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k != "BOARD_DATA"} | {"BOARD_POLICY": self.hands_off}
         done = subprocess.run([sys.executable, "-I", str(hook)], input=json.dumps(tool_call("npm publish")).encode("utf-8"),
                               capture_output=True, env=env, cwd=str(self.tmp), timeout=120, check=False)
         self.assertEqual(done.returncode, 0, done.stderr[-600:])
         self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
-        self.assertEqual(len(self.lines(hook.parent / "data")), 1)
+        self.assertEqual(len(self.lines(home / "data")), 1)
         self.assertFalse((self.tmp / "logs").exists())
 
 

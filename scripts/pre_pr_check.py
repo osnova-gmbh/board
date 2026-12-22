@@ -63,7 +63,7 @@ STRICT_TELEMETRY_TRIGGER_FILES = frozenset({
     "CLAUDE.md",
     "board/policy.py",
     "board/agents.py",
-    "policy_hook.py",
+    "board/gates/policy_hook.py",
     STRICT_TELEMETRY_TEST,
 })
 ENCODING_CHECK_PREFIXES = ("static/", "board/", "prompts/", "scripts/")
@@ -280,7 +280,7 @@ GATES = ("local", "remote")
 EVIDENCE_RESULTS = ("passed", "failed", "rejected")
 DOMAIN_CHECK_LIMIT = 8
 WINDOWS_PATH_RE = re.compile(
-    r"^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py"
+    r"^(board/gates/(policy_hook|pi_gate)\.py|(board/runners/)?[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py"
     r"|tests/test_cloud_merge\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)"
 )
 
@@ -1816,7 +1816,7 @@ def discover_affected_tests(
 
         fname = Path(path).name
         is_top_level = "/" not in path
-        if is_top_level and (fname in GENERIC_FILENAMES or fname in {"server.py", "skills.py"}):
+        if is_top_level and (fname in GENERIC_FILENAMES or fname in {"server.py"}):
             anchored_paths.add(path)
         else:
             target_paths.add(path)

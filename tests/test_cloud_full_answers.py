@@ -27,7 +27,7 @@ from board import cloudmerge, config, runs, store
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
-import cloud_runner
+from board.runners import cloud_runner
 import fake_claude
 import stand_in
 
@@ -51,7 +51,7 @@ class LongCloudAnswers(unittest.TestCase):
         cfg = {"claude": str(self.claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": text, "session": "session_abc", "poll": 1}
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")],
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                              env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl), BOARD_CLOUD_SEND_RETRY_S="0.2", BOARD_CLOUD_FETCH_S=self.fetch_wait))
         out, err = p.communicate(timeout=180)

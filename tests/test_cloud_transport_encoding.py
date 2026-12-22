@@ -8,8 +8,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import antigravity_cloud_runner
-import codex_cloud_runner
+from board.runners import antigravity_cloud_runner
+from board.runners import codex_cloud_runner
 
 
 class UnicodeReplies(unittest.TestCase):

@@ -57,7 +57,7 @@ class Queue(unittest.TestCase):
         log = self.dir / f"{key}.out"
         out = open(log, "w", encoding="utf-8")
         self.addCleanup(out.close)
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(path)], stdout=out,
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(path)], stdout=out,
                              stderr=subprocess.DEVNULL,
                              env={**os.environ, "FAKE_CLAUDE_CTL": str(self.ctl), **FAST, **(env or {})})
         self.addCleanup(lambda: p.poll() is None and p.kill())
@@ -266,7 +266,7 @@ class QueuedRunIsWaiting(unittest.TestCase):
         log.write_text("", encoding="utf-8")
         out = open(log, "w", encoding="utf-8")
         self.addCleanup(out.close)
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(d / "run.json")], stdout=out,
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(d / "run.json")], stdout=out,
                              stderr=subprocess.DEVNULL, env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
         threading.Thread(target=p.wait, daemon=True).start()
         self.addCleanup(lambda: p.poll() is None and p.kill())

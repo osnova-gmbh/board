@@ -22,7 +22,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import agents, cloud, config, continuity, decisions, ownbranches, runs, store, summaries
 from board.engines import antigravity_cloud, codex_cloud
 from board.engines.base import RunContext
-import antigravity_cloud_runner as relay
+from board.runners import antigravity_cloud_runner as relay
 
 assert config.DATA == TMP / "data"
 SID = "019f0000-0000-7000-8000-000000000003"
@@ -271,7 +271,7 @@ for line in sys.stdin:
         config_path.write_text(json.dumps(self.cfg), encoding="utf-8")
         lines = queue.Queue()
         with (self.folder / "runner-errors.log").open("w", encoding="utf-8") as errors, subprocess.Popen(
-                [sys.executable, "-I", str(HERE / "antigravity_cloud_runner.py"), str(config_path)],
+                [sys.executable, "-I", str(HERE / "board" / "runners" / "antigravity_cloud_runner.py"), str(config_path)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8") as proc:
             def read():
                 for line in proc.stdout:

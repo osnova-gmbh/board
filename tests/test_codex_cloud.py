@@ -20,7 +20,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import cloud, config, continuity, runs, store, threads, usage
 from board.engines import codex_cloud
 from board.engines.base import RunContext
-import codex_cloud_runner as relay
+from board.runners import codex_cloud_runner as relay
 
 assert config.DATA == TMP / "data"
 SID = "019f0000-0000-7000-8000-000000000001"

@@ -152,7 +152,7 @@ import json, os, sys
 sys.path.insert(0, os.getcwd())
 from board import agents
 os.environ.update(json.loads(agents.mcp_config(sys.argv[1], "r1"))["mcpServers"]["board"]["env"])
-import perm_mcp
+from board.gates import perm_mcp
 print("ready")
 for line in sys.stdin:
     print(json.dumps(perm_mcp.ask({"tool_name":"Bash","input":{"command":line.strip()}}, wait=.05, limit=10)))

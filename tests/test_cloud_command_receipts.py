@@ -99,7 +99,7 @@ say({{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1
     cfg = {"codex": make_python_cli(folder / "bin", script, name="codex"), "cwd": str(world["local"]),
            "model": "gpt-6.1-sol", "text": "task", "stop_file": str(folder / "stop")}
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    out = subprocess.run([sys.executable, "-I", str(HERE / "codex_cloud_runner.py"), str(folder / "run.json")],
+    out = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_cloud_runner.py"), str(folder / "run.json")],
                          capture_output=True, text=True, env=world["env"], timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     return [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
@@ -306,7 +306,7 @@ def test_compound_shell_line_is_not_proof(world, github, monkeypatch):
 def test_a_single_quoted_command_round_trips_exactly(world):
     """The unwrapped command is what bash ran: quoting inside the wrapper survives."""
     sys.path.insert(0, str(HERE))
-    import codex_cloud_runner as relay
+    from board.runners import codex_cloud_runner as relay
     assert relay.inner_command("/bin/bash -lc 'git push -u origin feat/a'") == "git push -u origin feat/a"
     assert relay.inner_command(["bash", "-lc", "git push origin feat/b"]) == "git push origin feat/b"
     wrapped = "/bin/bash -lc " + shlex.quote("git commit -m 'it'\"'\"'s'")

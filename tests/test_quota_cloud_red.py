@@ -107,7 +107,7 @@ class CloudRed(unittest.TestCase):
         cfg = {"claude": CLAUDE, "name": "n", "repos": ["https://github.com/o/r"], "model": "m",
                "env_id": "e", "text": msg["text"], "session": "session_abc", "poll": 1}
         (self.dir / f"{run}.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / f"{run}.json")],
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / f"{run}.json")],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                              env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl)))
         out, err = p.communicate(timeout=180)

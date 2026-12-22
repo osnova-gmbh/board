@@ -89,10 +89,10 @@ class CommandLines(unittest.TestCase):
         rdir.mkdir(parents=True, exist_ok=True)
         cfg = {"engine": "claude", "argv": [config.CLAUDE, "-p", "--model", "claude-opus-5-5", "--effort", "xhigh"]}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        args = [sys.executable, "-I", str(config.HERE / "steer_runner.py"), str(rdir / "run.json")]
+        args = [sys.executable, "-I", str(config.HERE / "board" / "runners" / "steer_runner.py"), str(rdir / "run.json")]
         self.assertEqual(runs.launch_facts(args), {"engine": "claude", "model": "claude-opus-5-5", "effort": "xhigh"})
         (rdir / "run.json").write_text(json.dumps({"model": "claude-sonnet-5-5", "repos": ["o/r"]}), encoding="utf-8")
-        cloud = [sys.executable, "-I", str(config.HERE / "cloud_runner.py"), str(rdir / "run.json")]
+        cloud = [sys.executable, "-I", str(config.HERE / "board" / "runners" / "cloud_runner.py"), str(rdir / "run.json")]
         # the cloud session runs on its run.json's model; its effort is the cloud's own, which nothing can set or read:
         # said as such, and accepted by the check as that one known limit
         facts = runs.launch_facts(cloud)

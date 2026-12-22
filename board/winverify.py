@@ -105,7 +105,7 @@ WINDOWS_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("board-env", re.compile(r"(?i)^scripts/board_env\.py$")),
     ("test-shard", re.compile(r"(?i)^scripts/test_shard\.py$")),
     ("pre-pr-check", re.compile(r"(?i)^scripts/pre_pr_check\.py$")),
-    ("windows-hook-or-runner", re.compile(r"(?i)^(?:policy_hook\.py|pi_gate\.py|[^/]*_runner\.py)$")),
+    ("windows-hook-or-runner", re.compile(r"(?i)^(?:board/gates/(?:policy_hook|pi_gate)\.py|(?:board/runners/)?[^/]*_runner\.py)$")),
     ("local-worktree", re.compile(r"(?i)^board/local_worktree\.py$")),
     ("engine-adapter", re.compile(r"(?i)^board/engines/")),
     ("winverify-module", re.compile(r"(?i)^board/winverify\.py$")),
@@ -150,8 +150,8 @@ TARGET_TEST_MAP: dict[str, tuple[str, ...]] = {
     "board/cloudmerge.py": ("tests/test_cloud_merge.py", "tests/test_cloud_merge_repeated_requests.py",
                            "tests/test_cloud_merge_repeated_refusals.py", "tests/test_windows_staging_verify.py"),
     "board/winverify.py": ("tests/test_windows_staging_verify.py",),
-    "policy_hook.py": ("tests/test_policy_hook.py",),
-    "pi_gate.py": ("tests/test_pi_engine.py",),
+    "board/gates/policy_hook.py": ("tests/test_policy_hook.py",),
+    "board/gates/pi_gate.py": ("tests/test_pi_engine.py",),
 }
 
 # Compact fallback smoke tests when a Board Windows change has no narrower mapping.

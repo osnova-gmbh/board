@@ -60,7 +60,7 @@ class Codex:
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = self._config(t, text, rdir, skills=refs, gate=gate["args"], alive=gate["alive"])
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
+            return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
                            exe=cfg["codex"], env=gate["env"], runner_engine="codex", codex_config=cfg,
                            steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
         # ORCH's board view can exceed Windows' command line limit. exec and exec resume both read "-" from stdin.
@@ -118,7 +118,7 @@ class Codex:
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         cfg = self._config(t, "", rdir, compact=True, compact_prompt=prompt)
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")])
+        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")])
 
     @staticmethod
     def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
@@ -215,8 +215,8 @@ class Codex:
         run_folder = config.DATA / "runs" / f"{tid}-{run_id}"
         run_folder.mkdir(parents=True, exist_ok=True)
         (run_folder / agents.CODEX_EXPECTED).write_text("1", encoding="utf-8")      # the board watches this run for the check's sign of life
-        cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{agents.LAUNCH_CODEX_GATE}" "{folder / "pi_gate.py"}" '
-               f'{agents.runtime_sha("pi_gate.py")} --codex')
+        cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{agents.LAUNCH_CODEX_GATE}" "{folder / agents.GATE}" '
+               f'{agents.runtime_sha(agents.GATE)} --codex')
         if os.name == "nt":
             cmd = "& " + cmd                       # Codex starts a hook's command in PowerShell there
         hook = f"hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={json.dumps(cmd)},timeout={agents.CARD_LIMIT_MS // 1000}}}]}}]"

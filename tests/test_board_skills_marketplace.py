@@ -317,7 +317,7 @@ def test_agents_and_claude_references() -> None:
 
 
 def test_board_discovers_marketplace_skills(monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = importlib.util.spec_from_file_location("project_board_skills", ROOT / "skills.py")
+    spec = importlib.util.spec_from_file_location("project_board_skills", ROOT / "board" / "skills.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

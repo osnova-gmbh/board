@@ -51,7 +51,7 @@ class Parity(unittest.TestCase):
         folder = agents.runtime()[0]
         sys.path.insert(0, str(folder))
         try:
-            import pi_gate
+            from board.gates import pi_gate
         finally:
             sys.path.remove(str(folder))
         cls.gate = pi_gate
@@ -63,7 +63,7 @@ class Parity(unittest.TestCase):
         real_load = pi_gate.load
 
         def load(name, sha):
-            if name == "perm_mcp.py":
+            if name == "board/gates/perm_mcp.py":
                 return mock.Mock(ask=lambda q: questions.append(q) or {"behavior": "deny", "message": "no"})
             return real_load(name, sha)
         translate, answer = pi_gate.FORMATS[{"pi": "", "agy": "--agy", "codex": "--codex"}[engine]]
@@ -155,9 +155,9 @@ class FailsClosed(unittest.TestCase):
 
     def start(self, flag, stdin, env_extra, code=None):
         rules = {**os.environ, **agents.pi_gate("T1", "r1"), **env_extra}
-        path = agents.runtime()[0] / "pi_gate.py"
+        path = agents.runtime()[0] / "board/gates/pi_gate.py"
         argv = [sys.executable, "-I", "-S", "-c", code or launch.launcher({"": "pi", "--agy": "agy", "--codex": "codex"}[flag]),
-                str(path), agents.runtime_sha("pi_gate.py"), *([flag] if flag else [])]
+                str(path), agents.runtime_sha("board/gates/pi_gate.py"), *([flag] if flag else [])]
         return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=120, env=rules)
 
     def test_broken_rules_or_input_are_a_no_in_the_engines_own_form(self):

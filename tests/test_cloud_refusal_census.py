@@ -82,7 +82,7 @@ class RefusalCensus(unittest.TestCase):
         log = d / "T5.jsonl"
         out = open(log, "w", encoding="utf-8")
         self.addCleanup(out.close)
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(d / "run.json")], stdout=out,
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(d / "run.json")], stdout=out,
                              stderr=subprocess.DEVNULL, env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
         threading.Thread(target=p.wait, daemon=True).start()
         self.addCleanup(lambda: p.poll() is None and p.kill())
@@ -122,7 +122,7 @@ class RefusalCensus(unittest.TestCase):
         cfg = {"claude": str(claude), "name": "board T5: work", "repos": ["https://github.com/o/r"], "model": "m",
                "env_id": "e", "text": "go", "poll": 1, "launch_file": str(d / "cloud-launches.json"), "queue_key": "T5"}
         (d / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(d / "run.json")], capture_output=True,
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(d / "run.json")], capture_output=True,
                            text=True, encoding="utf-8", timeout=120, env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
         events = [json.loads(x) for x in p.stdout.splitlines() if x.startswith("{")]
         census = [e["census"] for e in events if e["type"] == "board.refusal"]

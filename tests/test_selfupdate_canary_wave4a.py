@@ -105,7 +105,6 @@ class Repo(unittest.TestCase):
 
     def test_failure_after_restart_restores_lkg(self):
         shutil.copytree(HERE / "board", self.repo / "board", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copyfile(HERE / "skills.py", self.repo / "skills.py")
         self.server.write_text(
             "import os, pathlib\n"
             "path = pathlib.Path(os.environ['BOARD_SESSION_FILE'])\n"

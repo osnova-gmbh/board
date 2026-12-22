@@ -67,7 +67,7 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
     # is then let go; elsewhere its environment carries the mark
     tid = pathlib.Path(log_path).stem.split("-")[0]
     if codex_config:
-        from codex_runner import trusted_hooks_option
+        from .runners.codex_runner import trusted_hooks_option
         with _helper_slots:
             codex_config["hook_trust"] = trusted_hooks_option(codex_config, peers.mark_env(env, tid))
         pathlib.Path(args[-1]).write_text(json.dumps(codex_config), encoding="utf-8")

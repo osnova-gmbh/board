@@ -22,12 +22,12 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import pi_gate
+from board.gates import pi_gate
 from board import config, policy
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-git-config-hooks-test-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
-HOOK = ROOT / "policy_hook.py"
+HOOK = ROOT / "board" / "gates" / "policy_hook.py"
 
 READ_ONLY_GETTERS = [
     "git config core.hooksPath",
@@ -279,11 +279,11 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
     def test_pi_gate_allows_readonly_getters_and_blocks_mutators_without_executing_them(self) -> None:
         # Build a real isolated runtime copy with sha256 verification and a stub bridge that records calls.
         runtime = self.tmp / "runtime"
-        (runtime / "board").mkdir(parents=True)
-        for rel in ("policy_hook.py", "board/policy.py", "board/ghcalls.py"):
+        (runtime / "board" / "gates").mkdir(parents=True)
+        for rel in ("board/gates/policy_hook.py", "board/policy.py", "board/ghcalls.py"):
             shutil.copy2(ROOT / rel, runtime / rel)
         bridge_log = self.tmp / "bridge-calls.jsonl"
-        (runtime / "perm_mcp.py").write_text(
+        (runtime / "board" / "gates" / "perm_mcp.py").write_text(
             "import json, pathlib\n"
             f"LOG = pathlib.Path({str(bridge_log)!r})\n"
             "def ask(q):\n"
@@ -294,7 +294,7 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
         )
         sha = {
             name: hashlib.sha256((runtime / name).read_bytes()).hexdigest()
-            for name in ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py")
+            for name in ("board/gates/policy_hook.py", "board/gates/perm_mcp.py", "board/policy.py", "board/ghcalls.py")
         }
         rules = {
             "home": str(self.tmp),
@@ -303,7 +303,7 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
             "thread": "T-test",
             "run": "run-1",
             "expect": sha["board/policy.py"],
-            "sha": {k: sha[k] for k in ("policy_hook.py", "perm_mcp.py", "board/ghcalls.py")},
+            "sha": {k: sha[k] for k in ("board/gates/policy_hook.py", "board/gates/perm_mcp.py", "board/ghcalls.py")},
             "deny_edit": [],
             "ask_edit": [],
             "ask_read": [],

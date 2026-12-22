@@ -191,7 +191,7 @@ class Route(unittest.TestCase):
 
 
 def load_runner():
-    spec = importlib.util.spec_from_file_location("cloud_runner_under_test", HERE / "cloud_runner.py")
+    spec = importlib.util.spec_from_file_location("cloud_runner_under_test", HERE / "board" / "runners" / "cloud_runner.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

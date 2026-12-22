@@ -106,7 +106,7 @@ class Overflow(unittest.TestCase):
         cfg = {"claude": claude, "name": "n", "repos": [REPO], "model": "m", "env_id": "e", "text": "the task",
                "poll": 1, "launch_file": str(self.dir / "cloud-launches.json"), "overflow": True}
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")],
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")],
                            capture_output=True, text=True, encoding="utf-8", timeout=120,
                            env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
         return [x for x in p.stdout.splitlines() if x.startswith("{")]

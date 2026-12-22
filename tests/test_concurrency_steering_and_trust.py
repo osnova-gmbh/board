@@ -27,10 +27,10 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 
 from board import cloud, cloudturns, config, delivery, intake, runs, skills_check, store
 from board.engines import antigravity
-import antigravity_cloud_runner as agy_cloud_runner
-import cloud_runner
-import codex_cloud_runner
-import steer_runner
+from board.runners import antigravity_cloud_runner as agy_cloud_runner
+from board.runners import cloud_runner
+from board.runners import codex_cloud_runner
+from board.runners import steer_runner
 
 assert config.DATA == TMP / "data"
 
@@ -250,7 +250,7 @@ class SteeringRaceAndMultiTurnTests(unittest.TestCase):
         # Drop steer BEFORE turn/start finishes so steer_loop must wait for turn_ready.
         (rdir / "steer" / "early1.json").write_text(json.dumps({"id": "early1", "text": "EARLY"}), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, "-I", str(HERE / "codex_runner.py"), str(rdir / "run.json")],
+            [sys.executable, "-I", str(HERE / "board" / "runners" / "codex_runner.py"), str(rdir / "run.json")],
             capture_output=True, text=True, encoding="utf-8", timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -505,7 +505,7 @@ class CodexCloudRefusedActiveTests(unittest.TestCase):
         cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
         env = dict(os.environ, BOARD_DATA=str(config.DATA))
         proc = subprocess.run(
-            [sys.executable, "-I", str(HERE / "codex_cloud_runner.py"), str(cfg_file)],
+            [sys.executable, "-I", str(HERE / "board" / "runners" / "codex_cloud_runner.py"), str(cfg_file)],
             env=env, capture_output=True, text=True, encoding="utf-8", timeout=20,
         )
         rec = cloudturns.get_guard(tid)

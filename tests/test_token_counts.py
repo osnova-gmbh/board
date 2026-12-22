@@ -341,7 +341,7 @@ class Table(unittest.TestCase):
         self.assertEqual(r.out[0], 401)
 
     def test_the_cloud_runner_prices_only_the_models_it_knows(self):
-        import cloud_runner
+        from board.runners import cloud_runner
         with mock.patch.object(cloud_runner, "usage_seen", {"turn": {"claude-sonnet-5-5": [100, 30, 20, 500],
                                                                       "claude-future-9": [7, 8, 9, 10]}, "all": {}}):
             _, extra = cloud_runner.usage_events()
@@ -433,7 +433,7 @@ class TheCodexRunner(unittest.TestCase):
         cfg = {"codex": sys.executable, "cwd": str(folder), "sid": "t1", "model": "gpt-x", "effort": "high", "tier": "ultrafast",
                "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop")}
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")],
+        done = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_runner.py"), str(folder / "run.json")],
                               capture_output=True, text=True, timeout=60, cwd=str(folder))
         lines = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
         used = [x for x in lines if x.get("type") == "board.usage"]

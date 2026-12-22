@@ -62,7 +62,7 @@ for line in sys.stdin:
     cfg = {"agy": make_python_cli(folder / "bin", script, name="agy"), "cwd": str(world["local"]), "session": SID,
            "model": "", "text": "task", "stop_file": str(folder / "stop")}
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    out = subprocess.run([sys.executable, "-I", str(HERE / "antigravity_cloud_runner.py"), str(folder / "run.json")],
+    out = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "antigravity_cloud_runner.py"), str(folder / "run.json")],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, env=world["env"], timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     return [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
@@ -150,7 +150,7 @@ say({{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1
     cfg = {"codex": make_python_cli(folder / "bin", script, name="codex"), "cwd": str(world["local"]),
            "model": "gpt-6.1-sol", "text": "task", "stop_file": str(folder / "stop")}
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    out = subprocess.run([sys.executable, "-I", str(HERE / "codex_cloud_runner.py"), str(folder / "run.json")],
+    out = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_cloud_runner.py"), str(folder / "run.json")],
                          capture_output=True, text=True, env=world["env"], timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     return [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]

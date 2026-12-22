@@ -164,7 +164,7 @@ else:
     branch = cfg["branch_assignment"]["branch"]
     plan = folder / "run.json"
     plan.write_text(json.dumps(cfg), encoding="utf-8")
-    runner = Path(__file__).resolve().parents[1] / f"{provider}_cloud_runner.py"
+    runner = Path(__file__).resolve().parents[1] / "board" / "runners" / f"{provider}_cloud_runner.py"
     started = time.time()
     out = subprocess.run([sys.executable, "-I", str(runner), str(plan)], env=environment, timeout=120,
                          text=True, capture_output=True)

@@ -98,7 +98,7 @@ class WaitingForTheLaunchSlot(Base):
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         log = self.dir / "T5-r1.jsonl"
         log.write_text("", encoding="utf-8")
-        p = self.spawn([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")], log)
+        p = self.spawn([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")], log)
         started = time.time()
         self.board_reads(msg, p, log)
         events = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
@@ -131,7 +131,7 @@ class WaitingForTheLaunchSlot(Base):
         log = self.dir / "T5-r2.jsonl"
         log.write_text("", encoding="utf-8")
         with mock.patch.dict(os.environ, BOARD_CLOUD_START_POLL_S="8"):
-            p = self.spawn([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")], log)
+            p = self.spawn([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")], log)
         made = time.time()
         self.board_reads(msg, p, log)
         events = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
@@ -177,7 +177,7 @@ class WaitingForTheLaunchSlot(Base):
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         log = self.dir / "T5-stop.jsonl"
         log.write_text("", encoding="utf-8")
-        p = self.spawn([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")], log)
+        p = self.spawn([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")], log)
         reader = threading.Thread(target=self.board_reads, args=(msg, p, log))
         reader.start()
         deadline = time.time() + 20

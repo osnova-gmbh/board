@@ -24,7 +24,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import agents, classifier, config, decisions, grants, permissions, policy, store
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
-HOOK = HERE / "policy_hook.py"
+HOOK = HERE / "board" / "gates" / "policy_hook.py"
 PROD = "az containerapp update -n invoice-processor -g rg --image registry.example/app:2"
 HANDS_OFF = {"preset": "hands-off", "production_names": ["invoice processor"]}
 

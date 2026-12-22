@@ -220,7 +220,7 @@ class Runner(unittest.TestCase):
         server = mock.Mock(stdin=io.StringIO(), stdout=io.StringIO(), pid=999999)
         with mock.patch.object(sys, "argv", ["codex_runner.py", str(cfg)]), mock.patch.object(subprocess, "Popen", return_value=server), \
                 mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(os, "killpg", create=True):
-            self.rpc = runpy.run_path(str(HERE / "codex_runner.py"), run_name="__main__")["request"].__globals__
+            self.rpc = runpy.run_path(str(HERE / "board" / "runners" / "codex_runner.py"), run_name="__main__")["request"].__globals__
 
     def test_eof_fails_all_waiters(self):
         events = {n: threading.Event() for n in range(5)}

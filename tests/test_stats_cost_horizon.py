@@ -24,7 +24,7 @@ for _name in list(sys.modules):
         del sys.modules[_name]
 
 from board import config, ghcalls, hotfixsweep, measurements as m, pricing, quality, usage
-import steer_runner
+from board.runners import steer_runner
 from test_structural_watchdog import _init_git_repo, _make_gh_fixture, _run_isolated
 
 assert config.DATA == DATA, "tests must isolate BOARD_DATA"
