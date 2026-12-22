@@ -368,7 +368,7 @@ class TrunkWebhooksTest(unittest.TestCase):
             612: {
                 "number": 612,
                 "state": "OPEN",
-                "headRefName": "t692/hetzner",
+                "headRefName": "t692/vps",
                 "headRefOid": HEAD1,
                 "comments": [{
                     "author": {"login": "trunk-io"},

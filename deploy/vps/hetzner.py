@@ -11,6 +11,9 @@ import shutil
 import subprocess
 import tempfile
 
+DEFAULT_SIZE = "cx23"  # the smallest that runs a board and an agent
+DEFAULT_LOCATIONS = "fsn1,nbg1,hel1"  # tried in order
+
 SIGN_IN_HINT = "set HCLOUD_TOKEN in the environment, or sign hcloud in (hcloud context create <name>)"
 
 

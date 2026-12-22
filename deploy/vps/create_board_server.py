@@ -1,11 +1,11 @@
-"""Create a VPS for a board (docs/vps.md). Standard library only; the provider's own calls are in deploy/vps/hetzner.py.
+"""Create a VPS for a board (docs/vps.md). Standard library only; the provider's own calls are in one adapter file next to it.
 
 Ubuntu 24.04, the owner's SSH key, and a firewall that lets in Tailscale's direct-connection port and ping, and SSH from
 one address (the admin's) unless --no-public-ssh is given: then SSH is reachable over the tailnet only, which a
 --user-data file (deploy/vps/render_cloud_init.py) joins on first boot. The board itself is never reachable from the
 internet: it listens on 127.0.0.1 and reaches the owner's devices through Tailscale (deploy/linux/enable-tailnet.sh).
 
-  python -I deploy/vps/create_board_server.py --name board-1 --type cx23 --location fsn1,nbg1 \\
+  python -I deploy/vps/create_board_server.py --name board-1 \\
       --ssh-key ~/.ssh/id_board.pub --admin-ip 203.0.113.7
 
   python -I deploy/vps/create_board_server.py --name board-1 --ssh-key ~/.ssh/id_board.pub \\
@@ -52,10 +52,11 @@ def rules(admin_ip: str | None) -> list[dict]:
 
 
 def main(argv: list[str]) -> int:
+    vps = load_provider()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default="board-1")
-    ap.add_argument("--type", default="cx23", help="cx23 is the smallest that runs a board and an agent")
-    ap.add_argument("--location", default="fsn1,nbg1,hel1", help="locations to try, in order")
+    ap.add_argument("--type", default=vps.DEFAULT_SIZE, help="the machine size; the default is the smallest that runs a board and an agent")
+    ap.add_argument("--location", default=vps.DEFAULT_LOCATIONS, help="locations to try, in order (comma separated)")
     ap.add_argument("--ssh-key", required=True, help="the owner's public key file")
     ap.add_argument("--admin-ip", help="the IPv4 address SSH may come from (not with --no-public-ssh)")
     ap.add_argument("--no-public-ssh", action="store_true",
@@ -63,7 +64,6 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--image", help="a snapshot id taken by server_lifecycle.py (default: the stock Ubuntu image)")
     ap.add_argument("--user-data", help="a filled cloud-init file (deploy/vps/render_cloud_init.py) run on first boot")
     a = ap.parse_args(argv)
-    vps = load_provider()
     if not vps.credentials_ready():
         print(vps.SIGN_IN_HINT, file=sys.stderr)
         return 2

@@ -875,7 +875,8 @@ def _sentences(text: str):
 # verb that acts on a running system ("pause the invoice processor", "deploy the fix to shop-saas-migrate"). A name
 # that is only mentioned ("fix the parser in the invoice processor's repository") is no step
 _LIVE_VERBS = (r"(?:access|connect(?:s|ed|ing)?\s+to|ssh\s+(?:in)?to|query|queries|touch|change|modify|update|write\s+to|restart|"
-               r"stop|pause|kill|migrate|redeploy|deploy\s+(?:[\w'-]+\s+){0,3}?(?:to|into|on)|run\s+" + _W + r"(?:on|against|in))")
+               r"stop|pause|kill|migrate|redeploy|deploy\s+(?:[\w'-]+\s+){0,3}?(?:to|into|on)|run\s+" + _W + r"(?:on|against|in)|"
+               r"(?:send|move|port|copy|hand|forward|route)\s+(?:[\w'-]+\s+){0,4}?(?:to|into|onto))")   # work sent into it (T1853)
 _names: dict[tuple[str, ...], list[re.Pattern[str]]] = {}
 
 
