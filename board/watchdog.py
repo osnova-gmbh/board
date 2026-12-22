@@ -38,6 +38,7 @@ from . import (
     delivery,
     holds,
     limits,
+    measurements,
     mergequeue,
     ownbranches,
     policy,
@@ -426,6 +427,9 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             continue
         if pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft"):
             continue
+        # first-pass green is the first complete check run of the open pull request, seen here (outside store.lock),
+        # not only once it reaches the merge gate: by then a red first run may have been fixed and pushed over
+        measurements.emit_pr_observation(repo, pr_num, thread=tid, info=info, source="GitHub")
         with store.lock:
             live = store.state["threads"].get(tid)
             if isinstance(live, dict):
