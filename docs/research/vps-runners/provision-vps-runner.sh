@@ -3,16 +3,17 @@ set -euo pipefail
 
 # Provision a hardened VPS host for osnova-gmbh private-repo GitHub Actions runners.
 # Run ONLY from the owner's trusted workstation or control-plane host (never from an LLM VM).
-# Fetches HCLOUD_TOKEN dynamically from Azure Key Vault; writes no secrets to disk or cloud-init.
+# Fetches the provider API token dynamically from Azure Key Vault (into $VPS_TOKEN_VAR); writes no secrets to disk or cloud-init.
 
 usage() {
   cat <<'EOF'
 Usage:
-  AZURE_KEYVAULT_NAME=<vault> HCLOUD_SSH_KEY=<key-name> \
+  AZURE_KEYVAULT_NAME=<vault> VPS_SSH_KEY=<key-name> \
+    VPS_CLI=<the provider's CLI> VPS_TOKEN_VAR=<the variable that CLI reads its token from> \
     ./provision-vps-runner.sh [--dry-run] [--reconcile-firewall] [--types type-a,type-b] [--locations loc-a,loc-b,loc-c] [server-name] [cloud-init-file]
 
 Options:
-  --dry-run                Print planned hcloud commands without querying Azure/VPS provider or creating resources.
+  --dry-run                Print planned provider CLI commands without querying Azure/VPS provider or creating resources.
   --reconcile-firewall     Replace drifted firewall rules with strict deny-all-inbound outbound-only rules.
                            Without this flag, an existing firewall with any inbound rule fails closed.
   --types <csv>            Ordered server types to try (default: type-a,type-b; add type-c,type-d if the first types are sold out).
@@ -66,28 +67,32 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "[dry-run] Candidate (type, location) order:"
   for st in "${TYPES[@]}"; do
     for loc in "${LOCATIONS[@]}"; do
-      echo "  - hcloud server create --name ${SERVER_NAME} --type ${st} --image ubuntu-24.04 --location ${loc} --ssh-key ${HCLOUD_SSH_KEY:-<HCLOUD_SSH_KEY>} --firewall ${FW_NAME} --user-data-from-file ${CLOUD_INIT_FILE}"
+      echo "  - ${VPS_CLI:-<VPS_CLI>} server create --name ${SERVER_NAME} --type ${st} --image ubuntu-24.04 --location ${loc} --ssh-key ${VPS_SSH_KEY:-<VPS_SSH_KEY>} --firewall ${FW_NAME} --user-data-from-file ${CLOUD_INIT_FILE}"
     done
   done
   exit 0
 fi
 
 VAULT_NAME="${AZURE_KEYVAULT_NAME:?set AZURE_KEYVAULT_NAME}"
-SSH_KEY_NAME="${HCLOUD_SSH_KEY:?set HCLOUD_SSH_KEY}"
+SSH_KEY_NAME="${VPS_SSH_KEY:?set VPS_SSH_KEY}"
+CLI="${VPS_CLI:?set VPS_CLI to the provider CLI}"
+TOKEN_VAR="${VPS_TOKEN_VAR:?set VPS_TOKEN_VAR to the variable that CLI reads its token from}"
+[[ "${TOKEN_VAR}" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { echo "ERROR: VPS_TOKEN_VAR must be a variable name." >&2; exit 1; }
 
-for cmd in az hcloud jq; do
+for cmd in az "${CLI}" jq; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "ERROR: required command '${cmd}' not found in PATH." >&2
     exit 1
   fi
 done
 
-export HCLOUD_TOKEN
-HCLOUD_TOKEN="$(az keyvault secret show --vault-name "${VAULT_NAME}" --name "vps-api-token" --query value -o tsv)"
-trap 'unset HCLOUD_TOKEN' EXIT
+TOKEN_VALUE="$(az keyvault secret show --vault-name "${VAULT_NAME}" --name "vps-api-token" --query value -o tsv)"
+export "${TOKEN_VAR}=${TOKEN_VALUE}"
+unset TOKEN_VALUE
+trap 'unset "${TOKEN_VAR}"' EXIT
 
 DESIRED_FW_RULES_FILE="$(mktemp)"
-trap 'rm -f "${DESIRED_FW_RULES_FILE}"; unset HCLOUD_TOKEN' EXIT
+trap 'rm -f "${DESIRED_FW_RULES_FILE}"; unset "${TOKEN_VAR}"' EXIT
 cat > "${DESIRED_FW_RULES_FILE}" <<'JSON'
 [
   {"direction":"out","protocol":"tcp","port":"1-65535","destination_ips":["0.0.0.0/0","::/0"],"description":"Allow outbound TCP"},
@@ -97,23 +102,23 @@ cat > "${DESIRED_FW_RULES_FILE}" <<'JSON'
 JSON
 
 # 1. Create or strictly verify existing VPS provider firewall (never silently attach a drifted firewall)
-if ! FW_JSON="$(hcloud firewall describe "${FW_NAME}" -o json 2>/dev/null)"; then
-  hcloud firewall create --name "${FW_NAME}" --rules-file "${DESIRED_FW_RULES_FILE}"
-  FW_JSON="$(hcloud firewall describe "${FW_NAME}" -o json)"
+if ! FW_JSON="$("${CLI}" firewall describe "${FW_NAME}" -o json 2>/dev/null)"; then
+  "${CLI}" firewall create --name "${FW_NAME}" --rules-file "${DESIRED_FW_RULES_FILE}"
+  FW_JSON="$("${CLI}" firewall describe "${FW_NAME}" -o json)"
 fi
 
 if ! verify_firewall_json <<< "${FW_JSON}"; then
   if [[ "${RECONCILE_FW}" -eq 1 ]]; then
     echo "WARN: Existing firewall '${FW_NAME}' drifted from deny-all-inbound policy; reconciling rules..." >&2
-    hcloud firewall replace-rules "${FW_NAME}" --rules-file "${DESIRED_FW_RULES_FILE}"
-    FW_JSON="$(hcloud firewall describe "${FW_NAME}" -o json)"
+    "${CLI}" firewall replace-rules "${FW_NAME}" --rules-file "${DESIRED_FW_RULES_FILE}"
+    FW_JSON="$("${CLI}" firewall describe "${FW_NAME}" -o json)"
     if ! verify_firewall_json <<< "${FW_JSON}"; then
       echo "ERROR: Firewall '${FW_NAME}' still fails verification after reconciliation." >&2
       exit 1
     fi
   else
     echo "ERROR: Existing firewall '${FW_NAME}' has unexpected inbound rules or missing outbound rules." >&2
-    echo "Inspect with 'hcloud firewall describe ${FW_NAME}' or re-run with --reconcile-firewall." >&2
+    echo "Inspect with '${CLI} firewall describe ${FW_NAME}' or re-run with --reconcile-firewall." >&2
     exit 1
   fi
 fi
@@ -123,7 +128,7 @@ fi
 #    live stockouts surface as resource_unavailable at create time and fall through to the next candidate.
 CREATED=0
 for st in "${TYPES[@]}"; do
-  ST_JSON="$(hcloud server-type describe "${st}" -o json 2>/dev/null || true)"
+  ST_JSON="$("${CLI}" server-type describe "${st}" -o json 2>/dev/null || true)"
   if [[ -z "${ST_JSON}" ]]; then
     echo "WARN: server type '${st}' not found; skipping." >&2
     continue
@@ -135,7 +140,7 @@ for st in "${TYPES[@]}"; do
       continue
     fi
     echo "INFO: Attempting to provision ${SERVER_NAME} (${st} in ${loc})..."
-    if hcloud server create \
+    if "${CLI}" server create \
       --name "${SERVER_NAME}" \
       --type "${st}" \
       --image ubuntu-24.04 \
