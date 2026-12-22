@@ -1318,6 +1318,44 @@ class H(BaseHTTPRequestHandler):
         ok = startwhen.discard(tid, by)
         return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
+    def _stop_thread(self, tid: str, why: str, by: str) -> dict[str, Any]:
+        """The one way a stop ends a thread's run: hold it with stop (what waits in its queue that is not the user's
+        goes), end its run the way the stop button does (a Claude cloud thread's session too), and set an idle
+        thread's row right. A thread that is done is left alone; ORCH is never held, only its runs end. A hold the user set stays theirs. Returns
+        {"stopped": a run was ended, "dropped": queued messages dropped, "hold": the hold or None}. Sends no turn."""
+        if tid == "ORCH":                    # never held: only its main and intake runs end
+            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
+            return {"stopped": True, "dropped": 0, "hold": None}
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if t is None or t.get("status") == "done":
+                return {"stopped": False, "dropped": 0, "hold": None}
+            running = tid in store.procs or t.get("run") == "running"
+            old, dropped = holds.hold_of(t), 0
+            if not old or not old.get("stop"):
+                dropped = holds.put(tid, t, why, old["by"] if old and old.get("by") == "user" else by, stop=True)
+                holds.log(tid, "hold", holds.hold_of(t), by, stopped=running, dropped=dropped)
+        if running:
+            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if t is not None and tid not in store.procs and t.get("run") == "running":
+                t["run"] = "idle"
+                t["status"] = "need"
+            h = copy.deepcopy(holds.hold_of(t)) if t is not None else None
+        return {"stopped": running, "dropped": dropped, "hold": h}
+
+    def _group_members(self, body: dict[str, Any]) -> tuple[str, list[str]]:
+        """The threads of a batch ({"batch": id}) or of a repository ({"repo": "owner/name"}: the origin of the thread's
+        folder), the ones not done and not ORCH: (error, ids). Nothing else selects a group, so a wrong id stops nothing."""
+        bid, repo = str(body.get("batch") or ""), str(body.get("repo") or "").strip().lower()
+        if bool(bid) == bool(repo):
+            return ("name one group: batch or repo", [])
+        with store.lock:
+            ids = batches.members(bid) if bid else [
+                k for k, t in store.state["threads"].items() if t.get("cwd") and usage.repo_of(str(t["cwd"])).lower() == repo]
+            return ("", [k for k in ids if k != "ORCH" and store.state["threads"][k].get("status") != "done"])
+
     def _hold(self, body, on):
         """POST /api/threads/hold {thread, why, stop}: the thread is held (board/holds.py); with stop, its running agent
         is stopped as the user's stop button does it (a steerable run ends its turn softly, any other is ended with
@@ -1332,6 +1370,8 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(stop, bool):
             return self._json(400, {"error": "stop must be true or false"})
         why = " ".join(str(body.get("why") or "").split())
+        if not tid and (body.get("batch") or body.get("repo")):
+            return self._hold_group(body, on, stop, why, by)
         if on and tid != "ORCH" and holds.says_finished(why):
             # finished work is closed, not held: when nothing is open the thread goes to "accept as done" (or is
             # accepted by the existing guarded rules) and no hold is set; with open work the hold stands
@@ -1382,6 +1422,39 @@ class H(BaseHTTPRequestHandler):
         holds.log(tid, "hold", h, by, stopped=stopped, dropped=dropped)
         store.save_and_push()
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
+
+    def _hold_group(self, body, on, stop, why, by):
+        """/api/threads/hold or /api/threads/release with {batch} or {repo} instead of {thread}: one call for every
+        thread of the group, each handled once. Held with stop, each thread's run ends as the stop button ends it and
+        no turn is sent; a release lifts the holds the caller may lift (never the user's own)."""
+        err, tids = self._group_members(body)
+        if err:
+            return self._json(400, {"error": err})
+        if on and not why:
+            return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
+        done: list[str] = []
+        stopped: list[str] = []
+        if on and stop:
+            for k in tids:
+                got = self._stop_thread(k, why, by)
+                done.append(k)
+                if got["stopped"]:
+                    stopped.append(k)
+        else:
+            with store.lock:
+                for k in tids:
+                    t = store.state["threads"][k]
+                    h = holds.hold_of(t)
+                    if on and not (h and h.get("by") == "user" and by != "user"):
+                        holds.put(k, t, why, by)
+                        holds.log(k, "hold", holds.hold_of(t), by)
+                        done.append(k)
+                    elif not on and h and not (h.get("by") == "user" and by != "user"):
+                        holds.lift(t, by)
+                        holds.log(k, "hold-released", h, by)
+                        done.append(k)
+        store.save_and_push()
+        return self._json(200, {"ok": True, "threads": done, "stopped": stopped})
 
     def _prepare_waiting_held_resume(self, tid: str, t: dict[str, Any]) -> tuple[str, Any]:
         """Release a held thread on the Waiting tab and prepare how it resumes. Under store.lock."""
@@ -2209,6 +2282,17 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": "ORCH cannot be put on hold"})
             if ordered and not self._may_orchestrate("send a stop order at"):
                 return (403, {"error": "only the orchestrator and the user send stop orders"})
+            if ordered:
+                # a stop is a stop (as /api/stop): the thread's run ends, its queue is cleared, and the order's words
+                # are kept in the hold and the decision log, never queued as a turn
+                with store.lock:
+                    h = holds.hold_of(t)
+                if h and h.get("by") == "user" and not self._authed:
+                    return (409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
+                why = " ".join(str(body.get("why") or "").split()) or "stopped on order: " + textrules.short(" ".join(text.split()), 120)
+                got = self._stop_thread(tid, why, self._creator())
+                store.save_and_push()
+                return (200, {"ok": True, "stopped": got["stopped"], "dropped": got["dropped"], "hold": got["hold"]})
             compact = runs.COMPACT_RE.match(text)
             caller = None if self._page_or_supervisor() else self._agent()
             flags = self._message_flags(body, caller, tid)
@@ -2786,16 +2870,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
             by = self._creator() if self._relayed else "user"
-            runs.stop_run(thread_id, by=by) if self._relayed else runs.stop_run(thread_id)
-            with store.lock:
-                t = store.state["threads"].get(thread_id)
-                if t is not None and thread_id != "ORCH" and t.get("status") != "done":
-                    if not holds.hold_of(t):
-                        holds.put(thread_id, t, "stopped by you" if by == "user" else f"stopped by {by}", by, stop=True)
-                        holds.log(thread_id, "hold", holds.hold_of(t), by, stopped=True)
-                    if thread_id not in store.procs and t.get("run") == "running":
-                        t["run"] = "idle"
-                        t["status"] = "need"
+            self._stop_thread(thread_id, "stopped by you" if by == "user" else f"stopped by {by}", by)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/stop-all":           # Settings -> Stop all agents, or Working tab bulk Stop
