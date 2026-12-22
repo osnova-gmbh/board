@@ -524,6 +524,48 @@ class TestBoards(unittest.TestCase):
             cleanup.owner(staging_proc.pid, f"{sys.executable} {staging / 'nested' / 'server.py'}", None, store.state, root=self.root)
         )
 
+    def test_a_board_installation_or_a_cloud_threads_folder_is_never_a_done_threads_test_board(self):
+        # 22 Dec: Staging's own board (board-staging/server.py, its .env beside it) was stopped as a done thread's test
+        # board: that thread, a cloud one, had board-staging as its folder
+        workspace = pathlib.Path(tempfile.mkdtemp(prefix="cleanup-install-"))
+        self.addCleanup(shutil.rmtree, workspace, True)
+        clean_env = {k: v for k, v in os.environ.items() if k != "BOARD_RUN_THREAD"}
+
+        def spawn(where):
+            where.mkdir(parents=True, exist_ok=True)
+            (where / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+            proc = subprocess.Popen([sys.executable, "-I", str(where / "server.py")], env=clean_env)
+            self.addCleanup(self.end, proc)
+            for _ in range(100):
+                listed = cleanup._cmdlines()
+                if not listed or proc.pid in listed:
+                    break
+                time.sleep(0.1)
+            return proc
+
+        install = workspace / "board-staging"
+        (install / ".git").mkdir(parents=True)
+        (install / ".env").write_text("BOARD_PORT=8898\n", encoding="utf-8")
+        install_proc = spawn(install)
+        cloud_clone = workspace / "cloud-clone"
+        cloud_proc = spawn(cloud_clone)
+        local_clone = workspace / "local-clone"
+        local_proc = spawn(local_clone)
+        listed = cleanup._cmdlines()
+        if not all(listed.get(proc.pid) for proc in (install_proc, cloud_proc, local_proc)):
+            self.skipTest("this system doesn't tell command lines")
+
+        store.state["threads"] = {
+            "T_INSTALL": {"status": "done", "cwd": str(install)},
+            "T_CLOUD": {"status": "done", "cloud": True, "cwd": str(cloud_clone)},
+            "T_LOCAL": {"status": "done", "cwd": str(local_clone)},
+        }
+        got = cleanup.run_once(root=self.root)
+        self.assertIsNone(install_proc.poll())
+        self.assertIsNone(cloud_proc.poll())
+        self.assertTrue(self.gone(local_proc))                 # a local thread's own test board still goes
+        self.assertEqual({s["thread"] for s in got["stopped"]}, {"T_LOCAL"})
+
 
 class Stop(unittest.TestCase):
     """What counts is whether the board is gone, not what the stop command said (T432's review: on Windows with a
