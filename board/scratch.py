@@ -1,13 +1,15 @@
-"""A thread's own folder when its brief names none: a scratch folder under the board's data folder, or, for a thread
-that works on a GitHub repository on this PC, a clone of it there.
+"""A thread's own folder when its brief names none: a scratch folder in the board's work folder (config.WORK, beside
+the data folder: data-work by default), or, for a thread that works on a GitHub repository on this PC, a clone of it
+there. Never inside the data folder: agents may not write there (agents.edit_rules, policy.file_verdict).
 
-    data/scratch/<thread>          an empty folder made when the thread is dispatched
-    data/clones/<token>/<name>     "repo": "owner/name" for a thread that runs on this PC
+    data-work/scratch/<thread>          an empty folder made when the thread is dispatched
+    data-work/clones/<token>/<name>     "repo": "owner/name" for a thread that runs on this PC
 
 The thread's row keeps {"scratch": {"path", "kind"}} ("scratch" or "clone"; path is the folder the board made and may
 remove). When the thread is closed, cleanup(tid) removes it: a scratch folder always, a clone only when it holds
-nothing unpublished (no changed files, every commit on a remote branch). Only a folder directly under data/scratch or
-data/clones is ever removed, never a link."""
+nothing unpublished (no changed files, every commit on a remote branch). Only a folder directly under one of those
+roots (or the data folder's scratch and clones, where threads made before the work folder have theirs) is ever removed,
+never a link."""
 import os
 import pathlib
 import re
@@ -22,7 +24,13 @@ KINDS = ("scratch", "clone")
 
 
 def _root(kind: str) -> pathlib.Path:
-    return config.DATA / ("scratch" if kind == "scratch" else "clones")
+    return config.WORK / ("scratch" if kind == "scratch" else "clones")
+
+
+def _roots(kind: str) -> tuple[pathlib.Path, ...]:
+    """Where a folder of this kind the board made may be: the work folder, or the data folder for an older thread."""
+    sub = "scratch" if kind == "scratch" else "clones"
+    return (config.WORK / sub, config.DATA / sub)
 
 
 def make(tid: str) -> str:
@@ -39,7 +47,7 @@ def _git(cwd: str, *args: str, timeout: int = 600) -> subprocess.CompletedProces
 
 
 def clone(repo_url: str) -> tuple[dict[str, str] | None, str]:
-    """Clone a GitHub repository (the https URL cloud.github_url made) into its own folder under data/clones. Returns
+    """Clone a GitHub repository (the https URL cloud.github_url made) into its own folder under the work folder's clones. Returns
     ({"cwd", "path"}, '') or (None, why). Never call it with store.lock held: it is network I/O."""
     name = re.sub(r"[^\w.-]", "_", repo_url.rstrip("/").rsplit("/", 1)[-1])[:100] or "repo"
     top = _root("clone") / uuid.uuid4().hex[:12]
@@ -64,7 +72,7 @@ def clone(repo_url: str) -> tuple[dict[str, str] | None, str]:
 def discard(path: str) -> None:
     """Remove a folder this module made (a clone nothing took)."""
     p = pathlib.Path(path)
-    if p.parent.resolve() == _root("clone").resolve():
+    if p.parent.resolve() in {r.resolve() for r in _roots("clone")}:
         _remove(p)
 
 
@@ -82,7 +90,7 @@ def _owned(rec: Any) -> pathlib.Path | None:
         return None
     p = pathlib.Path(rec["path"])
     try:
-        if p.is_symlink() or p.resolve().parent != _root(rec["kind"]).resolve():
+        if p.is_symlink() or p.resolve().parent not in {r.resolve() for r in _roots(rec["kind"])}:
             return None
     except OSError:
         return None

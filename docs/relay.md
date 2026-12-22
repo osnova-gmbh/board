@@ -56,15 +56,17 @@ nothing; `cwd` and `repo` together are refused (more repositories for a cloud th
 * `cwd`: the existing folder the thread works in; one that does not exist is refused.
 * `repo` with `"cloud": true`: the cloud session starts with that repository and nothing is cloned on this PC; the
   thread's own folder is an empty scratch folder.
-* `repo` with `"cloud": false`: the board clones the repository into `data/clones/<token>/<name>` (git, with the
+* `repo` with `"cloud": false`: the board clones the repository into `data-work/clones/<token>/<name>` (git, with the
   signed-in GitHub CLI as the credential for a private one) and the thread works there. A clone that fails refuses the
   brief and leaves nothing behind.
-* neither: the thread gets its own empty folder `data/scratch/<thread>`, made when it is dispatched. A cloud thread with
-  neither needs `repos`: a cloud session without a repository cannot start.
+* neither: the thread gets its own empty folder `data-work/scratch/<thread>`, made when it is dispatched. A cloud
+  thread with neither needs `repos`: a cloud session without a repository cannot start.
 
-The folder the board made is recorded on the thread (`scratch`: `path`, `kind` scratch or clone). When the thread is
-closed (accepted as done, closed by relay, or discarded) the cleanup removes it: a scratch folder always, a clone only
-when it holds no changed files and every commit is on a remote branch. The hourly cleanup also removes the folder of
+`data-work` is the board's work folder beside its data folder (`<data folder>-work`, or `BOARD_WORK`), never inside
+it: agents may not write in the data folder. The folder the board made is recorded on the thread (`scratch`: `path`,
+`kind` scratch or clone). When the thread is closed (accepted as done, closed by relay, or discarded) the cleanup
+removes it: a scratch folder always, a clone only when it holds no changed files and every commit is on a remote
+branch. The hourly cleanup also removes the folder of
 a thread that was closed earlier. Reopening the thread makes the empty folder again. The page's own new-thread form and
 a supervisor that name neither still get the board's default folder.
 

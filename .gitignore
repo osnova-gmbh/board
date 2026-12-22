@@ -1,6 +1,7 @@
 __pycache__/
 backups/
 data/
+data-work/
 data-backup-*/
 .mypy_cache/
 .pytest_cache/

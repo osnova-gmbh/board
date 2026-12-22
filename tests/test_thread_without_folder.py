@@ -13,12 +13,14 @@ import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-no-folder-test-"))
 os.environ["BOARD_DATA"] = str(TMP / "data")
+os.environ.pop("BOARD_WORK", None)        # the work folder follows the data folder: TMP/data-work
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import agents, cleanup, config, runs, store, web
+from board import agents, cleanup, config, policy, runs, store, web
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
+assert config.WORK == TMP / "data-work"
 config.DATA.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import real_post
@@ -38,7 +40,7 @@ os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.file://{TMP / 'hu
                   GIT_CONFIG_VALUE_0="https://github.com/")
 
 _post = real_post.poster(web)
-SCRATCH, CLONES = config.DATA / "scratch", config.DATA / "clones"
+SCRATCH, CLONES = config.WORK / "scratch", config.WORK / "clones"
 
 
 class NoFolder(unittest.TestCase):
@@ -88,7 +90,7 @@ class NoFolder(unittest.TestCase):
         self.assertFalse(CLONES.exists() and any(CLONES.iterdir()))
         self.assertEqual(self.started, [t["id"]])
 
-    def test_a_local_brief_with_only_a_repository_works_in_a_clone_in_the_data_folder(self):
+    def test_a_local_brief_with_only_a_repository_works_in_a_clone_in_the_work_folder(self):
         t = self.new(repo="https://github.com/example-org/app")
         folder = pathlib.Path(t["cwd"])
         self.assertEqual(folder.parent.parent, CLONES)
@@ -157,9 +159,73 @@ class NoFolder(unittest.TestCase):
         mine = TMP / "mine"
         mine.mkdir()
         t = self.new()
-        store.state["threads"][t["id"]]["scratch"]["path"] = str(mine)    # a record that points outside the data folder
+        store.state["threads"][t["id"]]["scratch"]["path"] = str(mine)    # a record that points outside the work folder
         self.close(t["id"])
         self.assertTrue(mine.is_dir())
+
+    def test_a_scratch_folder_made_inside_the_data_folder_before_is_still_removed(self):
+        t = self.new()
+        old = config.DATA / "scratch" / t["id"]                   # where a thread dispatched before the work folder has it
+        old.mkdir(parents=True)
+        store.state["threads"][t["id"]].update(cwd=str(old), scratch={"path": str(old), "kind": "scratch"})
+        self.close(t["id"])
+        self.assertFalse(old.exists())
+
+
+def _claude_denies(path: pathlib.Path) -> list[str]:
+    """The Edit deny rules the board gives a Claude run (agents.edit_rules) that cover this file. A rule is
+    Edit(/<absolute path>[/**]) or a //**/ pattern; Claude's own matching for these is a path prefix or the exact file."""
+    target = path.resolve().as_posix()
+    hits = []
+    for rule in agents.edit_rules()["deny"]:
+        pat = rule[len("Edit(/"):-1]
+        if pat.startswith("/**/"):
+            if target.endswith("/" + pat[4:].rstrip("*").rstrip("/")) or ("/" + pat[4:].rstrip("*")) in target + "/":
+                hits.append(rule)
+        elif pat.endswith("/**"):
+            if (target + "/").startswith(pat[:-2]):
+                hits.append(rule)
+        elif "*" not in pat and target == pat:
+            hits.append(rule)
+    return hits
+
+
+class AgentsMayWorkThere(unittest.TestCase):
+    """The folder the board makes is one its agents may write in: the board's own file gate (policy.file_verdict, which
+    every engine's tool calls go through) allows a Write there, and none of the deny rules a Claude run gets covers it.
+    The data folder itself stays closed to them. The file is then really written and the cleanup rules hold."""
+    setUp = NoFolder.setUp
+    new = NoFolder.new
+    close = NoFolder.close
+
+    def assert_writable(self, folder: pathlib.Path):
+        target = folder / "note.txt"
+        self.assertFalse(folder.resolve().is_relative_to(config.DATA.resolve()), folder)
+        self.assertEqual(policy.file_verdict("Write", {"file_path": str(target)}, str(folder), str(config.DATA)).action,
+                         "allow")
+        self.assertEqual(_claude_denies(target), [])
+        target.write_text("hello\n", encoding="utf-8")
+        self.assertEqual(target.read_text(encoding="utf-8"), "hello\n")
+
+    def test_the_data_folder_stays_closed_to_agents(self):
+        inside = config.DATA / "scratch" / "T1" / "note.txt"
+        self.assertEqual(policy.file_verdict("Write", {"file_path": str(inside)}, str(inside.parent),
+                                             str(config.DATA)).action, "refuse")
+        self.assertTrue(_claude_denies(inside))
+
+    def test_an_agent_may_write_in_its_scratch_folder_and_closing_removes_it(self):
+        t = self.new()
+        folder = pathlib.Path(t["cwd"])
+        self.assert_writable(folder)
+        self.close(t["id"])
+        self.assertFalse(folder.exists())
+
+    def test_an_agent_may_write_in_its_clone_and_the_unpublished_file_keeps_it(self):
+        t = self.new(repo="example-org/app")
+        work = pathlib.Path(t["cwd"])
+        self.assert_writable(work)
+        self.close(t["id"])
+        self.assertTrue((work / "note.txt").is_file(), "a clone with a file that exists nowhere else stays")
 
 
 if __name__ == "__main__":

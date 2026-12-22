@@ -410,6 +410,9 @@ PENDING, DECISIONS, LOGS = DATA / "pending", DATA / "decisions", DATA / "logs"
 for d in (DATA, PENDING, DECISIONS, LOGS):
     d.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA / "state.json"
+# the folders the board makes for threads to work in (board/scratch.py): beside the data folder, never inside it, because
+# agents may not write anywhere in the data folder (agents.edit_rules, policy.file_verdict)
+WORK = pathlib.Path(os.environ.get("BOARD_WORK") or DATA.parent / f"{DATA.name}-work")
 PORT = int(os.environ.get("BOARD_PORT", "7820"))
 
 
