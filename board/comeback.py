@@ -104,7 +104,10 @@ def awaited(engine: str) -> bool:
 
 
 def wanted(eng: str) -> bool:
-    """An engine of one of the user's orders (every engine when there is none): one left out gets no call."""
+    """An engine of one of the user's orders (every engine when there is none): one left out gets no call. An engine no
+    order can name (the fixture engine of a scratch board) is never left out by them."""
+    if eng not in agents.ENGINES:
+        return True
     orders = [o for kind in ("work", "orch", "review", "probe", "decider") if (o := continuity.order(kind))]
     return not orders or any(eng in o for o in orders)
 
