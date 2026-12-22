@@ -163,7 +163,8 @@ class Overflow(unittest.TestCase):
         runner, cfg = self.plan_cfg()
         self.assertTrue(runner.endswith("codex_cloud_runner.py"), runner)
         self.assertIn("Claude's cloud is full (25 tasks running)", cfg["text"])
-        self.assertIn("You continue board thread T22.", cfg["text"])
+        # a thread that never ran gets no handover: its first message is the whole task, sent once (22 Dec)
+        self.assertNotIn("You continue board thread T22.", cfg["text"])
         self.assertEqual(store.state["threads"]["T22"]["engine"], "codex")
 
         runs.start_run("T23", message("T23", "m2", "go on"))
