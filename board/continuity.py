@@ -139,6 +139,8 @@ def classify(engine: str, text: str | None) -> dict[str, Any]:
     collapsed = re.sub(r"^the run ended with an error:\s*", "", collapsed)        # how the Pi runner reports a model error
     if not collapsed or len(collapsed) > MAX_TEXT:
         return {}
+    if wording.CLOUD_SLOT_LIMIT.search(collapsed):
+        return {}
     for kind, sig in SIGNATURES.get(engine, []):
         if sig.search(collapsed):
             found = _match_notice(engine, kind, collapsed)

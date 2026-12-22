@@ -270,7 +270,7 @@ def load() -> dict[str, Any]:
 
 
 CANARY = os.environ.get("BOARD_CANARY") == "1"
-state = {"threads": {}, "messages": [], "permissions": []} if CANARY else load()
+state = {"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}} if (CANARY or config.RESTARTED) else load()
 
 
 def _attach_identities() -> None:
@@ -311,32 +311,11 @@ def check_settings(t: dict) -> None:
         t["driver"], t["driverNote"] = "", "its folder is a network path: the board doesn't run agents there"
 
 
-for _t in state["threads"].values():
-    check_settings(_t)
-for _t in state["threads"].values():      # "paused" no longer exists: idle and unfinished means it needs you
-    if _t.get("status") in ("paused", "stuck"):
-        _t["status"] = "need"
-    # steering left from a run of another engine (a Codex thread that moved to Claude, 4 Dec): off. A runner of the
-    # thread's own engine stays: it may still be running, and messages sent to it steer it (board/steer.py)
-    _eng = _t.get("engine") if _t.get("engine") in ("codex", "pi", "antigravity") else "claude"
-    if _t.get("runnerEngine", "codex") != _eng:
-        _t["runner"] = False
-        _t.pop("steerDir", None)
 def steer_taken(t: dict[str, Any] | None, mid: object) -> bool:
     """The running agent's runner took this steered message: it renames the file it was handed to .taken (steer_runner.py),
     and the agent has the text from then on, whatever the board saw of it."""
     d = (t or {}).get("steerDir")
     return bool(d and mid and pathlib.Path(str(d), f"{mid}.taken").exists())
-
-
-for _m in state["messages"]:              # messages "steered" into a run that is gone: given to the agent, or still waiting
-    _t = state["threads"].get(_m["thread"]) or {}
-    if _m.get("state") == "steering" and _t.get("run") != "running":
-        if steer_taken(_t, _m.get("id")):
-            _m.update(state="steered", steeredAt=_m.get("steeredAt") or now(), noReply=True)   # the agent has it: never sent again
-        else:
-            # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
-            _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
 
 
 def _alive(pid: int) -> bool | None:
@@ -378,6 +357,30 @@ def gone(t: dict[str, Any]) -> bool:
 
 
 CUT_OFF_ANSWER = "the run ended while the board was down."
+_TERMINAL_LOG_MARKERS = (
+    '"type":"result"', '"type": "result"',
+    '"type":"turn.completed"', '"type": "turn.completed"',
+    '"type":"board.finished"', '"type": "board.finished"',
+    '"type":"board.cloud-slot-full"', '"type": "board.cloud-slot-full"',
+    '"type":"board.cloud-stopped"', '"type": "board.cloud-stopped"',
+)
+
+
+def _log_has_unread_completion(log_path: str, offset: int) -> bool:
+    """True when an exited runner's log has unread terminal events past offset (finished during the restart gap)."""
+    try:
+        p = pathlib.Path(log_path)
+        size = p.stat().st_size
+        start = max(0, int(offset or 0))
+        if size <= start:
+            return False
+        with p.open("rb") as f:
+            f.seek(start)
+            chunk = f.read(min(size - start, 1_048_576))
+        text = chunk.decode("utf-8", errors="replace")
+        return any(marker in text for marker in _TERMINAL_LOG_MARKERS)
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _find_pidless_run(tid: str, known: set[int]) -> tuple[int, str, str] | None:
@@ -385,58 +388,7 @@ def _find_pidless_run(tid: str, known: set[int]) -> tuple[int, str, str] | None:
     return adopt.find_run(tid, skip=known)
 
 
-REATTACH = []
-_known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
-for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
-    if t.get("run") == "running":
-        m = next((m for m in reversed(state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
-        if m and not t.get("pid"):
-            # its start was under way when the board stopped: its process id was never saved. A process of it that
-            # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
-            got = _find_pidless_run(tid, _known)
-            if got:
-                t["pid"], t["log"], t["runId"] = got
-                t["pidStarted"] = peers.started(got[0])
-                _known.add(got[0])
-        _pid = t.get("pid")
-        _log_dead = (isinstance(_pid, int) and bool(t.get("log"))
-                     and not pathlib.Path(str(t["log"])).is_file() and _alive(_pid) is False)
-        if m and _pid and t.get("log") and not gone(t) and not _log_dead:
-            REATTACH.append((tid, m, _pid, t["log"]))
-        else:
-            t["run"] = "idle"
-            if m:                                # its process ended while no board was there to read it: the board
-                m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
-                         answer=CUT_OFF_ANSWER)
-                t["cutOff"] = m["id"]
-_live = {r[0] for r in REATTACH}
-if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
-    for _tid in [k for k in state["logCarry"] if k not in _live]:
-        state["logCarry"].pop(_tid, None)
-for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
-    if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
-        _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
-        _t["redecideAtStart"] = True
-    if str(_t.get("needs") or "").startswith("the run broke off: the board continues it") and not _t.get("autoContinue"):
-        # no dated retry is kept for it (runs.AUTO_BACKOFF): nothing continues it, so don't say something will
-        _t["needs"] = "the run broke off: continue it, or ask where it stood"
-for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
-    _p = state["threads"].get(_r.get("reviewOf") or "")
-    if _r.get("kind") == "review" and not _r.get("reviewDone") and _rid in _live and _p:
-        _p["waitingReview"] = _rid
-        if (re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", _p.get("needs") or "") or _p.get("status") == "working"
-                or _p.get("complete")):
-            _p["status"] = "working"
-for _tid, _t in state["threads"].items():  # "working" only while a run is really going (its own, or its open review's)
-    if _t.get("status") == "working" and _tid not in _live and _t.get("waitingReview") not in _live:
-        _t["status"] = "need"
-for _m in state["messages"]:             # a summary being written when the board stopped: no thread waits for it now
-    _m.pop("summarizing", None)
-for _t in state["threads"].values():
-    _t.pop("needAfterSummary", None)
-for _p in state["permissions"]:          # questions from runs that no longer exist are dropped
-    if _p.get("state") in ("waiting", "deciding") and _p.get("thread") not in _live:
-        _p["state"] = "expired"
+REATTACH: list[tuple[str, dict[str, Any], int, str]] = []
 
 
 def clear_expired_snoozes() -> bool:
@@ -445,10 +397,10 @@ def clear_expired_snoozes() -> bool:
     if CANARY:
         return False
     cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    gone = [t for t in state["threads"].values() if "snoozeUntil" in t and not (str(t.get("snoozeUntil") or "") > cut)]
-    for t in gone:
+    gone_rows = [t for t in state["threads"].values() if "snoozeUntil" in t and not (str(t.get("snoozeUntil") or "") > cut)]
+    for t in gone_rows:
         t.pop("snoozeUntil", None)
-    return bool(gone)
+    return bool(gone_rows)
 
 
 def drop_probe_prefix(tid: str) -> bool:
@@ -465,9 +417,112 @@ def drop_probe_prefix(tid: str) -> bool:
     return True
 
 
-clear_expired_snoozes()
-for _tid in list(state["threads"]):
-    drop_probe_prefix(_tid)
+def prepare_startup_state() -> None:
+    """Normalize loaded state and populate REATTACH for live runners (or runners that finished during restart)."""
+    for _t in state["threads"].values():
+        check_settings(_t)
+    for _t in state["threads"].values():      # "paused" no longer exists: idle and unfinished means it needs you
+        if _t.get("status") in ("paused", "stuck"):
+            _t["status"] = "need"
+        _eng = _t.get("engine") if _t.get("engine") in ("codex", "pi", "antigravity") else "claude"
+        if _t.get("runnerEngine", "codex") != _eng:
+            _t["runner"] = False
+            _t.pop("steerDir", None)
+    for _m in state["messages"]:              # messages "steered" into a run that is gone: given to the agent, or still waiting
+        _t = state["threads"].get(_m["thread"]) or {}
+        if _m.get("state") == "steering" and _t.get("run") != "running":
+            if steer_taken(_t, _m.get("id")):
+                _m.update(state="steered", steeredAt=_m.get("steeredAt") or now(), noReply=True)
+            else:
+                _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+    REATTACH.clear()
+    _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
+    for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
+        if t.get("run") == "running":
+            m = next((m for m in reversed(state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
+            if m and not t.get("pid"):
+                # its start was under way when the board stopped: its process id was never saved. A process of it that
+                # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
+                got = _find_pidless_run(tid, _known)
+                if got:
+                    t["pid"], t["log"], t["runId"] = got
+                    t["pidStarted"] = peers.started(got[0])
+                    _known.add(got[0])
+            _pid = t.get("pid")
+            _log = str(t.get("log") or "")
+            _log_dead = (isinstance(_pid, int) and bool(_log)
+                         and not pathlib.Path(_log).is_file() and _alive(_pid) is False)
+            _offset = t.get("logOffset") if t.get("logOffsetRun") == t.get("runId") and isinstance(t.get("logOffset"), int) else 0
+            _carry_map_raw = state.get("logCarry")
+            _carry_raw = _carry_map_raw.get(tid) if isinstance(_carry_map_raw, dict) else None
+            _carry: dict[str, Any] | None = _carry_raw if isinstance(_carry_raw, dict) else None
+            _carry_matches = bool(
+                _carry is not None
+                and _carry.get("run") == t.get("runId")
+                and type(_carry.get("offset")) is int
+                and _carry.get("offset") == _offset
+            )
+            _carry_completed = bool(
+                _carry is not None
+                and _carry_matches
+                and (_carry.get("final") or _carry.get("finished") or _carry.get("errored") or _carry.get("slotFullReason"))
+            )
+            _still_live = not gone(t) and not _log_dead
+            _scan_from = _offset if _carry_matches else 0
+            _finished_in_gap = bool(_log and not _still_live and (_carry_completed or _log_has_unread_completion(_log, _scan_from)))
+            if m and _pid and _log and (_still_live or _finished_in_gap):
+                REATTACH.append((tid, m, _pid, _log))
+            else:
+                t["run"] = "idle"
+                if m:                                # its process ended while no board was there to read it: the board
+                    m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
+                             answer=CUT_OFF_ANSWER)
+                    t["cutOff"] = m["id"]
+    _live = {r[0] for r in REATTACH}
+    if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
+        for _tid in [k for k in state["logCarry"] if k not in _live]:
+            state["logCarry"].pop(_tid, None)
+    for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
+        if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
+            _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
+            _t["redecideAtStart"] = True
+        if str(_t.get("needs") or "").startswith("the run broke off: the board continues it") and not _t.get("autoContinue"):
+            # no dated retry is kept for it (runs.AUTO_BACKOFF): nothing continues it, so don't say something will
+            _t["needs"] = "the run broke off: continue it, or ask where it stood"
+    for _rid, _r in state["threads"].items():  # a thread whose review thread is still open waits for it: not "needs you"
+        _p = state["threads"].get(_r.get("reviewOf") or "")
+        if _r.get("kind") == "review" and not _r.get("reviewDone") and _rid in _live and _p:
+            _p["waitingReview"] = _rid
+            if (re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", _p.get("needs") or "") or _p.get("status") == "working"
+                    or _p.get("complete")):
+                _p["status"] = "working"
+    for _tid, _t in state["threads"].items():  # "working" only while a run is really going (its own, or its open review's)
+        if _t.get("status") == "working" and _tid not in _live and _t.get("waitingReview") not in _live:
+            _t["status"] = "need"
+    for _m in state["messages"]:             # a summary being written when the board stopped: no thread waits for it now
+        _m.pop("summarizing", None)
+    for _t in state["threads"].values():
+        _t.pop("needAfterSummary", None)
+    for _p in state["permissions"]:          # questions from runs that no longer exist are dropped
+        if _p.get("state") in ("waiting", "deciding") and _p.get("thread") not in _live:
+            _p["state"] = "expired"
+    clear_expired_snoozes()
+    for _tid in list(state["threads"]):
+        drop_probe_prefix(_tid)
+
+
+def reload_after_claim() -> None:
+    """Reload board.db cleanly after claim() holds board.lock so restarts never see a pre-flush snapshot."""
+    global state
+    if CANARY:
+        return
+    with lock:
+        state = load()
+        prepare_startup_state()
+
+
+if not config.RESTARTED:
+    prepare_startup_state()
 
 
 def keep_orch_buttons():

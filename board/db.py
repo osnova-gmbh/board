@@ -551,7 +551,19 @@ class SqliteBoardStore:
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         with self._connection() as con:
-            con.execute("BEGIN IMMEDIATE")
+            delay = 0.05
+            for attempt in range(4):
+                try:
+                    con.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if attempt < 3 and ("locked" in msg or "busy" in msg):
+                        import time as _time
+                        _time.sleep(delay)
+                        delay *= 2.5
+                        continue
+                    raise OSError(str(exc)) from exc
             try:
                 yield con
                 con.commit()
@@ -951,6 +963,42 @@ class SqliteBoardStore:
                         (seq, event["event_id"], thread, principal, effective or principal, correlation, cause, kind,
                          canonical({"ext": ext}), event["record_hash"], event["created_at"]))
         return event
+
+    def list_audit_events(self, *, kind_prefix: str = "", thread_id: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        """Return recent audit_events rows (newest first), keeping all SQL inside SqliteBoardStore."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind_prefix:
+            clauses.append("kind LIKE ?")
+            params.append(kind_prefix + "%")
+        if thread_id:
+            clauses.append("thread_id = ?")
+            params.append(thread_id)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 500)))
+        with self._connection() as con:
+            rows = con.execute(
+                f"SELECT seq, event_id, thread_id, actor_principal_id, kind, payload_json, created_at "  # noqa: S608
+                f"FROM audit_events{where} ORDER BY seq DESC LIMIT ?",
+                params,
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for seq, event_id, tid, actor, kind, raw_payload, created_at in rows:
+            try:
+                parsed = json.loads(raw_payload or "{}")
+            except ValueError:
+                parsed = {}
+            ext = parsed.get("ext") if isinstance(parsed, dict) and isinstance(parsed.get("ext"), dict) else {}
+            out.append({
+                "seq": int(seq),
+                "event_id": str(event_id),
+                "thread_id": str(tid or ""),
+                "principal": str(actor or ""),
+                "kind": str(kind or ""),
+                "details": ext,
+                "created_at": str(created_at or ""),
+            })
+        return out
 
     @staticmethod
     @contextmanager

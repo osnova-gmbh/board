@@ -578,6 +578,21 @@ def test_board(tmp_path):
                     capture(page, screenshots, "06_narrow_970_main.png", "main")
                     page.set_viewport_size({"width": 390, "height": 844})
                     check_accept_layout(page)
+                    clipped_ts = page.evaluate("""() => {
+                      const tc = document.querySelector('.table-container');
+                      if (!tc) return [];
+                      const tcr = tc.getBoundingClientRect();
+                      const bad = [];
+                      for (const td of document.querySelectorAll('#rows tr[data-t] td:nth-child(5)')) {
+                        const sp = td.querySelector('.number');
+                        if (!sp || !sp.textContent.trim()) continue;
+                        const tdr = td.getBoundingClientRect(), spr = sp.getBoundingClientRect();
+                        if (spr.right > tdr.right + 0.5 || spr.right > tcr.right + 0.5 || spr.left < tdr.left - 0.5)
+                          bad.push({text: sp.textContent.trim(), tdW: Math.round(tdr.width), spW: Math.round(spr.width)});
+                      }
+                      return bad;
+                    }""")
+                    assert not clipped_ts, f"mobile timestamps clipped in column 5: {clipped_ts}"
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
                     check_waiting_tabs(page, screenshots, tmp_path)

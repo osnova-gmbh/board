@@ -2857,7 +2857,7 @@ class H(BaseHTTPRequestHandler):
             state = selfupdate.run_once(force=True)
             return self._json(200, {**selfupdate.view(), "state": state})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself (decisions and starts are recovered on restart)
-            threading.Timer(0.5, runs.restart_board).start()
+            threading.Timer(0.2, runs.restart_board).start()
             return self._json(200, {"ok": True})
         if self.path == "/api/permission":
             pid, allow, always = body.get("id"), bool(body.get("allow")), bool(body.get("always"))

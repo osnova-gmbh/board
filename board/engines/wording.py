@@ -17,6 +17,12 @@ CODEX_TRY_AGAIN = re.compile(r"usage limit[^\"]*?try again at ([A-Z][a-z]{2} \d+
 # an engine's call output that says it stopped on the account's limit, when it names no time (the one-shot calls read these)
 SAYS_LIMIT = re.compile(r"(?i)usage limit|limit reached|rate limit")
 SAYS_USAGE_LIMIT = re.compile(r"(?i)usage limit")
+# Cloud running-environment concurrency cap (e.g. Antigravity Remote Agents 15-VM limit): per-thread slot wait,
+# NEVER an account-wide usage/quota outage that should poison or fail over other running threads.
+CLOUD_SLOT_LIMIT = re.compile(
+    r"(?i)(?:running[- ]environment limit|max(?:imum)?\s+(?:number\s+of\s+)?running\s+(?:cloud\s+)?environments"
+    r"|concurrent\s+(?:cloud\s+)?(?:environments?|vms?|sandboxes?)\s+limit)"
+)
 
 CLAUDE_MODEL = re.compile(r"\bclaude-[a-z]+-\d[\d-]*\b")       # the model a Claude notice names
 

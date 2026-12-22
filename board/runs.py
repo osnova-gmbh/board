@@ -20,7 +20,7 @@ from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, cont
                status, steer, store, summaries, textrules, usage)
 from . import cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
-from .engines import events
+from .engines import events, wording
 from .engines.base import RunContext
 
 
@@ -259,18 +259,38 @@ def local_running_fast() -> int:
     return _local_running_count
 
 
+CLOUD_SLOT_RETRY_S = float(os.environ.get("BOARD_CLOUD_SLOT_RETRY_S") or 30)
+
+
 def slot_text(n) -> str:
     return f"waits for a free local slot ({n} running)"
+
+
+def cloud_slot_text(provider: str, n: int, cap: int, detail: str = "") -> str:
+    if detail:
+        return f"waiting for free cloud slot ({detail})"
+    if cap > 0:
+        return f"waiting for free cloud slot ({provider}: {n}/{cap} running)"
+    return f"waiting for free cloud slot ({provider}: {n} running)"
+
+
+def cloud_cap(provider: str) -> int:
+    """Effective concurrency cap for a cloud provider (board-settings.json "cloud_runs_max",
+    falling back to config.CLOUD_RUNS_MAX default, e.g. 15 for Antigravity)."""
+    caps = config.setting("cloud_runs_max", {})
+    raw = caps.get(provider) if isinstance(caps, dict) else None
+    if type(raw) is int and raw > 0:
+        return raw
+    return int(config.CLOUD_RUNS_MAX.get(provider, 0))
 
 
 def capacity(tid, t) -> tuple[str, int, int]:
     if not t.get("cloud"):
         return "local", local_cap() if counts_locally(tid, t) else 0, local_running(but=tid)
     provider = cloud.provider(t)
-    caps = config.setting("cloud_runs_max", {})
-    cap = caps.get(provider) if isinstance(caps, dict) else None
+    cap = cloud_cap(provider)
     active = (store.state["threads"].get(x) or {} for x in store.procs.keys() | _reserved if x != tid)
-    return provider, cap if type(cap) is int else 0, sum(1 for other in active if other.get("cloud") and cloud.provider(other) == provider)
+    return provider, cap, sum(1 for other in active if other.get("cloud") and cloud.provider(other) == provider)
 
 
 def engine_known_out(tid, msg) -> tuple[bool, Any]:
@@ -332,8 +352,8 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
 
 
 def waits_for_slot(tid, msg) -> bool:
-    """True when this run must wait for a free local slot: the message stays queued, the thread's row says so, and
-    free_slots starts it when a local run ends. Otherwise the thread's wait (if any) ends and the run may start."""
+    """True when this run must wait for a free local or cloud slot: the message stays queued, the thread's row says so,
+    and free_slots starts it when a slot frees up. Otherwise the thread's wait (if any) ends and the run may start."""
     t = store.state["threads"].get(tid)
     if t is None:
         return False
@@ -345,35 +365,49 @@ def waits_for_slot(tid, msg) -> bool:
                 refresh_local_running()
             t.pop("slotWait", None)
             return False
-        first = not t.get("slotWait")
-        t["slotWait"] = {"since": (t.get("slotWait") or {}).get("since") or store.now(), "msg": msg.get("id"),
-                         "text": slot_text(n).replace("local", pool)}
+        prev = t.get("slotWait") if isinstance(t.get("slotWait"), dict) else None
+        first = not prev
+        text = cloud_slot_text(pool, n, cap) if t.get("cloud") else slot_text(n)
+        t["slotWait"] = {"since": (prev or {}).get("since") or store.now(), "msg": msg.get("id"),
+                         "provider": pool, "text": text}
         if msg.get("state") in (None, "failed"):
             msg["state"] = "queued"
-        t["status"] = "working" if t.get("status") != "done" else t["status"]
+        if not t.get("cloud"):
+            t["status"] = "working" if t.get("status") != "done" else t["status"]
+        elif t.get("status") != "done":
+            t["status"] = "working"
     if first:
         store.log_decision({"thread": tid, "decision": "slot-wait", "source": "rule",
+                            "provider": pool,
                             "reason": f"waits for a free {pool} slot: at most {cap} runs at once"})
     store.save_and_push()
     return True
 
 
-def free_slots() -> list[str]:
-    """Start the threads that wait for a local slot, longest waiting first, while slots are free. Returns them."""
+def free_slots(*, freed_provider: str = "") -> list[str]:
+    """Start threads waiting for a local or cloud slot, longest waiting first, while slots are free. Returns them."""
     started: list[str] = []
+    blocked: set[str] = set()
+    now_iso = store.now()
     for _ in range(len(store.state["threads"]) + 1):
         with store.lock:
             waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
                              if isinstance(t.get("slotWait"), dict) and tid not in store.procs and tid not in _starting)
             if not waiting:
                 break
-            blocked: set[str] = set()
+            picked_pool = ""
             for _, tid in waiting:
                 candidate = store.state["threads"][tid]
-                if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
+                sw = candidate.get("slotWait") if isinstance(candidate.get("slotWait"), dict) else {}
+                pool_hint = cloud.provider(candidate) if candidate.get("cloud") else "local"
+                if pool_hint in blocked:
+                    continue
+                retry_after = str(sw.get("retryAfter") or "")
+                if retry_after and retry_after > now_iso and (not freed_provider or freed_provider != pool_hint):
                     continue
                 pool, cap, n = capacity(tid, candidate)
                 if cap <= 0 or n < cap:
+                    picked_pool = pool
                     break
                 blocked.add(pool)
             else:
@@ -389,7 +423,8 @@ def free_slots() -> list[str]:
         start_run(tid, m)
         with store.lock:
             if store.state["threads"][tid].get("slotWait"):
-                break                            # it waits again (another run took the slot meanwhile)
+                blocked.add(picked_pool)
+                continue                         # this pool filled meanwhile; other pools may still have free slots
         started.append(tid)
     return started
 
@@ -755,6 +790,29 @@ def _lines(data: bytes, pos: int):
         yield ln
 
 
+_readers_lock = threading.Lock()
+_readers_zero = threading.Condition(_readers_lock)
+_active_readers = 0
+_restart_in_progress = False
+_paused_for_restart: list[tuple[str, dict[str, Any], int, pathlib.Path]] = []
+
+
+def _restarting() -> bool:
+    return quiet.RESTARTING.is_set()
+
+
+def _wait_readers_paused(timeout_s: float) -> int:
+    """Wait briefly for active read_run log readers to checkpoint their logOffset/logCarry and pause before restart."""
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    with _readers_zero:
+        while _active_readers > 0:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return _active_readers
+            _readers_zero.wait(min(0.1, left))
+        return 0
+
+
 def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None = None, *,
          process: subprocess.Popen[Any] | None = None) -> Iterator[Line]:
     """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it).
@@ -774,6 +832,8 @@ def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None
         f.seek(start)
         pos, buf, idle = start, b"", 0
         while True:
+            if _restarting():
+                return
             if pid in ABANDONED:
                 ABANDONED.discard(pid)
                 yield from _lines(buf + f.read(), pos)
@@ -792,10 +852,12 @@ def tail(path: str | pathlib.Path, pid: int, start: int = 0, started: int | None
             # Reattached processes retain the conservative PID-only checks.
             exited = process is not None and process.poll() is not None
             if exited or (process is None and idle % 10 == 0 and not _pid_alive(pid, started)
-                          and (bool(time.sleep(1)) or not _pid_alive(pid, started))):  # type: ignore[func-returns-value]
+                          and (quiet.RESTARTING.wait(1) or not _pid_alive(pid, started))):
+                if _restarting():
+                    return
                 yield from _lines(buf + f.read(), pos)
                 return
-            time.sleep(0.2)
+            quiet.RESTARTING.wait(0.2)
 
 
 SUMMARY_LINE = re.compile(r"(?m)^\W*DONE:")       # a run's report: the board reads its DONE / LEFT / NEEDS YOU lines
@@ -986,7 +1048,7 @@ def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep
     last = now()
     while not act.done:
         sleep(WATCH_EVERY)
-        if act.done:
+        if act.done or _restarting():
             return ""
         slept, last = slept_through(last, now())
         if slept:                                   # the PC slept: that time is nobody's silence
@@ -1095,15 +1157,22 @@ def _sync_title(tid, sid, title):
 def read_run(tid, msg, pid, log_path, resume=False):
     """Follow a run's log to its end, then close the run. resume: a run re-attached after a restart (or adopted): its
     reading goes on where the board before stopped (resume_point), not from byte 0."""
+    global _active_readers
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     act = RunActivity()
     act.gate_file = gate_file_of(tid, log_path) or None
     threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
+    with _readers_zero:
+        _active_readers += 1
     try:
         _read_run(tid, msg, pid, log_path, act, watch, resume)
     finally:
         act.done = True
         free_slot(act, pid)                             # stopped or ended while it still waited for its slot
+        with _readers_zero:
+            _active_readers = max(0, _active_readers - 1)
+            if _active_readers == 0:
+                _readers_zero.notify_all()
 
 
 # A restart must not read every running agent's log again from its first byte (13 Dec: each of 8 restarts re-read
@@ -1318,6 +1387,8 @@ def _read_run(
     tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session)
     local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
     sandbox_down = False
+    slot_full_reason = ""
+    slot_full_provider = ""
     cloud_driver = engines.get(engines.CLOUD)
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
@@ -1339,9 +1410,12 @@ def _read_run(
             call_kind = str(carry.get("helperCallKind") or "")
             if isinstance(carry.get("helperCalls"), dict):
                 helper_calls = {str(k): dict(v) for k, v in carry["helperCalls"].items() if isinstance(v, dict)}
+            slot_full_provider = str(carry.get("slotFullProvider") or "")
+            slot_full_reason = str(carry.get("slotFullReason") or "")
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = (
                 0, None, usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session), set(), {}, set())
+            slot_full_provider = slot_full_reason = ""
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
     # is there now is read once to know what the run said ("quiet"), without saves, ledger lines, reminders or
     # decisions for each old line. Steered messages' replies are still put in (once each: they are kept as they were)
@@ -1357,6 +1431,8 @@ def _read_run(
                 snapshot.update(helperCallId=call_id, helperCallKind=call_kind)
             if helper_calls:
                 snapshot["helperCalls"] = {k: dict(v) for k, v in list(helper_calls.items())[-32:]}
+            if slot_full_reason:
+                snapshot.update(slotFullProvider=slot_full_provider, slotFullReason=slot_full_reason)
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
@@ -1570,6 +1646,9 @@ def _read_run(
                     keep_place()
             if not quiet:
                 store.save_and_push()
+        elif ev.get("type") == "board.cloud-slot-full":
+            slot_full_provider = str(ev.get("provider") or _start_cloud or "")
+            slot_full_reason = str(ev.get("reason") or "cloud running-environment limit reached")
         elif ev.get("type") == "board.cloud":             # cloud_runner.py: the thread's cloud session
             if not quiet:
                 usage.seen(run_id, ev)
@@ -1655,8 +1734,64 @@ def _read_run(
                         classifier.record(tid, run_id, refused, d["denials"])    # (none: the last run's notes go)
                         with store.lock:
                             keep_place()                    # (no save of its own: the next one, or the restart's, carries it)
+    if _restarting():
+        with store.lock:
+            if live:
+                msg["live"] = "\n".join(live)[-4000:]
+            keep_place()
+        with _readers_zero:
+            if _restart_in_progress:
+                _paused_for_restart.append((tid, msg, pid, pathlib.Path(log_path)))
+        return
     if behind:
         caught_up()                         # the run ended while no board read it: all of its log was the old part
+    _final_is_error = bool(errored or (final or "").startswith("the run ended with an error:"))
+    _slot_from_text = bool(
+        _final_is_error
+        and final
+        and len(final) <= continuity.MAX_TEXT
+        and wording.CLOUD_SLOT_LIMIT.search(final)
+    )
+    if (cloud_run and msg.get("state") != "stopped" and not msg.get("stalled")
+            and (slot_full_reason or _slot_from_text)):
+        reason_slot = slot_full_reason or textrules.short(final or "cloud VM limit reached", 200)
+        requeued_provider = ""
+        with store.lock:
+            t = store.state["threads"][tid]
+            current = is_current(tid, pid, run_id)
+            if current:
+                store.procs.pop(tid, None)
+                refresh_local_running()
+                permissions.run_ended(tid)
+                t["run"], t["updated"] = "idle", store.now()
+                drop_place(tid)
+                if t.get("status") != "done":
+                    if store.is_committed_finished(msg):
+                        store.preserve_finished(msg, carry_authority=True)
+                    for key in ("live", "startedAt", "answer", "answeredAt", "cost", "limit", "account", "brokeOff"):
+                        msg.pop(key, None)
+                    msg["state"] = "queued"
+                    requeued_provider = slot_full_provider or cloud.provider(t)
+                    cap = cloud_cap(requeued_provider)
+                    _, _, active_n = capacity(tid, t)
+                    detail = (f"{requeued_provider}: {active_n}/{cap} running"
+                              if cap > 0 and active_n >= cap else f"{requeued_provider} VM limit reached")
+                    prev_sw = t.get("slotWait") if isinstance(t.get("slotWait"), dict) else None
+                    t["slotWait"] = {
+                        "since": (prev_sw or {}).get("since") or store.now(),
+                        "msg": msg.get("id"),
+                        "provider": requeued_provider,
+                        "text": cloud_slot_text(requeued_provider, active_n, cap, detail=detail),
+                        "retryAfter": limits._stamp(time.time() + CLOUD_SLOT_RETRY_S),
+                    }
+                    t["needs"] = ""
+                    t.pop("limit", None)
+                    t.pop("autoContinue", None)
+        if requeued_provider:
+            store.log_decision({"thread": tid, "decision": "cloud-slot-wait", "source": "rule",
+                                "provider": requeued_provider, "reason": reason_slot})
+        store.save_and_push()
+        return
     # reviews that already passed for the thread's changes as they are: not offered again below (measured before the
     # lock: it runs git and gh, and only for a thread with a passed review)
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
@@ -2074,7 +2209,7 @@ def _read_run(
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
     else:
         buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
-    free_slots()                                   # a local slot may be free: the longest waiting thread starts
+    free_slots(freed_provider=src_cloud_snap if current and is_cloud_thread else "")  # wake longest waiting thread
 
 
 def steer_into(t, m):
@@ -2314,16 +2449,38 @@ def restart_blockers() -> list[str]:
 _restart_lock = threading.Lock()
 
 
-def restart_board(wait_s: float = 10.0):
+def restart_board(wait_s: float = 10.0, *, reason: str = ""):
+    global _restart_in_progress
     with _restart_lock:
+        with _readers_zero:
+            _restart_in_progress = True
+            _paused_for_restart.clear()
         quiet.RESTARTING.set()
         try:
             left = quiet.wait_quiet(wait_s)
             if left:
                 logging.warning("Restarting after wait timeout (%s)", "; ".join(left))
-            _restart_board()  # RESTARTING keeps new work out; never hold store.lock across subprocess I/O
+            paused_left = _wait_readers_paused(min(wait_s, 3.0))
+            if paused_left:
+                logging.warning("Restarting with %d log reader(s) still active", paused_left)
+            _restart_board(reason=reason)  # RESTARTING keeps new work out; never hold store.lock across subprocess I/O
         finally:
             quiet.RESTARTING.clear()
+            with _readers_zero:
+                _restart_in_progress = False
+                to_resume = list(_paused_for_restart)
+                _paused_for_restart.clear()
+                _readers_zero.notify_all()
+            seen_tids: set[str] = set()
+            for tid, msg, pid, log_path in to_resume:
+                if tid in seen_tids:
+                    continue
+                seen_tids.add(tid)
+                with store.lock:
+                    t = store.state["threads"].get(tid) or {}
+                    still_active = t.get("run") == "running" and msg.get("state") == "running"
+                if still_active:
+                    threading.Thread(target=read_run, args=(tid, msg, pid, log_path, True), daemon=True).start()
 
 
 def server_log():
@@ -2340,10 +2497,14 @@ def server_log():
     return contextlib.nullcontext(subprocess.DEVNULL)
 
 
-def _restart_board():
-    """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port. Graceful restart detaches Windows jobs; crashes still kill contained runs.
-    Surviving runs are re-attached at startup."""
+def _restart_board(*, reason: str = ""):
+    """Save, spawn replacement (overlapped Python startup), detach jobs, flush final SQLite snapshot,
+    record handoff milestone, release port/lock, and exit. The new process waits on claim() for
+    board.lock before calling store.reload_after_claim(), guaranteeing serialized SQLite handoff."""
+    from . import app, lifecycle, selfupdate
+    with store.lock:
+        active_runs = sum(1 for tid, t in store.state["threads"].items()
+                          if t.get("run") == "running" or tid in store.procs)
     store.save_and_push()
     if store.background:
         store.flush(isolate_conflicts=True)
@@ -2354,12 +2515,12 @@ def _restart_board():
     # Request job breakaway below, independently of console/process-group creation.
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
     fd, path = tempfile.mkstemp(dir=runtime, prefix="session-")
+    was_background = bool(store.background)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handoff:
             handoff.write(config.SESSION)
         env = config.clean_env(strip_session=True)
         env["BOARD_SESSION_FILE"] = path
-        from . import selfupdate
         command = [sys.executable, "-I", str(config.HERE / "server.py")]
         env.pop("BOARD_ROLLBACK_SHA", None)
         if selfupdate.ROLLBACK_SHA:
@@ -2374,19 +2535,32 @@ def _restart_board():
             except OSError as exc:
                 if os.name != "nt" or getattr(exc, "winerror", None) != 5:
                     raise
-                # An enclosing job may forbid breakaway. Our own run jobs are already detached.
+                # An enclosing job may forbid breakaway. Our own run jobs are detached below.
                 fresh = subprocess.Popen(command, cwd=str(config.HERE),
                                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                          creationflags=flags, close_fds=True, env=env)
         from . import systemd
         systemd.hand_over(fresh.pid)        # as a systemd service: the fresh process is the service from now on
         peers.detach_for_restart()
-        if store.background:
+        if was_background:
             store.stop_writer()
-        from . import app
+        else:
+            store.flush(cache=True, isolate_conflicts=True)
+        lifecycle.record(
+            "restart.handoff",
+            principal="board:restart",
+            details={
+                "pid": os.getpid(),
+                "active_runs": active_runs,
+                "reason": reason or ("self-update" if selfupdate.ROLLBACK_SHA else "restart"),
+                **({"rollback_sha": selfupdate.ROLLBACK_SHA[:12]} if selfupdate.ROLLBACK_SHA else {}),
+            },
+        )
         app.release_for_restart()
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)
+        if was_background and not store.background:
+            store.start_writer()
         raise
     os._exit(0)
 

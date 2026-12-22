@@ -116,12 +116,11 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         self.fail(f'whole Board did not recover: {last!r}; root PID {self.initial_pid}: {status}\n{self.log.read()}')
 
     def server_pid(self):
+        from board import peers
         with socket.create_connection(('127.0.0.1', self.port), timeout=5) as conn:
             client_port = conn.getsockname()[1]
             for _ in range(5):
-                pid = self.evaluate('from board import peers; '
-                                    'print(json.dumps(peers.owner(int(sys.argv[2]), int(sys.argv[3]))))',
-                                    self.port, client_port)
+                pid = peers.owner(self.port, client_port)
                 if isinstance(pid, int) and pid > 0:
                     return pid
                 time.sleep(.05)

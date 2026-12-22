@@ -134,6 +134,15 @@ def log(entry: dict[str, Any]) -> None:
             f.write(json.dumps(entry) + "\n")
     except OSError as e:
         print("updates log:", type(e).__name__, e, flush=True)
+    event_name = str(entry.get("event") or "").strip()
+    if event_name:
+        from . import lifecycle
+        details: dict[str, Any] = {
+            k: (str(entry[k])[:12] if k in ("old", "new") else entry[k])
+            for k in ("old", "new", "why", "by", "restart", "note")
+            if k in entry and entry[k] not in (None, "")
+        }
+        lifecycle.record(f"selfupdate.{event_name}", principal="board:selfupdate", details=details)
 
 
 def last_applied() -> float:
@@ -596,10 +605,14 @@ def canary_check(target_sha: str, timeout_s: float | None = None) -> tuple[bool,
 def mark_lkg() -> bool:
     """Only promote the release we actually observed serving."""
     tracked = target_branch()
-    return bool(START and START == _rev("HEAD")
-                and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, tracked)
-                and _git("status", "--porcelain", "--untracked-files=no") == (0, "")
-                and _git("tag", "-f", "lkg-live", START)[0] == 0)
+    ok = bool(START and START == _rev("HEAD")
+              and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, tracked)
+              and _git("status", "--porcelain", "--untracked-files=no") == (0, "")
+              and _git("tag", "-f", "lkg-live", START)[0] == 0)
+    if ok:
+        from . import lifecycle
+        lifecycle.record("selfupdate.lkg", principal="board:selfupdate", details={"sha": START[:12]})
+    return ok
 
 
 def rollback_to(sha: str) -> bool:

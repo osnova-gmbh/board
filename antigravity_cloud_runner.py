@@ -23,6 +23,24 @@ from board.engines.base import json_line, kill_child_tree
 REMOTE = re.compile(r"Created conversation ([0-9a-f-]{36}) \(backend=BACKEND_TYPE_REMOTE_AICODE\)")
 RESUME = re.compile(r"--conversation=([0-9a-f-]{36})")
 PROVIDER, CLI = "antigravity", "agy"
+_USER_QUOTA = re.compile(r"(?i)\b(?:user_quota_exhausted|quota exceeded for quota metric|individual\s+quota\s+reached|out of quota|weekly quota)\b")
+_ENV_SLOT_LIMIT = re.compile(
+    r"(?i)(?:running[- ]environment limit|max(?:imum)?\s+(?:number\s+of\s+)?running\s+(?:cloud\s+)?environments"
+    r"|concurrent\s+(?:cloud\s+)?(?:environments?|vms?|sandboxes?)\s+limit"
+    r"|resource_exhausted[^\r\n]{0,160}\b(?:environment|vm|sandbox|devbox|slot)\b)"
+)
+
+
+class CloudSlotFullError(RuntimeError):
+    """Antigravity Remote Agents hit its concurrent running-environment (VM) cap."""
+
+
+def is_slot_limit_error(text: str, *, in_bootstrap: bool = False) -> bool:
+    if not text or _USER_QUOTA.search(text):
+        return False
+    if _ENV_SLOT_LIMIT.search(text):
+        return True
+    return bool(in_bootstrap and "resource_exhausted:" in text.lower())
 
 
 def emit(event: dict[str, Any]) -> None:
@@ -117,10 +135,12 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
             log.with_name("cloud-bootstrap-terminal.txt").write_text(buffer, encoding="utf-8")
             if "Do you trust the contents of this project?" in buffer:
                 raise RuntimeError(f"Antigravity needs folder trust: open agy --remote-agent in {cfg['cwd']} and approve that folder.")
-            if "resource_exhausted:" in buffer:
-                raise RuntimeError("Antigravity Remote Agents reached its running-environment limit; stop an unused cloud environment and retry.")
+            if is_slot_limit_error(buffer, in_bootstrap=True):
+                raise CloudSlotFullError("Antigravity Remote Agents reached its running-environment limit; waiting for a free cloud slot.")
             failure = re.search(r"Failed to send message:\s*([^\r\n\x1b]+)", buffer)
             if failure:
+                if is_slot_limit_error(failure[1], in_bootstrap=True):
+                    raise CloudSlotFullError("Antigravity Remote Agents reached its running-environment limit; waiting for a free cloud slot.")
                 raise RuntimeError("Antigravity cloud: " + failure[1][:600])
             if cfg.get("environment") and "Project Not Found" in buffer:
                 raise RuntimeError("Antigravity remote project was not found; refusing its fallback project")
@@ -277,7 +297,10 @@ class ACP:
             event = self.next(end)
             if event.get("id") == number and "method" not in event:
                 if "error" in event:
-                    raise RuntimeError(str(event["error"].get("message") or "Antigravity request failed"))
+                    err_msg = str(event["error"].get("message") or "Antigravity request failed")
+                    if is_slot_limit_error(err_msg):
+                        raise CloudSlotFullError(err_msg)
+                    raise RuntimeError(err_msg)
                 result: dict[str, Any] = event.get("result") or {}
                 self.cancel_confirmed = self.stopping and result.get("stopReason") == "cancelled"
                 return result
@@ -376,6 +399,9 @@ def main() -> int:
     try:
         return run(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")))
     except InterruptedError:
+        return 0
+    except CloudSlotFullError as error:
+        emit({"type": "board.cloud-slot-full", "provider": PROVIDER, "reason": str(error)})
         return 0
     except (OSError, ValueError, KeyError, IndexError, RuntimeError, ImportError, subprocess.SubprocessError) as error:
         emit({"type": "result", "is_error": True, "result": f"the run ended with an error: {error}"})

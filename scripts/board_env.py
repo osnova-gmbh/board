@@ -196,7 +196,32 @@ def probe_board(port: int, timeout: float = 3.0) -> dict[str, Any]:
     return {"health": health, "rootStatus": st_root, "rootBytes": len(root_body)}
 
 
+def _tcp_open(port: int, timeout: float = 0.12) -> bool:
+    """Fast loopback TCP check so cold starts avoid spawning netstat/powershell/lsof."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _has_pydantic(py_exe: str) -> bool:
+    import importlib.util
+    try:
+        if pathlib.Path(py_exe).resolve() == pathlib.Path(sys.executable).resolve():
+            return importlib.util.find_spec("pydantic") is not None
+    except OSError:
+        pass
+    try:
+        exe = pathlib.Path(py_exe).resolve()
+        venv_root = exe.parent.parent
+        if (venv_root / "Lib" / "site-packages" / "pydantic").is_dir():
+            return True
+        if any((p / "pydantic").is_dir() for p in venv_root.glob("lib/python*/site-packages")):
+            return True
+    except OSError:
+        pass
     try:
         r = subprocess.run([py_exe, "-I", "-c", "import pydantic"], capture_output=True, text=True,
                            timeout=15, creationflags=_creationflags())
@@ -423,13 +448,19 @@ def init_staging(
     }
 
 
-def start_env(repo_dir: pathlib.Path, *, open_browser: bool = False, wait_s: float = 20.0) -> dict[str, Any]:
+def start_env(
+    repo_dir: pathlib.Path,
+    *,
+    open_browser: bool = False,
+    wait_s: float = 20.0,
+    show_splash: bool = False,
+) -> dict[str, Any]:
     repo_dir = repo_dir.resolve()
     if not (repo_dir / "server.py").is_file():
         raise RuntimeError(f"{repo_dir} is not a Board checkout (missing server.py); run init-staging first")
     port = env_port(repo_dir)
     data_dir = env_data(repo_dir)
-    if _listening_pids(port):
+    if _tcp_open(port):
         try:
             probe = probe_board(port, timeout=2.0)
             if open_browser:
@@ -463,26 +494,55 @@ def start_env(repo_dir: pathlib.Path, *, open_browser: bool = False, wait_s: flo
             creationflags=_creationflags(detached=True),
         )
     _SPAWNED[proc.pid] = proc
+    splash_done: Any = None
+    splash_result: dict[str, Any] = {}
+    splash_thread: Any = None
+    if show_splash and os.environ.get("BOARD_NO_SPLASH") != "1":
+        import threading
+        splash_done = threading.Event()
+        if str(repo_dir) not in sys.path:
+            sys.path.insert(0, str(repo_dir))
+
+        def _run_splash() -> None:
+            with suppress(Exception):
+                from board.launcher import SplashApp
+                SplashApp(port).run_until(splash_done, splash_result)
+
+        splash_thread = threading.Thread(target=_run_splash, daemon=True, name="board-env-splash")
+        splash_thread.start()
     deadline = time.monotonic() + wait_s
     last_err: Exception | None = None
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            _SPAWNED.pop(proc.pid, None)
-            tail = ""
-            if log_path.is_file():
-                lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                tail = " | " + " / ".join(lines[-5:]) if lines else ""
-            raise RuntimeError(f"server exited early ({proc.returncode}); check {log_path}{tail}")
-        try:
-            probe = probe_board(port, timeout=2.0)
-            if open_browser:
-                webbrowser.open(f"http://127.0.0.1:{port}/")
-            return {"status": "started", "pid": proc.pid, "port": port, "dataDir": str(data_dir), **probe}
-        except Exception as exc:
-            last_err = exc
-            time.sleep(0.25)
-    stop_env(repo_dir, wait_s=5.0)
-    raise RuntimeError(f"board on port {port} did not become healthy within {wait_s}s: {last_err}")
+    poll_s = 0.05
+    try:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                _SPAWNED.pop(proc.pid, None)
+                tail = ""
+                if log_path.is_file():
+                    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    tail = " | " + " / ".join(lines[-5:]) if lines else ""
+                err_msg = f"server exited early ({proc.returncode}); check {log_path}{tail}"
+                splash_result["error"] = err_msg
+                raise RuntimeError(err_msg)
+            try:
+                if _tcp_open(port, timeout=0.2):
+                    probe = probe_board(port, timeout=2.0)
+                    if open_browser:
+                        webbrowser.open(f"http://127.0.0.1:{port}/")
+                    return {"status": "started", "pid": proc.pid, "port": port, "dataDir": str(data_dir), **probe}
+            except Exception as exc:
+                last_err = exc
+            time.sleep(poll_s)
+            poll_s = min(0.15, poll_s + 0.01)
+        stop_env(repo_dir, wait_s=5.0)
+        err_msg = f"board on port {port} did not become healthy within {wait_s}s: {last_err}"
+        splash_result["error"] = err_msg
+        raise RuntimeError(err_msg)
+    finally:
+        if splash_done is not None:
+            splash_done.set()
+        if splash_thread is not None:
+            splash_thread.join(timeout=1.0)
 
 
 def stop_env(repo_dir: pathlib.Path, *, wait_s: float = 10.0) -> dict[str, Any]:
@@ -727,6 +787,7 @@ def main(argv: list[str] | None = None) -> int:
     p_start = sub.add_parser("start", help="Start a Board environment and wait for /api/health + /")
     p_start.add_argument("--dir", default=".", help="Board directory")
     p_start.add_argument("--open", action="store_true", help="Open browser after healthy startup")
+    p_start.add_argument("--splash", action="store_true", help="Show Board-styled animated splash until ready")
     p_start.add_argument("--wait-s", type=float, default=20.0, help="Startup wait timeout in seconds")
 
     p_stop = sub.add_parser("stop", help="Stop the Board server bound to this directory's configured port")
@@ -760,7 +821,7 @@ def main(argv: list[str] | None = None) -> int:
             source_dir=_resolve_dir(args.source_dir) if args.source_dir else None,
         )
     elif args.cmd == "start":
-        res = start_env(_resolve_dir(args.dir), open_browser=args.open, wait_s=args.wait_s)
+        res = start_env(_resolve_dir(args.dir), open_browser=args.open, wait_s=args.wait_s, show_splash=args.splash)
     elif args.cmd == "stop":
         res = stop_env(_resolve_dir(args.dir), wait_s=args.wait_s)
     elif args.cmd == "status":

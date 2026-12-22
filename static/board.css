@@ -182,10 +182,12 @@ td:nth-child(4) .number{white-space:normal}
 .row-next-mobile{display:none}
 @media (max-width:820px){
   .row-next-mobile{display:block;margin-top:4px;font-size:12px;overflow-wrap:anywhere}
-  .table-container th:nth-child(1){width:54px!important}
+  .table-container th,.table-container td{padding:12px 6px}
+  .table-container th:nth-child(1){width:48px!important}
   .table-container th:nth-child(2){width:auto!important}
-  .table-container th:nth-child(4){width:26%!important}
-  .table-container th:nth-child(5){width:60px!important}
+  .table-container th:nth-child(4){width:24%!important}
+  .table-container th:nth-child(5){width:76px!important}
+  .table-container td:nth-child(5) .number{font-size:10px}
   .table-container .col-grip{display:none}
   /* narrow: the panel comes first and fills the screen; the thread list is secondary, below it */
   .frame{display:flex;flex-direction:column;gap:20px;padding-block:12px}
