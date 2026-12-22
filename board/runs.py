@@ -928,6 +928,7 @@ class RunActivity:
         self.slot_why = ""            # ... "queue" (other launches before it) or "rate limit" (the cloud refused for now)
         self.slot_token = ""          # ... its claim in the launch file, freed when the board closes the run
         self.slot_file = ""
+        self.slot_ahead = 0           # ... held in the board's launch queue: launches before it
 
     def see(self, ev, *, replay=False):
         ty = ev.get("type")
@@ -944,6 +945,8 @@ class RunActivity:
             self.slot_why = str(ev.get("why") or "")[:40]
             self.slot_token = str(ev.get("slot") or "")[:64]
             self.slot_file = str(ev.get("file") or "")[:500]
+            ahead = ev.get("queue")
+            self.slot_ahead = ahead if type(ahead) is int and 0 <= ahead < 10 ** 6 else 0
             return
         if ty == "board.finished":
             self.finished_at = time.monotonic()
@@ -1094,6 +1097,9 @@ def slot_clock(at: float) -> str:
 
 
 def slot_note(act: "RunActivity") -> str:
+    if act.slot_why == "too many tasks":        # held in the board's launch queue (cloud_runner.py, queue): no end time
+        return "· waiting for a cloud slot: the cloud runs too many tasks at once" + (
+            f" ({act.slot_ahead} launch{'es' if act.slot_ahead != 1 else ''} ahead)" if act.slot_ahead else "")
     return (f"· waiting for a cloud launch slot until {slot_clock(act.slot_until)}"
             + (" (the cloud's rate limit)" if act.slot_why == "rate limit" else " (other launches go first)"))
 
@@ -1600,7 +1606,7 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                if live and live[-1].startswith("· waiting for a cloud launch slot"):
+                if live and live[-1].startswith(("· waiting for a cloud launch slot", "· waiting for a cloud slot")):
                     live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)

@@ -989,7 +989,8 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str,
     head is still that commit, contains the current base branch or is apart from it (pr_check) and its checks are all
     green.
     Returns (the rule's repository, the pull request's state (pr_state), its base branch when the state refuses the
-    merge), or ('', '', '') when the command is not that step."""
+    merge), (the repository, "attribution", the refusal) when a public repository would get attribution lines
+    (attribution_check), or ('', '', '') when the command is not that step."""
     no = ("", "", "")
     command = _without_output_filters(command or "")
     if not pol.get("repo_rules") or FILLED_IN.search(command):
@@ -1050,7 +1051,28 @@ def _admin_merge(command: str, cwd: str, pol: dict[str, Any]) -> tuple[str, str,
     state, base = pr_check(selector, rules[0]["repo"], where, head.lower())
     if state in MERGE_REFUSED:
         return rules[0]["repo"], state, base or "main"
-    return (rules[0]["repo"], state, "") if state == "green" else no
+    if state != "green":
+        return no
+    why = _admin_merge_attribution(selector, rules[0]["repo"], head, where, base)
+    if why:                                              # the third value carries the refusal itself
+        return rules[0]["repo"], "attribution", why
+    return rules[0]["repo"], state, ""
+
+
+def _admin_merge_attribution(selector: str, repo: str, head: str, where: str, base: str) -> str:
+    """_attribution_refusal for a merge that names its pull request by number, address, branch or not at all."""
+    if PR_STATE is not None or PR_GREEN is not None:
+        return ""                    # a test stands in for GitHub's answer about the pull request, this one included
+    number = re.fullmatch(r"(?:https?://github\.com/[\w.-]+/[\w.-]+/pull/)?(\d+)/?", selector)
+    if number:
+        pr = int(number.group(1))
+    else:
+        info = _gh_json(["pr", "view", *([selector] if selector else []), "-R", repo, "--json", "number,headRefOid"], where)
+        if not isinstance(info, dict) or not isinstance(info.get("number"), int) or \
+                str(info.get("headRefOid") or "").lower() != head.lower():
+            return "The board cannot verify this merge: GitHub did not name its pull request. Try again in a minute."
+        pr = info["number"]
+    return _attribution_refusal(repo, pr, head, where, base, squash=False)    # --merge: the commits keep their authors
 
 
 # ---- Texts for the prompts --------------------------------------------------------------------------------------
@@ -1550,6 +1572,22 @@ def prod_name(text: str, pol: dict[str, Any]) -> bool:
             if not re.search(r"(?i)" + TEST, whole.replace("_", "-")):
                 return True
     return False
+
+
+def is_production_repo(repo: str, pol: dict[str, Any] | None = None) -> bool:
+    """The GitHub repository (owner/name) is one of the user's own production systems (production_names): a name
+    equal to or contained in its owner/name, case-insensitive, read like prod_name. The board's automatic paths (CI
+    and nightly watch, PR sweep and recovery, repair leases) never start work there on their own; what the user or a
+    supervisor dispatches there by hand is not affected."""
+    repo = str(repo or "").strip().lower().removesuffix(".git")
+    if not repo:
+        return False
+    pol = pol or load()
+    names = [str(n).strip().lower() for n in pol.get("production_names") or [] if str(n).strip()]
+    if not names:
+        return False
+    parts = {repo, *repo.split("/")}
+    return any(n in parts for n in names) or prod_name(repo, pol)
 
 
 def repo_remotes(cwd: str) -> str:
@@ -2843,6 +2881,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         front = WRAPPER.match(plain)
         if _hooks_off(words, f"{before} {front.group(0) if front else ''}"):
             add("skip-checks", True, shown)
+        if _trunk_merge_request(_words(raw), raw):   # the Trunk queue's merge: the same step as gh pr merge --admin
+            add("merge-pr", True, shown)
+            add("skip-checks", True, shown)
         issue = ISSUE_REPO.match(seg)
         if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
             add("real-people", True, shown)
@@ -3626,7 +3667,9 @@ def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[st
 
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
-    port = re.escape(os.environ.get("BOARD_PORT") or "7820")
+    named_port = (os.environ.get("BOARD_PORT") or "").strip()
+    # BOARD_PORT=0 names no port (a board not started yet, a test): then the board's own default stands
+    port = re.escape(named_port if named_port.isdigit() and int(named_port) > 0 else "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
     # names are read without them. The open calls and the Origin header they need are taken out; whatever else
@@ -3635,7 +3678,8 @@ def board_own(command: str) -> list[tuple[str, str]]:
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
     scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
-    if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
+    # the port as a word of its own: `0a1b...`, a commit sha that starts with the port's digits, does not name it
+    if re.search(rf"(?<![\w.-]){port}(?![\w])", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
     if rights_changed(command):
@@ -4253,10 +4297,60 @@ def unbounded_watch(command: str) -> str:
 
 def _has_trunk_merge_line(body: str) -> bool:
     for line in body.splitlines():
+        # Git Bash rewrites an argument that starts with / ("/trunk merge" -> "C:/Program Files/Git/trunk merge")
+        line = re.sub(r"(?i)^\s*[a-z]:/program files/git(?=/trunk\b)", "", line)
         tokens = line.lower().split()
         if len(tokens) >= 2 and tokens[0] == "/trunk" and tokens[1] == "merge":
             return True
     return False
+
+
+def _trunk_merge_request(words: list[str], raw: str = "") -> bool:
+    """The words of one command are an agent's own merge request to the Trunk queue: a pull request comment, through
+    `gh pr comment` or the REST comments API, whose body has a `/trunk merge` line (`--direct` too). It is the same
+    merge step as `gh pr merge --admin` (merge-pr and skip-checks): Trunk lands the pull request past the review the
+    branch requires, by its own squash (22 Dec: an agent whose admin merge was held posted `/trunk merge` instead, and
+    the queue landed the pull request outside the board's merge path). Only the board submits to Trunk
+    (mergequeue.land); an agent's request is refused (AGENT_TRUNK_REFUSED)."""
+    if _prog(words) != "gh" or len(words) < 3:
+        return False
+    if words[1] == "api" and raw:                 # a field is written `-f body="..."`: read it as the shell does
+        try:
+            split = shlex.split(raw)
+        except ValueError:
+            split = []
+        if split and _prog(split) == "gh":
+            words = split
+    bodies: list[str] = []
+    rest = iter(words[3:] if words[1:3] == ["pr", "comment"] else words[2:])
+    if words[1:3] == ["pr", "comment"]:
+        for w in rest:
+            if w in ("--body", "-b"):
+                bodies.append(next(rest, ""))
+            elif w.startswith("--body="):
+                bodies.append(w.partition("=")[2])
+    elif words[1] == "api" and any(re.search(r"(?:^|/)issues/\d+/comments\b", w) for w in words[2:]):
+        for w in rest:
+            if w in ("-f", "-F", "--field", "--raw-field"):
+                bodies.append(next(rest, "").removeprefix("body="))
+            elif w.startswith(("--field=", "--raw-field=")):
+                bodies.append(w.partition("=")[2].removeprefix("body="))
+    return any(_has_trunk_merge_line(b) for b in bodies)
+
+
+AGENT_TRUNK_REFUSED = (
+    "The board refuses this: only the board submits a pull request to Trunk's queue, an agent never does. A "
+    "`/trunk merge` comment is the same merge step as `gh pr merge --admin`, so use the board's merge path instead: a "
+    "cloud thread ends its reply with a MERGE REQUEST line; on this PC, `gh pr merge <n> --admin --merge "
+    "--match-head-commit <sha>` where the repository's admin-merge rule allows it. After a refused or held merge step "
+    "there is no other route: it waits for its go-ahead.")
+
+
+def _agent_trunk_request(command: str) -> bool:
+    """Some part of the command is an agent's own merge request to the Trunk queue (_trunk_merge_request)."""
+    if "trunk" not in (command or "").lower():
+        return False
+    return any(_trunk_merge_request(_words(_bare(part)), _bare(part)) for _plain, part, _whole in _parts(command))
 
 
 def _trunk_refusal(command: str, cwd: str) -> str:
@@ -4305,6 +4399,141 @@ def _trunk_refusal(command: str, cwd: str) -> str:
     return ""
 
 
+# ---- Attribution lines bound for a public repository ------------------------------------------------------------
+# Claude Code adds a `Co-Authored-By:` / `Claude-Session:` trailer (at a line start) or a "Generated with/by Claude
+# Code" footer by default. Such lines never land in a public repository, and its history is never rewritten, so the
+# only remedy is before a merge or a queue request. Two things reach the history: the pull request's commits, on every
+# merge route, and its title and description, which a squash merge (Trunk's queue, GitHub's auto-merge with squash)
+# makes the commit message (22 Dec: a description footer reached staging that way although no commit carried it).
+# Private and internal repositories are not checked. A read that fails, or a commit list that does not end at the
+# pinned head, is unknown: nothing merges then. Here, not in a module of its own: policy_hook.py runs this file alone.
+ATTRIBUTION = re.compile(r"(?im)^[ \t>*_]*(co-authored-by|claude-session)[ \t]*:|generated[ \t]+(?:with|by)[ \t]+\[?claude[ \t]+code")
+ATTRIBUTION_COMMIT_PAGE = 100     # GitHub lists at most 250 commits of a pull request, 100 per page
+ATTRIBUTION_COMMIT_LIMIT = 250
+
+
+
+def attribution_named(text: str) -> str:
+    """The first attribution line in a text, as a short name ('' when there is none)."""
+    m = ATTRIBUTION.search(text or "")
+    if not m:
+        return ""
+    return f"{m.group(1)}:" if m.group(1) else "a generated-by footer"
+
+
+def _attribution_public(repo: str, cwd: str, view: Callable[[list[str], str], Any]) -> bool | None:
+    """True for a public repository, False for a private or internal one, None when GitHub's answer does not say."""
+    meta = view(["api", f"repos/{repo}"], cwd)
+    if not isinstance(meta, dict):
+        return None
+    visibility = meta.get("visibility")
+    if isinstance(visibility, str) and visibility.lower() in ("public", "private", "internal"):
+        return visibility.lower() == "public"
+    return (not meta["private"]) if isinstance(meta.get("private"), bool) else None
+
+
+def _attribution_commits(repo: str, pr: int, sha: str, cwd: str, view: Callable[[list[str], str], Any]) -> tuple[list[dict] | None, str]:
+    """(every commit of the pull request, "") or (None, what failed). The list must end at the pinned head."""
+    out: list[dict] = []
+    for page in range(1, ATTRIBUTION_COMMIT_LIMIT // ATTRIBUTION_COMMIT_PAGE + 2):
+        got = view(["api", f"repos/{repo}/pulls/{pr}/commits?per_page={ATTRIBUTION_COMMIT_PAGE}&page={page}"], cwd)
+        if not isinstance(got, list) or not all(isinstance(c, dict) and isinstance((c.get("commit") or {}).get("message"), str)
+                                                 for c in got):
+            return None, "GitHub did not list its commits"
+        out += got
+        if len(got) < ATTRIBUTION_COMMIT_PAGE:
+            break
+    if len(out) >= ATTRIBUTION_COMMIT_LIMIT:
+        return None, f"it has more commits than GitHub lists ({ATTRIBUTION_COMMIT_LIMIT})"
+    if not out or str(out[-1].get("sha") or "").lower() != sha:
+        return None, "its listed commits do not end at the requested head"
+    return out, ""
+
+
+def _attribution_text(repo: str, pr: int, cwd: str, view: Callable[[list[str], str], Any]) -> tuple[str, str] | None:
+    """(the pull request's title and description as a squash merge uses them, its author's login), or None when
+    GitHub's answer is unreadable."""
+    got = view(["api", f"repos/{repo}/pulls/{pr}"], cwd)
+    if not isinstance(got, dict) or not isinstance(got.get("title"), str) or not isinstance(got.get("body"), (str, type(None))):
+        return None
+    login = (got.get("user") or {}).get("login") if isinstance(got.get("user"), dict) else None
+    if not isinstance(login, str) or not login:
+        return None
+    return got["title"] + "\n\n" + (got.get("body") or ""), login
+
+
+def _co_authors(listed: list[dict], pr_author: str) -> list[tuple[str, str]]:
+    """The commits a squash merge credits with a `Co-authored-by:` trailer: those whose author is not the pull
+    request's author (an author with no GitHub account linked to its e-mail counts as another one). 22 Dec: Trunk's
+    squash added `Co-authored-by: Claude <noreply@anthropic.com>` for a commit with Claude as its author."""
+    out = []
+    for c in listed:
+        user: dict[str, Any] = c["author"] if isinstance(c.get("author"), dict) else {}
+        if str(user.get("login") or "").lower() != pr_author.lower():
+            who: dict[str, Any] = c["commit"]["author"] if isinstance(c["commit"].get("author"), dict) else {}
+            out.append((str(c.get("sha") or "")[:10], str(who.get("name") or user.get("login") or "an unknown author")))
+    return out
+
+
+def attribution_check(repo: str, pr: int, sha: str, cwd: str, target: str, view: Callable[[list[str], str], Any],
+                      *, squash: bool = True) -> dict[str, Any]:
+    """{"reason": "" when attribution does not stop the merge, "temporary": the reason is a failed read,
+    "kind": "commits", "description" or "co-authors", "found": what was found}. `squash`: the route squashes (Trunk's
+    queue, GitHub's auto-merge), so its commit also carries the title, the description and a co-author trailer for
+    every commit author other than the pull request's author."""
+    is_public = _attribution_public(repo, cwd, view)
+    if is_public is False:
+        return {"reason": "", "temporary": False, "kind": "", "found": []}
+    listed, failed = _attribution_commits(repo, pr, sha, cwd, view) if is_public else (None, "")
+    pr_view = _attribution_text(repo, pr, cwd, view) if listed is not None else None
+    if listed is None or pr_view is None:
+        what = ("whether the repository is public" if is_public is None else
+                f"the commits of pull request #{pr} ({failed})" if listed is None else
+                f"the title, description and author of pull request #{pr}")
+        return {"reason": f"the board could not read {what}; it looks again by itself", "temporary": True,
+                "kind": "", "found": []}
+    pr_text, pr_author = pr_view
+    found = [(str(c.get("sha") or "")[:10], attribution_named(str(c["commit"]["message"]))) for c in listed]
+    found = [(c, what) for c, what in found if what]
+    rebuild = (f"Rebuild the same change as clean commits (no Co-Authored-By:, Claude-Session: or generated-by lines) "
+               f"on a new branch from the current {target}, open a new pull request into {target} and close #{pr}; "
+               "never force-push this branch.")
+    if found:
+        shown = ", ".join(f"{c} ({what})" for c, what in found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+        return {"kind": "commits", "found": [c for c, _ in found], "temporary": False, "reason": (
+            f"{repo} is public and commits of pull request #{pr} carry attribution lines: {shown}. Such lines never "
+            f"land in a public repository, and its history is never rewritten. {rebuild}")}
+    in_text = attribution_named(pr_text)
+    if in_text:
+        return {"kind": "description", "found": [in_text], "temporary": False, "reason": (
+            f"{repo} is public and the title or description of pull request #{pr} carries an attribution line "
+            f"({in_text}): a squash merge (Trunk's queue, GitHub's auto-merge) makes that text the commit message. "
+            f"Remove every such line from the title and description (`gh api -X PATCH repos/{repo}/pulls/{pr} -f "
+            "body=...`), keep the commits as they are, and ask again.")}
+    others = _co_authors(listed, pr_author) if squash else []
+    if others:
+        shown = ", ".join(f"{c} ({who})" for c, who in others[:5]) + (f" and {len(others) - 5} more" if len(others) > 5 else "")
+        return {"kind": "co-authors", "found": [c for c, _ in others], "temporary": False, "reason": (
+            f"{repo} is public and pull request #{pr} goes through a squash merge, which adds a `Co-authored-by:` "
+            f"trailer for every commit whose author is not the pull request's author ({pr_author}): {shown}. "
+            f"Rebuild the same change on a new branch from the current {target} with every commit authored as "
+            f"{pr_author}'s account (the one that opens the pull request), open a new pull request into {target} "
+            f"and close #{pr}; never force-push this branch.")}
+    return {"reason": "", "temporary": False, "kind": "", "found": []}
+
+
+def _attribution_refusal(repo: str, pr: int, head: str, cwd: str, base: str, *, squash: bool = True) -> str:
+    """The refusal of an agent's own merge or queue request into a public repository whose commits, title or
+    description carry an attribution line, or that the board cannot read; '' when it may go on."""
+    if PR_STATE is not None or PR_GREEN is not None:
+        return ""                    # a test stands in for GitHub's answer about the pull request, this one included
+    got = attribution_check(repo, pr, head.lower(), cwd, base or "the target branch", _gh_json, squash=squash)
+    if got["temporary"]:
+        return ("The board refuses this merge for now: " + str(got["reason"]).replace("; it looks again by itself", "")
+                + ". Try again in a minute.")
+    return f"The board refuses this merge: {got['reason']}" if got["reason"] else ""
+
+
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
     named = never_names(pol.get("never_touch") or [], command, cwd)
@@ -4316,6 +4545,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
+    if _agent_trunk_request(command):
+        return Verdict("refuse", ["merge-pr", "skip-checks"], AGENT_TRUNK_REFUSED, True)
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
@@ -4335,6 +4566,9 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         if repo and state in MERGE_REFUSED:
             # behind its base, red or still running: no go-ahead makes this merge right (MERGE_REFUSED)
             return Verdict("refuse", ids, MERGE_REFUSED[state].format(base=base or "main"), True)
+        if repo and state == "attribution":
+            # attribution lines bound for a public repository's history (attribution_check)
+            return Verdict("refuse", ids, base, True)
         # the rule read the merge without `2>&1` and its output filters; they are the only thing it took off
         if repo and clean(_without_output_filters(command), hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)

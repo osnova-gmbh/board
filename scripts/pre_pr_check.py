@@ -1570,11 +1570,24 @@ LIGHT_TIER = 1   # changed or new tests, and tests that call a changed symbol or
 
 
 def light_tests(test_files: list[str], reasons: dict[str, list[str]]) -> list[str]:
-    """The light selection (--light): the tests a change touches or creates, and the tests that call a changed symbol
-    or route. Imports, path and name mentions (tier 2) and transitive callers (tier 3) are left to the wide run of the
-    promotion to main: on 22 Dec a three-file change selected about 300 files through imports alone, and a test that
-    only mentions a workflow's file name was pulled into a change of that workflow."""
-    return [t for t in test_files if _reason_priority(reasons.get(t, []))[0] <= LIGHT_TIER]
+    """The light selection (--light): the tests a change touches or creates, the tests that call a changed symbol or
+    route (also through a caller, "symbol X (calls Y)"), and the tests that use a changed test helper or conftest.
+    Module imports, path and name mentions, and import-only or text-reference chains are left to the wide run of the
+    promotion to main, and the evidence names them as a deferred risk: on 22 Dec a three-file change selected about
+    300 files through imports alone, and a test that only mentions a workflow's file name was pulled into a change of
+    that workflow. A changed helper is code those tests run, so its users stay in: a broken fixture must fail here."""
+    return [t for t in test_files
+            if _reason_priority(reasons.get(t, []))[0] <= LIGHT_TIER
+            or any(r.startswith("helper ") for r in reasons.get(t, []))]
+
+
+def light_left_risk(affected: list[str], selected: list[str]) -> str:
+    """The deferred risk of a light run: the affected test files it leaves to the wide run of main, never silently."""
+    left = [t for t in affected if t not in set(selected)]
+    if not left:
+        return ""
+    return (f"light run: {len(left)} of {len(affected)} affected test file(s) are left to the wide run of the "
+            f"promotion to main ({', '.join(left[:4])}{', ...' if len(left) > 4 else ''})")
 
 
 def discover_affected_tests(
@@ -2122,6 +2135,12 @@ def _pytest_command(include_playwright: bool = False, parallel: bool = False) ->
 
 
 def playwright_chromium_available() -> bool:
+    # The browser tests launch BOARD_CHROMIUM when it is set (docs/settings.md): an installed Chromium there is enough,
+    # also where Playwright's own download of its pinned build is unavailable (a cloud container).
+    chosen = os.environ.get("BOARD_CHROMIUM", "").strip()
+    if chosen:
+        return Path(chosen).is_file() and os.access(chosen, os.X_OK) and (
+            _python_has_modules("playwright") or shutil.which("uv") is not None)
     probe_code = (
         "import pathlib; from playwright.sync_api import sync_playwright; "
         "p = sync_playwright().start(); "
@@ -2752,8 +2771,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--light",
         action="store_true",
-        help="Run lint, types and only the tests of the change (changed or new tests, and tests that call a "
-        "changed symbol or route): no imports, name mentions, transitive callers, domain tests or browser tests. The pre-push hook uses it "
+        help="Run lint, types and only the tests of the change (changed or new tests, tests that call a changed "
+        "symbol or route, and tests that use a changed test helper): no plain imports, name mentions, import-only "
+        "chains, domain tests or browser tests; the evidence names what is left. The pre-push hook uses it "
         "for feature branches and CI for pull requests into staging; the wide run stays for main.",
     )
     parser.add_argument(
@@ -2861,6 +2881,10 @@ def main(argv: list[str] | None = None) -> int:
         prior_failures=prior_failures,
         host_is_windows=os.name == "nt",
     )
+    if light:
+        left = light_left_risk(list(discovery.test_files), tests_to_run)
+        if left:
+            risks.append(left)
 
     def evidence(result: str, reason: str, observations: dict[str, Any] | None = None) -> dict[str, Any]:
         return build_evidence(

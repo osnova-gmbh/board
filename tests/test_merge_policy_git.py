@@ -6,6 +6,7 @@ import os
 import subprocess
 from unittest.mock import patch
 
+from clean_pr_github import clean_pr_answer
 from test_brakes_behavior import StateCase
 
 
@@ -69,6 +70,9 @@ class MergeGitCase(StateCase):
         self.remote.append(args)
         head = self.git(self.repo, "rev-parse", "feat")
         behind = int(self.git(self.repo, "rev-list", "--count", head + "..main"))
+        clean = clean_pr_answer(args, self.advertised_head or head, repository={"default_branch": "main"})
+        if clean is not None:
+            return 0, json.dumps(clean), ""
         if args[:2] == ["pr", "view"]:
             merge = subprocess.run(
                 ["git", *self.config.GIT_SAFE, "-C", str(self.repo), "merge-tree", "--write-tree", "main", head],

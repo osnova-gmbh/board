@@ -24,6 +24,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 from fixtures.continuity.stand_in import make_python_cli
 
+from clean_pr_github import pr_text_answer
+
 REPO = "org/repo"
 SHA = "c" * 40
 
@@ -153,8 +155,12 @@ def github(world, monkeypatch):
                 result = {"behind_by": 0}
             elif "/branches/" in args[1]:
                 result = {"protected": False}
+            elif pr_text_answer(args) is not None:
+                result = pr_text_answer(args)
+            elif "/commits?" in args[1]:
+                result = [{"sha": info["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "cloud work"}}]
             else:
-                result = {"default_branch": "staging"}
+                result = {"default_branch": "staging", "visibility": "public"}
             body = json.dumps(result).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))

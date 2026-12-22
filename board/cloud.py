@@ -527,7 +527,9 @@ WAIT_RULE = ("(board: in this session wait in the foreground, inside this turn: 
 # to push the work in progress at every report: a cut-off session loses at most its last step.
 PUSH_RULE = ("(board: at every report, and before any long wait, commit your work in progress and push it to the "
              "thread's branch, even when it isn't finished: if this session is cut off, the work continues from that "
-             "branch. Never push to main.)")
+             "branch. Never push to main. In a public repository, commits and pull request text carry no attribution "
+             "lines (no `Co-Authored-By:` or `Claude-Session:` trailer, no generated-by footer): the board refuses to "
+             "merge a pull request with such a commit.)")
 
 
 def _target_branch_note(thread: dict[str, Any]) -> str:
@@ -592,6 +594,8 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
+            # the thread's place in the board's launch queue: a run started again for it (a restart) keeps it
+            "queue_key": tid,
             # the board's one process for the runs' RemoteTrigger calls (cloudhelper.py); '' when it is turned off
             "helper_file": cloudhelper.ensure(),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on

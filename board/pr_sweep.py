@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 
-from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
+from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, production, reviewgate, status, store, threads, trunk_webhooks
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
@@ -23,7 +23,10 @@ def excluded(repo):
 
 
 def own(repo):
-    return repo.split("/")[0].lower() in {o.lower() for o in policy.load()["own_orgs"]} and not excluded(repo)
+    """The sweep may act in the repository on its own: one of the user's organizations, not excluded, and not one of
+    their production repositories (production.skip)."""
+    return (repo.split("/")[0].lower() in {o.lower() for o in policy.load()["own_orgs"]} and not excluded(repo)
+            and not production.skip(repo, "PR sweep"))
 
 
 def cloud_folder(repo):
@@ -186,6 +189,8 @@ def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
 
 
 def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None):
+    if production.skip(repo, "PR repair"):
+        return ""
     number, head = p["number"], p["headRefOid"]
     branch = str(p.get("headRefName") or "")
     base = str(p.get("baseRefName") or "")
@@ -376,7 +381,7 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
         if mode == "direct" and not rules and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
             return False
-        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info)
+        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info, tid=tid)
     if why:
         if "does not contain the current" in why:
             repair(repo, cwd, p, "behind base with overlapping changes", key, tid)
