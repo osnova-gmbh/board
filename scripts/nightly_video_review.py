@@ -32,14 +32,19 @@ READ_TOOLS = "Read,Glob"
 SYSTEM = ("You review screenshots of an automated UI walkthrough. You may read files with Read and Glob; you cannot "
           "change anything. Answer only in the format the message asks for, with nothing before or after it.")
 
-PROMPT = """You are reviewing the nightly low-resolution (640x360) automated Playwright walkthrough of the Board web app.
-The walkthrough video is {video}. Its screenshots, one per surface, are these files (read each with Read):
+PROMPT = """You are reviewing the nightly automated Playwright walkthrough of the Board web app.
+The walkthrough video is {video} (recorded at a low 640x360). Its screenshots, one per surface, are these files
+(read each with Read); they are taken at the browser's 1280x720 viewport, which is expected:
 {shots}
+Each screenshot is a single still at the end of its step, so it shows one state of the surface, not every tab the
+walkthrough passed through. Only judge what the screenshot shows; don't report the states it can't show.
 Inspect the four required surfaces:
-1. main_tabs: switching between needs you, working, waiting, done, all, and stats view.
-2. settings: the Settings modal across Runs, Reviews, Limits & Safety, and Decisions tabs.
-3. screens: the Screens card view.
-4. messaging: a selected thread, the composer, and the reply rendered in the conversation.
+1. main_tabs: the thread list on the right with its tabs (needs you, working, paused, waiting, done, all).
+2. settings: the Settings modal, on its last tab (Decisions).
+3. screens: the Screens view. In this app it is the left panel showing one thread as a card (thread id, title, its
+   status line, the latest answer, its action buttons and a composer); the thread list stays visible on the right.
+   A left-panel thread card is the correct Screens view, not a missing surface.
+4. messaging: a selected thread in the left panel, the composer, and the reply rendered in the conversation.
 
 Report ONLY real visual defects (overlapping or clipped controls, blank/broken panels, unreadable text or broken contrast,
 stuck spinners, missing surfaces, or visible error banners). Minor aesthetic preferences belong in should_fix, never must_fix.
