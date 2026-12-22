@@ -21,7 +21,7 @@ try:
     with open(".git/config", encoding="utf-8") as config:
         if "osnova-gmbh/other.git" in config.read():
             args.append("fixture-other")
-except FileNotFoundError:
+except OSError:          # no .git/config: not a checkout, or a git worktree whose .git is a file
     pass
 host, port = os.environ["FIXTURES"].removeprefix("http://").split(":")
 body = "\0".join(args).encode("utf-8")
