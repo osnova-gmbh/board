@@ -44,6 +44,7 @@ AFTER_SENTENCE = re.compile(r"(?i)(?:[.!?)]|\bGOAL REACHED[*_]*[ \t]*:[*_]*[ \t]
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
+MAX_HANDED_OFF = 50               # pull request heads a thread remembers having handed to the orchestrator
 PROTECTION_WAITS = (0.5, 1.5)     # s before the 2nd and 3rd read of the branch's protection; then the refusal is temporary
 _ATTRIBUTION_LOGGED: set[tuple[str, int, str, str]] = set()   # (repo, pull request, head, where) refusals in the decision log
 _LOOKING: set[tuple[str, int, str]] = set()   # (repo, pull request, head) with a board re-look already waiting
@@ -477,7 +478,7 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                     retries.reset(t, oldest)
                 refused[key] = signature
                 if n >= len(limits.RETRY_SECS_RUN):
-                    exhausted.append((key, f"{repo}#{pr} at {sha}"))
+                    exhausted.append((key, f"{repo}#{pr} at {sha}", sha.lower()))
                     continue
                 retries.record(t, key, "merge-refused", n + 1, store.now())
         branch = str(info_out.get("baseRefName") or "main")
@@ -489,9 +490,19 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
                            if m["thread"] == tid and m.get("state") != "deleted"), None)
             if msg is not None and latest is msg and t.get("status") != "done" and not t.get("hold"):
                 key = exhausted[0][0]
+                # One handoff per pull request head: a later run that repeats the request clears the thread's mark
+                # (runs.py), but the orchestrator already has this head and hears nothing more about it.
+                told = t.setdefault("mergeHandedOff", [])
+                stamps = [f"{k}@{h}" for k, _, h in exhausted]
+                fresh = any(x not in told for x in stamps)
+                told.extend(x for x in stamps if x not in told)
+                del told[:-MAX_HANDED_OFF]
+                queued_events = len(store.state.get("restEvents") or [])
                 retries.exhaust(tid, t, msg, key, "merge-refused", retries.count(t, key) + 1,
-                                "Repeated merge refusal for " + ", ".join(ref for _, ref in exhausted),
+                                "Repeated merge refusal for " + ", ".join(ref for _, ref, _ in exhausted),
                                 "merge retries exhausted")
+                if not fresh and "restEvents" in store.state:
+                    del store.state["restEvents"][queued_events:]    # the thread is parked again, the event is not repeated
         limits.flush_rest_events()
         store.save_and_push()
     if parts and not threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True):
