@@ -262,7 +262,7 @@ else:
             activity[key] = original
         assert not info["comments"]
         result = cloudmerge.request("T667", "org/repo", 12, head)
-        assert result["ok"] and result["queued"]
+        assert result["ok"] and result["queued"], result
         assert own.of("T667") == {branch}
         assert policy.head_branch(str(repo)) == "local/unrelated"
         assert subprocess.check_output([*local_git, "rev-parse", "HEAD"], text=True).strip() == local_head

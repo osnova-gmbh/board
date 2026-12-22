@@ -59,7 +59,7 @@ def dispatch(watch, kind):
         watch.dispatch_nightly_signal({"repo": REPO, "key": REPO + "::nightly::fuzz", "category": "fuzz",
                                        "runId": "77", "sig": "77|tests", "sha": SHA, "jobs": ["tests"]}, cwd)
     else:
-        watch.pr_sweep.repair(REPO, cwd, {"number": 7, "headRefOid": SHA}, "failed CI", REPO + "#7", "")
+        watch.pr_sweep.repair(REPO, cwd, {"number": 7, "headRefOid": SHA, "updatedAt": "2025-01-01T00:00:00Z"}, "failed CI", REPO + "#7", "")
 
 
 def repairs(watch):
@@ -141,6 +141,7 @@ def test_sweep_reclaims_new_red_head_after_finished_adoption(pair):
         now = time.time()
         watched = watch.watched(now)[REPO]
         raw = {"number": 7, "headRefOid": head, "headRefName": "feat/fix", "baseRefName": "staging",
+               "updatedAt": "2025-01-01T00:00:00Z",
                "statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]}
         pr = {"number": 7, "raw": raw, "head": head, "branch": "feat/fix", "draft": False, "fork": False}
         watch.pr_sweep.sweep(REPO, watched, [pr], now)

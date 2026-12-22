@@ -23,7 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from board.gates import pi_gate
-from board import config, policy
+from board import agents, config, policy
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-git-config-hooks-test-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
@@ -280,7 +280,8 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
         # Build a real isolated runtime copy with sha256 verification and a stub bridge that records calls.
         runtime = self.tmp / "runtime"
         (runtime / "board" / "gates").mkdir(parents=True)
-        for rel in ("board/gates/policy_hook.py", "board/policy.py", "board/ghcalls.py"):
+        (runtime / "deploy" / "vps").mkdir(parents=True)
+        for rel in ("board/gates/policy_hook.py", "board/policy.py", "board/ghcalls.py", *agents.ADAPTER_FILES):
             shutil.copy2(ROOT / rel, runtime / rel)
         bridge_log = self.tmp / "bridge-calls.jsonl"
         (runtime / "board" / "gates" / "perm_mcp.py").write_text(

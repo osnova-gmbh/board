@@ -362,7 +362,8 @@ cmd = " ".join(args[:2]) if args[0] in ("server", "image", "ssh-key", "firewall"
 if cmd == "context active":
     save(); print("fake")
 elif cmd == "server list":
-    out(state["servers"])
+    sel = dict(x.split("=", 1) for x in flag("--selector").split(",")) if flag("--selector") else {}
+    out([s for s in state["servers"] if all(s.get("labels", {}).get(k) == v for k, v in sel.items())])
 elif cmd == "server create-image":
     server = next((s for s in state["servers"] if s["name"] == args[-1]), None)
     if not server: fail("server not found")
@@ -382,7 +383,9 @@ elif cmd == "server create":
     image = flag("--image")
     if image != "ubuntu-24.04" and not any(str(i["id"]) == image for i in state["images"]): fail("image not found: " + image)
     state["next"] += 1
-    state["servers"].append({"name": flag("--name"), "id": state["next"], "image": image, "ip": f"192.0.2.{state['next'] % 200}"})
+    labels = dict(a.split("=", 1) for a in [args[i + 1] for i, x in enumerate(args) if x == "--label"])
+    state["servers"].append({"name": flag("--name"), "id": state["next"], "image": image, "labels": labels,
+                             "ip": f"192.0.2.{state['next'] % 200}"})
     save(); print("Server created")
 elif cmd == "server describe":
     out({"public_net": {"firewalls": [{"id": 7, "status": "applied"}]}})
@@ -437,6 +440,38 @@ def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_fake_pro
     assert [(s["name"], s["image"]) for s in hc_state()["servers"]] == [("board-2", image)]
     shown = json.loads(run("status", "--json").stdout)
     assert [(v["state"], v["pinned"]) for v in shown] == [("provisioned", fleetbox["first"][:7])]
+
+
+def test_the_adapter_never_snapshots_or_deletes_a_server_without_the_board_labels(tmp_path, monkeypatch):
+    """A server of the same name that the board's deployment did not make (missing managed-by=board-deploy or role=board)
+    is refused by the real adapter file before any snapshot or delete reaches the provider CLI."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("adapter_under_test", ROOT / "deploy/vps/hetzner.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    cli = tmp_path / "provider-cli"
+    cli.write_text(FAKE_PROVIDER_CLI)
+    cli.chmod(0o755)
+    state = tmp_path / "provider-state.json"
+    servers = [{"name": "db-1", "id": 1, "image": "ubuntu-24.04", "labels": {}},
+               {"name": "half-1", "id": 2, "image": "ubuntu-24.04", "labels": {"managed-by": "board-deploy"}},
+               {"name": "role-1", "id": 3, "image": "ubuntu-24.04", "labels": {"role": "board"}},
+               {"name": "board-2", "id": 4, "image": "ubuntu-24.04",
+                "labels": {"role": "board", "managed-by": "board-deploy"}}]
+    state.write_text(json.dumps({"servers": servers, "images": [], "next": 100, "log": []}))
+    monkeypatch.setenv(adapter.CLI_PATH_ENV, str(cli))
+    monkeypatch.setenv("FAKE_PROVIDER_STATE", str(state))
+    for name in ("db-1", "half-1", "role-1"):
+        with pytest.raises(RuntimeError, match="lacks the labels"):
+            adapter.snapshot_server(name, "x")
+        with pytest.raises(RuntimeError, match="lacks the labels"):
+            adapter.delete_server(name)
+    after = json.loads(state.read_text())
+    assert [s["name"] for s in after["servers"]] == ["db-1", "half-1", "role-1", "board-2"] and after["images"] == []
+    assert not [a for a in after["log"] if a[:2] in (["server", "delete"], ["server", "create-image"])]
+    assert adapter.snapshot_server("board-2", "x") == "101"
+    assert adapter.delete_server("board-2") is True
+    assert [s["name"] for s in json.loads(state.read_text())["servers"]] == ["db-1", "half-1", "role-1"]
 
 
 def test_drain_and_delete_is_what_the_scaling_rules_call_and_refuses_a_busy_machine(fleetbox):

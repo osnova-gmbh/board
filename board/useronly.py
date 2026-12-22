@@ -876,7 +876,9 @@ def _sentences(text: str):
 # that is only mentioned ("fix the parser in the invoice processor's repository") is no step
 _LIVE_VERBS = (r"(?:access|connect(?:s|ed|ing)?\s+to|ssh\s+(?:in)?to|query|queries|touch|change|modify|update|write\s+to|restart|"
                r"stop|pause|kill|migrate|redeploy|deploy\s+(?:[\w'-]+\s+){0,3}?(?:to|into|on)|run\s+" + _W + r"(?:on|against|in)|"
-               r"(?:send|move|port|copy|hand|forward|route)\s+(?:[\w'-]+\s+){0,4}?(?:to|into|onto))")   # work sent into it (T1853)
+               r"(?:send|move|port|copy|hand|forward|route)\s+(?:[\w'-]+\s+){0,4}?(?:to|into|onto)|"
+               r"(?:apply|import|export|load|upload|sync|execute|install|transfer)\s+(?:[\w'-]+\s+){0,5}?(?:to|into|onto|against|with|in|on)|"
+               r"(?:work|continue|start|proceed|go)\s+(?:[\w'-]+\s+){0,3}?(?:in|on|inside))")   # work sent into it (T1853)
 _names: dict[tuple[str, ...], list[re.Pattern[str]]] = {}
 
 
@@ -930,6 +932,23 @@ def _part_of_a_name(s: str, m: re.Match) -> bool:
                                                   or MORE.search(x.group(1)) for x in (before, after) if x):
         return True                                  # a folder of a path: "the adapter in deploy/vps", "scripts/release"
     return one_word and bool(re.match(r"-[A-Za-z]", s[m.end():]))
+
+
+def names_listed_system(text: str, pol: dict) -> bool:
+    """The text asks for work on a system named in the policy's production list (production_names): an acting verb
+    ("deploy to", "send ... into", "migrate", "restart") in front of the name, read like any step: a ban ("do not touch
+    X") or a name only mentioned is none. A name the user opened to the orchestrator on purpose (name_deciders) is not
+    counted."""
+    opened = pol.get("name_deciders") or {}
+    names = [n for n in pol.get("production_names") or [] if n not in opened]
+    if not names or not text:
+        return False
+    with_names, without = {**pol, "production_names": names}, {**pol, "production_names": []}
+    if "production" in affirmed(text, with_names) and "production" not in affirmed(text, without):
+        return True
+    # an upload or a send of project data to the listed system is read as outside sending: the same limit holds
+    return any(_name_matches(sentence, with_names) and {"production", "external-send"} & set(affirmed(sentence, with_names))
+               for _, sentence in _sentences(text))
 
 
 def _step_matches(s: str, pol: dict | None = None) -> list[re.Match]:

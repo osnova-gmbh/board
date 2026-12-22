@@ -66,6 +66,9 @@ class Repo(unittest.TestCase):
             shutil.copyfile(path, self.repo / path.name)
         for path in HERE.glob("*.example.*"):
             shutil.copyfile(path, self.repo / path.name)
+        (self.repo / "deploy" / "vps").mkdir(parents=True)
+        for path in (HERE / "deploy" / "vps").glob("*.py"):     # policy.py reads the provider CLI's name from its adapter
+            shutil.copyfile(path, self.repo / "deploy" / "vps" / path.name)
         target = self.commit()
         self.git("reset", "--hard", self.first)
         original = '{"threads":{"T1":{"run":"running","status":"working"}},"messages":[],"permissions":[]}'

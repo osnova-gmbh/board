@@ -23,7 +23,12 @@ step, and the user's unrelated work could not be dispatched). Now:
 - What an intake run did comes to the main run with its next message (note()), once: which messages it took, what it
   answered, which threads it made. A message that is about the main run's own work is handed into the main run (its
   "FOR THE MAIN RUN:" line, steered into the live turn).
-- Board-made messages (events, review rounds, CI watch, check-ins, continues) stay in the main lane, as before.
+- Board events, review rounds and CI-watch notes (BOARD_KINDS) also go to the intake lane while the main run is busy
+  (W2.4: before, they waited for the end of the main run's long turn). One lane per thread at a time: such a message
+  goes to the intake lane only when every thread it names is free of the main run's current message, and while the
+  intake run holds them (its "claims"), the main lane does not start a board message about those threads (claimed()).
+  A board message that names no thread stays in the main lane. "orch_intake_board": false in board-settings.json
+  keeps them all in the main lane again. Other board-made messages (check-ins, continues, retries) stay there always.
 
 Guarantees kept: every call of an intake run goes through the same board routes and checks as the main run's (the
 policy hook, the permission bridge, /api/threads/new); the user's words are labelled as theirs and a thread's note as
@@ -83,6 +88,8 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
 
 
 RELAYED = "supervisor"
+# Board-made messages to ORCH that may take the parallel lane: they name the threads they are about.
+BOARD_KINDS = frozenset({"events", "review-round", "ci-watch", "review-findings"})
 
 
 def source_of(m: dict[str, Any]) -> str:
@@ -91,6 +98,8 @@ def source_of(m: dict[str, Any]) -> str:
         return f"a note from thread {m['from_thread']}, not the user's words"
     if m.get("from_agent"):
         return "an agent's message, not the user's words"
+    if m.get("orch_kind") in BOARD_KINDS:
+        return f"the board's own {m['orch_kind']} note, not the user's words"
     if m.get("relay"):
         return f"{RELAYED} ({m['relay']})"
     return "the user's own words" if m.get("principal") == "user" else str(m.get("principal") or "unknown")
@@ -103,6 +112,54 @@ def eligible(m: dict[str, Any]) -> bool:
     return (m.get("thread") == "ORCH" and m.get("state") == "queued" and not m.get("by_orch") and not m.get("event")
             and not m.get("orch_kind") and not m.get("compact") and not m.get("review") and not m.get("auto")
             and not m.get("stop_order") and not m.get("intakeFailed"))
+
+
+def board_enabled() -> bool:
+    """board-settings.json "orch_intake_board": false keeps board events, rounds and CI-watch notes in the main lane."""
+    return config.setting("orch_intake_board", True) is not False
+
+
+def board_kind(m: dict[str, Any]) -> bool:
+    """A board event, review round or CI-watch note to ORCH, as it waits in the queue."""
+    return (m.get("thread") == "ORCH" and m.get("state") == "queued" and m.get("orch_kind") in BOARD_KINDS
+            and not m.get("compact") and not m.get("review") and not m.get("stop_order") and not m.get("intakeFailed"))
+
+
+def threads_of(m: dict[str, Any] | None) -> set[str]:
+    """The board's threads a message to ORCH is about: its "about" list, else the thread ids its text names. Under the
+    lock."""
+    if not m:
+        return set()
+    known = store.state["threads"]
+    if isinstance(m.get("about"), list):
+        return {str(x) for x in m["about"] if str(x) in known and x != "ORCH"}
+    text = str(m.get("text") or "")
+    return {k for k in known if k != "ORCH" and orch.mentions(text, k)}
+
+
+def main_claims() -> set[str]:
+    """The threads ORCH's main run acts on now: those its running message (and what is merged into it) names."""
+    lead = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "running"), None)
+    out: set[str] = set()
+    for m in members(lead) if lead else []:
+        out |= threads_of(m)
+    return out
+
+
+def takes_board(o: dict[str, Any]) -> bool:
+    """The intake lane is free to take a board note for a busy main run now (orch.flush_events sends its events then,
+    instead of holding them for the main run's end). Under the lock."""
+    return (enabled() and board_enabled() and main_busy() and not running() and not o.get("hold")
+            and not o.get("stopping") and can_intake(o))
+
+
+def claimed(m: dict[str, Any]) -> bool:
+    """A board message the main lane must not start now: the running intake run holds a thread it names (one lane
+    per thread at a time). Under the lock."""
+    cur = running()
+    if not cur or m.get("orch_kind") not in BOARD_KINDS:
+        return False
+    return bool(threads_of(m) & set(cur.get("claims") or []))
 
 
 def joined_text(msgs: list[dict[str, Any]]) -> str:
@@ -269,11 +326,14 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
     if o.get("hold") or o.get("stopping") or not can_intake(o):
         return []
     pend = [m for m in store.state["messages"] if eligible(m)]
-    if any(m.get("now") or m.get("intakeNow") for m in pend):
-        return pend
-    if not pend or max(store.ts(m.get("at")) for m in pend) > now_s - SETTLE:
-        return []                                   # nothing, or the last one is too fresh: a correction may follow
-    return pend
+    board: list[dict[str, Any]] = []
+    if board_enabled():
+        busy_on = main_claims()
+        board = [m for m in store.state["messages"] if board_kind(m) and threads_of(m) and not threads_of(m) & busy_on]
+    if pend and not any(m.get("now") or m.get("intakeNow") for m in pend) \
+            and max(store.ts(m.get("at")) for m in pend) > now_s - SETTLE:
+        return []                                   # the last one is too fresh: a correction may follow (board ones wait with it)
+    return sorted(pend + board, key=lambda m: store.ts(m.get("at")))
 
 
 def drop_orphans() -> None:
@@ -300,9 +360,10 @@ def tick() -> bool:
         rid = uuid.uuid4().hex[:8]
         for m in msgs:
             m.update(state="intake", startedAt=store.now(), live="", lane="intake")
-        box()["cur"] = {"run": rid, "msgs": [m["id"] for m in msgs], "at": store.now(), "made": []}
+        claims = sorted(set().union(*(threads_of(m) for m in msgs if m.get("orch_kind") in BOARD_KINDS)))
+        box()["cur"] = {"run": rid, "msgs": [m["id"] for m in msgs], "at": store.now(), "made": [], "claims": claims}
     store.log_decision({"thread": "ORCH", "decision": "intake", "source": "rule", "lane": "intake",
-                        "messages": [m["id"] for m in msgs],
+                        "messages": [m["id"] for m in msgs], "claims": claims,
                         "reason": "the orchestrator's main run is busy: these go to a parallel intake run"})
     try:
         return start(rid, msgs)
@@ -414,6 +475,12 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
                  "When a message is about the main run's own current work (a correction of it, a stop, a change to it), do "
                  "nothing about it yourself; put one line FOR THE MAIN RUN: <what the main run must know, with the user's "
                  "words> before your closing lines, and the board hands it into the main run's turn.")
+    claims = (running() or {}).get("claims") or []
+    if claims:
+        lines.append("Board events, review rounds and CI-watch notes among the messages are yours to act on now, by the "
+                     "same rules as in the main run, for the threads they name (" + ", ".join(claims) + "): the main run "
+                     "leaves those threads to you until you end, and is working on other threads. Act on each item once "
+                     "and reply with one short line per item.")
     if main_msg is not None and not forked:
         lines.append("The main run works on: " + textrules.short(run_text(main_msg), 600))
     if log:
@@ -715,7 +782,8 @@ def retry_plain(rid: str, msgs: list[dict[str, Any]], why: str) -> bool:
             if p.get("thread") == "ORCH" and str(p.get("run") or "") == rid and p.get("state") in ("waiting", "deciding"):
                 p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
         _proc.pop("p", None)
-        box()["cur"] = {"run": new, "msgs": [m["id"] for m in msgs], "at": store.now(), "made": made, "retryOf": rid}
+        box()["cur"] = {"run": new, "msgs": [m["id"] for m in msgs], "at": store.now(), "made": made, "retryOf": rid,
+                        "claims": list(cur.get("claims") or [])}
     store.log_decision({"thread": "ORCH", "decision": "intake-fork-fallback", "source": "rule", "lane": "intake",
                         "run": rid, "next": new, "reason": f"the forked intake run failed ({why}): once more as a "
                                                            "separate fresh run"})

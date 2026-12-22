@@ -17,6 +17,7 @@ ASKED_FOR = {
     'keys': ('change-credentials', "The orchestrator's next step needs your yes: rotate the deploy token Go ahead?"),
     'deletion': ('delete-data', 'Delete the customer database?'),
     'payment': ('spend-big', 'Pay the invoice?'),
+    'readout': ('change-credentials', "The orchestrator's next step needs your yes: print the deploy token in clear Go ahead?"),
 }
 
 
@@ -168,7 +169,17 @@ class HeldStepApprovals(RelayBoard):
         result = self.relayed('/api/send', {'thread': 'T5', 'text': 'Yes, go ahead.'}, expected=403)
         self.assert_still_the_users(result, 'merge-pr', 'supervisor:' + VIA)
 
-    def test_supervisors_yes_does_not_clear_a_keys_credentials_step(self) -> None:
+    def test_supervisors_yes_clears_a_keys_credentials_step_in_its_own_name(self) -> None:
+        # the owner's call (22 Dec): a signed supervisor's relay counts as theirs for keys and sign-ins in its thread
+        self.caller('T5')
+        self.relayed('/api/send', {'thread': 'T5', 'text': 'Yes, go ahead.'})
+        t = self.snapshot()['threads']['T5']
+        self.assertEqual(t['goAheads']['approved']['change-credentials']['by'], 'supervisor:' + VIA)
+        self.assertNotIn('change-credentials', t['goAheads'].get('user', {}))
+        [entry] = [e for e in self.decisions() if e['decision'] == 'held-approved']
+        self.assertEqual((entry['by'], entry['source']), ('supervisor:' + VIA, 'supervisor:' + VIA))
+
+    def test_supervisors_yes_does_not_clear_a_readout_of_a_secret(self) -> None:
         self.caller('T5')
         result = self.relayed('/api/send', {'thread': 'T5', 'text': 'Yes, go ahead.'}, expected=403)
         self.assert_still_the_users(result, 'change-credentials', 'supervisor:' + VIA)

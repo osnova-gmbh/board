@@ -63,6 +63,9 @@ expiry can defeat exclusion. A lease does not fence an already running agent.
   lease and records the sent signature. Rejection releases the unused
   candidate. A directly created repair keeps its own lease even if the
   informational notice fails.
+* [pr_sweep.repair_hold](../../board/pr_sweep.py) keeps a Board from starting a repair thread for a PR
+  that no thread of its own has unless it is open and untouched for `pr_stale_hours`: a thread on
+  another Board may own it. The skip is logged once per head.
 * [pr_sweep.repair](../../board/pr_sweep.py) checks the PR lease before
   creation or wake-up. A finished adoption no longer owns later red heads.
   [pr_recovery.reconcile](../../board/pr_recovery.py) binds on admission

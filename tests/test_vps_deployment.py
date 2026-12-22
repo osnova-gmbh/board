@@ -10,6 +10,21 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _adapter():
+    """The one provider adapter file in deploy/vps: the file that defines CLI."""
+    import importlib.util
+    for path in sorted((ROOT / "deploy/vps").glob("*.py")):
+        if re.search(r"^CLI = ", path.read_text(), re.M):
+            spec = importlib.util.spec_from_file_location("vps_adapter_under_test", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return path, module
+    raise AssertionError("no adapter file defines CLI")
+
+
+ADAPTER_PATH, ADAPTER = _adapter()
 LINUX = ROOT / "deploy/linux"
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux deployment tools")
 
@@ -43,7 +58,7 @@ def test_deployment_sources():
 def test_firewall_required_before_setup(tmp_path, existing, attachments, success):
     key = tmp_path / "key.pub"
     key.write_text("ssh-ed25519 YWJj test")
-    cli = tmp_path / "hcloud"
+    cli = tmp_path / ADAPTER.CLI
     cli.write_text(f"#!{sys.executable}\n" + """
 import json, os, sys
 command = tuple(sys.argv[1:3])
@@ -63,7 +78,7 @@ responses = {
 print(json.dumps(responses[command]))
 """)
     cli.chmod(0o700)
-    env = dict(os.environ, HCLOUD=str(cli), HCLOUD_TOKEN="offline",
+    env = dict(os.environ, **{ADAPTER.CLI_PATH_ENV: str(cli), ADAPTER.TOKEN_ENV: "offline"},
                SERVERS=json.dumps([{"name": "board-1"}] if existing else []), ATTACHED=json.dumps(attachments))
     result = subprocess.run(
         [sys.executable, "-I", str(ROOT / "deploy/vps/create_board_server.py"),
@@ -85,11 +100,11 @@ ONE_OFF_KEY = "tskey-auth-kAbC123CNTRL-0123456789abcdefghijklmnop"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
-def fake_cli(tmp_path):
-    """An hcloud stand-in on disk: records every argument list and the firewall rules it was given."""
+def fake_cli(tmp_path, servers=()):
+    """A provider CLI stand-in on disk: records every argument list and the firewall rules it was given."""
     key = tmp_path / "key.pub"
     key.write_text("ssh-ed25519 YWJj test")
-    cli = tmp_path / "hcloud"
+    cli = tmp_path / ADAPTER.CLI
     cli.write_text(f"#!{sys.executable}\n" + """
 import json, sys
 args = sys.argv[1:]
@@ -103,19 +118,19 @@ responses = {
     ("ssh-key", "list"): [],
     ("firewall", "list"): [],
     ("firewall", "describe"): {"id": 7},
-    ("server", "list"): [],
+    ("server", "list"): SERVERS,
     ("server", "describe"): {"public_net": {"firewalls": [{"id": 7, "status": "applied"}]}},
     ("server", "ip"): "192.0.2.1",
 }
 print(json.dumps(responses.get(tuple(args[:2]))))
-""")
+""".replace("SERVERS", json.dumps([{"name": n} for n in servers])))
     cli.chmod(0o700)
     return key, cli
 
 
-def run_create(tmp_path, *args):
-    key, cli = fake_cli(tmp_path)
-    env = dict(os.environ, HCLOUD=str(cli), HCLOUD_TOKEN="offline")
+def run_create(tmp_path, *args, servers=()):
+    key, cli = fake_cli(tmp_path, servers)
+    env = dict(os.environ, **{ADAPTER.CLI_PATH_ENV: str(cli), ADAPTER.TOKEN_ENV: "offline"})
     result = subprocess.run([sys.executable, "-I", str(CREATE), "--ssh-key", str(key), *args],
                             cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30)
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] \
@@ -157,11 +172,27 @@ def test_admin_ip_still_opens_ssh_to_that_address_only(tmp_path):
     ["--no-public-ssh", "--admin-ip", "8.8.8.8", "--user-data", "x"],
     [],                                                     # neither SSH route
     ["--admin-ip", "10.0.0.1"],
+    ["--admin-ip", "not-an-address"],
 ])
 def test_create_refuses_unreachable_or_contradicting_arguments(tmp_path, args):
     result, calls = run_create(tmp_path, *args)
     assert result.returncode == 2
     assert not any(c[0] in {"server", "firewall"} for c in calls)
+
+
+def test_no_public_ssh_refuses_to_close_ssh_on_an_existing_server(tmp_path):
+    rendered, user_data = render(tmp_path)
+    assert rendered.returncode == 0, rendered.stderr
+    result, calls = run_create(tmp_path, "--no-public-ssh", "--user-data", str(user_data), servers=["board-1"])
+    assert result.returncode == 2
+    assert "already exists" in result.stderr and "--force-close-ssh" in result.stderr
+    assert not any(c[0] == "firewall" or c[:2] == ["server", "create"] for c in calls)
+    (tmp_path / "calls.jsonl").unlink()
+    result, calls = run_create(tmp_path, "--no-public-ssh", "--user-data", str(user_data), "--force-close-ssh",
+                               servers=["board-1"])
+    assert result.returncode == 0, result.stderr
+    assert not any(r.get("port") == "22" for r in json.loads((tmp_path / "rules.json").read_text()))
+    assert not any(c[:2] == ["server", "create"] for c in calls)
 
 
 def test_create_refuses_user_data_that_is_not_filled_in(tmp_path):
@@ -217,16 +248,17 @@ def test_render_does_not_overwrite_a_file(tmp_path):
 
 
 def test_setup_installs_a_pinned_commit_and_no_provider_token_helper():
+    helper = ADAPTER.CLI + "-use-token"
     setup = (LINUX / "setup-server.sh").read_text()
     assert "BOARD_COMMIT" in setup and "checkout -q --detach $BOARD_COMMIT" in setup
     assert 'git rev-parse HEAD' in setup
     # no provider CLI or token helper is installed; an older one is removed
-    install_part = setup.split("rm -f /usr/local/bin/hcloud", 1)[1]
-    assert "hcloud" not in install_part.replace("/usr/local/bin/hcloud-use-token", "")
-    assert "releases/latest/download/hcloud" not in setup
-    assert not (LINUX / "hcloud-use-token").exists()
+    install_part = setup.split(f"rm -f /usr/local/bin/{ADAPTER.CLI}", 1)[1]
+    assert ADAPTER.CLI not in install_part.replace(f"/usr/local/bin/{helper}", "")
+    assert f"releases/latest/download/{ADAPTER.CLI}" not in setup
+    assert not (LINUX / helper).exists()
     docs = (ROOT / "docs/vps.md").read_text()
-    assert "hcloud-use-token" not in docs
+    assert helper not in docs
     assert "BOARD_COMMIT='$revision'" in docs
     assert "--no-public-ssh" in docs and "render_cloud_init.py" in docs
 
@@ -266,14 +298,18 @@ def test_pinned_checkout_fragment_lands_on_exactly_the_commit(tmp_path):
 
 def test_provider_calls_live_in_one_adapter_file():
     folder = ROOT / "deploy/vps"
-    files = [path for path in folder.iterdir() if path.is_file() and path.suffix == ".py"]
-    adapters = [path for path in files if "hcloud" in path.read_text()]
-    assert len(adapters) == 1, [path.name for path in adapters]
-    adapter = adapters[0]
-    name = adapter.stem
+    name = ADAPTER_PATH.stem
     assert not (ROOT / "deploy" / name).exists()
     for path in folder.iterdir():
-        if path != adapter and path.is_file():
+        if path != ADAPTER_PATH and path.is_file():
             text = path.read_text().lower()
-            assert "hcloud" not in text.replace("hcloud-use-token", ""), path.name
-            assert name not in text.replace(adapter.name, "").replace(f'"{name}"', ""), path.name
+            assert ADAPTER.CLI not in text.replace(ADAPTER.CLI + "-use-token", ""), path.name
+            assert name not in text.replace(ADAPTER_PATH.name, "").replace(f'"{name}"', ""), path.name
+
+
+def test_docs_and_runner_scripts_do_not_name_the_provider_cli():
+    for path in [ROOT / "docs/vps.md", *(ROOT / "docs/research").rglob("*")]:
+        if path.is_file() and path.suffix in {".md", ".sh", ".yaml"}:
+            text = path.read_text()
+            assert ADAPTER.CLI not in text and ADAPTER.TOKEN_ENV not in text, path
+            assert ADAPTER_PATH.stem not in text.lower(), path

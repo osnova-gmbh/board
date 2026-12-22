@@ -1615,6 +1615,23 @@ def discover_affected_tests(
             symbols=[],
             functional_files=[],
         )
+    if merge_base == EMPTY_TREE and not synthetic_diff:
+        # No base commit to compare against (a shallow clone without the base, a repository without history): every
+        # file is new, so every test file is a changed one and every browser test is affected. Analysing the imports
+        # of the whole repository would only say the same, and takes minutes on a loaded CI runner.
+        every_unit = all_unit_test_files(root)
+        return DiscoveryResult(
+            changed_files=changed_list,
+            test_files=[] if ui_only else every_unit,
+            browser_tests=sorted(all_browser_test_files(root)),
+            ui_changed=True,
+            reasons={} if ui_only else {t: ["changed test file"] for t in every_unit},
+            modules=[],
+            routes=[],
+            symbols=[],
+            functional_files=changed_list,
+            ui_reason="no base commit to compare against: every file is new",
+        )
     diff_str = diff if diff is not None else collect_diff_text(root, merge_base)
     diff_lines_by_file = _split_diff_by_file(diff_str) if synthetic_diff else {}
 

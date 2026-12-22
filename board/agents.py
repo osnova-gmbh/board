@@ -25,7 +25,10 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # The copy keeps each file's place in the repository (board/gates/, board/), so the gates find each other and the policy
 # by the same relative paths in both.
 HOOK, BRIDGE, GATE, GATE_TS = "board/gates/policy_hook.py", "board/gates/perm_mcp.py", "board/gates/pi_gate.py", "board/gates/pi_gate.ts"
-RUNTIME_FILES = (HOOK, BRIDGE, "board/policy.py", "board/ghcalls.py", GATE, GATE_TS)
+# The adapter file in deploy/vps is there because policy.py reads the provider CLI's name from it (the only place that names it).
+ADAPTER_FILES = tuple(sorted(f"deploy/vps/{p.name}" for p in (config.HERE / "deploy" / "vps").glob("*.py")
+                             if re.search(r'^CLI = "', p.read_text(encoding="utf-8"), re.M)))
+RUNTIME_FILES = (HOOK, BRIDGE, "board/policy.py", "board/ghcalls.py", GATE, GATE_TS, *ADAPTER_FILES)
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 

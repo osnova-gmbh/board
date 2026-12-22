@@ -160,6 +160,35 @@ class RefusalHoldsLaunches(Queue):
         self.assertEqual(self.queue(), {})
 
 
+class FreedSlot(Queue):
+    def test_a_turn_that_ends_while_paused_starts_exactly_the_oldest_held_launch(self):
+        """While the board holds launches, a cloud turn that ends frees one slot: the oldest held launch goes on it, alone,
+        and the younger one waits until that start is accepted (cloud_runner.py queue_leave, queue_wait's "free")."""
+        slow = {"BOARD_CLOUD_BUSY_WAIT_S": "600"}             # no probe within this test: only the freed slot moves
+        # a task already running in its session before any refusal (its start resumed nothing: nothing was held)
+        s, s_log = self.runner("S", slow, session="session_existing", text="work FAKE-SLOW 30")
+        self.assertTrue(self.wait_for(lambda: '"tick 1"' in s_log.read_text(encoding="utf-8")), "S's task never began")
+        self.control(busy_creates=1)                       # now the cloud refuses the next session made
+        a, a_log = self.runner("A", slow)
+        self.assertTrue(self.wait_for(lambda: "A" in self.queue()))
+        time.sleep(0.5)
+        b, b_log = self.runner("B", slow)
+        self.assertTrue(self.wait_for(lambda: "B" in self.queue()))
+        self.assertIsNone(s.poll(), "S's turn ended before both launches were held")
+        self.assertEqual(self.creates(), ["A"])                          # both held, no probe
+        for p in (s, a, b):
+            p.wait(timeout=120)
+        # exactly the oldest went on the freed slot; the younger only after that start was accepted
+        self.assertEqual(self.creates(), ["A", "A", "B"])
+        at = self.create_times()
+        s_end = s_log.stat().st_mtime
+        self.assertGreaterEqual(at["A"][1], s_end - 2, at)              # A went when S's turn ended ...
+        self.assertGreaterEqual(at["B"][0] - at["A"][1], 3, at)         # ... and B not with it (a start takes 4 s here)
+        for log in (s_log, a_log, b_log):
+            self.assertFalse(self.events(log)[-1]["is_error"], self.events(log)[-1])
+        self.assertEqual(self.queue(), {})
+
+
 class BurstRefusal(Queue):
     def test_launches_refused_together_count_as_one_refusal_for_the_probe_s_wait(self):
         # a live trial on 22 Dec: five launches refused in one burst counted as five refusals in a row, and the first

@@ -28,7 +28,8 @@ class RelayHTTP(RelayBoard):
             seed['threads']['ORCH'].pop('hold', None)
         if self._testMethodName == 'test_signed_user_controls_persist_across_all_program_routes':
             seed['threads']['T5']['startWhen'] = {'conds': [], 'text': 'wait for later', 'by': 'user'}
-        if self._testMethodName == 'test_relayed_reply_cannot_clear_a_user_card_but_actual_user_input_can':
+        if self._testMethodName in ('test_relayed_reply_answers_the_question_in_the_supervisors_name',
+                                    'test_actual_user_input_clears_a_user_card'):
             seed['threads']['T5'].update(options=[{'label': 'ok', 'text': 'ok'}], needs='which one?')
         if self._testMethodName == 'test_orchestrator_receives_real_relay_provenance':
             seed['threads']['ORCH'].pop('hold', None)
@@ -257,13 +258,18 @@ class RelayHTTP(RelayBoard):
         self.assertTrue(result[1].startswith('supervisor'))
         self.assertFalse(result[2])
 
-    def test_relayed_reply_cannot_clear_a_user_card_but_actual_user_input_can(self):
+    def test_relayed_reply_answers_the_question_in_the_supervisors_name(self):
+        # the owner's call (22 Dec): a signed supervisor's answer counts as theirs for the thread's question, and is
+        # recorded as the supervisor's
         self.caller('T5')
         self.relayed('/api/send', {'thread': 'T5', 'text': 'The second one.'})
         thread = self.snapshot()['threads']['T5']
-        self.assertEqual((thread['options'], thread['needs'], thread['status']),
-                         ([{'label': 'ok', 'text': 'ok'}], 'which one?', 'need'))
-        self.assertEqual(self.snapshot()['messages'][-1]['principal'], 'supervisor:' + VIA)
+        self.assertEqual((thread['options'], thread['needs'], thread['status']), ([], '', 'working'))
+        msg = self.snapshot()['messages'][-1]
+        self.assertEqual((msg['principal'], msg['answered']['by']), ('supervisor:' + VIA, 'supervisor:' + VIA))
+
+    def test_actual_user_input_clears_a_user_card(self):
+        self.caller('T5')
         self.request('/api/send', {'thread': 'T5', 'text': 'I choose the second option.', 'via': 'typed'}, bearer=True)
         thread = self.snapshot()['threads']['T5']
         self.assertEqual((thread['options'], thread['needs'], thread['status']), ([], '', 'working'))

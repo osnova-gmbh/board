@@ -63,7 +63,12 @@ if args[:2] == ["pr", "comment"]:
     raise SystemExit(0)
 if args[:2] == ["api", "-i"] and len(args) > 2 and args[2] == "repos/osnova-gmbh/board":
     # `gh api -i`: the HTTP status line and headers, a blank line, then the body (no ETag: nothing is cached).
-    print("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n" + json.dumps({"default_branch": state["default"]}))
+    # Written as bytes, as gh writes them: print() on Windows would turn each \r\n into \r\r\n, which the board's
+    # universal-newline read sees as a blank line right after the status line (22 Dec 2026: the sweep found the
+    # repository's data unreadable on Windows only).
+    sys.stdout.buffer.write(("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n"
+                             + json.dumps({"default_branch": state["default"]}) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
     raise SystemExit(0)
 if args[:2] == ["api", "rate_limit"]:
     quota = {"limit": 5000, "remaining": 4999, "reset": 4102444800}

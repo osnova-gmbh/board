@@ -11,23 +11,26 @@ import shutil
 import subprocess
 import tempfile
 
+CLI = "hcloud"  # the provider CLI that scripts outside this file take from VPS_CLI
+CLI_PATH_ENV = "HCLOUD"  # names a CLI file to use instead of the one on PATH
+TOKEN_ENV = "HCLOUD_TOKEN"  # noqa: S105 (a variable name, not a secret); the CLI reads its API token from this variable
 DEFAULT_SIZE = "cx23"  # the smallest that runs a board and an agent
 DEFAULT_LOCATIONS = "fsn1,nbg1,hel1"  # tried in order
 
-SIGN_IN_HINT = "set HCLOUD_TOKEN in the environment, or sign hcloud in (hcloud context create <name>)"
+SIGN_IN_HINT = f"set {TOKEN_ENV} in the environment, or sign {CLI} in ({CLI} context create <name>)"
 
 
 def hc(*args: str, want_json: bool = False):
-    exe = os.environ.get("HCLOUD") or shutil.which("hcloud") or "hcloud"
+    exe = os.environ.get(CLI_PATH_ENV) or shutil.which(CLI) or CLI
     cmd = [exe, *args, *(["-o", "json"] if want_json else [])]
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if done.returncode != 0:
-        raise RuntimeError(f"hcloud {' '.join(args[:3])}: {done.stderr.strip() or done.stdout.strip()}")
+        raise RuntimeError(f"{CLI} {' '.join(args[:3])}: {done.stderr.strip() or done.stdout.strip()}")
     return json.loads(done.stdout) if want_json else done.stdout.strip()
 
 
 def credentials_ready() -> bool:
-    if os.environ.get("HCLOUD_TOKEN"):
+    if os.environ.get(TOKEN_ENV):
         return True
     try:
         return bool(hc("context", "active"))
@@ -74,6 +77,18 @@ def server_exists(name: str) -> bool:
     return name in {s["name"] for s in hc("server", "list", want_json=True) or []}
 
 
+MANAGED_SELECTOR = "managed-by=board-deploy,role=board"   # the labels create_server puts on every machine it makes
+
+
+def _require_managed(name: str) -> None:
+    """Refuse to snapshot or delete a server this deployment did not make: the name alone could match any server in the
+    project, so it must also carry both labels create_server sets."""
+    managed = {s["name"] for s in hc("server", "list", "--selector", MANAGED_SELECTOR, want_json=True) or []}
+    if name not in managed:
+        raise RuntimeError(f"server {name} lacks the labels {MANAGED_SELECTOR}: not made by the board's deployment, "
+                           "refusing to touch it")
+
+
 def create_server(name: str, size: str, location: str, ssh_key: str, firewall: str, user_data: str | None,
                   image: str | None = None) -> None:
     """Raises RuntimeError when this location cannot take the machine (the caller tries the next one). image: a
@@ -104,6 +119,7 @@ def snapshot_server(name: str, description: str) -> str:
     RuntimeError when there is no such server or the provider refuses."""
     if not server_exists(name):
         raise RuntimeError(f"no server named {name}")
+    _require_managed(name)
     before = _snapshot_ids(name)
     out = hc("server", "create-image", "--type", "snapshot", "--description", description,
              "--label", f"snapshot-of={name}", "--label", "managed-by=board-deploy", name)
@@ -117,8 +133,10 @@ def snapshot_server(name: str, description: str) -> str:
 
 
 def delete_server(name: str) -> bool:
-    """Delete the server (it stops billing only when deleted, not when shut down). False when there was none."""
+    """Delete the server (it stops billing only when deleted, not when shut down). False when there was none. Raises
+    RuntimeError for a server without the board's labels."""
     if not server_exists(name):
         return False
+    _require_managed(name)
     hc("server", "delete", name)
     return True

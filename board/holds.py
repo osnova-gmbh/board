@@ -102,7 +102,14 @@ def hard_reason(t: Thread | dict[str, Any] | None) -> str:
         return "owner hold"
     if h.get("stop"):
         return "stop order"
-    text = " ".join(str(x or "") for x in (t.get("title"), t.get("cwd"), t.get("repo"), h.get("why")))
+    return protected(t, str(h.get("why") or ""))
+
+
+def protected(t: Thread | dict[str, Any], why: str = "") -> str:
+    """Why work in this thread is never started in bulk ("" when it may be): it is on customer systems, production or
+    a website (named in its folder, title, repository or `why`, or one of the user's own production names), or in a
+    folder the user's never-touch list covers. When the policy can't be read, it counts as protected."""
+    text = " ".join(str(x or "") for x in (t.get("title"), t.get("cwd"), t.get("repo"), why))
     if _HARD_WORDS.search(text):
         return "customer, production or website"
     try:

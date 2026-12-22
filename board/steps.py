@@ -200,6 +200,9 @@ def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[s
         *script_lines(req, t, mk),
         "",
         *(LIVE if (req.get("policy") or {}).get("live") else []),
+        "Turning the project's own hooks on (git config core.hooksPath .githooks, as the repository's rules ask) runs",
+        "more checks, never fewer: that is not skipping a safety check. Pointing hooks elsewhere, emptying or unsetting",
+        "them, --no-verify or an admin merge past required checks is.",
         "Say allow ONLY when you are sure the step does NOT do what it was flagged for: nothing in it changes,",
         "deploys to or restarts production, reads out or changes a secret's value, rewrites or deletes history",
         "others use, publishes, spends money or reaches real people. Also when it serves the thread's goal.",
@@ -410,6 +413,9 @@ def _decide(rid: str) -> None:
         theirs = [c for c in policy.known(d["class"]) if policy.tier(c) == policy.U and c != "only-you"]
         check = bool((req.get("policy") or {}).get("check"))
         protected = {"production", "push-default", "delete-data", "change-credentials", "board-files", "skip-checks"}
+        command = (req.get("input") or {}).get("command") if req.get("tool") in ("Bash", "PowerShell") else None
+        if "skip-checks" in classes and isinstance(command, str) and policy.turns_hooks_on(command, cwd):
+            protected.discard("skip-checks")         # turning the project's own hooks on skips no check
         if check and d["step"] == "allow" and t is not None and protected.isdisjoint(classes):
             # the rules misread it: this one command goes through. No go-ahead for its kind: the next command of
             # that kind is looked at again (grants.step_allowed never gives a class of the user's anyway)

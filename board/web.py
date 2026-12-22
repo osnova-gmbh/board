@@ -22,8 +22,8 @@ from collections.abc import Callable
 from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
-from . import cycle, measurements, scorecard, statscache
-from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import cycle, measurements, scorecard, statscache, threadcontrol
+from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -162,17 +162,19 @@ def warm_stats(delay: float | None = None) -> None:
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
-# the board's own GitHub call counts and limits (board/ghcalls.py); and non-sensitive server health (/api/health).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
+# the board's own GitHub call counts and limits (board/ghcalls.py); non-sensitive server health (/api/health); and the
+# housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
+               "/api/housekeeping"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
+              "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, /api/control, "
               "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -186,6 +188,7 @@ RELAY_ACTIONS = frozenset({
     "/api/continue",                                   # continue an idle thread
     "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
     "/api/engines/back",                               # an engine is back before its reset
+    "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
 })
 
 
@@ -928,6 +931,13 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {**selfupdate.view(), "strayServers": stray_servers.listed()})
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info(max_age=5.0))
+        elif url.path == "/api/housekeeping":
+            # the housekeeping's registry: every job, what it may touch, its schedule, last run and recent actions (read only)
+            from . import housekeeping
+            try:
+                return self._json(200, housekeeping.view())
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't read the housekeeping: {type(e).__name__}"})
         elif url.path == "/api/storage":
             from . import storage
             pq = parse_qs(url.query)
@@ -1319,31 +1329,48 @@ class H(BaseHTTPRequestHandler):
         return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
     def _stop_thread(self, tid: str, why: str, by: str) -> dict[str, Any]:
-        """The one way a stop ends a thread's run: hold it with stop (what waits in its queue that is not the user's
-        goes), end its run the way the stop button does (a Claude cloud thread's session too), and set an idle
-        thread's row right. A thread that is done is left alone; ORCH is never held, only its runs end. A hold the user set stays theirs. Returns
-        {"stopped": a run was ended, "dropped": queued messages dropped, "hold": the hold or None}. Sends no turn."""
-        if tid == "ORCH":                    # never held: only its main and intake runs end
-            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
-            return {"stopped": True, "dropped": 0, "hold": None}
+        """The one way a stop ends a thread's run (board/threadcontrol.py stop_one). Sends no turn."""
+        return threadcontrol.stop_one(tid, why, by)
+
+    def _control(self, body):
+        """POST /api/control {op, threads | batch | repo | thread, ...}: the thread control service
+        (docs/thread-control.md). The user (the page), the orchestrator and a verified relay call it; other agents are
+        refused."""
+        if not self._may_orchestrate("use thread control at"):
+            return self._json(403, {"error": "only the orchestrator, a supervisor and the user control threads"})
+        op = str(body.get("op") or "")
+        if op not in threadcontrol.OPS:
+            return self._json(400, {"error": f"op must be one of: {', '.join(threadcontrol.OPS)}"})
+        by = self._creator()
+        why = " ".join(str(body.get("why") or "").split())[:200]
+        if op == "redispatch":
+            tid, brief = str(body.get("thread") or ""), str(body.get("brief") or "").strip()
+            if not brief:
+                return self._json(400, {"error": "brief is needed: the corrected task, as the thread should get it"})
+            got = threadcontrol.redispatch(tid, brief, by, self._message_flags(body, self._agent(), tid),
+                                           str(body.get("key") or ""))
+            if got == "unknown":
+                return self._json(400, {"error": "unknown thread"})
+            return self._json(200, {"ok": True, "threads": {tid: got}, "report": threadcontrol.report([tid])})
         with store.lock:
-            t = store.state["threads"].get(tid)
-            if t is None or t.get("status") == "done":
-                return {"stopped": False, "dropped": 0, "hold": None}
-            running = tid in store.procs or t.get("run") == "running"
-            old, dropped = holds.hold_of(t), 0
-            if not old or not old.get("stop"):
-                dropped = holds.put(tid, t, why, old["by"] if old and old.get("by") == "user" else by, stop=True)
-                holds.log(tid, "hold", holds.hold_of(t), by, stopped=running, dropped=dropped)
-        if running:
-            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
-        with store.lock:
-            t = store.state["threads"].get(tid)
-            if t is not None and tid not in store.procs and t.get("run") == "running":
-                t["run"] = "idle"
-                t["status"] = "need"
-            h = copy.deepcopy(holds.hold_of(t)) if t is not None else None
-        return {"stopped": running, "dropped": dropped, "hold": h}
+            err, ids = threadcontrol.select(body, every=op == "report")
+        if err:
+            return self._json(400, {"error": err})
+        if op == "report":
+            named = body.get("threads") is not None or body.get("batch") or body.get("repo")
+            return self._json(200, {"ok": True, "report": threadcontrol.report(ids if named else None)})
+        if op in ("stop", "hold") and not why:
+            return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
+        if op == "stop":
+            outcomes = threadcontrol.stop(ids, why, by)
+        elif op == "hold":
+            outcomes = threadcontrol.hold(ids, why, by)
+        elif op == "release":
+            outcomes = threadcontrol.release(ids, by)
+        else:
+            outcomes = threadcontrol.start(ids, str(body.get("text") or "").strip(), by, self._message_flags(body, self._agent()))
+        store.save_and_push()
+        return self._json(200, {"ok": True, "threads": outcomes, "report": threadcontrol.report(ids)})
 
     def _group_members(self, body: dict[str, Any]) -> tuple[str, list[str]]:
         """The threads of a batch ({"batch": id}) or of a repository ({"repo": "owner/name"}: the origin of the thread's
@@ -2408,22 +2435,51 @@ class H(BaseHTTPRequestHandler):
                     # approval, never as the user's. A step that stays the user's alone is refused, and stays asked
                     approver = ("supervisor:" + self._relayed) if self._relayed else "ORCH" if who_sent == "ORCH" else ""
                     approved: list[str] = []
+                    stale: list[dict[str, Any]] = []
+                    question = ""
                     if approver and tid != "ORCH" and not compact and not ordered:
                         step = str(t.get("needs") or "")
                         approved, alone = grants.approve_held(t, text, approver)
                         if alone:
                             store.log_decision({"thread": tid, "decision": "held-approval-refused", "by": approver,
-                                                "classes": alone, "step": textrules.short(step, 300),
+                                                "source": approver, "classes": alone, "step": textrules.short(step, 300),
                                                 "reason": "only the user may approve this kind of step"})
                             return (403, {"error": "only the user may approve this step ("
                                                    + ", ".join(policy.BY_ID[c].title for c in alone if c in policy.BY_ID)
                                                    + "): it stays asked", "userOnly": alone})
+                        if not approved:
+                            # a newer instruction: the cards the thread still carries are stale, and go (each relayed
+                            # instruction was answered with the same old card again, 22 Dec); this message reaches the agent
+                            stale = permissions.superseded(t, approver)
+                            # a supervisor's relay answers a question the thread put to the user, as their own words
+                            # would: it closes, and is not asked a second time. Recorded as the supervisor's answer
+                            pending = [c for c in t.get("askedClasses") or [] if c in policy.BY_ID]
+                            if (grants.is_supervisor(approver) and t.get("status") == "need" and step
+                                    and not t.get("complete") and not permissions.held_cards(t.get("askedStep"))
+                                    and not permissions.waiting_cards(tid) and not grants.alone_for(approver, pending, step)):
+                                question = step
+                                t.pop("askedClasses", None)
+                                t.pop("askedStep", None)
+                                t["options"], t["needs"], t["status"] = [], "", "working"
+                                t.pop("escalated", None)
+                            elif stale and not permissions.held_cards(t.get("askedStep")) and t.get("status") == "need":
+                                t["options"], t["needs"], t["status"] = [], "", "working"
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **flags}       # not the user: see do_POST
+                    if stale:
+                        store.log_decision({"thread": tid, "decision": "held-superseded", "by": approver, "source": approver,
+                                            "commands": [textrules.short(str(c.get("command") or ""), 300) for c in stale],
+                                            "reason": "a newer instruction reached the thread: its stale cards are not asked again",
+                                            "message": msg["id"]})
+                    if question:
+                        msg["answered"] = {"by": approver, "question": textrules.short(question, 300)}
+                        store.log_decision({"thread": tid, "decision": "question-answered", "by": approver, "source": approver,
+                                            "question": textrules.short(question, 300), "message": msg["id"],
+                                            "reason": "a signed supervisor answered the thread's question for the user"})
                     if approved:
                         msg["heldApproved"] = {"by": approver, "classes": approved}
-                        store.log_decision({"thread": tid, "decision": "held-approved", "by": approver,
+                        store.log_decision({"thread": tid, "decision": "held-approved", "by": approver, "source": approver,
                                             "class": approved[0], "classes": approved,
                                             "step": step, "message": msg["id"]})
                         # its answer takes the question off the row, as the user's own words would
@@ -2649,6 +2705,12 @@ class H(BaseHTTPRequestHandler):
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
             fup = body.get("follow_up_of")
+            if fup and isinstance(first, str):
+                # a follow-up's pull request goes to the repository's integration branch (staging, where it has one),
+                # never straight into main (board/openwork.py)
+                base_line = openwork.follow_up_line(cwd)
+                if base_line and base_line not in first:
+                    first = first.rstrip() + "\n\n" + base_line
             if batch or fup:
                 def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
                     if batch:
@@ -2690,6 +2752,14 @@ class H(BaseHTTPRequestHandler):
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
                                          replace=self._page_or_supervisor() or self._agent() == "ORCH")
             return self._json(code, out)
+        if self.path == "/api/threads/covered":
+            # an open item of a thread's report that an open thread or pull request already does: no follow-up thread
+            # is made, its owner hears of it (board/openwork.py)
+            if not self._may_orchestrate("hand a covered item to its owner at"):
+                return self._json(403, {"error": "only the orchestrator and the user hand items to their owner"})
+            code, out = openwork.cover(str(body.get("thread") or ""), str(body.get("item") or ""),
+                                       str(body.get("owner") or ""), str(body.get("why") or ""), self._creator())
+            return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
             # agents only the orchestrator's run may rename: a work thread's agent is refused (where the system can't
@@ -2712,6 +2782,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
+        if self.path == "/api/control":
+            return self._control(body)
         if self.path == "/api/threads/start-when":
             return self._start_when(body)
         if self.path == "/api/threads/wait":

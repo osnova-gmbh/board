@@ -424,6 +424,8 @@ def main() -> None:
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
+    from . import threadcontrol
+    orch.WATCHES.append(threadcontrol.tick)         # a re-dispatched brief goes in once its old run has ended
     from . import settle
     orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
@@ -446,6 +448,7 @@ def main() -> None:
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
+    start_housekeeping()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
@@ -476,6 +479,16 @@ def start_cleanup() -> bool:
     if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
         return False
     threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
+    return True
+
+
+def start_housekeeping() -> bool:
+    """The memory housekeeping's schedule (board/housekeeping.py): its jobs run only once board-settings.json switches
+    them on, and never on a test board. True when it started."""
+    if cleanup.is_test_data() or os.environ.get("BOARD_HOUSEKEEPING") == "0":
+        return False
+    from . import housekeeping
+    threading.Thread(target=housekeeping.loop, daemon=True, name="housekeeping").start()
     return True
 
 
