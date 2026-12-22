@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, config, engines, federation, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -81,6 +81,8 @@ def catalog() -> list[dict[str, Any]]:
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
+        # this board's place in a fleet (board/federation.py): off unless the owner switches it here
+        _s("federation.mode", "Runs", "Fleet federation (this board's role)", "choice", "off", options=list(federation.MODES)),
         _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
         _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
@@ -234,6 +236,8 @@ def describe() -> dict[str, Any]:
             v = primary
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
+        elif s["key"] == "federation.mode":
+            v = federation.mode_of(raw.get("federation"))
         elif s["key"] == "continuity.order.work" and not own:
             v = [primary, *[e for e in ENGINES if e != primary]]
         elif s["key"] in ("pr_unqueued_minutes", "pr_stale_hours"):
@@ -443,6 +447,8 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
+    if s["key"] == "federation.mode":
+        federation.restart()                         # the switch takes effect now, not at the next start
     return ""
 
 

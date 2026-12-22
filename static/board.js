@@ -51,6 +51,7 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
+  let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   let loadingTab="";
@@ -509,6 +510,25 @@
     // a waiting (parked) row also offers "decide again", quietly, after its own buttons
     const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
     return {acts,again}; }
+  // a master board's nodes (board/federation.py): their threads, read-only, each tagged with the board it runs on and
+  // how old this board's copy of it is; nothing here starts, answers or moves them
+  const fleetTab=st=>st==="done"?"done":st==="working"||st==="running"?"working":st==="paused"?"paused":"need";
+  const ageText=s=>s==null?"never mirrored":s<60?`mirror ${Math.round(s)} s old`:s<3600?`mirror ${Math.round(s/60)} min old`:`mirror ${Math.round(s/3600)} h old`;
+  function fleetRows(){ if(fleet.role!=="master") return "";
+    return fleet.threads.filter(r=>filter==="all"||fleetTab(r.status)===filter).map(r=>{ const tab=fleetTab(r.status);
+      return `<tr data-remote="${esc(r.board+"/"+r.thread)}" tabindex="0">
+      <td><div class="row-id">${esc(r.thread)}</div></td>
+      <td><div class="row-name" title="${esc(r.title)}">${esc(r.title||r.thread)}</div><div class="row-meta"><span class="pill ${esc(tab)}">${esc(LABEL[tab])}</span><span class="row-where" data-place="${esc(r.board)}" title="${esc(`runs on board ${r.board}; this board last copied its threads ${r.mirrored_at||"never"}`)}">on ${esc(r.board)} · ${esc(ageText(r.mirror_age_s))}</span></div><div class="row-now clamp">read-only here: open board ${esc(r.board)} to work in it</div></td>
+      <td>${r.needs&&!nothing(r.needs)?`<div class="row-wait clamp"><b>${tab==="need"?"you":"next"}</b> ${esc(r.needs)}</div>`:"—"}</td>
+      <td>—</td>
+      <td><span class="number">${r.updated_at?esc(since(Date.parse(r.updated_at))):""}</span></td></tr>`; }).join(""); }
+  function fleetOptions(){ const box=$("nt-runs"); if(!box) return;
+    box.querySelectorAll("option[data-node]").forEach(o=>o.remove());
+    if(fleet.role!=="master") return;
+    fleet.nodes.forEach(n=>{ const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
+      o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
+  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
+      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); } }catch(_){} }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,paused:0,waiting:0,done:0};
@@ -528,7 +548,8 @@
     if((filter==="done"||filter==="all")&&tc&&!loadedTabs.has("all")&&!loadedTabs.has(filter)&&loadingTab===filter){
       $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>loading…</strong><p>reading archived threads from the store.</p></div></td></tr>'; $("rows")._h=null; return;
     }
-    if(!shown.length){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; $("rows")._h=null; return; }
+    const remote=fleetRows();
+    if(!shown.length&&!remote){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; $("rows")._h=null; return; }
     const html=groupRows(shown).map(t=>{
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
@@ -549,7 +570,7 @@
       <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:t.held&&!busy(t)?`<span class="pill paused">paused</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:t.slotWait&&!busy(t)?`<span class="pill parked">waiting for slot</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
-      <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
+      <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("")+remote;
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
     // its buttons, hover and focus alone
     const rows=$("rows"); if(rows._h!==html){ rows.innerHTML=html; rows._h=html; }
@@ -1404,6 +1425,7 @@
     b.hidden=!pend; }
   async function loadUpdate(){ try{ const r=await fetchWithin("/api/update",{cache:"no-store"},5000); if(r.ok) showUpdate(await r.json()); }catch(_){} }
   loadUpdate(); setInterval(loadUpdate,60000);
+  loadFleet(); setInterval(loadFleet,10000);
   // the user is here: a click or a key tells the board (once a minute at most), so no update restarts under them
   { let sent=0; const seen=()=>{ const t=Date.now(); if(t-sent<60000) return; sent=t; post("/api/seen",{}).catch(()=>{}); };
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
@@ -1952,6 +1974,7 @@
   const startFolder=(info,last)=>last&&(info.folders||[]).includes(last)?last:(info.default||"");
   // the form's fields as the body of POST /api/threads/new: the message trimmed, the folder only when given
   function newThreadBody(f){ const b={via:"typed",first_message:String(f.first_message||"").trim()};
+    if(String(f.runs||"").startsWith("board:")){ b.board=String(f.runs).slice(6); return b; }   // one of this master's nodes
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
     if(f.runs==="local"){ b.cloud=false; b.local_why="you picked this pc in the form"; }   // empty: the board's default
     else if(f.runs){ b.cloud=true; if(f.runs==="codex"||f.runs==="antigravity"){ b.engine=String(f.runs); } else if(f.runs!=="cloud"){ b.engine="claude"; b.cloud_model=String(f.runs); } // an explicit cloud engine or named Claude model
@@ -1972,6 +1995,8 @@
       let starting=false;
       form.onsubmit=async e=>{ e.preventDefault(); if(starting) return; starting=true; go.disabled=true; say("starting…",false);
         try{ const body=newThreadBody(Object.fromEntries(new FormData(form)));
+          if(body.board){ const j=await post("/api/threads/place",body,SLOW_WAIT); form.reset(); dlg.close();
+            status(`${j.thread} placed on board ${j.board}`+(j.delivered?"":": it gets there once that board answers"),false); loadFleet(); return; }
           const j=await post("/api/threads/new",body,SLOW_WAIT); if(body.cwd) try{ localStorage.setItem(NT_FOLDER,body.cwd); }catch{}
           form.reset(); dlg.close(); selectThread(j.thread); }
         catch(err){ say(err.message,true); } finally{ starting=false; go.disabled=false; } }; } }
