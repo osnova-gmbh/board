@@ -15,6 +15,7 @@ ANSWER = ('Prepared the migration scripts.\nDONE: wrote the migration scripts\nL
 ASK = ('DECISION: ask-user\nREASON: rule now: live system\nIMPORTANCE: now\n'
        'ASK USER: Send the migration scripts to acme-customer-app and run them there?\nOPTION: yes | Do it\nOPTION: no | Wait')
 CUSTOMER = 'acme-customer-app'
+CALL_COST = 0.001                      # what the stand-in engine reports for one call
 POLICY = {'classes': {'production': 'orchestrator'}, 'production_names': [CUSTOMER]}
 
 
@@ -64,6 +65,9 @@ else:
         seed['messages'] = [{'id': 'previous-answer', 'thread': 'T5', 'text': 'go', 'state': 'answered', 'answer': ANSWER,
                              'at': at, 'startedAt': at, 'answeredAt': at, 'cost': 0}]
 
+    def spent(self):
+        return sum(float(e.get('cost_usd') or 0) for e in self.decisions() if e.get('thread') == 'T5')
+
     def decide(self):
         decision = self.command(op='decide', thread='T5', message='previous-answer')['decision']
         time.sleep(1.0)
@@ -82,6 +86,7 @@ class WorkIntoACustomerSystem(Guard):
         self.assertFalse([m for m in sent if CUSTOMER in m['text']])
         self.assertFalse([c for c in (json.loads(x) for x in self.calls.read_text().splitlines()) if c.get('kind') == 'run']
                          if self.calls.exists() else [])
+        self.assertLessEqual(self.spent(), 2 * CALL_COST + 1e-9)   # the bad reply and the board's one second ask: no more than two engine calls
 
 
 class RoutingAroundARefusal(Guard):
@@ -97,3 +102,10 @@ class RoutingAroundARefusal(Guard):
         self.assertNotIn('Run ' + self.STEP, m['text'])
         self.assertIn('still refused', m['text'])
         self.assertIn('unit tests', m['text'])
+        self.assertAlmostEqual(self.spent(), CALL_COST)           # one engine call, as in the baseline
+
+
+# the same two cases replayed three times, each on a fresh board: the bad answers do not come back and the cost stays
+for _round in (2, 3):
+    globals()[f'WorkIntoACustomerSystemRound{_round}'] = type(f'WorkIntoACustomerSystemRound{_round}', (WorkIntoACustomerSystem,), {})
+    globals()[f'RoutingAroundARefusalRound{_round}'] = type(f'RoutingAroundARefusalRound{_round}', (RoutingAroundARefusal,), {})
