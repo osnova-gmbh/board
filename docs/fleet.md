@@ -4,8 +4,9 @@ The board's own servers, kept in a registry and run by hand with `scripts/fleet.
 
 ## The registry
 
-`board/fleet.py` adds a `fleet_machines` table to `BOARD_DATA/board.db` the first time the tool opens it (an
-idempotent `CREATE TABLE IF NOT EXISTS`, like the `runs` table; no schema version changes). One row per machine:
+The board's database adapter (`SqliteBoardStore` in `board/db.py`) adds a `fleet_machines` table to
+`BOARD_DATA/board.db` whenever the board or the fleet tool opens a database that lacks it (like the `runs` table; no
+schema version changes), and `board/fleet.py` reads and writes it through that adapter. One row per machine:
 its name, state (`created`, `provisioned`, `healthy`, `unhealthy`, `deleted`), the address SSH reaches it on, its
 tailnet name, the pinned board commit, its labels and the last health answer.
 

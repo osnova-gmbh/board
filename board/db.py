@@ -354,6 +354,23 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS runs_compact_due ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL",
     )
 
+    # The fleet registry (board/fleet.py, docs/fleet.md): one row per server of the board's own fleet.
+    _FLEET_DDL = (
+        """CREATE TABLE IF NOT EXISTS fleet_machines (
+            name TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            address TEXT NOT NULL DEFAULT '',
+            tailnet_host TEXT NOT NULL DEFAULT '',
+            labels_json TEXT NOT NULL DEFAULT '{}',
+            pinned_commit TEXT NOT NULL DEFAULT '',
+            health_json TEXT NOT NULL DEFAULT '{}',
+            checked_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS fleet_machines_state ON fleet_machines(state)",
+    )
+    _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
+
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +479,17 @@ class SqliteBoardStore:
                     self._migrate(con)
                     con.execute("PRAGMA user_version=3")
                 con.commit()
+
+            # Like the runs table: added when missing, no schema version to bump.
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fleet_machines'").fetchone() is None:
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    for stmt in self._FLEET_DDL:
+                        con.execute(stmt)
+                    con.commit()
+                except BaseException:
+                    con.rollback()
+                    raise
 
     @staticmethod
     def _backup(path: Path) -> None:
@@ -741,6 +769,29 @@ class SqliteBoardStore:
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
                     (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+
+    def fleet_machines(self, name: str | None = None) -> list[dict[str, Any]]:
+        """Rows of the fleet registry (board/fleet.py), by name; one name, or all of them."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            if name is None:
+                rows = con.execute("SELECT * FROM fleet_machines ORDER BY name").fetchall()
+            else:
+                rows = con.execute("SELECT * FROM fleet_machines WHERE name=?", (name,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def put_fleet_machine(self, name: str, fields: dict[str, Any], now: str) -> None:
+        """Insert or update one fleet row; only the known columns can be written."""
+        unknown = set(fields) - set(self._FLEET_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown fleet columns: {sorted(unknown)}")
+        with self._transaction() as con:
+            con.execute("INSERT OR IGNORE INTO fleet_machines(name, state, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                        (name, fields.get("state", "created"), now, now))
+            cols = sorted(fields)
+            assignments = "".join(f"{c}=?, " for c in cols)
+            con.execute(f"UPDATE fleet_machines SET {assignments}updated_at=? WHERE name=?",  # noqa: S608
+                        (*(fields[c] for c in cols), now, name))
 
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
         with self._connection() as con:
