@@ -63,7 +63,9 @@ if args[:2] == ["pr", "comment"]:
     raise SystemExit(0)
 if args[:2] == ["api", "-i"] and len(args) > 2 and args[2] == "repos/osnova-gmbh/board":
     # `gh api -i`: the HTTP status line and headers, a blank line, then the body (no ETag: nothing is cached).
-    print("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n" + json.dumps({"default_branch": state["default"]}))
+    # "\n", never "\r\n": print() on Windows writes every "\n" as "\r\n" (a written "\r\n" would come out "\r\r\n", read
+    # back as blank lines between the headers), the way the real gh ends its lines.
+    print("HTTP/2.0 200 OK\ncontent-type: application/json\n\n" + json.dumps({"default_branch": state["default"]}))
     raise SystemExit(0)
 if args[:2] == ["api", "rate_limit"]:
     quota = {"limit": 5000, "remaining": 4999, "reset": 4102444800}
