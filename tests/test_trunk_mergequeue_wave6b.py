@@ -28,6 +28,16 @@ FAKE_GH = ROOT / "tests" / "fixtures" / "fake_gh.py"
 HEAD = "a" * 40
 
 
+def _closes_at_end(e: str) -> bool:
+    """True when the "(" that opens `e` is closed by its last character, as in `(a || b)` but not `(a) && (b)`."""
+    depth = 0
+    for i, ch in enumerate(e):
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if depth == 0:
+            return i == len(e) - 1
+    return False
+
+
 def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str = "",
                           ref_branch: str = "", base_ref: str = "main", ui_changed: bool = False, windows_changed: bool = False) -> dict:
     """Evaluate checks.yml trigger matching, concurrency cancellation, and job/status names."""
@@ -49,7 +59,7 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
         e = expr.strip()
         if e.startswith("${{") and e.endswith("}}"):
             e = e[3:-2].strip()
-        if e.startswith("(") and e.endswith(")"):
+        if e.startswith("(") and e.endswith(")") and _closes_at_end(e):
             return eval_bool(e[1:-1])
         # Split top-level || / && outside parentheses so expressions like `always() && (a || b)` parse accurately.
         for op, fn in (("||", any), ("&&", all)):
@@ -81,6 +91,16 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
             return event_name != "pull_request"
         if e == "startsWith(github.head_ref, 'trunk-merge/')":
             return head_ref.startswith("trunk-merge/")
+        if e == "github.event_name == 'merge_group'":
+            return event_name == "merge_group"
+        if e == "github.event_name == 'workflow_dispatch'":
+            return event_name == "workflow_dispatch"
+        if e == "github.base_ref == 'main'":
+            return event_name == "pull_request" and base_ref == "main"
+        if e == "github.base_ref != 'main'":
+            return not (event_name == "pull_request" and base_ref == "main")
+        if e == "github.ref == 'refs/heads/main'":
+            return event_name == "push" and ref_branch == "main"
         if e == "needs.lint.outputs.ui == 'true'":
             return ui_changed
         if e == "needs.lint.outputs.windows == 'true'":
@@ -190,11 +210,20 @@ class Queue(unittest.TestCase):
 
         ubuntu_gate = doc["jobs"]["tests-ubuntu"]
         self.assertEqual(ubuntu_gate.get("name"), "tests (ubuntu-latest)")
-        self.assertEqual(ubuntu_gate.get("needs"), "tests-ubuntu-shard")
+        self.assertEqual(ubuntu_gate.get("needs"), ["tests-ubuntu-shard", "tests-unit"])
         self.assertIn("always()", str(ubuntu_gate.get("if")))
         ubuntu_step = ubuntu_gate["steps"][0]
-        self.assertEqual(ubuntu_step.get("if"), "needs.tests-ubuntu-shard.result != 'success'")
+        for failed in ("needs.tests-ubuntu-shard.result == 'failure'", "needs.tests-unit.result == 'failure'",
+                       "needs.tests-ubuntu-shard.result == 'skipped' && needs.tests-unit.result == 'skipped'"):
+            self.assertIn(failed, str(ubuntu_step.get("if")))
         self.assertEqual(ubuntu_step.get("run"), "exit 1")
+        # Pull requests into staging run the affected unit test files once, unsharded; the shards gate main only.
+        unit_job = doc["jobs"]["tests-unit"]
+        self.assertEqual(unit_job.get("needs"), "lint")
+        unit_cmd = "\n".join(str(step.get("run", "")) for step in unit_job["steps"])
+        self.assertIn("scripts/pre_pr_check.py --base HEAD^1 --list --json", unit_cmd)
+        self.assertIn("selected_tests", unit_cmd)
+        self.assertNotIn("tests/browser", unit_cmd)
 
         # Trunk/merge_group/workflow_dispatch keep the named `tests (windows-latest)` blocking status via a
         # path-filtered Windows-critical smoke suite (~1m), while full Windows coverage runs in nightly-windows.yml.
@@ -280,11 +309,11 @@ class Queue(unittest.TestCase):
         trunk_branch = "trunk-merge/pr-580/11111111-2222-3333-4444-555555555555"
         push_trunk = _eval_checks_workflow(doc, event_name="push", ref_branch=trunk_branch)
         self.assertFalse(push_trunk["triggered"])
-        for push_branch in ("main", "staging"):
+        for push_branch, expected in (("main", set(required_statuses)), ("staging", {"lint"})):
             push_res = _eval_checks_workflow(doc, event_name="push", ref_branch=push_branch)
             self.assertTrue(push_res["triggered"], push_branch)
             self.assertFalse(push_res["cancel_in_progress"], push_branch)
-            self.assertEqual(set(push_res["statuses"]), set(required_statuses), push_branch)
+            self.assertEqual(set(push_res["statuses"]), expected, push_branch)
 
         # Trunk temporary PR runs path filtering so docs/backend PRs skip UI/Windows jobs without cancelling.
         pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=False, windows_changed=False)
@@ -298,7 +327,8 @@ class Queue(unittest.TestCase):
         pr_trunk_win = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=False, windows_changed=True)
         self.assertEqual(pr_trunk_win["statuses"], ["lint", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
-        # Regular PRs targeting staging and main keep path filtering and cancel superseded runs.
+        # Regular PRs cancel superseded runs; into main they keep the path-filtered browser and Windows gates, into staging
+        # only lint and the unit tests run (the owner's rule: the full suite gates main).
         for base_ref in ("staging", "main"):
             pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", base_ref=base_ref, ui_changed=False)
             self.assertTrue(pr_docs["triggered"], base_ref)
@@ -306,7 +336,12 @@ class Queue(unittest.TestCase):
             self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"], base_ref)
 
             pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", base_ref=base_ref, ui_changed=True)
-            self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"], base_ref)
+            expected_ui = ["lint", "ui-gate", "tests (ubuntu-latest)"] if base_ref == "main" else ["lint", "tests (ubuntu-latest)"]
+            self.assertEqual(pr_ui["statuses"], expected_ui, base_ref)
+
+            pr_win = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/win", base_ref=base_ref, windows_changed=True)
+            expected_win = ["lint", "tests (ubuntu-latest)", "tests (windows-latest)"] if base_ref == "main" else ["lint", "tests (ubuntu-latest)"]
+            self.assertEqual(pr_win["statuses"], expected_win, base_ref)
 
         # merge_group and workflow_dispatch run all 4 required statuses without cancelling in progress.
         for ev in ("merge_group", "workflow_dispatch"):
