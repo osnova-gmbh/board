@@ -10,12 +10,14 @@ session of each that fired lately or runs on a schedule, working or idle). Here 
   scheduled         working sessions of scheduled triggers (routines)
   other             working sessions of any other one-off trigger
 with the board's own numbers next to them: its cloud runs going, its cloud reviews going, the stops whose cloud turn
-was not confirmed ended (last STOP_HOURS), and the launch queue. Logged as a decision ("cloud-refusal-census") on the
+was not confirmed ended (last STOP_HOURS), the launch queue, and the Claude account's usage as the board's quota
+telemetry last read it (board/quota.py: its Yellow/Red level and each window's use and reset), so a refusal can be
+told apart from a usage limit. Logged as a decision ("cloud-refusal-census") on the
 refused thread, so the real ceiling can be read from decisions.jsonl. Counting only: nothing is capped or held here."""
 import time
 from typing import Any
 
-from . import store
+from . import quota, store
 
 STOP_HOURS = 6
 
@@ -57,6 +59,9 @@ def split(census: dict[str, Any]) -> dict[str, Any]:
         "stopsUnconfirmed": sum(1 for m in msgs if m.get("remoteCancelConfirmed") is False
                                 and store.ts(m.get("answeredAt") or m.get("at")) >= since),
         "queue": census.get("queue") if isinstance(census.get("queue"), dict) else None,
+        "quota": {"level": quota.level("claude"),
+                  "windows": {name: {k: w.get(k) for k in ("used", "status", "resets", "stale")}
+                              for name, w in quota.windows("claude").items()}},
         **({"error": str(census["error"])[:200]} if census.get("error") else {}),
     }
 
