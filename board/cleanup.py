@@ -249,15 +249,21 @@ def _is_standalone_checkout(script_dir: pathlib.Path, ancestor_cwd: pathlib.Path
         if parent == cur:
             break
         cur = parent
+    return _is_board_environment(script_dir, root=root)
+
+
+def _is_board_environment(folder: pathlib.Path, root: pathlib.Path | None = None) -> bool:
+    """True when the folder is a configured Board installation (its .env, or its data lock outside the temp folder):
+    such a board, Staging's for one, is never a thread's test board, also when a thread works in that very folder."""
     try:
-        if (script_dir / ".env").is_file():
+        if (folder / ".env").is_file():
             return True
     except OSError:
         return True
     temp = _real(root or temp_root())
-    if not _inside(script_dir, temp):
+    if not _inside(folder, temp):
         try:
-            if (script_dir / "data" / "board.lock").is_file():
+            if (folder / "data" / "board.lock").is_file():
                 return True
         except OSError:
             return True
@@ -281,12 +287,13 @@ def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, An
         best = ("", 0)
         for t_id, t in (state.get("threads") or {}).items():
             cwd = str(t.get("cwd") or "")
-            if not cwd:
-                continue
+            if not cwd or t.get("cloud"):
+                continue                                   # a cloud thread runs in the cloud: no process here is its own
             real_cwd = _real(pathlib.Path(cwd))
             if not _inside(script.parent, real_cwd):
                 continue
-            if real_cwd != script.parent and _is_standalone_checkout(script.parent, real_cwd, root=root):
+            if (_is_standalone_checkout(script.parent, real_cwd, root=root) if real_cwd != script.parent
+                    else _is_board_environment(script.parent, root=root)):
                 continue
             if len(cwd) > best[1]:
                 best = (t_id, len(cwd))
