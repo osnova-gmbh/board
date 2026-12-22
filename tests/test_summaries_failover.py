@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 TMP = tempfile.TemporaryDirectory()
 os.environ["BOARD_DATA"] = TMP.name
+os.environ["BOARD_SETTINGS"] = os.path.join(TMP.name, "board-settings.json")   # never the checkout's own file
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from board import agents, config, continuity, engines, summaries
 import json
