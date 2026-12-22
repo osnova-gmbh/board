@@ -207,6 +207,9 @@ def engine_fallback(
     providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
+    if sig and continuity.model_before(tid, rt, msg, sig):
+        rt["status"] = "working"
+        return True                    # the account refuses the model, not the engine: the review stays on Claude
     from_cloud = bool(rt.get("cloud"))
     src_cloud = cloud.provider(rt) if from_cloud else ""
     if sig and sig.get("kind") in continuity.KINDS:
@@ -972,7 +975,8 @@ def start_review(tid, msg, kind):
         # always a Claude model: the review model when the thread names none (or another engine's), so a review the
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
-            model = agents.CLAUDE_OPUS
+            model = agents.claude_default()
+        model = config.claude_in(model)
         system_prompt = agents.system_file(tid, rt, rt.get("runId") or msg["id"], rules_only=True)
         args = engines.get(engines.CLAUDE).review_args(model, effort, system_prompt)      # board/engines/claude.py
     else:

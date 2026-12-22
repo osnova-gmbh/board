@@ -33,7 +33,7 @@ it. This document is the design. `board/continuity.py` holds the first slice, wh
 | `limit` | the plan's window is used up, with a reset time | reset within `wait_minutes`: wait (as today). Otherwise move on, and mark the engine as out until the reset |
 | `quota` | credits or balance spent (paid API, OpenRouter) | move on. The engine stays out until the user tops it up (no reset time) |
 | `auth` | the sign-in no longer holds (expired token, logged out) | move on, plus one event for ORCH and the user, because signing in again is only theirs |
-| `model` | the account refuses the configured model | move on, plus one event: the setting is wrong. (Seen on 11 Dec, see the spike) |
+| `model` | the account refuses the configured model | move on, plus one event: the setting is wrong. (Seen on 11 Dec, see the spike). A Claude or Codex model: see "A refused model" below |
 
 - **Not a failover:** rate limits that clear in seconds (`429` without a plan notice), `overloaded`, 5xx, network
   errors (`ECONNRESET`, `ENOTFOUND`, `WebSocket error`), and aborted requests. These keep today's retry
@@ -110,6 +110,14 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   (25 per step, 100 per thread). Pi runs also get `--max-budget-usd`-style caps where the CLI offers them.
 - **Auth and model** failures move the thread too. They also send one event to ORCH (`notify_on`), because only the
   user can sign in again or change the model setting.
+- **A refused model** is not the account: its other models work, so no other thread is touched and Claude is not
+  marked out. When a run ends because the account refuses its Claude model (Claude Code's own notice, or the API's 404
+  or 400), the same message starts again once on the model before it (`config.CLAUDE_BEFORE`: Opus 5.6 to 5.5, Sonnet
+  5.6 to 5.5), local, in the cloud (a new session: a session keeps its model) and for reviews (`model_before`). For six
+  hours no run asks for the refused model; ORCH's row hears it once. Like Codex's, the memory is the process's: after
+  a restart the next run that names the model asks again. With no model before it the thread follows its order.
+- **A named model** survives a turn on another engine: when a thread leaves Claude its own model, or the one picked for
+  its cloud session, is kept (`keep_named`) and used again when it comes back.
 
 ### Lost sessions and the one-pass budget
 
@@ -197,7 +205,7 @@ sandbox keeps `.git` read-only, as the spike showed.
 
 ## 4. Cloud threads
 
-**Order.** A cloud thread fails over only between subscription clouds (Claude, Codex, Antigravity) that its kind's `order` lists, never onto Pi or this PC. When the provider the thread runs on is not in that `order`, it does not move: the board waits for the reset, the same as for any engine the user left out of the order.
+**Order.** A cloud thread fails over only between subscription clouds (Claude, Codex, Antigravity) that its kind's `order` lists, never onto Pi or this PC. When the provider the thread runs on is not in that `order`, it does not move: the board waits for the reset, the same as for any engine the user left out of the order. The overflow of a full Claude cloud (`cloudoverflow.py`) goes only to a cloud of `order.work` too.
 
 A cloud session's history lives on claude.ai. The board can't give it to another engine. What it can do:
 
@@ -242,6 +250,7 @@ When the first account resets (its `accounts` entry expires, or a probe of the e
 - `return`: at its next message after the reset, the thread moves back. Its old conversation is resumed (`ccid` is
   kept, never cleared by the move) with a delta hand-over: "while you were out, codex did: …" from the transcript.
 - ORCH always returns (above).
+- Never to an engine the user has taken out of the order since. Such an engine gets no comeback probe either.
 
 ### Re-home when an engine resets (`rehome_due`)
 
@@ -252,7 +261,9 @@ so threads waited for their own engine's reset, days away, and nothing looked at
 - **Trigger:** called every round of the board loop (`orch.WATCHES`, next to `return_due` and
   `limits.resume_due`), only with continuity enabled. `runs.start_run` uses the same move (`rehome_one`) as a
   pre-start guard: no run is spawned on an engine the board knows is out (`is_out`); the thread is re-homed, or its
-  message stays queued behind a `prestart` limit wait for that engine's reset.
+  message stays queued behind a `prestart` limit wait for that engine's reset (or until a run or a probe on it works).
+- **After a start** a mark may be hours old: nothing moves off an engine the board found marked out until its first
+  probe has answered, at most two minutes (`comeback.awaited`).
 - **Which threads:** idle, not done, not held by the user, with a message waiting to run (a usage-limit wait, a
   queued message, or a last run that ended on an account notice), whose engine is out until later than another engine
   of the user's order is in or back. The target follows `next_engine`'s rules: `cloud_only` for cloud threads (never

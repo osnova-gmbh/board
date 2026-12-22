@@ -637,7 +637,7 @@ SHELL_WRITES_RAW = r"""\bopen\s*\([^)]*['"][wax]b?\+?['"]|\.write_(text|bytes)\s
 # The default model of a Claude work thread by the work's difficulty: the orchestrator's triage size (low and medium:
 # small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus by default; a
 # thread's own model still wins).
-# A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus.
+# A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus (claude_default).
 CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
 CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
                     "that edit, write your plan as a message: the files, the steps, how you will test it, so the rest "
@@ -651,36 +651,45 @@ def claude_spelled(m: Any) -> str:
     return m if m == OPUS_PLANS or re.fullmatch(r"claude-[a-z0-9.-]{1,60}", m) else ""
 
 
-def claude_route(tid: str, t: dict[str, Any]) -> str:
+def claude_default() -> str:
+    """The Claude model of the orchestrator, reviews, probes and threads without a size: the setting "models"."large",
+    else Opus. "Opus plans, Sonnet executes" is for a sized work thread: here it means Opus."""
+    named = claude_spelled(config.per_kind("models", "large", ""))
+    return CLAUDE_OPUS if named in ("", OPUS_PLANS) else named
+
+
+def claude_route(tid: str, t: dict[str, Any], default: str = "") -> str:
     """The thread's Claude model: its own when it names one (the orchestrator's or the user's choice), else the
-    board's default by its triage size (CLAUDE_ROUTES), else Opus. A claude-... name or OPUS_PLANS."""
+    board's by its triage size (the setting "models", else CLAUDE_ROUTES), else `default` (claude_default()).
+    A claude-... name or OPUS_PLANS."""
     if tid == "ORCH":
-        return CLAUDE_OPUS
+        return default or claude_default()
     own = claude_spelled(config.own_model(t, "claude"))      # never another engine's model name
     if own:
         return own
     if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
-        return CLAUDE_OPUS
+        return default or claude_default()
     size = str(t.get("size") or "").strip().lower()
     size = {"normal": "medium", "complex": "hierarchical"}.get(size, size)
     models = config.setting("models", {})
     named = models.get(size) if isinstance(models, dict) else None
-    return claude_spelled(named) or CLAUDE_ROUTES.get(size, CLAUDE_OPUS)
+    return claude_spelled(named) or CLAUDE_ROUTES.get(size) or default or claude_default()
 
 
 def opus_style(tid: str, t: dict[str, Any]) -> bool:
     """Work that Claude routing puts on Opus (the orchestrator, reviews, large and hierarchical threads): what Codex
     takes its large model for (config.codex_pick)."""
-    m = "opus" if tid == "ORCH" else claude_route(tid, t)
+    m = claude_route(tid, t, CLAUDE_OPUS)      # (the setting names Claude's model, it says nothing about the work)
     return not re.search(r"sonnet|haiku", m)
 
 
 def claude_model(tid: str, t: dict[str, Any]) -> str:
-    """The model a local Claude run starts on (--model). Never left to the CLI, so every run's command line says it."""
+    """The model a local Claude run starts on (--model). Never left to the CLI, so every run's command line says it.
+    While the account refuses it, the one before it (config.claude_in)."""
     m = claude_route(tid, t)
     if m == OPUS_PLANS:
         return CLAUDE_SONNET if t.get("planned") else CLAUDE_OPUS
-    return m
+    return config.claude_in(m)
 
 
 def plan_switch(tid: str, t: dict[str, Any]) -> str:

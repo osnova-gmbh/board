@@ -177,6 +177,7 @@ def setting(name: str, default: Any = None) -> Any:
       codex_model      the last-resort model Codex threads use ("" or missing: CODEX_MODEL)
       codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
+      models           {"small", "medium", "large", "hierarchical"}: Claude's model by the work's size; "large" also for the orchestrator, reviews, probes and threads without a size
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
@@ -239,13 +240,28 @@ def codex_catalog() -> list[str]:
 CODEX_MODEL_LARGE = "gpt-6.3-astra"     # Codex's counterpart of Opus work (the orchestrator, reviews, large and hierarchical threads)
 CODEX_EFFORT_LARGE = "medium"
 CODEX_MODEL_SMALL = "gpt-6.1-sol"       # ... and of Sonnet work (small and medium threads)
-_refused: dict[str, float] = {}         # mapped Codex models the account refused in a real run -> when to try them again
+# the Claude model a run takes while the account refuses the newer one of its family
+CLAUDE_BEFORE = {"claude-opus-5-6": "claude-opus-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5"}
+_refused: dict[str, float] = {}         # mapped Codex and Claude models the account refused in a real run -> when to try them again
 REFUSED_SECS = 6 * 3600
 
 
 def refuse_codex_model(model: str) -> None:
     """A real run said the account refuses this model: codex_pick takes the last-resort model until REFUSED_SECS pass."""
     _refused[model] = time.time() + REFUSED_SECS
+
+
+def refuse_claude_model(model: str) -> bool:
+    """A real run said the account refuses this Claude model: claude_in takes the one before it until REFUSED_SECS
+    pass. True when that is news."""
+    news = _refused.get(model, 0) <= time.time()
+    _refused[model] = time.time() + REFUSED_SECS
+    return news
+
+
+def claude_in(model: str) -> str:
+    """The Claude model itself, or the one before it in its family while the account refuses it."""
+    return CLAUDE_BEFORE.get(model, model) if _refused.get(model, 0) > time.time() else model
 
 
 def codex_mapped_models() -> set[str]:

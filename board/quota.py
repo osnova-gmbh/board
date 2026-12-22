@@ -503,6 +503,7 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
                             "source": "rule", "reason": "local work could not be saved, keeping the current session"})
         return ""
     t.pop(continuity.SIDS.get(new, ""), None)
+    continuity.keep_named(t)
     t["engine"], t["model"] = new, ("" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
     t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, wip)
     moved = {"from": old, "to": new, "why": why, "kind": "red", "until": resets, "at": store.now(),
@@ -545,6 +546,7 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
         return ""
     why = "usage near its limit (Red)"
     branch = str(proof.get("branch") or pending.get("branch") or "")
+    continuity.keep_named(t)
     for k in cloud.KEYS:
         t.pop(k, None)
     t.update(cloud=True, cloudProvider=new)
