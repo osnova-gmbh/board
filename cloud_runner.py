@@ -741,7 +741,7 @@ def _census(cfg):
     got = api_json(remote(cfg["claude"], {"action": "list"}))
     items = [t for t in (got.get("data") or got.get("triggers") or []) if isinstance(t, dict)]
     now = time.time()
-    c = {"triggers": len(items), "enabled": 0, "scheduled": 0, "pending": 0, "fired": 0, "sessions": [], "unread": 0}
+    c: dict = {"triggers": len(items), "enabled": 0, "scheduled": 0, "pending": 0, "fired": 0, "sessions": [], "unread": 0}
     reads = 0
     for t in items:
         on = t.get("enabled") is not False
