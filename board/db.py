@@ -21,7 +21,7 @@ import uuid
 from . import thread_ids
 
 REMOTE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
-REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels"})
+REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels", "cloud"})
 REMOTE_THREAD_UPDATE_FIELDS = frozenset({"title", "needs", "status", "tags", "note", "labels"})
 REMOTE_SEND_FIELDS = frozenset({"text", "message_id", "status", "spend_usd"})
 REMOTE_ALLOWED_STATUSES = frozenset({"open", "working", "need"})
@@ -2420,6 +2420,11 @@ class SqliteBoardStore:
                 body: dict[str, Any] = {
                     k: v for k, v in src.items() if k in REMOTE_THREAD_CREATE_FIELDS
                 }
+                # A federated thread runs in the cloud unless the receiving owner clicks to run it here.
+                cloud_val = src.get("cloud", True)
+                if not isinstance(cloud_val, bool):
+                    raise ValueError("cloud must be true or false")
+                body["cloud"] = cloud_val
                 body["id"] = thread_id
                 body["status"] = status_val
                 body.setdefault("title", "")
@@ -2483,6 +2488,8 @@ class SqliteBoardStore:
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body}
             elif op == "thread.send":
+                if thread_id == "ORCH":
+                    raise PermissionError("cannot send to reserved ORCH thread remotely")
                 if row is None:
                     raise KeyError(f"thread not found: {thread_id}")
                 disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)

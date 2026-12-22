@@ -24,6 +24,7 @@ class Capabilities:
 
 
 CLAUDE, CODEX, PI, ANTIGRAVITY, CLOUD, FIXTURE = "claude", "codex", "pi", "antigravity", "cloud", "fixture-agent"      # the names callers use (engines.CLAUDE), so no caller spells one
+AGY = "agy"                                                       # the Antigravity CLI's program name (a process to recognise, not an engine id)
 
 
 CAPS: dict[str, Capabilities] = {c.name: c for c in (
