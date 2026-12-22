@@ -252,6 +252,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     # Reconcile bounded due rows from pr-recovery.sqlite3 without racing pr_recovery.worker().
     pruned_keys: list[str] = []
     dispatched_prs: list[str] = []
+    acted_prs: list[str] = []                    # PRs the sweep merged or queued, with the head it saw
     checked_keys: set[str] = set()
     if pr_recovery._lock.acquire(blocking=False):
         try:
@@ -398,6 +399,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             )
             if res_c.get("changed"):
                 report["prReconciled"] += 1
+                acted_prs.append(f"merged {key}@{head[:12]}")
             continue
         if pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft"):
             continue
@@ -415,6 +417,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 can_queue = pr_sweep.idle(tid, allow_parked=True, pr_key=key)
             if can_queue and pr_sweep.queue(repo, cwd, info, tid):
                 report["prQueued"] += 1
+                acted_prs.append(f"queued {key}@{head[:12]}")
         elif reason in ("merge conflict", "Trunk ejection") and is_verified and branch:
             pr_recovery.track(repo, pr_num, tid, branch, base)
             if reason == "Trunk ejection":
@@ -423,7 +426,10 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 SqliteBoardStore.signal_prs(config.DATA, repo, {pr_num}, 0.0)
 
     if report["reconciled"] or report["pruned"] or report["trunkReconciled"] or report["prReconciled"] or report["prQueued"]:
-        store.log_decision({
+        # the same PRs at the same heads and the same counts is the sweep's earlier answer: logged once
+        fingerprint = json.dumps([dispatched_prs, pruned_keys, acted_prs, report["reconciled"], report["trunkReconciled"],
+                                  report["prReconciled"], report["prQueued"]])
+        store.log_decision_once({
             "thread": "BOARD",
             "decision": "watchdog-pr-recovery",
             "source": "watchdog",
@@ -435,7 +441,8 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             "trunkReconciled": report["trunkReconciled"],
             "prReconciled": report["prReconciled"],
             "prQueued": report["prQueued"],
-        })
+            "acted": acted_prs[:16],
+        }, fingerprint)
     return report
 
 
