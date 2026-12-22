@@ -294,7 +294,7 @@ class WhatReachedTheUser(unittest.TestCase):
 
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import brief_fill  # noqa: E402
+import brief_fill
 
 
 class TriageSize(unittest.TestCase):

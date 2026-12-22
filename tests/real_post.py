@@ -24,7 +24,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import brief_fill  # noqa: E402
+import brief_fill
 
 _CLIENT = r"""
 import json, sys
