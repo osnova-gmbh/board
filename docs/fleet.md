@@ -27,7 +27,11 @@ uv run python -I scripts/fleet.py delete board-2
 
 - **create** runs the deployment folder's create script (`deploy/vps/create_board_server.py`, one constant in
   `board/fleet.py`) with the name, key and admin address, plus anything after `--`, and records the address it
-  prints. Then run [Set it up](vps.md#set-it-up) and `deploy/linux/enable-tailnet.sh` as `docs/vps.md` describes.
+  prints. It works once that path exists (it does since the deployment folder became `deploy/vps`); without it,
+  `create` stops with "no create script at deploy/vps/...". Then run [Set it up](vps.md#set-it-up) and
+  `deploy/linux/enable-tailnet.sh` as `docs/vps.md` describes. `create` always passes `--admin-ip`, and `provision`
+  and `delete` reach the machine over SSH at the address `create` recorded, so the create script's tailnet-only mode
+  (`--no-public-ssh`) is not supported by the fleet tool yet.
 - **provision** pins the board's checkout on the machine to one full commit (`git checkout --detach`), runs
   `uv sync --no-dev` as the `board` user and restarts the service over SSH as root. A board that updates itself
   moves off its pin; `status` then says "not on its pin".
@@ -35,8 +39,9 @@ uv run python -I scripts/fleet.py delete board-2
   pinned commit.
 - **delete** asks the machine over SSH which threads have a live run (`scripts/running_threads.py`) and which git
   folders in the board user's home hold uncommitted changes or commits on no remote. It refuses while there is any,
-  and when it can't ask. Otherwise it retires the machine in the registry; remove the server itself with the
-  deployment folder's tools.
+  and when it can't ask. Otherwise it only marks the machine's registry entry as deleted: the deployment folder has
+  no delete script yet, so the server itself keeps running until you remove it by hand with the hosting provider's
+  console or CLI.
 
 ## Scaling
 
