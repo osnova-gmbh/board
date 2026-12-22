@@ -1,6 +1,7 @@
 """Build the two rolling scorecards once for each immutable snapshot."""
 
 from collections import Counter
+from typing import Any
 
 from . import cycle, measurements as m, periods, stats, statsview, tokenstats
 from .measurements import Row
@@ -175,6 +176,62 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
     )
 
 
+# Who decides, and the share each should have (percent of all decisions). The orchestrator's target is a range.
+TARGETS = {"engine": (80.0, 80.0), "orchestrator": (10.0, 15.0), "supervisor": (4.5, 4.5), "owner": (0.5, 0.5)}
+
+
+def _deciders(facts: Row, lo: float, hi: float, owner: int, work: set[str], filters: dict[str, list[str]]) -> Row:
+    """The split of decisions per decider. Engine: decision-log entries with source "engine" (the step checks among
+    them). Orchestrator: its runs, each of which answers events, cards or messages. Supervisors: their messages and the
+    holds, stops and other entries logged in a supervisor's name. Owner: the decisions that reached the owner."""
+    def keep(tid: Any) -> bool:
+        return not filters or str(tid or "") in work
+
+    engine = supervisor = 0
+    for d in facts.get("splitLines") or []:
+        if not (lo <= periods._at(d) < hi) or not keep(d.get("thread")):
+            continue
+        if d.get("source") == "engine":
+            engine += 1
+        elif str(d.get("source") or d.get("by") or "").startswith("supervisor:") and d.get("decision") != "relayed":
+            supervisor += 1       # a relayed call is the same act as the message or hold it made
+    supervisor += sum(1 for x in facts.get("stats", {}).get("supervisorMessages") or [] if lo <= x["at"] < hi and keep(x["thread"]))
+    orchestrator = sum(1 for r in facts.get("runList") or [] if r.get("kind") == "orchestrator" and lo <= r["at"] < hi)
+    counts = {"engine": engine, "orchestrator": orchestrator, "supervisor": supervisor, "owner": owner}
+    total = sum(counts.values())
+    shares = {k: (round(100 * v / total, 2) if total else None) for k, v in counts.items()}
+    return m.metric(
+        lo, hi, "%", "decision log", total, shares["owner"], numerator=owner, denominator=total,
+        counts=counts, shares=shares, targets={k: list(v) for k, v in TARGETS.items()},
+    )
+
+
+def _refusals(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> Row:
+    """Refused steps and starts per run start: the entries the log names refused, a denied step check, a start the queue gave up."""
+    def keep(tid: Any) -> bool:
+        return not filters or str(tid or "") in work
+
+    refused = sum(
+        1 for d in facts.get("splitLines") or []
+        if lo <= periods._at(d) < hi and keep(d.get("thread"))
+        and (str(d.get("decision") or "").endswith("-refused") or d.get("decision") == "queue-gave-up"
+             or (d.get("decision") == "step" and d.get("verdict") == "deny"))
+    )
+    starts = sum(1 for r in facts.get("runList") or [] if lo <= r["at"] < hi and keep(r.get("thread")))
+    return m.rate(lo, hi, "decision log", refused, starts, unit="/start", refusals=refused, starts=starts)
+
+
+def _card_wait(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> Row:
+    """Minutes a card waited for the owner, from its asking to the owner's answer (or to the day the run gave up on it).
+    A card without an end stamp is counted as missing; one still waiting is pending."""
+    cards = [c for c in facts.get("stats", {}).get("cards") or [] if lo <= c["at"] < hi and (not filters or c["thread"] in work)]
+    waits = [(c["end"] - c["at"]) / 60 for c in cards if c.get("end") and c["end"] >= c["at"]]
+    pending = sum(1 for c in cards if c.get("waiting"))
+    return m.metric(lo, hi, "min", "permission cards", len(waits), m.percentile(waits, 0.5),
+                    missing=len(cards) - len(waits) - pending, p90=m.percentile(waits, 0.9),
+                    pending=pending, cards=len(cards), totalMinutes=round(sum(waits), 1))
+
+
 def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | None = None) -> Row:
     filters = {k: v for k, v in (filters or {}).items() if v}
     work = statsview.work_threads(facts, lo, hi, filters)
@@ -219,6 +276,10 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
         agentHours=round(agent_hours, 1),
     )
     metrics["powerOfSwarm"] = _power_of_swarm(facts, rows, lo, hi, work, filters)
+    metrics["threadsPerDay"] = m.rate(lo, hi, "active work", len(work), round(days, 2), unit="/day")
+    metrics["deciderSplit"] = _deciders(facts, lo, hi, len(all_events), work, filters)
+    metrics["refusalsPerStart"] = _refusals(facts, lo, hi, work, filters)
+    metrics["cardWaitMinutes"] = _card_wait(facts, lo, hi, work, filters)
     via = Counter(e["via"] for e in facts["stats"]["answers"] if lo <= e["at"] < hi and (not filters or e["thread"] in work))
     generations = Counter(r.get("gen") or "unknown" for r in runs if lo <= r["at"] < hi)
     scope = sorted(generations)
