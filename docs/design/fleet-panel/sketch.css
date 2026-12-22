@@ -1,0 +1,70 @@
+/* Shared by the three Fleet panel sketches. board.css (the page's real styles) comes first; this file only adds what
+   a fleet panel needs, and points the fonts at the repository's own files so the sketches open straight from disk. */
+@font-face{font-family:"DM Sans";src:url("../../../static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000}
+@font-face{font-family:"JetBrains Mono";src:url("../../../static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800}
+@font-face{font-family:Newsreader;src:url("../../../static/fonts/newsreader.ttf") format("truetype");font-weight:200 800}
+
+/* outside the proposed UI: which sketch this is */
+.sk-bar{display:flex;flex-wrap:wrap;gap:4px 14px;padding:7px 23px;background:var(--wash);border-bottom:1px solid var(--line);font:400 10px var(--mono);color:var(--muted)}
+.sk-bar b{color:var(--ink);font-weight:500}
+/* the board's frame: chat panel on the left stays as it is, the fleet panel takes the workspace */
+.sk-frame{display:grid;grid-template-columns:342px minmax(0,1fr);gap:22px;padding:23px;align-items:start}
+.sk-panel{background:var(--paper);min-height:560px;padding:27px 25px;font-size:12px;color:var(--muted);line-height:1.6}
+.sk-panel strong{display:block;font:700 24px/1.2 var(--mono);letter-spacing:-.7px;color:var(--ink);margin-bottom:14px}
+.fleet{min-width:0;padding-top:4px}
+.fleet h1{margin:0;font-size:clamp(29px,3vw,43px);font-weight:400;letter-spacing:-1.7px;line-height:1.16}
+.fleet-head{display:flex;justify-content:space-between;align-items:center;gap:12px 25px;flex-wrap:wrap}
+.fleet-sub{margin:6px 0 16px;color:var(--muted);font-size:13px;line-height:1.7;max-width:70ch}
+.fleet button:focus-visible,.fleet [tabindex]:focus-visible{outline:3px solid #91ad89;outline-offset:2px}
+
+/* state: a dot and a word, never colour alone */
+.st{display:inline-flex;align-items:center;gap:6px;font:400 11px var(--mono);white-space:nowrap}
+.st i{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.st.healthy i{background:var(--green);box-shadow:0 0 0 3px #3b594822}
+.st.unhealthy i{background:#b3402f}.st.unhealthy{color:var(--warn-ink)}
+.st.provisioned i,.st.created i{background:transparent;border:1.5px solid var(--muted)}
+.st.draining i{background:var(--orange)}.st.draining{color:var(--orange-dark)}
+/* load: a thin bar with its number beside it */
+.load{display:flex;align-items:center;gap:8px;font:400 11px var(--mono);color:var(--muted);min-width:0}
+.load span.bar{flex:1 1 40px;min-width:40px;max-width:120px;height:6px;border:1px solid var(--btn-line);border-radius:3px;background:var(--field);overflow:hidden}
+.load span.bar b{display:block;height:100%;background:var(--green)}
+.load.hot span.bar b{background:var(--orange)}
+.mono-s{font:400 11px var(--mono);color:var(--muted);text-transform:none}
+.name{font:500 13px var(--mono);text-transform:none;color:var(--ink)}
+.tag{font:400 10px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:5px 4px 6px 3px;padding:1px 6px;white-space:nowrap}
+
+/* machine buttons: the board's own .act, a little taller for touch on a phone */
+.acts-m{display:flex;flex-wrap:wrap;gap:6px}
+.acts-m .act{min-height:30px;padding:4px 10px;font-size:12px}
+.act.danger{color:var(--warn-ink);border-color:var(--warn-line);background:var(--warn-bg)}
+.act.danger:hover:not(:disabled){background:#f0d9cb}
+@media (max-width:820px){.acts-m .act{min-height:44px;padding:6px 14px;font-size:13px}}
+
+/* autoscale controls */
+.auto{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;font-size:12px}
+.sw{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0;font:500 12px var(--sans);cursor:pointer}
+.sw .track{width:34px;height:20px;border:1.2px solid var(--btn-line);border-radius:11px;background:var(--btn);position:relative;flex:none;transition:background .15s}
+.sw .track::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--muted);transition:transform .15s,background .15s}
+.sw[aria-checked="true"] .track{background:var(--green);border-color:var(--green-dark)}
+.sw[aria-checked="true"] .track::after{transform:translateX(14px);background:var(--paper)}
+.step{display:inline-flex;align-items:center;gap:6px}
+.step label{font:400 10px var(--mono);color:var(--muted)}
+.step button{width:28px;height:28px;border:1px solid var(--btn-line);border-radius:5px 4px 6px 3px;background:var(--btn);font:400 15px/1 var(--sans);padding:0;display:grid;place-items:center}
+.step button:hover:not(:disabled){background:var(--btn-hover)}
+.step output{min-width:34px;text-align:center;font:500 12px var(--mono)}
+.auto.off .step,.auto.off .budget{opacity:.45;pointer-events:none}
+@media (max-width:820px){.step button{width:44px;height:44px}.sw{min-height:44px}}
+.budget{min-width:0}
+.budget .meter{height:6px;border:1px solid var(--btn-line);border-radius:3px;background:var(--field);overflow:hidden;margin-top:5px}
+.budget .meter b{display:block;height:100%;background:var(--green)}
+.budget .meter.over b{background:var(--orange)}
+
+/* answer line after a simulated action (the real panel would use the board's own status line) */
+.toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);max-width:calc(100vw - 24px);background:var(--ink);color:var(--paper);font:400 11px var(--mono);padding:8px 12px;border-radius:5px;z-index:60;text-transform:none}
+.toast[hidden]{display:none}
+.confirm{border:1px solid var(--warn-line);background:var(--warn-bg);color:var(--warn-ink);border-radius:5px;padding:10px 12px;font-size:12px;line-height:1.55;margin:8px 0}
+.confirm .acts-m{margin-top:8px}
+.empty-note{padding:28px 10px;text-align:center;color:var(--muted);font-size:12px}
+.wrapfix{overflow-wrap:anywhere;min-width:0}
+/* narrow: the board puts the chat panel above the list; the sketch shows only the fleet panel */
+@media (max-width:820px){.sk-frame{display:block;padding:12px}.sk-panel{display:none}.sk-bar{padding:7px 12px}}
