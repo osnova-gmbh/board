@@ -1284,22 +1284,6 @@ def test_discovery_published_examples_follow_the_evidence_format_and_decide_as_s
                 assert entry["rejection_contains"] in why
 
 
-def test_chromium_probe_honours_an_installed_board_chromium(tmp_path, monkeypatch):
-    """BOARD_CHROMIUM names the browser the browser tests launch: an executable there counts as available, and a
-    missing or non-executable path does not (it never falls back to Playwright's own download)."""
-    chrome = tmp_path / "chrome"
-    chrome.write_text("#!/bin/sh\n", encoding="utf-8")
-    chrome.chmod(chrome.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("BOARD_CHROMIUM", str(chrome))
-    assert pre_pr_check.playwright_chromium_available() is True
-    monkeypatch.setenv("BOARD_CHROMIUM", str(tmp_path / "missing"))
-    assert pre_pr_check.playwright_chromium_available() is False
-    if os.name != "nt":                      # Windows has no executable bit
-        chrome.chmod(0o644)
-        monkeypatch.setenv("BOARD_CHROMIUM", str(chrome))
-        assert pre_pr_check.playwright_chromium_available() is False
-
-
 def test_light_selection_keeps_users_of_a_changed_helper_and_names_what_it_leaves(tmp_path: pathlib.Path) -> None:
     """A broken shared helper must fail the light run, and what light leaves to main shows as a deferred risk."""
     _origin, local = _setup_mini_repo(tmp_path)

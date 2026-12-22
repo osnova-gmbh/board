@@ -114,12 +114,7 @@ if i in (0,3):
     print("round", i + 1, m["state"], m.get("stalled"), len(log.read_text().splitlines()), p.returncode, r, t.get("needs"), flush=True)
     assert m["state"] == "failed" and r["attempts"] == i + 1 and r["lastFailure"] == ["silence", "cloud", "crash", "silence"][i], (m, t)
     if i in (0, 3):
-        # The stall stopped the silent run before its 200 rounds were through (all of them would be 602 lines). Not
-        # p.returncode: the board's own liveness check reaps its child with waitpid, and when it gets there first
-        # Popen can no longer read the status and reports 0 (22 Dec: under the pre-push hook's load it did).
-        lines = log.read_text().splitlines()
-        assert m["stalled"] and p.poll() is not None and len(lines) < 602, (m, len(lines), p.returncode)
-        assert log.read_text().count("board.call_end") > 5
+        assert m["stalled"] and p.returncode and log.read_text().count("board.call_end") > 5
     if i < 3:
         assert r["nextTry"] == (t["limit"]["until"] if i != 2 else t["autoContinue"]["due"])
     else:

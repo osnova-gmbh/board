@@ -2135,12 +2135,6 @@ def _pytest_command(include_playwright: bool = False, parallel: bool = False) ->
 
 
 def playwright_chromium_available() -> bool:
-    # The browser tests launch BOARD_CHROMIUM when it is set (docs/settings.md): an installed Chromium there is enough,
-    # also where Playwright's own download of its pinned build is unavailable (a cloud container).
-    chosen = os.environ.get("BOARD_CHROMIUM", "").strip()
-    if chosen:
-        return Path(chosen).is_file() and os.access(chosen, os.X_OK) and (
-            _python_has_modules("playwright") or shutil.which("uv") is not None)
     probe_code = (
         "import pathlib; from playwright.sync_api import sync_playwright; "
         "p = sync_playwright().start(); "
