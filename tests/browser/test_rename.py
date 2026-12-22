@@ -1,6 +1,7 @@
 """The shipped row menu renames through HTTP and preserves the title on reload."""
 import os
 import sys
+import time
 from uuid import uuid4
 from pathlib import Path
 
@@ -42,6 +43,13 @@ class RenameBrowser(HTTPBoard):
                 page.reload()
                 page.locator('[data-f="all"]').click()
                 expect(row).to_contain_text("Renamed work")
-                self.assertEqual(self.snapshot()["threads"]["T5"]["title"], "Renamed work")
+                # The page shows the new title as soon as the board publishes it, a moment before the database write
+                # lands: wait for the stored title instead of reading it once.
+                deadline = time.monotonic() + 10
+                title = self.snapshot()["threads"]["T5"]["title"]
+                while title != "Renamed work" and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    title = self.snapshot()["threads"]["T5"]["title"]
+                self.assertEqual(title, "Renamed work")
             finally:
                 browser.close()
