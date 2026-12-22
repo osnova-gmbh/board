@@ -136,7 +136,8 @@ class ServerRestart(FullBoard):
     def test_real_restart_preserves_cookie_and_canonical_state_and_releases_old_port_lock(self):
         before_pid = self.until(self.server_pid, lambda pid: isinstance(pid, int))
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'durable before restart'})
-        before = self.snapshot()['threads']['T5']
+        # the server saves on a background writer thread: the answer comes before the commit
+        before = self.until(self.snapshot, lambda state: state['threads']['T5']['title'] == 'durable before restart')['threads']['T5']
         self.request('/api/restart', {})
         self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != before_pid)
         _, raw = self.until(lambda: self.request('/api/state'))
@@ -144,7 +145,7 @@ class ServerRestart(FullBoard):
         self.assertEqual(self.snapshot()['threads']['T5']['title'], before['title'])
         # The old cookie remains valid, and the replacement can perform and persist writes.
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'durable after restart'})
-        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'durable after restart')
+        self.until(self.snapshot, lambda state: state['threads']['T5']['title'] == 'durable after restart')
         self.assertFalse(list((self.data / 'runtime').glob('session-*')), 'session handoff was not consumed')
         self.assertFalse(self.evaluate('from board import peers; '
                                       'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid))

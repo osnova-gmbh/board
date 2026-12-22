@@ -44,12 +44,18 @@ class ClosedRows(FullBoard):
         time.sleep(3)         # past the start-up sweep
 
     def check_closed_and_open_rows(self):
-        tabs = self.tabs()
+        # open threads move between tabs on their own while the orchestrator decides: compare counts and tabs
+        # taken together, and wait for a moment when the two reads agree
+        def both():
+            return self.tabs(), self.counts()
+
+        def agree(pair):
+            tabs, counts = pair
+            return all(counts[tab] == sum(1 for v in tabs.values() if v == tab) for tab in ('working', 'done', 'paused'))
+
+        tabs, counts = self.until(both, agree)
         self.assertEqual((tabs['T5'], tabs['D2'], tabs['D1'], tabs['D3']), ('done',) * 4)
         self.assertEqual(tabs['H'], 'paused')
-        counts = self.counts()
-        for tab in ('working', 'done', 'paused'):
-            self.assertEqual(counts[tab], sum(1 for v in tabs.values() if v == tab), (tab, tabs))
         self.assertGreaterEqual(counts['done'], 2)
         by_id = {m['id']: m for m in self.snapshot()['messages']}
         self.assertEqual((by_id['old']['state'], by_id['held1']['state'], by_id['del1']['state']), ('queued', 'held', 'deleted'))
@@ -79,11 +85,11 @@ class ClosedRows(FullBoard):
         self.addCleanup(self.request, '/api/stop', {'thread': 'D2'})
         tabs = self.until(self.tabs, lambda t: t['D2'] == 'working')
         self.assertEqual(tabs['T5'], 'done')
-        self.assertEqual(self.counts()['working'], sum(1 for v in tabs.values() if v == 'working'))
+        self.until(lambda: (self.tabs(), self.counts()), lambda pair: pair[1]['working'] == sum(1 for v in pair[0].values() if v == 'working'))
         self.request('/api/stop', {'thread': 'D2'})
         tabs = self.until(self.tabs, lambda t: t['D2'] != 'working')
         self.assertEqual(tabs['T5'], 'done')
-        self.assertEqual(self.counts()['working'], sum(1 for v in tabs.values() if v == 'working'))
+        self.until(lambda: (self.tabs(), self.counts()), lambda pair: pair[1]['working'] == sum(1 for v in pair[0].values() if v == 'working'))
 
 
 class RelayReopenOnAClosedBoard(FullBoard):
