@@ -1731,7 +1731,7 @@ class H(BaseHTTPRequestHandler):
                 if agent:
                     self._authed = False
                     self._agent_refused(agent, "an agent used the board's cookie on")
-            if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit"):
+            if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit", "/api/threads/place"):
                 # The actual socket owner must be a browser outside Board run trees.
                 self._authed = agent == "" and self._browser()
             if not self._authed and self.path not in AGENT_PATHS and not (

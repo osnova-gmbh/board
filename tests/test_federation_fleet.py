@@ -182,6 +182,11 @@ def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirr
     # only the page places a thread: another thread's agent is refused before anything is sent
     code, _ = post("/api/threads/place", {"board": NODE, "first_message": "x"}, agent="T5")
     assert code == 403
+    # the page's cookie alone is not enough: the request must come from the owner's own browser (same-origin fetch)
+    code, _, _ = post.request("/api/threads/place", {"board": NODE, "first_message": "x"},
+                              headers={"Sec-Fetch-Site": "cross-site"})
+    assert code == 403
+    assert rt.repository.list_outbox() == []
     code, body = post("/api/threads/place", {"board": "node-z", "first_message": "x"})
     assert code == 409 and "node-z" in body["error"]
 
