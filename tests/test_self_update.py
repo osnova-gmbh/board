@@ -365,7 +365,9 @@ class SelfUpdate(unittest.TestCase):
         self.assertIn("work/other-change", text)
         self.assertIn("set to run main", text)
         self.assertIn("Nothing was started", text)
-        self.assertEqual(selfupdate.health_info()["branchMismatch"], text)
+        shown = selfupdate.health_info()["branchMismatch"]
+        self.assertIn("work/other-change", shown)
+        self.assertNotIn("Nothing was started", shown)
 
     def test_detached_folder_is_refused(self):
         git(self.live, "switch", "-q", "--detach", "HEAD")

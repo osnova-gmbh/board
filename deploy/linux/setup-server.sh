@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
 # Sets up a fresh Ubuntu 24.04 server to run a board as a systemd service (docs/vps.md). Run it as root on the server;
 # Stage the reviewed deployment bundle under /root/board-deploy as described in docs/vps.md before every update.
-#   BOARD_BRANCH=main bash /root/board-deploy/setup-server.sh
-# What it does: system packages (git, gh, Node 22, Tailscale, Azure CLI, hcloud, build tools), a `board` user without
-# sudo, uv, Claude Code, Codex and Antigravity for that user, the board's checkout in the board user's home, ~/board (BOARD_BRANCH,
-# default main), its data in ~/board-data, the board.service unit, and the board-relay command. It signs
-# nothing in: the owner signs in to Tailscale, GitHub, Claude, Codex, Antigravity, Azure and Hetzner afterwards
-# (docs/vps.md, "Sign-ins").
+#   BOARD_COMMIT=<full 40-character commit> bash /root/board-deploy/setup-server.sh
+# BOARD_COMMIT installs exactly that commit (a detached checkout, verified afterwards). Without it, BOARD_BRANCH (default
+# main) is followed as before: only for a machine that is not a fleet machine.
+# What it does: system packages (git, gh, Node 22, Tailscale, Azure CLI, build tools), a `board` user without
+# sudo, uv, Claude Code, Codex and Antigravity for that user, the board's checkout in the board user's home, ~/board, its
+# data in ~/board-data, the board.service unit, and the board-relay command. It signs nothing in: the owner signs in to
+# Tailscale, GitHub, Claude, Codex, Antigravity and Azure afterwards (docs/vps.md, "Sign-ins"). The machine never holds
+# the VPS provider's API token: no provider CLI is installed, and one left by an earlier setup is removed.
 set -euo pipefail
 
 BOARD_REPO=${BOARD_REPO:-https://github.com/osnova-gmbh/board.git}
 BOARD_BRANCH=${BOARD_BRANCH:-main}
+BOARD_COMMIT=${BOARD_COMMIT:-}
 U=board
 D=/root/board-deploy
 
+if [ -n "$BOARD_COMMIT" ] && ! [[ $BOARD_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+    echo "BOARD_COMMIT must be a full 40-character commit hash" >&2; exit 1
+fi
+[[ $BOARD_BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "BOARD_BRANCH holds a character a branch name does not" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
 # Only consume files from the administrator's verified bundle, even after the board checkout changes.
 cd "$D"
-for file in . setup-server.sh enable-tailnet.sh board.service board-relay hcloud-use-token; do
+for file in . setup-server.sh enable-tailnet.sh board.service board-relay; do
     mode=$(stat -c %a "$file")
     [[ ! -L "$file" && $(stat -c %u "$file") == 0 ]] && (( (8#$mode & 022) == 0 )) ||
         { echo "unsafe deployment file: $file" >&2; exit 1; }
@@ -50,16 +57,8 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microso
 apt-get update -q
 apt-get install -y -q gh nodejs tailscale azure-cli
 systemctl enable --now tailscaled
-# hcloud (so the board can make more servers): the release archive, checked against its published checksums
-arch=$(dpkg --print-architecture)
-tmp=$(mktemp -d)
-curl -fsSL -o "$tmp/hcloud.tar.gz" "https://github.com/hetznercloud/cli/releases/latest/download/hcloud-linux-$arch.tar.gz"
-curl -fsSL -o "$tmp/checksums.txt" "https://github.com/hetznercloud/cli/releases/latest/download/checksums.txt"
-want=$(awk -v f="hcloud-linux-$arch.tar.gz" '$2 == f {print $1}' "$tmp/checksums.txt")
-[ -n "$want" ] && [ "$(sha256sum "$tmp/hcloud.tar.gz" | cut -d' ' -f1)" = "$want" ] || { echo "hcloud checksum mismatch" >&2; exit 1; }
-tar -xzf "$tmp/hcloud.tar.gz" -C "$tmp" hcloud
-install -m 0755 "$tmp/hcloud" /usr/local/bin/hcloud
-rm -rf "$tmp"
+# a fleet machine never holds the provider's API token: no provider CLI or token helper, also not from an older setup
+rm -f /usr/local/bin/hcloud /usr/local/bin/hcloud-use-token
 # security updates install themselves; the server reboots for them at 04:00 when one needs it (the board comes back)
 cat > /etc/apt/apt.conf.d/52board-unattended <<'EOF'
 Unattended-Upgrade::Automatic-Reboot "true";
@@ -96,14 +95,19 @@ as_board 'command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh
 as_board 'npm config set prefix ~/.npm-global && npm install -g --no-fund --no-audit @anthropic-ai/claude-code@latest @openai/codex@latest'
 # Antigravity's own installer (antigravity.google) puts agy in ~/.local/bin
 as_board 'command -v agy >/dev/null || curl -fsSL https://antigravity.google/cli/install.sh | bash'
-as_board 'for c in claude codex agy hcloud az gh; do printf "%s: " "$c"; command -v "$c" || echo missing; done'
+as_board 'for c in claude codex agy az gh; do printf "%s: " "$c"; command -v "$c" || echo missing; done'
 as_board 'git config --global user.name >/dev/null || git config --global user.name "Board on $(hostname)"'
 as_board 'git config --global user.email >/dev/null || git config --global user.email "board@$(hostname).invalid"'
 
-step "the board's checkout ($BOARD_BRANCH)"
+step "the board's checkout (${BOARD_COMMIT:-$BOARD_BRANCH})"
 # an existing checkout moves to BOARD_BRANCH and takes GitHub's newer commits; a branch GitHub doesn't have yet (one
 # brought over as a git bundle) stays as it is
-as_board "set -e; if [ -d ~/board/.git ]; then cd ~/board; git fetch -q origin || echo 'warning: no fetch from origin'; git checkout -q $BOARD_BRANCH; if git rev-parse -q --verify origin/$BOARD_BRANCH >/dev/null; then git merge -q --ff-only origin/$BOARD_BRANCH; else echo 'note: origin has no $BOARD_BRANCH: the local branch stays'; fi; else git clone -q --branch $BOARD_BRANCH $BOARD_REPO ~/board; fi; git -C ~/board log --oneline -1"
+if [ -n "$BOARD_COMMIT" ]; then
+    # exactly the reviewed commit: fetched by its hash, checked out detached, and compared afterwards
+    as_board "set -e; [ -d ~/board/.git ] || git clone -q --no-checkout $BOARD_REPO ~/board; cd ~/board; git fetch -q origin $BOARD_COMMIT; git checkout -q --detach $BOARD_COMMIT; [ \"\$(git rev-parse HEAD)\" = $BOARD_COMMIT ] || { echo 'checkout is not $BOARD_COMMIT' >&2; exit 1; }; git log --oneline -1"
+else
+    as_board "set -e; if [ -d ~/board/.git ]; then cd ~/board; git fetch -q origin || echo 'warning: no fetch from origin'; git checkout -q $BOARD_BRANCH; if git rev-parse -q --verify origin/$BOARD_BRANCH >/dev/null; then git merge -q --ff-only origin/$BOARD_BRANCH; else echo 'note: origin has no $BOARD_BRANCH: the local branch stays'; fi; else git clone -q --branch $BOARD_BRANCH $BOARD_REPO ~/board; fi; git -C ~/board log --oneline -1"
+fi
 as_board 'cd ~/board && uv sync --no-dev -q && .venv/bin/python -c "import pydantic, cryptography; print(\"python ok\")"'
 
 step "service and relay command"
@@ -112,7 +116,6 @@ install -d -m 0755 /etc/board
 sed "s|@BOARD_HOME@|$BH|g" "$D/board.service" > /etc/systemd/system/board.service
 chmod 0644 /etc/systemd/system/board.service
 install -m 0755 "$D/board-relay" /usr/local/bin/board-relay
-install -m 0755 "$D/hcloud-use-token" /usr/local/bin/hcloud-use-token
 systemctl daemon-reload
 systemctl enable board >/dev/null
 systemctl restart board
@@ -131,7 +134,7 @@ fi
 cat <<EOF
 
 Next (docs/vps.md):
-  1. tailscale up                 the owner signs the server in to their tailnet (a link to open)
+  1. tailscale up                 only when cloud-init has not joined the tailnet already (docs/vps.md)
   2. bash /root/board-deploy/enable-tailnet.sh     page and app at https://<server>.<tailnet>.ts.net
-  3. as $U: gh, claude, codex, agy, az and hcloud sign-ins (docs/vps.md: the owner signs in; nobody else sees the codes)
+  3. as $U: gh, claude, codex, agy and az sign-ins (docs/vps.md: the owner signs in; nobody else sees the codes)
 EOF
