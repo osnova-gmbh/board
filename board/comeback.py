@@ -153,7 +153,7 @@ def probe(eng: str) -> bool:
                         del current[name]
                 line = f"{eng} is back: a probe call worked before the reset its notice named ({secs} s)"
                 store.state.setdefault("restEvents", []).append(
-                    {"thread": "ORCH", "kind": "rest",
+                    {"thread": "BOARD", "kind": "rest",     # events.record_event drops anything about ORCH itself
                      "line": line + "; its threads can run on it again. Nothing for the user to do"})
         if cleared:
             LOG.info("%s", line)

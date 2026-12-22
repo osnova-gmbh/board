@@ -206,7 +206,13 @@ def test_only_the_key_gets_a_call_made_and_only_the_three_calls_of_a_run(stage):
     for action in ("run", "update", "list", "get", "create_webhook_trigger"):
         with pytest.raises(cloud_helper.Unavailable, match="only create, list_runs, get_run_log"):
             cloud_helper.call(stage.file, {"action": action, "trigger_id": "trig_abc"}, 10)
+    # an update goes through only to switch a trigger off: never to change its prompt, schedule or anything else
+    for body in ({"enabled": True}, {"enabled": False, "name": "x"}, {"job_config": {}}, {}):
+        with pytest.raises(cloud_helper.Unavailable, match="switching a trigger off"):
+            cloud_helper.call(stage.file, {"action": "update", "trigger_id": "trig_abc", "body": body}, 10)
     assert stage.records() == []                             # nothing reached a Claude Code
+    off = cloud_helper.call(stage.file, {"action": "update", "trigger_id": "trig_abc", "body": {"enabled": False}}, 30)
+    assert off.startswith("HTTP 200"), off
 
 
 def test_a_new_session_whose_answer_was_lost_is_not_made_a_second_time(stage):

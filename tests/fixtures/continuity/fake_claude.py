@@ -387,12 +387,20 @@ def trigger_answer(c, inp, direct=False):
         made.parent.mkdir(parents=True, exist_ok=True)
         n = int(made.read_text() or 0) + 1 if made.exists() else 1
         made.write_text(str(n))
+        with (made.parent / "triggers.txt").open("a", encoding="utf-8") as f:     # the triggers made, in order
+            f.write(trig + "\n")
         if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
             save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
         return 200, json.dumps({"trigger": {"id": trig}}), None
+    if action == "update":
+        calls = pathlib.Path(c["dir"]) / "updates.jsonl"
+        calls.parent.mkdir(parents=True, exist_ok=True)
+        with calls.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"trigger": inp.get("trigger_id"), "body": inp.get("body")}) + "\n")
+        return 200, json.dumps({"trigger": {"id": inp.get("trigger_id"), **(inp.get("body") or {})}}), None
     if action == "list_runs":
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         return 200, json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]}), None

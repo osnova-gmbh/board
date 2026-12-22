@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import assessments, agents, buttons, continuity, engines, events, fence, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, config, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -32,6 +32,18 @@ def summarize_then_settle(msg: Message) -> None:
         summary_landed(msg)
 
 
+def summary_engines(thread_eng: Any = "") -> list[str]:
+    """The engines a summary may use: the configured order for work (continuity.order), else the thread's own engine or
+    the primary one. An engine the settings left out is never started for it."""
+    configured = continuity.order("work") if continuity.enabled() else []
+    if not configured:
+        if not isinstance(config.settings().get("agents"), str):
+            # the settings name no engine at all: every engine this PC has may write the note, the paid one last
+            return continuity.paid_last([engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI])
+        configured = [str(thread_eng or "") or agents.agents_engine()]
+    return list(dict.fromkeys(configured))
+
+
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
     with store.lock:
@@ -39,26 +51,33 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     if agents.fixture_enabled() and (agents.own_engine("summary") == engines.FIXTURE or thread_eng == engines.FIXTURE):
         chain: list[str] = [engines.FIXTURE]
     else:
-        preferred = continuity.order("work") if continuity.enabled() else []
-        fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
-        chain = list(dict.fromkeys([*preferred, *fallback]))
+        chain = summary_engines(thread_eng)
+    skipped: list[str] = []
     for engine in chain:
         try:
-            if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
+            why = ("out of the account" if continuity.is_out(engine) else continuity.over_cap(engine, tid)
+                   or agents.engine_missing(engine))
+            if why:
+                skipped.append(f"{engine}: {why}")
                 continue
             driver = engines.get(engine)
             # A report needs no access to the board's live data or the worktree.
             with tempfile.TemporaryDirectory(prefix="board-summary-", ignore_cleanup_errors=True) as cwd:
                 reply, info = driver.ask(prompt, cwd, summary_thread=tid)
             if info.get("usage_limit") or info.get("error"):
+                skipped.append(f"{engine}: {'usage limit' if info.get('usage_limit') else 'failed'}")
                 continue
             note = note_from_reply(reply)
             if note["summary"]:
                 return note
+            skipped.append(f"{engine}: empty note")
         except Exception as error:
             logging.getLogger(__name__).warning("summary_note failed (%s)", type(error).__name__)
+            skipped.append(f"{engine}: {type(error).__name__}")
             continue
-    raise RuntimeError("no summary engine returned a usable note")
+    reason = "; ".join(skipped) or "no engine is configured for it"
+    logging.getLogger(__name__).info("no summary written: %s", reason)
+    raise RuntimeError("no summary engine of the configured order returned a usable note (" + reason + ")")
 
 
 def summarize(msg):
@@ -199,7 +218,10 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
+        # a live trial is ordered for operational changes only: never to a research or read-only report thread from its
+        # note (the decision path orders it where a research thread measurably changed code: decisions.changed_code)
+        gap = assessments.verification_gap(tid, answer, note) \
+            if t.get("kind") not in ("probe", "review") and not followups.is_research(t) else ""
         if gap:
             t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
                                  "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}

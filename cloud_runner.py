@@ -444,6 +444,15 @@ def api_json(body):
     return json.JSONDecoder().raw_decode(body[body.index("{"):])[0]
 
 
+def read_log(body):
+    """get_run_log's lines from an answer that says it worked. An answer that does not start with a 2xx status (HTTP 500,
+    a refusal, text with no status) is no log: it is never an empty one, and never a sign that the session is alive."""
+    status = re.match(r"\s*HTTP (\d{3})\b", body)
+    if not status or not status[1].startswith("2"):
+        raise RuntimeError(status[0].strip() if status else "no HTTP status in the answer: " + body[:100])
+    return log_lines(body)
+
+
 def log_lines(body):
     """get_run_log's condensed lines: (time, kind, text), oldest first."""
     out = []
@@ -624,6 +633,19 @@ def skills_loaded(check, lines):
     return ""
 
 
+def switch_off(cfg, trig, why):
+    """Switch off a cloud task (trigger) this run gives up on, so the cloud never fires it again. 22 Dec: a launch the
+    cloud refused ("too many tasks") or that never showed a session left its trigger enabled; the cloud kept firing it
+    (its next run time moved on), so each refusal added a launch that competed for the very slots the board waited for.
+    Only triggers whose session never started come here: a started session's trigger is the thread's own and stays.
+    Best effort: a failed call is said and never ends the run."""
+    try:
+        api_json(remote(cfg["claude"], {"action": "update", "trigger_id": trig, "body": {"enabled": False}}))
+        say(f"· the cloud task {trig} is switched off ({why}): the cloud does not fire it again")
+    except Exception as e:                       # the run goes on whatever this call does
+        say(f"· the cloud task {trig} could not be switched off ({str(e)[:120]}); the cloud may fire it again")
+
+
 def start(cfg):
     """A new cloud session with every repository: returns (session id, url, trigger id)."""
     check = cfg.get("skills_check")
@@ -658,18 +680,28 @@ def start(cfg):
                 found = runs[0]
                 break
         if found is None:
+            switch_off(cfg, trig, "no session")
             raise RuntimeError(f"the cloud task {trig} never started a session")
         sid = "session_" + found["id"].split("_", 1)[1]
         url = found.get("url") or f"https://claude.ai/code/{sid}"
         lines: list[tuple[str, str, str]] = []
+        unread = ""
         for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
-            lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+            try:
+                lines = read_log(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+            except RuntimeError as e:             # a log that can't be read is not an empty one: ask again
+                unread, lines = str(e)[:200], []
+                time.sleep(READY_POLL)
+                continue
+            unread = ""
             # a sandbox the cloud refused ("env[error] Too many tasks at once"): the session never runs and is
             # archived, so nothing may go into it
             refused = next((t for _, k, t in lines if k.startswith("env[error]") and BUSY.search(t)), "")
             if refused or any(k == "result" for _, k, _ in lines):
                 break
             time.sleep(READY_POLL)
+        if unread:                                # the last read failed: nothing is known of the session's opening
+            raise RuntimeError(f"the new cloud session {sid} could not be read ({unread})")
         if not refused:
             if check:
                 why = skills_loaded(check, lines)
@@ -678,6 +710,7 @@ def start(cfg):
                     finish("core skills did not load", error=True)
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
+        switch_off(cfg, trig, "refused")              # its session was refused: the next try is a new trigger
         if cfg.get("overflow"):
             # the board starts the thread on its other subscription cloud instead of waiting here (board/cloudoverflow.py)
             say(f"· the cloud refused the new session ({refused[:120]}); the board starts the thread on another cloud")
@@ -714,10 +747,7 @@ def read_since(cfg, sid, since):
         if body.startswith(("HTTP 4", "HTTP 5")) and re.search(rf"cloud session {re.escape(sid)} is archived\b", body[:500], re.I):
             raise SessionArchived(f"cloud session {sid} is archived")
         # A failed page is not an empty log. Retry the whole read without relaying the error body.
-        status = re.match(r"HTTP (\d{3})\b", body)
-        if status and not status[1].startswith("2"):
-            raise RuntimeError(status[0])
-        page = log_lines(body)
+        page = read_log(body)
         lines = page + lines
         try:
             cursor = api_json(body).get("next_cursor")

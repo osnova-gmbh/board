@@ -19,7 +19,7 @@ def evidence(tmp_path, monkeypatch):
     config = own.config
     data = tmp_path / "data"
     logs = data / "logs"
-    logs.mkdir(parents=True)
+    logs.mkdir(parents=True, exist_ok=True)   # importing board above may already have made it (under BOARD_DATA)
     monkeypatch.setattr(config, "DATA", data)
     monkeypatch.setattr(config, "LOGS", logs)
     monkeypatch.setattr(store, "DECISIONS_LOG", data / "decisions.jsonl")

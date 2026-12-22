@@ -73,6 +73,8 @@ if args[:2] == ["api", "user"]:
 if args[:2] == ["api", "repos/osnova-gmbh/board"]:
     reply({"default_branch": state["default"]})
 if args[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]:
+    if state.get("branch_sleep"):                      # a read that outlasts the caller's deadline: a real timeout
+        time.sleep(float(state["branch_sleep"]))
     failures = state.get("branch_failures") or []   # one stderr text per failing read, consumed in order; "" = bad JSON
     if failures:
         state["branch_failures"] = failures[1:]

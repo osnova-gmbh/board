@@ -756,6 +756,8 @@ def _fix_place(repo: str, cwd: str) -> dict[str, str]:
     if not origin:
         return {"cwd": cwd, "why": f"{repo} is not a repository the board clones into a cloud session"}
     engine, provider = pr_sweep._repair_engine()
+    if not engine:
+        return {"cwd": "", "why": pr_sweep.NO_REPAIR_ENGINE}
     return {"cwd": origin, "engine": engine, "provider": provider}
 
 
@@ -933,7 +935,7 @@ def _dispatch_claimed(signal, cwd, existing_tid, earlier, lease):
     place = _fix_place(repo, cwd)
     work_cwd = place["cwd"]
     if not work_cwd:
-        return {"action": "skipped", "key": key, "reason": "no-cwd", "thread": ""}
+        return {"action": "skipped", "key": key, "reason": place.get("why") or "no-cwd", "thread": ""}
     # in the cloud like any thread the board makes (pr_sweep's repairs); on this PC only with the reason on its row
     placed: dict[str, Any] = ({"engine": place["engine"], "cloud": True, "cloudProvider": place["provider"]}
                               if place.get("engine") else {"localWhy": place["why"]})

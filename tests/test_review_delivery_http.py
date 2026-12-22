@@ -144,11 +144,22 @@ class ReviewDelivery(PolicyDecisionBoard):
     def test_a_reply_in_the_retired_verdict_format_is_no_verdict_and_starts_no_fix(self):
         """Only the final VERDICT block can authorize a pass or a fix; the retired MUST FIX / SHOULD FIX lines cannot."""
         tid, _ = self.finish_review("The retry loop never ends when the server is down.\nVERDICT: concerns\nMUST FIX: the retry loop\nSHOULD FIX: nothing")
+        result = next(d for d in self.decisions() if d["decision"] == "review-result")
+        self.assertEqual((result["passed"], result["must_count"], result["failed"]), (False, 0, True))
+        # A review without a verdict hands the next step to the orchestrator, which decides on its own thread after
+        # reviewDone is saved. Its decision is awaited, never raced: the seeded decider continues with the thread's
+        # own LEFT work, and that one launch must be the orchestrator's order, not a fix of the retired findings.
+        self.until(self.decisions, lambda ds: any(d.get("thread") == "T5" and d.get("decision") == "continue" for d in ds))
+        calls = self.until(lambda: self.records(self.calls), lambda rows: sum(r["kind"] == "run" for r in rows) >= 2)
         state = self.snapshot()
         self.assertFalse(any(m.get("reviewFix") == tid for m in state["messages"]))
         self.assertNotIn("reviewOk", state["threads"]["T5"])
         self.assertFalse(state["threads"][tid].get("reviewPassed"))
-        self.assertEqual(sum(r["kind"] == "run" for r in self.records(self.calls)), 1)
+        self.assertEqual(sum(r["kind"] == "run" for r in calls), 2)
+        [order] = [m for m in state["messages"] if m["thread"] == "T5" and m.get("by_orch")]
+        self.assertTrue(order["text"].startswith("Decision: Wire the parser"))
+        self.assertNotIn("retry loop", order["text"])
+        self.assertEqual(sum(d.get("thread") == "T5" and d.get("decision") == "continue" for d in self.decisions()), 1)
 
     def test_actual_must_fix_starts_even_when_the_reviewer_asks_for_a_user_merge(self):
         tid, _ = self.finish_review(

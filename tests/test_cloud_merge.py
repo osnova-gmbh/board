@@ -82,7 +82,8 @@ class CloudMerge(BoardCase):
             "pr": self.pr, "protection": self.protection, "default": self.default, "base": self.base,
             "behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main")),
             "remote_error": self.remote_error, "hold": self.hold,
-            "branch_failures": getattr(self, "branch_failures", [])}), encoding="utf-8")
+            "branch_failures": getattr(self, "branch_failures", []),
+            "branch_sleep": getattr(self, "branch_sleep", 0)}), encoding="utf-8")
 
     def gh_calls(self):
         return [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
@@ -403,6 +404,67 @@ class CloudMerge(BoardCase):
         self.assertFalse(res["ok"])
         self.assertIn("HTTP 500", res["reason"])
         self.assertEqual(self.mutations, [])
+
+    def test_every_kind_of_failed_branch_read_is_temporary_and_recovers_without_a_stand_in_text(self):
+        # 404, 403, 5xx and a malformed body through the real gh subprocess; each is retried to the bound, named,
+        # flagged temporary for the board's own re-look, merges nothing, and the same read recovers on its last try.
+        for failure, named in (("HTTP 404: Not Found", "HTTP 404"), ("HTTP 403: Resource not accessible", "no permission (HTTP 403)"),
+                               ("HTTP 503: Service Unavailable", "HTTP 503"), ("malformed", "no protected flag")):
+            with self.subTest(failure=failure):
+                self.log_file.write_text("", encoding="utf-8")
+                self.branch_failures = [failure] * 3
+                info = {}
+                with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)):
+                    res = self.request_merge()
+                    self.publish_github_state()                           # the scripted failures are used up: script them again
+                    why, mode = self.cm.landing_gate("osnova-gmbh/board", 12, self.sha, str(self.repo), "main",
+                                                     [{"allow": ["admin-merge"]}], self.pr, "direct", info)
+                self.assertFalse(res["ok"])
+                self.assertIn(named, res["reason"])
+                self.assertIn(named, why)
+                self.assertTrue(info.get("mergeTemporary"))
+                self.assertEqual(mode, "")
+                self.assertEqual(len(self.branch_reads()), 6)             # three reads for the request, three for the direct gate call
+                self.assertEqual(self.mutations, [])
+                self.branch_failures = [failure] * 2                   # recovers on the third read: the merge proceeds
+                self.log_file.write_text("", encoding="utf-8")
+                with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)):
+                    self.assertTrue(self.request_merge()["ok"])
+                self.assertEqual(len(self.branch_reads()), 3)
+                self.assertEqual(len(self.mutations), 1)
+
+    def test_a_branch_read_that_really_times_out_is_named_and_never_merges(self):
+        from board import policy
+        self.branch_sleep = 5
+        self.publish_github_state()
+        with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)), policy.gh_memo(timeout_s=1.5):
+            started = time.monotonic()
+            value, why = self.cm._read_protection("osnova-gmbh/board", "main", str(self.repo))
+        self.assertIsNone(value)
+        self.assertIn("timed out", why)
+        if os.name != "nt":
+            # Bounded by the request's deadline, not the 5 s sleep. On Windows the stand-in is a .cmd launcher whose
+            # Python child keeps the output pipe open after the launcher is killed, so only the named reason is checked.
+            self.assertLess(time.monotonic() - started, 4)
+        self.branch_sleep = 0
+        self.assertEqual(self.mutations, [])
+
+    def test_the_branch_read_and_its_wait_hold_no_store_lock(self):
+        self.branch_failures = ["HTTP 502: Bad Gateway"] * 3
+        self.publish_github_state()
+        result = {}
+        with patch.object(self.cm, "PROTECTION_WAITS", (0.6, 0.6)):
+            worker = threading.Thread(target=lambda: result.update(r=self.cm._read_protection("osnova-gmbh/board", "main", str(self.repo))))
+            worker.start()
+            try:
+                for _ in range(8):                               # across the reads and both waits
+                    time.sleep(0.2)
+                    self.assertTrue(self.store.lock.acquire(timeout=1), "store.lock was held during the protection read")
+                    self.store.lock.release()
+            finally:
+                worker.join(timeout=15)
+        self.assertEqual(result["r"][0], None)
+        self.assertIn("HTTP 502", result["r"][1])
 
     def test_one_failed_branch_read_does_not_refuse_a_finished_pull_request(self):
         self.branch_failures = ["HTTP 502: Bad Gateway"]
