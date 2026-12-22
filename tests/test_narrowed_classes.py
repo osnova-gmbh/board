@@ -60,12 +60,22 @@ class KeyFileNamedOnlyAsAPattern(Base):
                          [("use-credentials", 'grep -E "^\\.env$"')])
 
     def test_reading_or_writing_the_key_file_still_is(self) -> None:
-        for command in ("grep KEY .env", "grep --color KEY .env", "grep -e TOKEN board/.env", "cat board/.env", 'grep -r "\\.env" .',
+        for command in ("grep KEY .env", "grep --color KEY .env", "grep -e TOKEN board/.env", "cat board/.env", "grep -r KEY .env",
+                        "grep -rn TOKEN config/.env", "rg TOKEN .env", "rg -g '*.env' TOKEN",
                         'cat board/.env | grep -E "^\\.env$"', "echo x > .env", "grep -f .env notes.txt"):
             with self.subTest(command=command):
                 action, classes = self.verdict(command)
                 self.assertEqual(action, "user")
                 self.assertIn("change-credentials", classes)
+
+    def test_a_recursive_search_whose_pattern_names_a_key_file_reads_no_key(self) -> None:
+        # it reads the same files as any other recursive search of the folder: the pattern only names .env
+        for command in ('grep -r "\\.env" .', 'grep -rn "process\\.env" src', 'rg -n "\\.env" src',
+                        "git ls-files '*credentials.json'", "find . -name .env"):
+            with self.subTest(command=command):
+                action, classes = self.verdict(command)
+                self.assertNotEqual(action, "user")
+                self.assertNotIn("change-credentials", classes)
 
 
 class LiveCheckOfALocalServer(Base):
