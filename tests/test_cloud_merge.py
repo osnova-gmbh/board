@@ -3,7 +3,6 @@ import datetime
 import json
 import os
 import subprocess
-import stat
 import sys
 import threading
 import time
@@ -15,6 +14,7 @@ from unittest.mock import patch
 from test_real_http_lifecycle import BoardCase
 
 FAKE_GH = Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "continuity"))   # stand_in.make_python_cli
 
 
 class CloudMergeCase(BoardCase):
@@ -106,13 +106,10 @@ class CloudMergeCase(BoardCase):
     def install_gh(self):
         """Put a real `gh` executable first on PATH; production runs it through its normal subprocess path."""
         bin_dir = self.data / "bin"
-        bin_dir.mkdir()
-        if os.name == "nt":
-            (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FAKE_GH}" %*\r\n', encoding="utf-8")
-        else:
-            launcher = bin_dir / "gh"
-            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n', encoding="utf-8")
-            launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+        # A native launcher on Windows, never a gh.cmd: cmd.exe takes an unquoted & in an argument (an API path's
+        # "?per_page=100&page=1") as the end of the command, and the fake gh got a cut path (22 Dec 2026)
+        from stand_in import make_python_cli
+        make_python_cli(bin_dir, FAKE_GH, name="gh")
         self.enterContext(patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
                                      FAKE_GH_STATE=str(self.state_file), FAKE_GH_LOG=str(self.log_file)))
 
@@ -154,6 +151,16 @@ class CloudMergeCase(BoardCase):
 
 
 class CloudMerge(CloudMergeCase):
+    def test_the_fake_gh_gets_an_api_path_with_its_query_whole(self):
+        """The board's paged reads ask for "...?per_page=100&page=1"; on Windows a gh.cmd cut that at the & and every
+        paged read in these tests came back empty (22 Dec 2026). The fake gh is started the way the board starts gh."""
+        path = "repos/osnova-gmbh/board/pulls/12/commits?per_page=100&page=2"
+        subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60,
+                       env=os.environ.copy())
+        seen = [c.get("unexpected") if isinstance(c, dict) else c for c in self.gh_calls()]
+        self.assertIn(["api", path], seen)                  # the whole path, & and the page with it
+        self.log_file.write_text("", encoding="utf-8")      # (a path the fake serves nothing for: not this test's point)
+
     def test_green_head_needs_its_own_approval_and_resolutions(self):
         t = self.store.state["threads"]["T9"]
         quality = t["reviewOk"]["quality"]

@@ -528,8 +528,9 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                 t0["needs"] = t0.get("asked") or ""
             if t0.get("status") == "working":
                 t0["status"] = "need"
-            store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
-                                "reason": "its question is the user's: not decided again until they write or click"})
+            store.log_decision_once({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
+                                     "reason": "its question is the user's: not decided again until they write or click"},
+                                    status.question_key(t0))
             store.save_and_push()
             return "asked"
     with store.lock:
