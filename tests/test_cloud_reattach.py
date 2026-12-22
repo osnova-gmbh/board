@@ -252,7 +252,7 @@ class Reattach(unittest.TestCase):
             lines = [[began - 100, "user", TASK], [began - 10, "assistant", "DONE: fixed"],
                      [began - 9, "result", "success is_error=false — DONE: fixed"]]
             return "\n".join(f"[{iso(t)}] {kind}: {text}" for t, kind, text in lines)
-        sent, out, p, reads = self.unreadable(3, log, status=500)
+        sent, out, p, _reads = self.unreadable(3, log, status=500)
         self.assertEqual(sent, [])
         self.assertEqual([e["said"] for e in out if e["type"] == "board.unread"], ["HTTP 500"] * 3)
         first_alive = next((i for i, e in enumerate(out) if e["type"] == "board.alive"), len(out))
@@ -262,7 +262,7 @@ class Reattach(unittest.TestCase):
 
     def test_a_new_session_whose_log_answers_http_500_is_not_taken_for_one_that_opened(self):
         """Nothing is known of a session whose log can't be read: the task is not sent into it."""
-        sent, out, p, reads = self.unreadable(10 ** 6, lambda at: "", status=500, session="",
+        sent, out, p, _reads = self.unreadable(10 ** 6, lambda at: "", status=500, session="",
                                               env={"BOARD_CLOUD_READY_POLL_S": "0.05", "BOARD_CLOUD_START_POLL_S": "0.05"})
         self.assertEqual(sent, [])
         self.assertTrue(out[-1]["is_error"], p.stdout[-1500:] + p.stderr[-1500:])
