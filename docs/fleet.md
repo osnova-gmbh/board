@@ -61,13 +61,13 @@ uv run python -I scripts/fleet.py undrain board-2
   seconds (default 15), for at most `--wait` seconds, for threads with a live run (`scripts/running_threads.py`). It
   exits 0 once none runs and 1 while some still do (run it again). The board reads the marker: while it exists in the board's data folder, `threads.new_thread` refuses
   (`POST /api/threads/new` answers 409 "this board is draining"), threads that already exist keep running, and the
-  background watches that would make a thread (CI watch, PR sweep) report a failure until `undrain`. Snapshot and delete
+  background watches that would make a thread (CI watch, PR sweep) report a failure until `undrain` (intended). Snapshot and delete
   still look for running threads themselves and refuse.
 - **snapshot** needs a settled drain and no running thread, then asks `deploy/vps/server_lifecycle.py snapshot` (the
   provider adapter in `deploy/vps/`, chosen by `BOARD_VPS_PROVIDER`) for an image, and records its id and the pinned
   commit in the `fleet_snapshots` table.
 - **delete --server** needs a settled drain, a snapshot taken after that drain (`--without-snapshot` waives this, and
-  the disk is gone for good), no running thread and no unpushed work in any git folder of the board user's home. Only
+  the disk is gone for good), no running thread and no unpushed work in any git folder of the board user's home (up to 8 levels down). Only
   then does it run `server_lifecycle.py delete` and retire the registry row. Without `--server`, `delete` is what it
   was: it retires the registry row only, and the server keeps billing.
 - **recreate** works on a retired machine that has a snapshot: it runs the create script with `--image <latest snapshot>`
@@ -87,8 +87,9 @@ or key is written there.
 **off unless `"fleet": {"autoscale": true}`** is in `board-settings.json`. `uv run python -I scripts/fleet.py autoscale
 --dry-run` evaluates the same rules once and only logs what it would do; it creates and deletes nothing, works with
 autoscale off, and does not start the cool-down. Without `--dry-run`, the command refuses while autoscale is off;
-`--loop` repeats every `interval_minutes`. The server does not start the loop yet: `fleet_autoscale.start_background`
-is the one call that does.
+`--loop` repeats every `interval_minutes`. The board starts the loop at its own start (`fleet_autoscale.start_if_enabled`,
+called from `app.py`) only when `fleet.autoscale` is true; with the setting off or missing no thread starts and no
+table is made. A change of the setting takes a restart.
 
 Every change, every would-be change and every scale-up that a limit stopped is one line in the `fleet_decisions` table
 of `board.db` (time, action `up`, `down`, `blocked-up` or `blocked-down`, machine, reason, dry-run or not) and in the
@@ -97,7 +98,8 @@ log. The controller's timers (how long launches have waited, how long each machi
 
 Signals: Main's launches waiting for a slot and queued launches the cloud refused (read-only from `board.db`), Main's
 quota digest (`throttle_state` red, or pressure at `quota_red_pct`), and for each live machine its open runs, queued
-launches, run cap and load per core from `/api/health` over the tailnet. An unknown value is never read as idle or
+launches, run cap and 5-minute load per core, which `GET /api/health` reports as `open_runs`, `queued`, `runs_max` and
+`load_per_core` (read over the tailnet; it never waits for the store lock, and `queued` is left out while the lock is held). An unknown value is never read as idle or
 saturated.
 
 | Rule | Setting (under `fleet`) | Default |

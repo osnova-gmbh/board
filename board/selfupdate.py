@@ -1011,6 +1011,28 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], 
 _health_disk: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
 
 
+def load_info(cfg: dict[str, Any]) -> dict[str, Any]:
+    """What the fleet controller reads (board/fleet_autoscale.py): the 5-minute load per core, the agent runs going,
+    the cap for local runs and the launches waiting for a slot. Never waits for store.lock: when it is held, the run
+    count is the last one known and the waiting count is left out (unknown)."""
+    from . import runs
+    out: dict[str, Any] = {"open_runs": runs.local_running_fast()}
+    try:
+        cap = int(cfg.get("local_runs_max", config.LOCAL_RUNS_MAX))
+    except (TypeError, ValueError):
+        cap = config.LOCAL_RUNS_MAX
+    out["runs_max"] = cap if cap > 0 else config.LOCAL_RUNS_MAX
+    if sys.platform != "win32":                  # Windows has no load average: the field stays out (unknown)
+        with suppress(OSError):
+            out["load_per_core"] = round(os.getloadavg()[1] / (os.cpu_count() or 1), 3)
+    if store.lock.acquire(blocking=False):
+        try:
+            out["queued"] = sum(1 for t in store.state["threads"].values() if t.get("slotWait"))
+        finally:
+            store.lock.release()
+    return out
+
+
 def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
     (folder, branch, dirty), upstream, remote = _health_git_status(max_age=max_age)
@@ -1045,6 +1067,7 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
         "storage": dict(pressure),
+        **load_info(cfg),
     }
 
 

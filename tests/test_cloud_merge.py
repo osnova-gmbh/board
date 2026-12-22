@@ -331,6 +331,10 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {958}), 0)    # in the open list: no read at all
         self.assertEqual(pr_sweep.refresh_bindings("osnova-gmbh/other", set()), 0)
 
+    def own_orgs(self, orgs):
+        policy = json.loads(self.policy_path.read_text(encoding="utf-8"))
+        self.policy_path.write_text(json.dumps({**policy, "own_orgs": orgs}), encoding="utf-8")
+
     def sweep_one(self, number, branch, base, owner="T9"):
         from board import pr_sweep
         raw = {"number": number, "headRefName": branch, "headRefOid": str(number % 10) * 40, "baseRefName": base,
@@ -340,9 +344,9 @@ class CloudMerge(CloudMergeCase):
               "url": f"https://github.com/{self.REPO}/pull/{number}", "checks": []}
         w = {"threads": [owner] if owner else [], "prs": {}, "branches": {branch: owner} if owner else {},
              "cwd": str(self.repo), "sweep": True}
-        policy = json.loads(self.policy_path.read_text(encoding="utf-8"))
-        self.policy_path.write_text(json.dumps({**policy, "own_orgs": ["osnova-gmbh"]}), encoding="utf-8")
+        self.own_orgs(["osnova-gmbh"])
         pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        return pr, w
 
     def test_every_open_pull_request_has_an_owner_and_a_next_step_and_a_stuck_one_is_told_once(self):
         from board import ciwatch, events, pr_sweep
@@ -366,6 +370,104 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(pr_sweep.next_steps()[f"{self.REPO}#21"]["owner"], "")
         self.assertFalse(pending)
         self.assertNotIn(f"{self.REPO}#20", pr_sweep.next_steps())   # not open any more: its step goes
+
+    def test_a_sweep_that_cannot_act_still_gives_every_pull_request_an_owner_and_a_step(self):
+        from board import pr_sweep
+        self.enterContext(patch.dict(os.environ, BOARD_TARGET_BRANCH="staging"))
+        key = f"{self.REPO}#30"
+        pr, w = self.sweep_one(30, "feat/z", "staging")
+        self.assertIn("waiting for its checks", pr_sweep.next_steps()[key]["next"])
+        self.store.state["threads"]["ORCH"] = {"id": "ORCH", "hold": True}      # the orchestrator on hold: the sweep is off
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        step = pr_sweep.next_steps()[key]
+        self.assertEqual(step["owner"], "T9")
+        self.assertIn("the sweep is off", step["next"])
+        del self.store.state["threads"]["ORCH"]
+        self.own_orgs(["someone-else"])                                         # not a repository the board acts in
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        self.assertIn("not a repository the board acts in", pr_sweep.next_steps()[key]["next"])
+        self.own_orgs(["osnova-gmbh"])
+        self.responses = [{"match": f"repos/{self.REPO}", "data": {}}]           # GitHub's data for the repository unreadable
+        self.publish_github_state()
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        self.assertIn("could not be read", pr_sweep.next_steps()[key]["next"])
+        self.responses = []
+        self.publish_github_state()
+
+    def hand_over(self, answer):
+        from board import ciwatch
+        self.own_orgs(["osnova-gmbh"])
+        t = self.store.state["threads"]["T9"]
+        t.pop("waitingProbe", None)
+        t.pop("waitFor", None)
+        self.store.state["messages"][:] = [m for m in self.store.state["messages"] if m["id"].startswith("ans")]   # the wake went out
+        self.answers = getattr(self, "answers", 0) + 1                           # a finished message is never rewritten
+        self.store.state["messages"].append({"id": f"ans{self.answers}", "thread": "T9", "state": "answered",
+                                             "answer": answer, "at": self.store.now(), "text": "go"})
+        return ciwatch.hand_over_ci_waits(), t
+
+    LEFT_WAITING = ("Pushed.\nDONE: pushed\nLEFT: waiting for the checks of osnova-gmbh/board#12 at " + "a" * 40 +
+                    "\nNEEDS YOU: nothing\nGOAL REACHED: no\nCHECKPOINT: none")
+
+    def test_a_cloud_thread_that_ends_waiting_for_its_checks_is_woken_by_the_board_when_they_turn_green(self):
+        from board import quiet
+        quiet.RESTARTING.set()                                                   # an admitted wake stays queued
+        self.addCleanup(quiet.RESTARTING.clear)
+        handed, t = self.hand_over(self.LEFT_WAITING)
+        self.assertEqual(handed, ["T9"])
+        self.assertEqual(t["waitFor"]["conds"][0]["pr"], "osnova-gmbh/board#12")
+        self.assertEqual(self.ciwatch_again(), [])                               # one wait: not recorded twice
+        self.pr["statusCheckRollup"] = [{"name": "tests", "status": "IN_PROGRESS", "conclusion": ""}]
+        self.publish_github_state()
+        self.assertEqual(self.wake_due(rounds=6), [])                            # still running: no wake
+        self.pr["statusCheckRollup"] = [{"name": "tests", "conclusion": "SUCCESS"}]
+        self.publish_github_state()
+        t["waitFor"]["conds"][0].pop("checked")                                  # PR_EVERY has passed since the last ask
+        self.ghcalls._kept.clear()                                               # gh's kept answer is older than PR_EVERY now
+        self.assertEqual(self.wake_due(), ["T9"])
+        woke = [m for m in self.store.state["messages"] if m["thread"] == "T9" and not m["id"].startswith("ans")]
+        self.assertEqual(len(woke), 1)
+        self.assertIn("what you waited for has happened", woke[0]["text"])
+        self.assertIn("MERGE REQUEST: osnova-gmbh/board#12", woke[0]["text"])
+
+    def wake_due(self, rounds=60):
+        """waits.due as the board's loop calls it: gh is asked on a thread of its own, so its answer is awaited."""
+        from board import waits
+        for _ in range(rounds):
+            woke = waits.due(time.time())
+            if woke:
+                return woke
+            time.sleep(0.1)
+        return []
+
+    def ciwatch_again(self):
+        from board import ciwatch
+        return ciwatch.hand_over_ci_waits()
+
+    def test_a_handed_over_ci_wait_ends_with_a_message_when_the_checks_fail_or_the_pull_request_closes(self):
+        from board import quiet
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
+        for change, words in (({"statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]}, "no longer happen"),
+                              ({"state": "CLOSED"}, "no longer happen")):
+            self.pr.update(statusCheckRollup=[{"name": "tests", "conclusion": "SUCCESS"}], state="OPEN")
+            self.pr.update(change)
+            self.publish_github_state()
+            handed, t = self.hand_over(self.LEFT_WAITING)
+            self.assertEqual(handed, ["T9"], change)
+            self.assertEqual(self.wake_due(), ["T9"], change)
+            self.assertIn(words, self.store.state["messages"][-1]["text"], change)
+            self.assertFalse(t.get("waitFor"), change)
+
+    def test_the_board_hands_over_no_ci_wait_for_a_thread_that_asks_has_its_own_wait_or_names_a_foreign_repository(self):
+        text = self.LEFT_WAITING
+        for answer in (text.replace("NEEDS YOU: nothing", "NEEDS YOU: pick one of the two options"),
+                       text.replace("osnova-gmbh/board#12", "elsewhere/other#12"),
+                       "Waiting for the suite result."):
+            _, t = self.hand_over(answer)
+            self.assertFalse(t.get("waitFor"), answer)
+        t["waitFor"] = {"conds": [{"thread": "T1", "is": "done"}]}
+        self.assertEqual(self.ciwatch_again(), [])
 
     def test_sweep_admits_one_review_per_pr_head_and_kind(self):
         from board import pr_sweep, quiet, reviewgate
