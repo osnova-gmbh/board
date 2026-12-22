@@ -85,6 +85,7 @@ class LiveRequestPathAtScale(unittest.TestCase):
             self.assertLessEqual(len(status_reads), 4, status_reads)
 
     def test_health_stays_fast_while_the_page_state_is_built_in_parallel(self) -> None:
+        print("DIAG result", {k: v for k, v in self.result.items() if "health" in k or "baseline" in k}, flush=True)
         r, base = self.result["health_under_load"], self.result["baseline_under_load"]
         self.assertLess(r["median"], base["median"] + HEALTH_MS, (r, base))
         self.assertLess(r["p95"], base["max"] + HEALTH_MS, (r, base))

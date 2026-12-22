@@ -102,6 +102,13 @@ class WaitingForTheLaunchSlot(Base):
         started = time.time()
         self.board_reads(msg, p, log)
         events = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
+        print("DIAG slot", slot, "started", started, "ended", time.time(), flush=True)
+        for e in events:
+            print("DIAG ev", e.get("type"), e.get("subtype"), e.get("at") or e.get("ts") or "", json.dumps(e)[:160], flush=True)
+        try:
+            print("DIAG fake calls", (self.dir / "fake" / "calls.jsonl").read_text(encoding="utf-8")[-3000:], flush=True)
+        except OSError:
+            pass
         self.assertNotIn("stalled", msg, msg.get("live"))                  # never closed as silent while it waited
         self.assertEqual(msg["state"], "answered", msg.get("answer"))
         waits = [e for e in events if e["type"] == "board.waiting"]
