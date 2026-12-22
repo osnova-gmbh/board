@@ -488,6 +488,8 @@ def drop_always(thread: Thread | None, what: str) -> bool:
             gone = True
         store.state["alwaysAllowed"] = allowed
         return gone
+    from . import decisions                          # a recorded approval of that kind stops standing too
+    decisions.records_end(thread, what)
     u = (thread.get("goAheads") or {}).get("user") or {}
     if isinstance(u.get(what), dict) and u[what].get("always"):
         u.pop(what)
@@ -713,6 +715,8 @@ def missing(t: Thread | None, text: str, declared: tuple[str, ...] | list[str] =
 
 def closed(t: Thread) -> None:
     """The thread was closed (moved to done): every go-ahead ends with it. Under the lock."""
+    from . import decisions                          # and its recorded decisions stop standing
+    decisions.records_end(t)
     t.pop("goAheads", None)
     t.pop("askedClasses", None)
     t.pop("askedStep", None)

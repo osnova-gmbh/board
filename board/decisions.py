@@ -2946,6 +2946,21 @@ def _norm_path(raw: str, base: str = "") -> str:
     return os.path.normcase(os.path.normpath(os.path.expanduser(p))).replace("\\", "/")
 
 
+RECORDS_FROM = "decisionsFrom"          # the thread's last close: its earlier records no longer stand
+RECORDS_REVOKED = "decisionsRevoked"    # class -> when the owner took that go-ahead back on the page
+
+
+def records_end(t: Thread | dict[str, Any], what: str = "") -> None:
+    """The thread was closed (what ""), or the owner took back the go-ahead for one kind of step (what: its class): the
+    recorded decisions up to now no longer stand for it. Called by grants.closed and grants.drop_always. Under the
+    lock."""
+    if what:
+        t.setdefault(RECORDS_REVOKED, {})[what] = store.now()
+    else:
+        t[RECORDS_FROM] = store.now()
+        t.pop(RECORDS_REVOKED, None)
+
+
 def thread_of(t: Thread | dict[str, Any] | None) -> str:
     """The thread's code (T123) for its row. Under the lock."""
     if not t:
@@ -2960,7 +2975,8 @@ def step_resource(req: dict[str, Any], t: Thread | dict[str, Any] | None = None)
     """What the step acts on, as the decision records are filtered by: the repositories and hosts its command names;
     a file tool's file; otherwise the folder the command runs in. Pure (no file is read)."""
     folder = str(req.get("cwd") or (t or {}).get("cwd") or "")
-    inp = req.get("input") if isinstance(req.get("input"), dict) else {}
+    raw = req.get("input")
+    inp: dict[str, Any] = raw if isinstance(raw, dict) else {}
     tool = str(req.get("tool") or "")
     if tool in policy.FILE_TOOLS:
         path = inp.get(policy.FILE_TOOLS[tool])
@@ -3001,19 +3017,23 @@ def _who(req: dict[str, Any]) -> str:
 def recorded_decisions(t: Thread | dict[str, Any] | None, kinds: list[str] | None = None,
                        resource: list[str] | None = None) -> list[dict[str, Any]]:
     """The thread's earlier decisions on steps, oldest first: the owner's and supervisors' answers on its cards and a
-    supervisor's yes to a held step, since the thread was last (re)opened. kinds/resource: only the records about one
+    supervisor's yes to a held step, since the thread was last closed (a no only until the owner writes to the thread
+    again: their latest word, as grants.refused; an approval the owner revoked on the page ends then). kinds/resource: only the records about one
     of these kinds and on (at least) this resource. Under the lock."""
     tid = thread_of(t)
     if not tid or not t:
         return []
-    since = store.ts(t.get("reopenedAt"))
+    since = store.ts(t.get(RECORDS_FROM))
+    wrote = store.ts(store.last_user_message(tid, store.state["messages"]).get("at"))
     out: list[dict[str, Any]] = []
     for p in store.state["permissions"]:
         if p.get("thread") != tid or p.get("state") not in ("allowed", "denied") or not (who := _who(p)):
             continue
         at = str(p.get("decidedAt") or p.get("at") or "")
-        if since and store.ts(at) and store.ts(at) < since:
-            continue
+        if since and store.ts(at) <= since:
+            continue                                 # from before the thread was last closed
+        if p["state"] == "denied" and wrote and wrote >= store.ts(at):
+            continue                                 # a no stands until the owner writes to the thread again
         # the kinds the step was routed as, and those its card named (the orchestrator may have passed it on as one)
         kinds_of = {k for k in p.get("kinds") or [] if isinstance(k, str)}
         kinds_of |= set(step_kinds((p.get("policy") or {}).get("classes") or [], p, t))
@@ -3024,12 +3044,18 @@ def recorded_decisions(t: Thread | dict[str, Any] | None, kinds: list[str] | Non
         if not isinstance(g, dict) or not str(g.get("by") or "").startswith("supervisor:") or c not in policy.BY_ID:
             continue
         at = str(g.get("at") or "")
-        if since and store.ts(at) and store.ts(at) < since:
+        if since and store.ts(at) <= since:
             continue
         for cmd in g.get("commands") or [g.get("step") or ""]:
             req = {"tool": "Bash", "input": {"command": str(cmd)}, "cwd": t.get("cwd") or ""}
             out.append({"id": "", "at": at, "verdict": "allow", "by": str(g["by"]), "kinds": [c],
                         "resource": step_resource(req, t), "step": textrules.short(str(cmd), 200), "run": g.get("used") or ""})
+    took_back = t.get(RECORDS_REVOKED)
+    gone: dict[str, Any] = took_back if isinstance(took_back, dict) else {}
+    for r in out:
+        if r["verdict"] == "allow":                  # a go-ahead the owner took back on the page ends here too
+            r["kinds"] = [k for k in r["kinds"] if not (k in gone and store.ts(r["at"]) <= store.ts(gone[k]))]
+    out = [r for r in out if r["kinds"]]
     out.sort(key=lambda r: store.ts(r["at"]))
     if kinds is not None:
         out = [r for r in out if set(r["kinds"]) & set(kinds)]
@@ -3058,7 +3084,7 @@ def carried_over(t: Thread | dict[str, Any] | None, req: dict[str, Any],
     kinds = step_kinds(classes, req, t)
     resource = step_resource(req, t)
     req["kinds"] = kinds
-    need, covered, used = set(kinds), set(), []
+    need, covered, used = set(kinds), set[str](), list[dict[str, Any]]()
     for r in reversed(recorded_decisions(t, kinds, resource)):
         open_kinds = (set(r["kinds"]) & need) - covered
         if not open_kinds:
@@ -3094,7 +3120,7 @@ def carried_route(t: Thread | dict[str, Any] | None, req: dict[str, Any], what: 
     if got["verdict"] == "allow":
         return "allow", {"by": "recorded", "classes": tagged, "why": got["why"]}
     return "deny", {"by": "recorded", "classes": tagged,
-                    "message": f"Not done: {got['why']}, and that no stands until the thread closes. Leave this step "
+                    "message": f"Not done: {got['why']}, and that no stands until the owner writes to the thread again. Leave this step "
                                "out in every form (another command or script that does the same), finish the rest, "
                                "and say in your report that it was refused."}
 
@@ -3143,7 +3169,8 @@ def recorded_lines(t: Thread | dict[str, Any] | None, req: dict[str, Any] | None
             "run or another script):",
             *[_record_words(r) for r in recs[-RECORDS_SHOWN:]],
             "A step of an APPROVED kind on the same resource is approved work: allow it, and never send it to the user "
-            "or tell the agent to ask for it again. A REFUSED kind stays refused in every form. The latest record of a "
+            "or tell the agent to ask for it again. A REFUSED kind stays refused in every form until the owner writes "
+            "to the thread again. The latest record of a "
             "kind counts. A supervisor's yes never covers a kind only the user decides, and a change to production "
             "only carries on the user's own yes to that very kind on this thread. Money, real people and keys are "
             "asked step by step.", ""]

@@ -22,8 +22,8 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, decider, decisions, grants, permissions, policy, steps, store  # noqa: E402
-from board.db import SqliteBoardStore  # noqa: E402
+from board import config, decider, decisions, grants, permissions, policy, steps, store
+from board.db import SqliteBoardStore
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
@@ -151,17 +151,23 @@ class TheT1996CaseAsksNothingTheSecondTime(Base):
 
 
 class ARefusalStands(Base):
-    def test_the_owners_no_stands_in_a_later_run(self):
+    def test_the_owners_no_stands_in_a_later_run_in_another_form(self):
         self.a_card_the_owner_answers(False)
         asked = len(self.calls)
         self.new_run("r2")
-        self.owner_writes("carry on with the rest")
-        what, rid = self.take(f"sh {self.script.as_posix()}")
+        what, rid = self.take(f"bash {self.script.as_posix()} --fresh")
         self.assertEqual(what, "deny")
         p = self.perm(rid)
-        self.assertEqual(p["by"], "recorded")
+        self.assertEqual(p["by"], "recorded", "the record answers it, not a word match on the old command")
         self.assertIn("refused", p["message"])
-        self.assertEqual(len(self.calls), asked)
+        self.assertEqual(len(self.calls), asked, "nobody is asked again")
+
+    def test_the_owner_writing_again_ends_the_no(self):
+        self.a_card_the_owner_answers(False)
+        self.owner_writes("The checks are fixed now; reconsider the next step.")
+        self.new_run("r2")
+        what, _ = self.take(f"bash {self.script.as_posix()} --fresh")
+        self.assertEqual(what, "orchestrator", "their latest word: decided again")
 
     def test_a_later_approval_of_the_kind_counts(self):
         first = self.a_card_the_owner_answers(False)
@@ -170,9 +176,8 @@ class ARefusalStands(Base):
             "id": "b" * 12, "thread": "T1996", "run": "r2", "tool": "Bash", "at": stamp(-5), "decidedAt": stamp(-5),
             "cwd": str(self.dir), "state": "allowed", "input": {"command": f"sh {self.script.as_posix()}"},
             "kinds": self.perm(first)["kinds"], "policy": {"classes": ["production"]}})
-        self.owner_writes("carry on with the rest")
         self.new_run("r3")
-        what, _ = self.take(f"sh {self.script.as_posix()}")
+        what, _ = self.take(f"bash {self.script.as_posix()} --fresh")
         self.assertEqual(what, "allow", "the latest record of the kind counts")
 
 
@@ -185,10 +190,11 @@ class OnlyThatThread(Base):
         self.assertEqual(decisions.recorded_decisions(self.t), [])
         self.assertEqual(len(self.calls), asked)
 
-    def test_a_reopened_thread_starts_without_them(self):
+    def test_a_closed_and_reopened_thread_starts_without_them(self):
         self.a_card_the_owner_answers(True)
+        with store.lock:
+            grants.closed(self.t)            # every close path ends the thread's go-aheads here
         time.sleep(1.1)
-        self.t["reopenedAt"] = store.now()
         self.new_run("r2")
         what, _ = self.take(f"sh {self.script.as_posix()}")
         self.assertEqual(what, "orchestrator")
@@ -245,6 +251,14 @@ class KindAndResource(Base):
         self.record("sh x.sh", ["flagged-step"], by="policy", auto=True)
         self.assertEqual(decisions.recorded_decisions(self.t), [])
 
+    def test_a_go_ahead_the_owner_revokes_ends_its_record(self):
+        step = {"tool": "Bash", "cwd": str(self.dir), "input": {"command": "ssh deploy@live.test ./deploy.sh"}}
+        self.record("ssh deploy@live.test ./deploy.sh", ["production"])
+        self.assertEqual(decisions.carried_over(self.t, dict(step), ["production"])["verdict"], "allow")
+        with store.lock:
+            grants.drop_always(self.t, "production")
+        self.assertIsNone(decisions.carried_over(self.t, dict(step), ["production"]))
+
     def test_a_supervisors_relayed_yes_to_a_held_step_carries(self):
         self.t["goAheads"] = {"approved": {"push-feature": {
             "at": stamp(30), "by": "supervisor:desk", "step": "run `git push -u origin feat/x`",
@@ -298,18 +312,18 @@ class TheMigration(unittest.TestCase):
                         "ELSE thread_id END, seq, state, created_at, body_json FROM permissions_old")
             con.execute("DROP TABLE permissions_old")
             self.assertEqual(con.execute("PRAGMA foreign_key_list(permissions)").fetchall(), [])
-        self.assertTrue(store.ensure_decision_threads(path))
+        self.assertTrue(store.ensure_decision_threads(SqliteBoardStore(path)))
         with closing(sqlite3.connect(path)) as con:
             keys = con.execute("PRAGMA foreign_key_list(permissions)").fetchall()
             self.assertTrue(any(k[2] == "threads" and k[3] == "thread_id" for k in keys))
             self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
-            self.assertIsNotNone(con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (store.DECISION_INDEX,)).fetchone())
+            self.assertIsNotNone(con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (SqliteBoardStore.DECISION_INDEX,)).fetchone())
             self.assertEqual(sorted(con.execute("SELECT json_extract(body_json, '$.id') FROM permissions "
                                                 "WHERE thread_id=?", (uid,)).fetchall()),
                              [("p1",), ("p2",)], "the thread's decisions, filtered by its key")
             self.assertEqual(con.execute("SELECT thread_id FROM permissions WHERE id=(SELECT id FROM permissions "
                                          "WHERE json_extract(body_json, '$.id')='p3')").fetchone(), (None,))
-        self.assertFalse(store.ensure_decision_threads(path), "idempotent")
+        self.assertFalse(SqliteBoardStore(path).ensure_decision_threads(), "idempotent")
         loaded = SqliteBoardStore(path).read_state()
         self.assertEqual([p["id"] for p in loaded["permissions"]], ["p1", "p2", "p3"], "every record kept, in order")
         SqliteBoardStore(path).write_state({**loaded, "permissions": [*loaded["permissions"],
@@ -319,9 +333,9 @@ class TheMigration(unittest.TestCase):
     def test_a_new_database_already_has_it_and_gets_the_index(self):
         path = pathlib.Path(tempfile.mkdtemp(prefix="new-db-", dir=TMP)) / "board.db"
         SqliteBoardStore(path)
-        self.assertFalse(store.ensure_decision_threads(path))
+        self.assertFalse(SqliteBoardStore(path).ensure_decision_threads())
         with closing(sqlite3.connect(path)) as con:
-            self.assertIsNotNone(con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (store.DECISION_INDEX,)).fetchone())
+            self.assertIsNotNone(con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (SqliteBoardStore.DECISION_INDEX,)).fetchone())
 
 
 if __name__ == "__main__":
