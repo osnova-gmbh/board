@@ -1140,6 +1140,21 @@ class SqliteBoardStore:
         return event
 
     @staticmethod
+    def read_thread_bodies_readonly(path: Path) -> list[tuple[str, str]] | None:
+        """(display id, body JSON) of every thread of a board.db opened read-only (another board's, maybe), or None
+        when it cannot be read. Nothing is written, no table is made."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            return None
+        try:
+            return [(str(code), str(body)) for code, body in con.execute("SELECT display_id, body_json FROM threads")]
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
+
+    @staticmethod
     @contextmanager
     def recovery_database(root: Path):
         root.mkdir(parents=True, exist_ok=True)
