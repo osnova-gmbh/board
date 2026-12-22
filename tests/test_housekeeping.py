@@ -488,13 +488,14 @@ class Registry(unittest.TestCase):
         v = housekeeping.view()
         names = [j["name"] for j in v["jobs"]]
         self.assertEqual(names, ["disk-cleanup", "docker-vm-cache", "docker-leftovers", "orphan-processes",
-                                 "finished-tests", "kernel-memory", "scheduled-tasks"])
+                                 "finished-tests", "kernel-memory", "old-work-copies", "old-scratch", "old-backups",
+                                 "scheduled-tasks"])
         for j in v["jobs"]:
             self.assertTrue(j["touches"] and j["never"] and j["schedule"], j)
         disk = v["jobs"][0]
         self.assertEqual(disk["lastRun"]["result"], "removed 3 folder(s), 5 MB freed, stopped 1 test board(s)")
         self.assertTrue(disk["on"])
-        self.assertEqual([j["on"] for j in v["jobs"][1:6]], [False] * 5)      # the memory jobs wait to be switched on
+        self.assertEqual([j["on"] for j in v["jobs"][1:9]], [False] * 8)      # the memory and folder jobs wait to be switched on
         self.assertIn("cogit-invoice", v["protected"])
 
     def test_a_real_run_logs_each_action_and_its_summary_a_dry_run_nothing(self):
@@ -613,7 +614,7 @@ class Route(unittest.TestCase):
         code, body = out["r"]
         self.assertEqual(code, 200, body)
         self.assertNotIn("refused", out)
-        self.assertEqual(set(body), {"jobs", "actions", "notes", "protected"})
+        self.assertEqual(set(body), {"jobs", "actions", "left", "notes", "protected"})
         self.assertNotIn("secret command line", json.dumps(body))
         self.assertIn("/api/housekeeping", web.AGENT_READS)
         self.assertEqual(policy.board_own(f"curl -s http://127.0.0.1:{config.PORT}/api/housekeeping"), [])

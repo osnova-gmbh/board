@@ -2,14 +2,18 @@
 run and result, and one decision-log line per action (data/housekeeping.jsonl; inside the board also the board's own
 decision log).
 
-Jobs: the disk cleanup (board/cleanup.py, its own hourly loop), the memory jobs (board/memjobs.py) and a read-only list
-of the scheduled tasks the board knows of. The memory jobs are off until board-settings.json switches them on:
+Jobs: the disk cleanup (board/cleanup.py, its own hourly loop), the memory jobs (board/memjobs.py), the folder jobs
+(board/diskjobs.py: old work copies, .scratch and data backups of the board's own folders) and a read-only list of the
+scheduled tasks the board knows of. The memory and folder jobs are off until board-settings.json switches them on:
 
     "housekeeping": {"jobs": {"docker-vm-cache": true, "docker-leftovers": true, "orphan-processes": true,
-                              "finished-tests": true, "kernel-memory": true},
+                              "finished-tests": true, "kernel-memory": true, "old-work-copies": true,
+                              "old-scratch": true, "old-backups": true},
+                     "worktreeDays": 3, "scratchDays": 7, "backupDays": 14, "backupsKeep": 3,
                      "protect": ["<more names never to touch>"]}
 
-When on, the board runs each on its schedule (loop). A test board never runs them. Every job also runs by hand:
+When on, the board runs each on its schedule (loop). What a folder job leaves because it holds unsaved work is listed
+once in the log and on the read-only route. A test board never runs them. Every job also runs by hand:
 `python -I scripts/housekeeping.py list | run <job> | dry-run <job>`; a dry run lists what the job would do and changes
 nothing (it writes no log line either). The read-only route GET /api/housekeeping serves view().
 
@@ -31,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import config, memjobs
+from . import config, diskjobs, memjobs
 from .db import SqliteBoardStore
 
 LOG_NAME = "housekeeping.jsonl"
@@ -53,7 +57,7 @@ class Job:
     never: str
     every_s: int | None            # None: not on a schedule of the housekeeping's own
     schedule: str
-    kind: str                      # "memory", "disk" or "list"
+    kind: str                      # "memory", "files" (the board's own folders), "disk" or "list"
 
 
 JOBS: tuple[Job, ...] = (
@@ -84,6 +88,20 @@ JOBS: tuple[Job, ...] = (
     Job("kernel-memory", "Kernel memory watch",
         "nothing: reads the non-paged pool and writes one line and one note a day above 4 GB",
         "everything (report only)", 3600, "every hour when switched on", "memory"),
+    Job("old-work-copies", "Old work copies",
+        "work copies under the board's own .worktrees folder that belong to no open thread, are older than worktreeDays "
+        "(3), have no uncommitted change and no commit missing from the remote: git worktree remove, the branch stays",
+        "a work copy of an open thread, one with unsaved work or a lock (listed once), anything outside the board's "
+        "folder, links, protected systems", 21600, "every 6 hours when switched on", "files"),
+    Job("old-scratch", "Old scratch",
+        "entries of the board's own .scratch folder whose newest file is older than scratchDays (7)",
+        "an entry an open thread works in, one holding a git checkout with unsaved work (listed once), anything "
+        "outside the board's folder, links, protected systems", 21600, "every 6 hours when switched on", "files"),
+    Job("old-backups", "Old data backups",
+        "the board's data backups (backups folder, board.db.*.bak) older than backupDays (14), except the newest "
+        "backupsKeep (3)",
+        "the three newest backups, the live database and state, anything outside the data folder, links, protected "
+        "systems", 21600, "every 6 hours when switched on", "files"),
     Job("scheduled-tasks", "Scheduled tasks",
         "nothing: lists the board's own schedules and the PC's scheduled tasks the board knows of",
         "every scheduled task (never changed, run or enabled)", None, "on demand", "list"),
@@ -100,7 +118,7 @@ def settings() -> dict[str, Any]:
 
 def switched_on(name: str, cfg: dict[str, Any] | None = None) -> bool:
     """A memory job runs on its schedule only when board-settings.json switches it on (BOARD_HOUSEKEEPING=0: none)."""
-    if os.environ.get("BOARD_HOUSEKEEPING") == "0" or BY_NAME[name].kind != "memory":
+    if os.environ.get("BOARD_HOUSEKEEPING") == "0" or BY_NAME[name].kind not in ("memory", "files"):
         return False
     jobs = (cfg if cfg is not None else settings()).get("jobs")
     return isinstance(jobs, dict) and jobs.get(name) is True
@@ -175,7 +193,8 @@ def record(entry: dict[str, Any], data: pathlib.Path | None = None) -> None:
         from . import store
         a = entry.get("action") or {}
         what = (f"{a.get('do')} {a.get('target')} ({'done' if a.get('ok') else 'failed'}): {a.get('why') or a.get('detail') or ''}"
-                if a else str(entry.get("summary") or ""))
+                if a else (f"left {entry['listed'].get('target')}: {entry['listed'].get('why')}" if isinstance(entry.get("listed"), dict)
+                           else str(entry.get("summary") or "")))
         try:
             store.log_decision({"thread": "BOARD", "decision": "housekeeping", "source": "board",
                                 "message": f"{entry.get('job')}: {what}"[:500]})
@@ -274,7 +293,7 @@ def run(name: str, dry: bool, ctx: memjobs.Ctx | None = None) -> dict[str, Any]:
     ctx = ctx or context(log=not dry)
     if dry:
         ctx.log = None
-    fn: Callable[..., dict[str, Any]] = memjobs.JOBS[name]
+    fn: Callable[..., dict[str, Any]] = memjobs.JOBS.get(name) or diskjobs.JOBS[name]
     if name == "kernel-memory":
         fn = functools.partial(fn, already_today=_noted_today(ctx.data))
     try:
@@ -287,9 +306,22 @@ def run(name: str, dry: bool, ctx: memjobs.Ctx | None = None) -> dict[str, Any]:
                 "left": len(res.get("left") or [])}, ctx.data)
         if name == "kernel-memory" and res.get("notes") and any(a.get("ok") for a in res.get("actions") or []):
             record({"job": name, "note": res["notes"][0]}, ctx.data)       # the owner's note: once a day
+        if job.kind == "files":
+            _list_left_once(name, res, ctx.data)
         if res.get("actions") or res.get("error"):
             print(f"housekeeping: {name}: {res['summary']}", flush=True)
     return res
+
+
+def _list_left_once(name: str, res: dict[str, Any], data: pathlib.Path) -> None:
+    """What a folder job left (unsaved work, an open thread's folder) gets one log line the first time, not every run."""
+    seen = {(e.get("job"), e["listed"].get("target"), e["listed"].get("why"))
+            for e in read_log(data) if isinstance(e.get("listed"), dict)}
+    for item in res.get("left") or []:
+        key = (name, item.get("target"), item.get("why"))
+        if key not in seen:
+            seen.add(key)
+            record({"job": name, "listed": {k: item.get(k) for k in ("do", "target", "owner", "why")}}, data)
 
 
 def _board_holds(data: pathlib.Path) -> bool:
@@ -428,11 +460,12 @@ def view(data: pathlib.Path | None = None) -> dict[str, Any]:
                 **{k: v for k, v in (e.get("action") or {}).items() if k in ("do", "target", "name", "owner", "why", "ok", "freedBytes")}}
                for e in entries if e.get("action")][-50:]
     notes = [{"at": e.get("at"), "job": e.get("job"), "note": e.get("note")} for e in entries if e.get("note")][-10:]
+    left = [{"at": e.get("at"), "job": e.get("job"), **e["listed"]} for e in entries if isinstance(e.get("listed"), dict)][-50:]
     return {"jobs": [{"name": j.name, "title": j.title, "kind": j.kind, "touches": j.touches, "never": j.never,
                       "schedule": j.schedule, "on": True if j.kind == "disk" else switched_on(j.name, cfg),
                       "readOnly": j.kind == "list" or j.name == "kernel-memory", "lastRun": last.get(j.name)}
                      for j in JOBS],
-            "actions": actions, "notes": notes, "protected": list(memjobs.Ctx(host=memjobs.Host(), threads=None,
+            "actions": actions, "left": left, "notes": notes, "protected": list(memjobs.Ctx(host=memjobs.Host(), threads=None,
                                                                               settings=cfg).protect())}
 
 
@@ -486,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"job must be one of: {', '.join(BY_NAME)}")
     dry = a.command == "dry-run"
     ctx = None
-    if BY_NAME[a.job].kind == "memory":
+    if BY_NAME[a.job].kind in ("memory", "files"):
         ctx = context(log=not dry)
         ctx.only_owner = a.owner.strip()
     res = run(a.job, dry=dry, ctx=ctx)
