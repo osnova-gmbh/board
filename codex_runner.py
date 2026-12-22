@@ -560,7 +560,7 @@ if __name__ == "__main__":
     gate = [str(a) for a in cfg.get("gate") or []]
     args = [cfg["codex"], *[a for a in gate if a == BYPASS], "app-server", *[a for a in gate if a != BYPASS],
             "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}"]
-    tier = cfg.get("tier", "ultrafast")             # "" (normal speed): no service tier sent, the model's default
+    tier = cfg.get("tier") or ""                    # "" (normal speed): no service tier sent, the model's default
     if tier:
         args += ["-c", f"service_tier={tier}"]
     for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)

@@ -132,7 +132,7 @@ class Codex:
         """One read-only call (the decision engine's): read-only sandbox. Returns (final text, info)."""
         from .. import textrules, usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
-        args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", "service_tier=ultrafast",
+        args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}",
                 "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
         facts: dict[str, Any] = dict(usage.facts_of(args))
         env = config.clean_env(strip_session=True)

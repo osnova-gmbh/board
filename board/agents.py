@@ -254,24 +254,15 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
 
 
 SPEEDS = ("normal", "fast")
-# the engines whose threads run fast unless their brief says "normal": every Codex agent on ultrafast (the user's
-# choice, 3 Dec), until the owner decides otherwise
-FAST_BY_DEFAULT = (engines.CODEX,)
 # Claude's fast mode (--settings "fastMode"): Claude Code runs it on these models only; any other runs at normal speed
 CLAUDE_FAST_MODELS = ("claude-opus-5-5", "claude-fable-5-2")
 
 
 def thread_speed(t: dict[str, Any]) -> str:
-    """normal or fast: the brief's "speed", else for the engines in FAST_BY_DEFAULT an older thread's "tier" (ultrafast
-    or fast: fast; any other: normal) or fast, and normal for the rest. "tier" was only ever Codex's: an older Claude
-    thread's "ultrafast" never turns on Claude's fast mode (which costs usage credits)."""
+    """normal or fast: the brief's "speed", else normal on every engine (the owner's decision, 22 Dec: fast only when a
+    brief asks for it). An older thread's "tier" is no ask: every thread was written with "ultrafast" by default."""
     speed = str(t.get("speed") or "").strip().lower()
-    if speed in SPEEDS:
-        return speed
-    if (t.get("engine") or threads_engine()) not in FAST_BY_DEFAULT:
-        return "normal"
-    tier = str(t.get("tier") or "").strip().lower()
-    return "normal" if tier and tier not in ("ultrafast", "fast") else "fast"
+    return speed if speed in SPEEDS else "normal"
 
 
 def tier_of(t):

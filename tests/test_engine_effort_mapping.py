@@ -1,7 +1,7 @@
 """How each engine takes a thread's effort, ultracode and speed (the research note's mapping, section 5 and 6):
 Codex passes max and ultra through, Pi's one-shot passes max through, Codex's service tier follows the thread's speed
-(fast: ultrafast where the model advertises it, else priority; normal: none sent), an older thread's "tier" is read
-as its speed (for Codex only), ultracode on Codex is effort ultra where the model offers it, and "tiny" is a size.
+(normal unless a brief asks for fast; fast: ultrafast where the model advertises it, else priority; normal: none
+sent), ultracode on Codex is effort ultra where the model offers it, and "tiny" is a size.
 
 No agent runs: Codex's own model list is written to a home folder of the test's, and the command lines are built as
 the board builds them. Run:  uv run pytest -q tests/test_engine_effort_mapping.py
@@ -90,30 +90,28 @@ class Efforts(unittest.TestCase):
 
 
 class Speed(unittest.TestCase):
-    def test_an_older_tier_is_the_speed_of_a_codex_thread_only(self):
-        self.assertEqual(agents.thread_speed({"engine": "codex", "tier": "ultrafast"}), "fast")
-        self.assertEqual(agents.thread_speed({"engine": "codex", "tier": "fast"}), "fast")
-        self.assertEqual(agents.thread_speed({"engine": "codex", "tier": "flex"}), "normal")
-        self.assertEqual(agents.thread_speed({"engine": "codex"}), "fast")              # the 3 Dec choice stands
-        self.assertEqual(agents.thread_speed({"engine": "codex", "speed": "normal"}), "normal")
-        self.assertEqual(agents.thread_speed({"engine": "claude", "tier": "ultrafast"}), "normal")
-        self.assertEqual(agents.thread_speed({"engine": "claude", "speed": "fast"}), "fast")
+    def test_speed_is_normal_unless_a_brief_asks_for_fast(self):
+        # the owner's decision (22 Dec): normal on every engine; an older thread's "tier" was written by default
+        for engine in ("codex", "claude", "pi", "antigravity"):
+            self.assertEqual(agents.thread_speed({"engine": engine}), "normal", engine)
+            self.assertEqual(agents.thread_speed({"engine": engine, "tier": "ultrafast"}), "normal", engine)
+            self.assertEqual(agents.thread_speed({"engine": engine, "speed": "fast"}), "fast", engine)
 
     def test_codex_s_service_tier_follows_the_speed_and_what_the_model_advertises(self):
         with settings(), CodexModels(CATALOG):
-            fast_astra = {"id": "T1", "engine": "codex", "model": ASTRA}
+            fast_astra = {"id": "T1", "engine": "codex", "model": ASTRA, "speed": "fast"}
             self.assertEqual(agents.tier_of(fast_astra), "priority")          # astra advertises no ultrafast
-            fast_sol2 = {"id": "T1", "engine": "codex", "model": SOL2}
+            fast_sol2 = {"id": "T1", "engine": "codex", "model": SOL2, "speed": "fast"}
             self.assertEqual(agents.tier_of(fast_sol2), "ultrafast")
-            normal = {"id": "T1", "engine": "codex", "model": SOL2, "speed": "normal", "cwd": str(TMP)}
+            normal = {"id": "T1", "engine": "codex", "model": SOL2, "tier": "ultrafast", "cwd": str(TMP)}
             self.assertEqual(agents.tier_of(normal), "")
             args = agents.codex_exec_args(normal, SOL2, "hi", [])
             self.assertIsNone(flag_after(args, "service_tier="))               # none sent: the model's default
             args = agents.codex_exec_args(dict(fast_sol2, cwd=str(TMP)), SOL2, "hi", [])
             self.assertEqual(flag_after(args, "service_tier="), "service_tier=ultrafast")
-        # no list to read: ultrafast, as the board sent before
+        # no list to read: ultrafast when fast is asked for, as the board sent before
         with settings(), mock.patch.object(config, "_codex_model_info", return_value=None):
-            self.assertEqual(agents.tier_of({"id": "T1", "engine": "codex", "model": ASTRA}), "ultrafast")
+            self.assertEqual(agents.tier_of({"id": "T1", "engine": "codex", "model": ASTRA, "speed": "fast"}), "ultrafast")
 
     def test_new_threads_carry_no_tier(self):
         from board import store
@@ -121,7 +119,7 @@ class Speed(unittest.TestCase):
         with mock.patch.object(threads.runs, "start_run"), mock.patch.object(store, "save_and_push"), settings():
             tid = threads.new_thread("x", "y", str(TMP), "do it", engine="codex", size="small", cloud_launch=True)
         self.assertNotIn("tier", store.state["threads"][tid])
-        self.assertEqual(agents.thread_speed(store.state["threads"][tid]), "fast")
+        self.assertEqual(agents.thread_speed(store.state["threads"][tid]), "normal")
 
 
 class Ultracode(unittest.TestCase):
