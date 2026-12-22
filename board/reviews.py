@@ -977,6 +977,8 @@ def review_prompt(tid, msg, kind):
         "one per line starting at 1, each with severity [critical], [high], [medium] or [low], file:line and a",
         "concrete proposed fix. Example format: 1. [high] board/app.py:42 Fix: Validate the path before opening it.",
         "No text after the block. Do not use the older MUST FIX: or SHOULD FIX: fields.",
+        "A pull request into a public repository whose commits or text carry attribution lines (a Co-Authored-By: or",
+        "Claude-Session: trailer, a generated-by footer) gets a request to remove them before merge: a should-fix.",
         "Judge against the thread's ORIGINAL TASK below (and any task document it names: read it), not only the latest change.",
         "Name required parts that are missing, stubbed, copied from a template rather than built, or only proven locally",
         "when the task asks for more: those are MUST FIX (or NEEDS YOU when only the user can unblock them). Saved logs are",

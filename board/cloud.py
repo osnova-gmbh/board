@@ -501,8 +501,8 @@ WAIT_RULE = ("(board: in this session wait in the foreground, inside this turn: 
 PUSH_RULE = ("(board: at every report, and before any long wait, commit your work in progress and push it to the "
              "thread's branch, even when it isn't finished: if this session is cut off, the work continues from that "
              "branch. Never push to main. In a public repository, commits and pull request text carry no attribution "
-             "lines (no `Co-Authored-By:` or `Claude-Session:` trailer, no generated-by footer): the board refuses to "
-             "merge a pull request with such a commit.)")
+             "lines (no `Co-Authored-By:` or `Claude-Session:` trailer, no generated-by footer): the reviewer and the "
+             "orchestrator check this and ask for a fix.)")
 
 
 def _target_branch_note(thread: dict[str, Any]) -> str:
