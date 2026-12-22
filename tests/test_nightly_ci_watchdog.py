@@ -1,13 +1,12 @@
-"""Real behavioral tests for CI workflow optimizations, Gemini video review, and nightly CI watchdog auto-dispatch.
+"""Real behavioral tests for CI workflow optimizations, the engine video review, and nightly CI watchdog auto-dispatch.
 
 Exercises:
 - Real git + bash path-filter execution and YAML invariants across checks.yml, nightly-fuzz-mutation.yml, and nightly-windows.yml.
-- Real subprocess execution of scripts/gemini_video_review.py against a real local ThreadingHTTPServer (both inline_data and resumable Files API paths, strict vs fork-skip modes, fail-closed validation).
+- Real subprocess execution of scripts/nightly_video_review.py against the stand-in Claude CLI (no API key, keys kept out of the engine, fail-closed verdicts).
 - Real isolated Board state + SQLite + git repo + executable `gh` CLI shim + stand-in Claude binary proving nightly fuzz, mutation gate, and video UAT failure detection, lock release during I/O, non-duplicate dispatch across repeated watchdog/ciwatch ticks, notification of existing open follow-up threads on new failures, and clean re-dispatch after green recovery.
 """
 from __future__ import annotations
 
-import base64
 import json
 import os
 import pathlib
@@ -16,8 +15,6 @@ import stat
 import subprocess
 import sys
 import textwrap
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
@@ -139,174 +136,81 @@ def test_ci_workflow_batching_caching_and_nightly_wiring() -> None:
     assert uat_job["env"]["BOARD_RECORD_WALKTHROUGH"] == "1"
     uat_cmd = "\n".join(str(s.get("run", "")) for s in uat_job["steps"])
     assert "-n auto" in uat_cmd
-    assert "scripts/gemini_video_review.py" in uat_cmd
-    assert "--strict" in uat_cmd
-    assert "github.event_name" in uat_cmd and "osnova-gmbh/board" in uat_cmd
+    # the review runs on the board PC through an engine: the GitHub nightly holds no API key and calls no model
+    assert "video_review" not in uat_cmd
+    assert "secrets." not in yaml.safe_dump(uat_job)
 
 
-def test_gemini_video_review_real_http_inline_files_skip_and_strict(tmp_path: pathlib.Path) -> None:
-    """Exercise scripts/gemini_video_review.py end-to-end against a real local HTTP server."""
+def test_nightly_video_review_runs_on_the_board_engine_without_an_api_key(tmp_path: pathlib.Path) -> None:
+    """The nightly review asks the board's Claude CLI (the stand-in here) on the subscription: green with no key set,
+    API keys kept out of the engine, the screenshots read with read-only tools, and a FAIL verdict or bad answer red."""
     uat_dir = tmp_path / "uat"
-    video_path = uat_dir / "walkthrough" / "full-app-walkthrough.webm"
-    video_path.parent.mkdir(parents=True, exist_ok=True)
-    video_path.write_bytes(WEBM_SAMPLE)
+    walk = uat_dir / "walkthrough"
+    walk.mkdir(parents=True)
+    (walk / "full-app-walkthrough.webm").write_bytes(WEBM_SAMPLE)
+    for name in ("01_main_tabs.png", "02_settings.png", "03_screens.png", "04_messaging.png"):
+        (walk / name).write_bytes(b"\x89PNG\r\n\x1a\n")
+    fixtures_dir = str(ROOT / "tests" / "fixtures")
+    if fixtures_dir not in sys.path:
+        sys.path.insert(0, fixtures_dir)
+    from continuity.stand_in import make_claude
 
-    script = str(ROOT / "scripts" / "gemini_video_review.py")
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith("GEMINI_")}
+    fake_dir = tmp_path / "fake"
+    ctl = tmp_path / "fake-claude.json"
+    ctl.write_text(json.dumps({"dir": str(fake_dir)}), encoding="utf-8")
+    script = str(ROOT / "scripts" / "nightly_video_review.py")
+    base_env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_AUTH_TOKEN"))}
+    env = {**base_env, "BOARD_CLAUDE": make_claude(tmp_path / "bin"), "FAKE_CLAUDE_CTL": str(ctl)}
 
-    # 1. Missing API key: graceful skip without --strict, hard fail with --strict.
-    skip_out = tmp_path / "skip.json"
-    skip = subprocess.run(
-        [sys.executable, "-I", script, "--uat-dir", str(uat_dir), "--out", str(skip_out)],
-        env=base_env, capture_output=True, text=True, check=False,
-    )
-    assert skip.returncode == 0, skip.stdout + skip.stderr
-    assert json.loads(skip_out.read_text(encoding="utf-8"))["status"] == "skipped"
+    def review(name: str, extra: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+        out = tmp_path / f"{name}.json"
+        res = subprocess.run([sys.executable, "-I", script, "--uat-dir", str(uat_dir), "--out", str(out)],
+                             env={**env, **(extra or {})}, capture_output=True, text=True, check=False, timeout=60)
+        return res, json.loads(out.read_text(encoding="utf-8"))
 
-    strict_out = tmp_path / "strict.json"
-    strict = subprocess.run(
-        [sys.executable, "-I", script, "--uat-dir", str(uat_dir), "--out", str(strict_out), "--strict"],
-        env=base_env, capture_output=True, text=True, check=False,
-    )
-    assert strict.returncode == 1
-    assert "FAILED:" in strict.stderr
-    assert json.loads(strict_out.read_text(encoding="utf-8"))["status"] == "failed"
+    def calls() -> list[dict[str, Any]]:
+        return [json.loads(x) for x in (fake_dir / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
 
-    # 2. Real local HTTP server mimicking Gemini REST (inline_data + resumable Files API).
-    state: dict[str, Any] = {
-        "response_text": json.dumps({
-            "verdict": "PASS",
-            "summary": "All four Board surfaces render cleanly.",
-            "areas": {"main_tabs": "ok", "settings": "ok", "screens": "ok", "messaging": "ok"},
-            "must_fix": [],
-            "should_fix": [],
-        }),
-        "requests": [],
-        "poll_count": 0,
-        "deleted": [],
-    }
+    # 1. No key anywhere: the review is green through the engine.
+    ok, report = review("pass")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "PASSED: nightly video review (claude engine)" in ok.stdout
+    assert report["status"] == "passed" and report["verdict"] == "PASS" and report["engine"] == "claude"
+    call = calls()[-1]
+    assert call["kind"] == "json" and call["tools"] == "Read,Glob"
+    for name in ("01_main_tabs.png", "04_messaging.png"):
+        assert str((walk / name).resolve()) in call["text"]
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:
-            return
+    # 2. A key left on the PC never reaches the engine: the call stays on the subscription.
+    keyed, report = review("keyed", {"ANTHROPIC_API_KEY": "test-placeholder", "GEMINI_API_KEY": "test-placeholder"})
+    assert keyed.returncode == 0, keyed.stdout + keyed.stderr
+    assert calls()[-1]["api_keys"] == []
 
-        def _read_body(self) -> bytes:
-            length = int(self.headers.get("Content-Length") or "0")
-            return self.rfile.read(length) if length > 0 else b""
+    # 3. A FAIL verdict fails the run and names the defect.
+    ctl.write_text(json.dumps({"dir": str(fake_dir), "video_review": {
+        "verdict": "FAIL", "summary": "Settings dialog clipped.",
+        "areas": {"main_tabs": "ok", "settings": "issue", "screens": "ok", "messaging": "ok"},
+        "must_fix": ["Settings Decisions tab overflows dialog bounds"], "should_fix": []}}), encoding="utf-8")
+    bad, report = review("fail")
+    assert bad.returncode == 1
+    assert "FAILED: must_fix: Settings Decisions tab overflows dialog bounds" in bad.stderr
+    assert report["status"] == "failed" and report["verdict"] == "FAIL"
 
-        def do_POST(self) -> None:
-            body = self._read_body()
-            state["requests"].append({
-                "method": "POST",
-                "path": self.path,
-                "api_key": self.headers.get("x-goog-api-key") or "",
-                "upload_cmd": self.headers.get("X-Goog-Upload-Command") or "",
-                "len": len(body),
-                "body": body,
-            })
-            if self.path == "/upload/v1beta/files":
-                port = self.server.server_address[1]
-                self.send_response(200)
-                self.send_header("x-goog-upload-url", f"http://127.0.0.1:{port}/upload-session/abc")
-                self.end_headers()
-                return
-            if self.path == "/upload-session/abc":
-                assert body == WEBM_SAMPLE
-                payload = json.dumps({
-                    "file": {
-                        "name": "files/wt-123",
-                        "uri": "https://generativelanguage.googleapis.com/v1beta/files/wt-123",
-                        "state": "PROCESSING",
-                    }
-                }).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            if ":generateContent" in self.path:
-                assert "?" not in self.path, "API key must travel in header, never query string"
-                payload = json.dumps({
-                    "candidates": [{"content": {"parts": [{"text": state["response_text"]}]}}]
-                }).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            self.send_response(404)
-            self.end_headers()
+    # 4. An answer that is no verdict, or the account at its limit, is red, never a silent pass.
+    ctl.write_text(json.dumps({"dir": str(fake_dir), "video_review": {"verdict": "MAYBE"}}), encoding="utf-8")
+    garbled, report = review("garbled")
+    assert garbled.returncode == 1 and report["status"] == "failed" and "invalid verdict" in report["reason"]
+    ctl.write_text(json.dumps({"dir": str(fake_dir), "limit_from": 0, "limit_until": 4102444800,
+                               "notice": "You've hit your 5-hour limit"}), encoding="utf-8")
+    limited, report = review("limited")
+    assert limited.returncode == 1 and "5-hour limit" in report["reason"]
 
-        def do_GET(self) -> None:
-            if self.path == "/v1beta/files/wt-123":
-                state["poll_count"] += 1
-                file_state = "PROCESSING" if state["poll_count"] == 1 else "ACTIVE"
-                payload = json.dumps({
-                    "name": "files/wt-123",
-                    "uri": "https://generativelanguage.googleapis.com/v1beta/files/wt-123",
-                    "state": file_state,
-                }).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_DELETE(self) -> None:
-            state["deleted"].append(self.path)
-            self.send_response(200)
-            self.end_headers()
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as srv:
-        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        t.start()
-        api_base = f"http://127.0.0.1:{srv.server_port}"
-        try:
-            env = {**base_env, "GEMINI_API_KEY": "test-secret-key"}
-            # 2a. Inline PASS path
-            pass_out = tmp_path / "pass.json"
-            res = subprocess.run(
-                [sys.executable, "-I", script, "--uat-dir", str(uat_dir), "--out", str(pass_out),
-                 "--api-base", api_base, "--strict"],
-                env=env, capture_output=True, text=True, check=False,
-            )
-            assert res.returncode == 0, res.stdout + res.stderr
-            pass_report = json.loads(pass_out.read_text(encoding="utf-8"))
-            assert pass_report["status"] == "passed"
-            assert pass_report["verdict"] == "PASS"
-            gen_req = state["requests"][-1]
-            assert gen_req["api_key"] == "test-secret-key"
-            gen_body = json.loads(gen_req["body"].decode("utf-8"))
-            inline = gen_body["contents"][0]["parts"][0]["inline_data"]
-            assert inline["mime_type"] == "video/webm"
-            assert base64.b64decode(inline["data"]) == WEBM_SAMPLE
-
-            # 2b. Resumable Files API path (force via --inline-max-bytes 8) + FAIL verdict
-            state["response_text"] = json.dumps({
-                "verdict": "FAIL",
-                "summary": "Settings modal clipped on Decisions tab.",
-                "areas": {"main_tabs": "ok", "settings": "issue", "screens": "ok", "messaging": "ok"},
-                "must_fix": ["Settings Decisions tab overflows dialog bounds"],
-                "should_fix": [],
-            })
-            fail_out = tmp_path / "fail.json"
-            res_fail = subprocess.run(
-                [sys.executable, "-I", script, "--uat-dir", str(uat_dir), "--out", str(fail_out),
-                 "--api-base", api_base, "--inline-max-bytes", "8", "--strict"],
-                env=env, capture_output=True, text=True, check=False,
-            )
-            assert res_fail.returncode == 1
-            assert "FAILED: must_fix: Settings Decisions tab overflows dialog bounds" in res_fail.stderr
-            assert state["poll_count"] >= 2
-            assert "/v1beta/files/wt-123" in state["deleted"]
-            fail_report = json.loads(fail_out.read_text(encoding="utf-8"))
-            assert fail_report["status"] == "failed"
-            assert fail_report["verdict"] == "FAIL"
-        finally:
-            srv.shutdown()
-            t.join(timeout=5)
+    # 5. No engine or no walkthrough: red with the reason.
+    no_engine, report = review("no-engine", {"BOARD_CLAUDE": "", "PATH": str(tmp_path / "empty")})
+    assert no_engine.returncode == 1 and "no engine" in report["reason"]
+    shutil.rmtree(walk)
+    missing, report = review("missing")
+    assert missing.returncode == 1 and "no WebM walkthrough" in report["reason"]
 
 
 def _make_gh_fixture(bin_dir: pathlib.Path, script_body: str) -> pathlib.Path:
