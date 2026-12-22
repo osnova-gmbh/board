@@ -26,12 +26,10 @@ import dataclasses
 import importlib
 import json
 import logging
-import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable
@@ -44,18 +42,6 @@ AUTO_LABELS = {"pool": "auto"}  # machines this controller made carry it; only t
 LIVE_STATES = ("created", "provisioned", "healthy", "unhealthy")
 COMING_UP = ("created", "provisioned")
 LIFECYCLE_MODULE = "board.fleet_lifecycle"
-
-MIGRATION = (
-    "CREATE TABLE IF NOT EXISTS fleet_autoscale_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    """CREATE TABLE IF NOT EXISTS fleet_decisions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        at TEXT NOT NULL,
-        action TEXT NOT NULL,
-        machine TEXT NOT NULL DEFAULT '',
-        reason TEXT NOT NULL,
-        dry_run INTEGER NOT NULL DEFAULT 0)""",
-)
-
 
 @dataclasses.dataclass(frozen=True)
 class Settings:
@@ -132,37 +118,23 @@ class Decision:
     done: bool = False                 # the change really happened (never in a dry run)
 
 
-def migrate(con: sqlite3.Connection) -> None:
-    for statement in MIGRATION:
-        con.execute(statement)
-    con.commit()
-
-
 class Ledger:
-    """The controller's own small memory in board.db: timers (waiting since, idle since) and the decision lines."""
+    """The controller's own small memory in board.db: timers (waiting since, idle since) and the decision lines,
+    through the board's database adapter (board/db.py), which adds the tables when they are missing."""
 
     def __init__(self, db_path: Path):
+        from .db import SqliteBoardStore
         self.path = Path(db_path)
-        with closing(self._connect()) as con:
-            migrate(con)
-
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.path, timeout=5)
-        con.execute("PRAGMA busy_timeout=5000")
-        return con
+        self.store = SqliteBoardStore(self.path)
 
     def get(self, key: str) -> str | None:
-        with closing(self._connect()) as con:
-            row = con.execute("SELECT value FROM fleet_autoscale_state WHERE key=?", (key,)).fetchone()
-        return row[0] if row else None
+        return self.store.fleet_autoscale_value(key)
 
     def put(self, key: str, value: str | None) -> None:
-        with closing(self._connect()) as con, con:
-            if value is None:
-                con.execute("DELETE FROM fleet_autoscale_state WHERE key=?", (key,))
-            else:
-                con.execute("INSERT INTO fleet_autoscale_state(key, value) VALUES (?, ?) "
-                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        self.store.put_fleet_autoscale_value(key, value)
+
+    def keys(self, prefix: str) -> list[str]:
+        return self.store.fleet_autoscale_keys(prefix)
 
     def timer(self, key: str, running: bool, now: float) -> float | None:
         """Start a timer when `running` turns true, clear it when it turns false; returns the start (epoch) or None."""
@@ -181,28 +153,18 @@ class Ledger:
             return now
 
     def log(self, d: Decision, now: float) -> None:
-        with closing(self._connect()) as con, con:
-            con.execute("INSERT INTO fleet_decisions(at, action, machine, reason, dry_run) VALUES (?, ?, ?, ?, ?)",
-                        (_stamp(now), d.action, d.machine, d.reason, int(d.dry_run)))
+        self.store.add_fleet_decision(_stamp(now), d.action, d.machine, d.reason, d.dry_run)
 
     def decisions(self, limit: int = 50) -> list[dict[str, Any]]:
-        with closing(self._connect()) as con:
-            con.row_factory = sqlite3.Row
-            rows = con.execute("SELECT at, action, machine, reason, dry_run FROM fleet_decisions "
-                               "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [dict(r) for r in rows][::-1]
+        return self.store.fleet_decisions(limit)
 
     def last_change(self) -> float | None:
         """When the fleet last really changed (a dry run never counts)."""
-        with closing(self._connect()) as con:
-            row = con.execute("SELECT at FROM fleet_decisions WHERE dry_run=0 AND action IN ('up', 'down') "
-                              "ORDER BY id DESC LIMIT 1").fetchone()
-        return _epoch(row[0]) if row else None
+        at = self.store.last_fleet_change_at()
+        return _epoch(at) if at else None
 
     def last_line(self) -> tuple[str, str, str] | None:
-        with closing(self._connect()) as con:
-            row = con.execute("SELECT action, machine, reason FROM fleet_decisions ORDER BY id DESC LIMIT 1").fetchone()
-        return tuple(row) if row else None  # type: ignore[return-value]
+        return self.store.last_fleet_decision()
 
 
 def _stamp(t: float) -> str:
@@ -296,8 +258,7 @@ def tick(ledger: Ledger, reg: fleet.Registry, s: Settings, sig: Signals, *, now:
 
 
 def _idle_keys(ledger: Ledger) -> list[str]:
-    with closing(ledger._connect()) as con:
-        return [r[0] for r in con.execute("SELECT key FROM fleet_autoscale_state WHERE key LIKE 'idle:%'")]
+    return ledger.keys("idle:")
 
 
 def _decide(ledger: Ledger, s: Settings, sig: Signals, live: list[dict[str, Any]], machines: list[dict[str, Any]],
@@ -404,34 +365,21 @@ def retire_machine(reg: fleet.Registry, name: str) -> None:
 
 def main_demand(db_path: Path) -> tuple[int, int]:
     """(launches waiting for a slot, cloud starts refused and queued) on Main, read-only from board.db."""
-    waiting = refused = 0
-    try:
-        con = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=5)
-    except sqlite3.Error:
+    from .db import SqliteBoardStore
+    rows = SqliteBoardStore.read_only_launch_demand(Path(db_path))
+    if rows is None:
         return 0, 0
-    with closing(con):
-        try:
-            for (body,) in con.execute("SELECT body_json FROM threads"):
-                waiting += bool(_json(body).get("slotWait"))
-            for (body,) in con.execute("SELECT body_json FROM messages WHERE state='queued'"):
-                refused += bool(_json(body).get("launchRefused"))
-        except sqlite3.Error:
-            return 0, 0
+    threads, queued = rows
+    waiting = sum(bool(_json(body).get("slotWait")) for body in threads)
+    refused = sum(bool(_json(body).get("launchRefused")) for body in queued)
     return waiting, refused
 
 
 def quota_red(db_path: Path, red_pct: float = 95) -> bool:
     """Main's own quota digest says red (federation keeps it under @fed:quota_local)."""
-    try:
-        con = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=5)
-    except sqlite3.Error:
-        return False
-    with closing(con):
-        try:
-            row = con.execute("SELECT value_json FROM kv WHERE key='@fed:quota_local'").fetchone()
-        except sqlite3.Error:
-            return False
-    digest = _json(row[0]) if row else {}
+    from .db import SqliteBoardStore
+    value = SqliteBoardStore.read_only_kv(Path(db_path), "@fed:quota_local")
+    digest = _json(value) if value else {}
     pressure = digest.get("quota_pressure")
     return digest.get("throttle_state") == "red" or (isinstance(pressure, (int, float)) and pressure * 100 >= red_pct)
 

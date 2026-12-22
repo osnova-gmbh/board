@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import engines, fence, followups, quality
+from . import engines, fence, followups, openwork, quality
 from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
@@ -22,21 +22,35 @@ def flush_events(now_s: float | None = None) -> str | None:
             return None
         if min(e["at"] + events.level_delay(str(e.get("level"))) for e in box["pending"]) > now_s:
             return None                                  # nothing is due yet
-        if "ORCH" in store.procs or o.get("run") == "running" or any(isinstance(m, dict) and m.get("thread") == "ORCH" and m.get("state") == "queued" for m in store.state["messages"]):
-            return None                                  # never interrupt ORCH; events keep merging meanwhile
+        if ("ORCH" in store.procs or o.get("run") == "running" or any(isinstance(m, dict) and m.get("thread") == "ORCH" and m.get("state") == "queued" for m in store.state["messages"])) \
+                and not intake.takes_board(o):
+            return None                                  # never interrupt ORCH; events keep merging meanwhile (unless its intake lane is free)
         evs = sorted(box["pending"], key=lambda e: (events.level_delay(str(e.get("level"))), e["at"]))
         mk = fence.new_marker()
         text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}). {fence.RULE}\n" + fence.block("The events", " · ".join(
             f"[{e.get('level', '?')}] {e.get('thread', '?')} {events.EVENT_WORDS.get(str(e.get('decision', '')), str(e.get('decision') or 'event'))}: {e.get('line', '')}" for e in evs), mk)
         text += "".join("\n\n" + fence.block("More on an event", str(e["detail"]), mk) for e in evs if e.get("detail"))
+        # the threads whose events may lead to follow-up threads: their repositories' open work goes below (git, gh:
+        # read after the lock is released)
+        sources = [str(e["thread"]) for e in evs if e.get("decision") in openwork.KINDS and e.get("thread")]
         box["pending"] = []
         sent = box.get("sent")
         box["sent"] = [x for x in (sent if isinstance(sent, list) else []) if isinstance(x, (int, float)) and x >= now_s - 86400] + [now_s]
+    try:
+        work = openwork.facts(sources) if sources else ""
+    except Exception as exc:                       # the events still go out without it
+        work = f"Open work per repository: the board could not read it now ({textrules.short(str(exc), 120)})."
+    if work:
+        text += "\n\n" + fence.block("Open work per repository", work, mk)
     store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
                   "levels": [e.get("level") for e in evs]})
     done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
     extra: dict[str, Any] = {"batches": done} if done else {}
+    about = list(dict.fromkeys(str(e["thread"]) for e in evs if e.get("thread") and e.get("thread") != "ORCH"))
+    if about:
+        extra["about"] = about                           # the threads they concern: one lane per thread (board/intake.py)
     threads.enqueue("ORCH", text, event=True, by_orch=True, orch_kind="events", **extra)
+    intake.offer(immediate=True)                         # a busy main run: its intake lane takes them now
     return text
 
 
