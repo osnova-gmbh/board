@@ -85,8 +85,10 @@ How (the route a board thread proved on 11 Dec 2026):
           shows the message arrived after all: it never goes in twice.
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
-There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
-the next message goes into it again.
+Stopping the run stops watching the session; the CLI has no call that interrupts or archives one. So the board's stop
+(runs.stop_run) also sends a stop order into the session at once (board/cloud.py stop_session), which its model reads at
+its next step (tried 22 Dec 2026: a stop sent during a 45-second command ended the turn 3 s later, no further
+command started). The next message goes into the same session again.
 """
 import base64
 import collections
