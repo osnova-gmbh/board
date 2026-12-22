@@ -557,7 +557,7 @@ def check_cloud_observe(
             if (
                 not isinstance(t, dict)
                 or not t.get("cloud")
-                or cloud.provider(t) != "codex"
+                or cloud.provider(t) != cloud.CODEX
                 or t.get("run") == "running"
                 or tid in store.procs
                 or t.get("status") == "done"

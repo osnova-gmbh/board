@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 from board import config
+from board.engines.caps import CLAUDE, CODEX
 
 # A tailnet host name: DNS labels only. Refusing anything else keeps a host from passing as an ssh option ("-o...")
 # or from carrying shell text into the remote command.
@@ -28,7 +29,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,127}$")
 SSH_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 HOME_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
-DEFAULT_NAMES = {"github": "github-token", "claude": "claude-token-{machine}", "codex": "codex-auth-{machine}"}
+DEFAULT_NAMES = {"github": "github-token", CLAUDE: "claude-token-{machine}", CODEX: "codex-auth-{machine}"}
 SECRETS_ENV = "/etc/board/secrets.env"
 DROP_IN = "/etc/systemd/system/board.service.d/fleet-secrets.conf"
 TIMER = "board-github-token"
@@ -212,21 +213,21 @@ def plan(source: VaultSource, s: FleetSettings, host: str) -> tuple[list[RemoteF
     names = {k: v.replace("{machine}", machine) for k, v in s.names.items()}
     notes: list[str] = []
     files = github_files(s, source.get(names["github"]))
-    claude = _one_line(source.get(names["claude"]), names["claude"])
+    claude = _one_line(source.get(names[CLAUDE]), names[CLAUDE])
     files.append(RemoteFile(SECRETS_ENV, "root", "600", f"CLAUDE_CODE_OAUTH_TOKEN={_env_quote(claude)}\n".encode(),
                             keep_others=("CLAUDE_CODE_OAUTH_TOKEN",), what="Claude token (board.service environment)"))
     files.append(RemoteFile(DROP_IN, "root", "644",
                             f"# Written by scripts/fleet_secrets.py: the engine tokens pushed from the vault\n"
                             f"[Service]\nEnvironmentFile=-{SECRETS_ENV}\n".encode(), what="board.service reads secrets.env"))
     try:
-        codex = source.get(names["codex"]).reveal()
+        codex = source.get(names[CODEX]).reveal()
     except SecretNotFound:
-        notes.append(f"{names['codex']} is not in {source.name}: Codex keeps its own device sign-in on {machine}")
+        notes.append(f"{names[CODEX]} is not in {source.name}: Codex keeps its own device sign-in on {machine}")
     else:
         try:
             json.loads(codex)
         except ValueError:
-            raise FleetSecretsError(f"{names['codex']} is not a Codex auth.json (not JSON)") from None
+            raise FleetSecretsError(f"{names[CODEX]} is not a Codex auth.json (not JSON)") from None
         files.append(RemoteFile(f"{s.board_home}/.codex/auth.json", s.board_user, "600", codex.encode(),
                                 what="Codex sign-in (this machine's own copy)"))
     return files, notes

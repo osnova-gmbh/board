@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from . import quota, store
+from .engines.caps import CLAUDE
 
 STOP_HOURS = 6
 
@@ -59,9 +60,9 @@ def split(census: dict[str, Any]) -> dict[str, Any]:
         "stopsUnconfirmed": sum(1 for m in msgs if m.get("remoteCancelConfirmed") is False
                                 and store.ts(m.get("answeredAt") or m.get("at")) >= since),
         "queue": census.get("queue") if isinstance(census.get("queue"), dict) else None,
-        "quota": {"level": quota.level("claude"),
+        "quota": {"level": quota.level(CLAUDE),
                   "windows": {name: {k: w.get(k) for k in ("used", "status", "resets", "stale")}
-                              for name, w in quota.windows("claude").items()}},
+                              for name, w in quota.windows(CLAUDE).items()}},
         **({"error": str(census["error"])[:200]} if census.get("error") else {}),
     }
 

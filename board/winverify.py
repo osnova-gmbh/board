@@ -1066,7 +1066,7 @@ def _proven_branch_owner(tid: str, t: dict[str, Any], repo: str, branch: str) ->
     if ownbranches.claimed_elsewhere(tid, branch):
         return False, f"branch {branch!r} belongs to another thread"
     from . import cloud
-    if t.get("cloud") and cloud.provider(t) in ("codex", "antigravity"):
+    if t.get("cloud") and cloud.provider(t) in (cloud.CODEX, cloud.ANTIGRAVITY):
         if ownbranches.saved_push_evidence(tid, repo, branch):
             return True, ""
         return False, (
