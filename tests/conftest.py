@@ -89,6 +89,7 @@ os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
 
 import sys
 import threading
+from typing import Any
 
 import pytest
 
@@ -98,6 +99,25 @@ import pytest
 # one the file stubbed: test_self_update's restart then reached the real runs.restart_board, which ended the whole
 # run with exit code 0 and no summary. The board each file imported is put back in sys.modules for its own tests.
 _BOARDS: dict[str, dict] = {}
+# The same holds for the environment: many files set BOARD_DATA, BOARD_SETTINGS and more at import, and with
+# --dist loadfile a worker imports all its files before it runs any. One file's BOARD_SETTINGS then reached every file
+# imported after it in that worker: test_cloud_reviews_t625's settings ({"default_where": "cloud"}, no "agents") made
+# test_orch_intake's orchestrator a Codex run, and 36 of its tests failed whenever xdist put the two files on one
+# worker (Windows nightly, 22 Dec 2026). Each file is imported from the environment this conftest set, and its tests
+# run in the environment its own import left; the next file never sees it.
+_BASE_ENV: dict[str, str] = {}
+_ENVS: dict[str, dict[str, str]] = {}
+
+
+_PYTEST_OWN = "PYTEST_CURRENT_TEST"    # pytest sets and removes it around each test itself
+
+
+def _set_environment(env: dict[str, str]) -> None:
+    for key in [k for k in os.environ if k not in env and k != _PYTEST_OWN]:
+        os.environ.pop(key, None)
+    for key, value in env.items():
+        if key != _PYTEST_OWN and os.environ.get(key) != value:
+            os.environ[key] = value
 
 
 def _board_modules() -> dict:
@@ -132,11 +152,68 @@ def pytest_collection_modifyitems(items):
     items.sort(key=lambda item: _SLOW_FILE_RANK.get(item.path.name, fallback))
 
 
+def _file_key(path: Any) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _test_files_loaded() -> dict[str, str]:
+    """module name -> file key of every test file (tests/test_*.py) already imported."""
+    out = {}
+    for name, mod in list(sys.modules.items()):
+        file = getattr(mod, "__file__", None)
+        if file and os.path.basename(file).startswith("test_") and file.endswith(".py"):
+            out[name] = _file_key(file)
+    return out
+
+
+def _imported_test_files(path: Any, loaded: dict[str, str]) -> list[str]:
+    """The already imported test files that this file imports at its top (`import test_x`, `from test_x import y`)."""
+    import ast
+    try:
+        tree = ast.parse(pathlib.Path(str(path)).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return []
+    names = []
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            names += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.append(node.module)
+    return [loaded[n] for n in names if n in loaded and loaded[n] in _ENVS]
+
+
+def _import_environment(path: Any) -> dict[str, str]:
+    """The environment a test file is imported in: this conftest's, plus what the import of each already imported test
+    file it imports set (Python does not run that file again, so its BOARD_DATA would be missing), or, for a file that
+    an earlier file imported first, the environment of that import."""
+    key = _file_key(path)
+    if key in _ENVS:
+        return dict(_ENVS[key])
+    env = dict(_BASE_ENV)
+    for dep in _imported_test_files(path, _test_files_loaded()):
+        dep_env = _ENVS[dep]
+        for k in [k for k in env if k not in dep_env]:
+            env.pop(k, None)
+        env.update({k: v for k, v in dep_env.items() if _BASE_ENV.get(k) != v})
+    return env
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector):
+    module = isinstance(collector, pytest.Module)
+    if module:
+        if not _BASE_ENV:
+            _BASE_ENV.update(os.environ)
+        _set_environment(_import_environment(collector.path))
+        before = set(_test_files_loaded().values())
     report = yield
-    if isinstance(collector, pytest.Module):
+    if module:
         _BOARDS[str(collector.path)] = _board_modules()
+        env = dict(os.environ)
+        _ENVS[_file_key(collector.path)] = env
+        for other in set(_test_files_loaded().values()) - before:     # test files this one imported first
+            _ENVS.setdefault(other, env)
+        _set_environment(_BASE_ENV)
     return report
 
 
@@ -168,7 +245,14 @@ def _own_board(request):
             if k not in mods:
                 del sys.modules[k]
         sys.modules.update(mods)
-    yield
+    env = _ENVS.get(_file_key(request.path))
+    if env is not None:
+        _set_environment(env)
+    try:
+        yield
+    finally:
+        if env is not None:
+            _set_environment(_BASE_ENV)
 
 
 @pytest.fixture(autouse=True)
