@@ -29,6 +29,12 @@ LINUX = ROOT / "deploy/linux"
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux deployment tools")
 
 
+@pytest.fixture(autouse=True)
+def adapter_file(monkeypatch):
+    """The scripts name no default adapter: these tests run the one adapter file the repository ships."""
+    monkeypatch.setenv("BOARD_VPS_PROVIDER", "hetzner")
+
+
 def test_deployment_sources():
     setup = (LINUX / "setup-server.sh").read_text()
     for path in (LINUX / "setup-server.sh", LINUX / "enable-tailnet.sh"):

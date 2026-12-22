@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
-from . import branchmerge, claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, store, textrules, threads
+from . import branchmerge, claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, startwhen, status, store, textrules, threads, waits
 
 EVERY_MIN = 3                   # minutes between two looks
 NIGHTLY_POLL_S = 180.0          # minimum seconds between watchdog nightly CI polls unless forced
@@ -1128,9 +1128,56 @@ def due(now_s: float | None = None) -> bool:
 _running = threading.Lock()
 
 
+CI_WAIT_LINE = re.compile(r"(?i)\bwaiting (?:for|on) the checks of\s+`?([\w.-]+/[\w.-]+)#(\d{1,7})`?(?:\s+at\s+`?([0-9a-f]{7,40})`?)?")
+CI_WAIT_THEN = ("The checks of {pr} are green. Read its current head (gh pr view {number} -R {repo} --json headRefOid), "
+                "then end with MERGE REQUEST: {repo}#{number} <that full head sha>, or fix what is left.")
+
+
+def hand_over_ci_waits() -> list[str]:
+    """A thread whose last answer ends "LEFT: waiting for the checks of <owner/repo>#<n> at <head>" handed its CI wait
+    to the board: it is recorded as a wait on that pull request's checks (board/waits.py), so the thread counts as
+    working and is woken once, when they are green, or told when they failed or the pull request closed. Only a thread
+    that is idle, not asking the user, not on hold and with no wait of its own; only a repository the board's sweep may
+    act in. Takes the lock itself; returns the threads it handed over."""
+    handed = []
+    with store.lock:
+        last: dict[str, dict[str, Any]] = {}
+        for m in store.state["messages"]:
+            if m.get("state") != "deleted" and m.get("thread") not in (None, "ORCH"):
+                last[m["thread"]] = m
+        for tid, m in last.items():
+            t = store.state["threads"].get(tid)
+            if (not isinstance(t, dict) or m.get("state") != "answered" or not m.get("answer") or m.get("review")
+                    or t.get("status") == "done" or t.get("kind") in ("review", "probe") or t.get("waitFor")
+                    or t.get("startWhen") or t.get("deciding") or running(tid) or holds.hold_of(t) or t.get("held")
+                    or status.asks_user(tid, t)):
+                continue
+            summary = textrules.parse_summary(str(m["answer"]))
+            found = CI_WAIT_LINE.search(str(summary.get("left") or ""))
+            if not found or not pr_sweep.own(found.group(1).lower()):
+                continue
+            if not textrules.is_none(str(summary.get("needs") or "nothing")):
+                continue                              # it also asks something: that goes to the user first
+            repo, number = found.group(1).lower(), int(found.group(2))
+            conds, why = startwhen.check([{"pr": f"{repo}#{number}", "is": "green"}], tid, "CI wait", key="waitFor")
+            if why:
+                continue
+            waits.put(tid, t, conds, CI_WAIT_THEN.format(pr=f"{repo}#{number}", repo=repo, number=number), "ci-watch",
+                      note=f"waiting for the checks of {repo}#{number}")
+            store.log_decision({"thread": tid, "decision": "wait-set", "source": "ci-watch", "conditions": conds,
+                                "reason": f"the thread handed its CI wait to the board: {repo}#{number}",
+                                "inputs": {"run": m.get("id")}})
+            handed.append(tid)
+    if handed:
+        store.save_and_push()
+    return handed
+
+
 def tick() -> None:
     """Called every 10 s by ORCH's events loop. The look runs in a thread of its own (gh may take a while), one at a
     time."""
+    if on():
+        hand_over_ci_waits()
     with store.lock:
         if not due() or not store.state["threads"].get("ORCH"):
             return

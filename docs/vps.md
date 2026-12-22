@@ -81,7 +81,7 @@ On the owner's PC. The VPS provider's API token stays on this PC, in the environ
    ```
 
 `deploy/vps/` holds the create script, the cloud-init template and its renderer. The calls to the VPS provider are
-all in one adapter file there (chosen by `BOARD_VPS_PROVIDER`; its default size and locations are in that file); another
+all in one adapter file there, chosen by `BOARD_VPS_PROVIDER` (no default: set it to the adapter's file name without `.py`; its default size and locations are in that file); another
 provider is another file with the same functions.
 
 This creates the SSH key at the provider (by fingerprint, once), the firewall `board-1-fw` (UDP 41641 and ping, **no
