@@ -876,7 +876,9 @@ def _sentences(text: str):
 # that is only mentioned ("fix the parser in the invoice processor's repository") is no step
 _LIVE_VERBS = (r"(?:access|connect(?:s|ed|ing)?\s+to|ssh\s+(?:in)?to|query|queries|touch|change|modify|update|write\s+to|restart|"
                r"stop|pause|kill|migrate|redeploy|deploy\s+(?:[\w'-]+\s+){0,3}?(?:to|into|on)|run\s+" + _W + r"(?:on|against|in)|"
-               r"(?:send|move|port|copy|hand|forward|route)\s+(?:[\w'-]+\s+){0,4}?(?:to|into|onto))")   # work sent into it (T1853)
+               r"(?:send|move|port|copy|hand|forward|route)\s+(?:[\w'-]+\s+){0,4}?(?:to|into|onto)|"
+               r"(?:apply|import|export|load|upload|sync|execute|install|transfer)\s+(?:[\w'-]+\s+){0,5}?(?:to|into|onto|against|with|in|on)|"
+               r"(?:work|continue|start|proceed|go)\s+(?:[\w'-]+\s+){0,3}?(?:in|on|inside))")   # work sent into it (T1853)
 _names: dict[tuple[str, ...], list[re.Pattern[str]]] = {}
 
 
