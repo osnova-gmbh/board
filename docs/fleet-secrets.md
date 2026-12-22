@@ -24,12 +24,13 @@ Hosts are arguments for now; the fleet registry hands them over later. Exit code
   "refresh_url": "",
   "ssh_user": "root",
   "board_user": "board",
-  "board_home": "/home/board",
+  "board_home": "",
   "secret_names": {"github": "github-token", "claude": "claude-token-{machine}", "codex": "codex-auth-{machine}"}
 }
 ```
 
-`vault` has no default: without it the command stops with a message and reads nothing. Everything else is optional.
+`vault` has no default: without it the command stops with a message and reads nothing. Everything else is optional;
+an empty `board_home` means the board user's home under `/home`, as `setup-server.sh` makes it.
 `{machine}` is the host's first label (`board-3` for `board-3.<tailnet>.ts.net`).
 
 ### What goes where
