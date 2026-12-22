@@ -45,6 +45,12 @@ class RefusedSandbox(unittest.TestCase):
         self.assertTrue(any(e.get("type") == "board.waiting" and e.get("why") == "too many tasks" for e in events))
         # the wait was this run's own: the board's other runs may still create sessions at once
         self.assertEqual(json.loads(launch.read_text(encoding="utf-8")).get("limited", 0), 0)
+        # the refused trigger is switched off, so the cloud never fires it again; the working one stays as it is
+        refused, working = (run / "fake" / "triggers.txt").read_text(encoding="utf-8").split()
+        updates = [json.loads(x) for x in (run / "fake" / "updates.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(updates, [{"trigger": refused, "body": {"enabled": False}}])
+        self.assertNotIn(working, [u["trigger"] for u in updates])
+        self.assertIn(f"the cloud task {refused} is switched off (refused)", out)
 
     def test_replacement_runner_does_not_repeat_spent_session_attempts(self):
         run = pathlib.Path(tempfile.mkdtemp(prefix="resume-", dir=TMP))

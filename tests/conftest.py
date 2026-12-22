@@ -9,6 +9,10 @@ import pathlib
 import subprocess
 import tempfile
 
+# The checkout's .env belongs to the board that runs from that folder (its port, data, page-from-disk): the suite never
+# reads it, as with policy.json and board-settings.json above. Set before anything imports board.config.
+os.environ["BOARD_DOTENV"] = "0"
+
 # Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
 # program it starts a window of its own (19 Dec: dozens popped up on the owner's desktop during test runs). A hidden
 # console (CREATE_NO_WINDOW) is shared by the child's own children, so nothing shows. A call that chose flags keeps them.

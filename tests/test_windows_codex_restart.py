@@ -530,7 +530,7 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
             assert "BOARD_SESSION" not in restarted_env
 
         # Verify surviving T01 re-attached and finished cleanly after restart.
-        deadline = time.time() + 45
+        deadline = time.time() + 120   # a loaded machine (the full suite on six workers) took longer than 45 s
         finished = False
         while time.time() < deadline:
             try:

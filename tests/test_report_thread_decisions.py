@@ -34,6 +34,12 @@ class ReportThreadDecisions(StateCase):
         super().setUp()
         self.decider = importlib.import_module('board.decider')
         self.assessments = importlib.import_module('board.assessments')
+        # a completed report starts its review: the reviewer's process start is recorded, not made. These cases
+        # check the board's decisions; a real reviewer process outlived the case and held its log open, and Windows
+        # refuses to delete an open file (22 Dec: three of these tests failed only on Windows)
+        self.runs = importlib.import_module('board.runs')
+        self.launched = []
+        self.runs.start_run = lambda tid, msg: self.launched.append(tid)
         self.prompts_seen = []
         self.decider.ENGINE = self.engine
         self.decider.ENGINE_FALLBACK = None
