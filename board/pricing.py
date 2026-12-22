@@ -2,7 +2,7 @@
 
 These are what the same tokens would cost on the provider's pay-per-token API: an equivalent value, never a bill. Codex
 and Antigravity run on a subscription; only Pi is billed per token. A model with no price here is unpriced (None),
-never $0. Pure data and arithmetic: it imports nothing from the board."""
+never $0. Pure data and arithmetic: it imports only the engine names from board/engines/caps.py."""
 from typing import Any
 from .engines.caps import ANTIGRAVITY, CODEX
 
