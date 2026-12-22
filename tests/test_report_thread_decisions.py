@@ -11,6 +11,7 @@ The decision path is the board's own (decide_next, apply_decision, the board's c
 on disk). Only the engine is a stand-in, as in the other decision tests: it answers the prompt the board built.
 """
 import importlib
+import time
 
 from test_brakes_behavior import StateCase
 
@@ -44,6 +45,21 @@ class ReportThreadDecisions(StateCase):
         # without launching a provider
         t.update(title='research: how finished threads are settled', goal='a checked report', research=True,
                  mode='plan', waitingWinVerify='isolated-helper')
+
+    def tearDown(self):
+        # a completed report starts its review, a real run of a reviewer thread: it is ended here and the board's
+        # reading of it is waited for, so its log file is closed before the case's folder goes (Windows refuses to
+        # delete an open file; 22 Dec: three of these tests failed only on Windows)
+        with self.store.lock:
+            procs = list(self.store.procs.values())
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+            p.wait(timeout=30)
+        end = time.monotonic() + 30
+        while time.monotonic() < end and any(t.get('run') == 'running' for t in self.store.state['threads'].values()):
+            time.sleep(0.05)
+        super().tearDown()
 
     def engine(self, prompt, cwd):
         """The engine as it decided on the live board: complete when the board offers it, else the continue it
