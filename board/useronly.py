@@ -918,6 +918,21 @@ def _part_of_a_name(s: str, m: re.Match) -> bool:
     return not re.search(r"\s", m.group(0).strip()) and bool(re.match(r"-[A-Za-z]", s[m.end():]))
 
 
+def names_listed_system(text: str, pol: dict) -> bool:
+    """The text sends work into or acts on a system named in the policy's production list (production_names): an acting
+    verb ("deploy to", "send ... into", "migrate", "restart") in front of the name. A name only mentioned is no step."""
+    return any(not _part_of_a_name(sentence, m) for _, sentence in _sentences(text or "") for m in _name_matches(sentence, pol))
+
+
+def names_listed_system(text: str, pol: dict) -> bool:
+    """The text sends work into or acts on a system named in the policy's production list (production_names): an acting
+    verb ("deploy to", "send ... into", "migrate", "restart") in front of the name. A name only mentioned is no step.
+    A name the user opened to the orchestrator on purpose (name_deciders) is not counted."""
+    opened = pol.get("name_deciders") or {}
+    closed = {**pol, "production_names": [n for n in pol.get("production_names") or [] if n not in opened]}
+    return any(not _part_of_a_name(sentence, m) for _, sentence in _sentences(text or "") for m in _name_matches(sentence, closed))
+
+
 def _step_matches(s: str, pol: dict | None = None) -> list[re.Match]:
     """Every phrase in a sentence that names a step: the old list's, then the newer ones and the user's own production
     names where no earlier one stands. A phrase whose action word is a piece of a name is none."""
