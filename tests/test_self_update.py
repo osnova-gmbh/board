@@ -355,6 +355,76 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(v["folder"], self.head()[:7])
 
 
+    def test_folder_on_the_tracked_branch_may_serve(self):
+        self.assertEqual(selfupdate.folder_mismatch(), "")
+        self.assertEqual(selfupdate.health_info()["branchMismatch"], "")
+
+    def test_folder_on_a_work_branch_is_refused_and_named(self):
+        git(self.live, "switch", "-q", "-c", "work/other-change")
+        text = selfupdate.folder_mismatch()
+        self.assertIn("work/other-change", text)
+        self.assertIn("set to run main", text)
+        self.assertIn("Nothing was started", text)
+        self.assertEqual(selfupdate.health_info()["branchMismatch"], text)
+
+    def test_detached_folder_is_refused(self):
+        git(self.live, "switch", "-q", "--detach", "HEAD")
+        self.assertIn("detached commit", selfupdate.folder_mismatch())
+
+    def test_branch_set_by_name_is_the_one_the_folder_must_hold(self):
+        os.environ["BOARD_SELF_UPDATE"] = "0"                 # no self-update, but the board was told its branch
+        self.assertEqual(selfupdate.folder_mismatch(), "")
+        with mock.patch.dict(os.environ, {"BOARD_SELF_UPDATE_BRANCH": "staging"}):
+            self.assertIn("set to run staging", selfupdate.folder_mismatch())
+            with mock.patch.dict(os.environ, {"BOARD_ALLOW_OTHER_BRANCH": "1"}):
+                self.assertEqual(selfupdate.folder_mismatch(), "")
+
+    def test_board_not_told_its_branch_serves_from_any_folder(self):
+        os.environ.pop("BOARD_SELF_UPDATE")
+        git(self.live, "switch", "-q", "-c", "work/other-change")
+        self.assertEqual(selfupdate.folder_mismatch(), "")
+        self.assertEqual(selfupdate.health_info()["branchMismatch"], "")
+
+    def test_health_shows_the_running_build_the_folders_head_and_githubs_head(self):
+        first = self.head()
+        selfupdate.mark_start()
+        self.put("board/app.py", "x = 2\n")
+        newest = self.push("second")
+        git(self.live, "fetch", "-q", "origin")
+        git(self.live, "merge", "-q", "--ff-only", "origin/main")
+        self.put("board/app.py", "x = 3\n")
+        github = self.push("third")
+        git(self.live, "fetch", "-q", "origin")
+        h = selfupdate.health_info()
+        self.assertEqual((h["running"], h["folder"], h["github"]), (first[:7], newest[:7], github[:7]))
+        self.assertEqual(h["branch"], "main")
+
+
+@unittest.skipUnless(shutil.which("git") and (HERE / ".git").exists(), "needs the board's own git folder")
+class WrongFolderStart(unittest.TestCase):
+    """A board told to run a branch its folder does not hold starts nothing and says why (a real board process)."""
+    def test_start_in_a_folder_of_another_branch_runs_nothing(self):
+        import socket
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-wrong-folder-"))
+        self.addCleanup(shutil.rmtree, data, ignore_errors=True)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        env = {**os.environ, "BOARD_DATA": str(data), "BOARD_PORT": str(port), "BOARD_NO_BROWSER": "1",
+               "BOARD_SELF_UPDATE_BRANCH": "no-such-branch-for-this-test"}
+        for name in ("BOARD_ALLOW_OTHER_BRANCH", "BOARD_CANARY", "BOARD_SUPERVISED", "BOARD_SESSION_FILE"):
+            env.pop(name, None)
+        code = "import sys; sys.path.insert(0, sys.argv[1]); from board import app; app.main()"
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(HERE)], cwd=HERE, env=env, capture_output=True,
+                           text=True, timeout=120)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("set to run no-such-branch-for-this-test", r.stderr)
+        self.assertIn("Nothing was started", r.stderr)
+        self.assertEqual([p.name for p in data.rglob("*") if "lock" in p.name or p.suffix == ".json"], [])  # no claim, no state
+        with socket.socket() as late:                         # nothing listens on the port
+            self.assertNotEqual(late.connect_ex(("127.0.0.1", port)), 0)
+
+
 class OnlyTheFoldersOwnBoard(unittest.TestCase):
     """13 Dec: a second board started from the live folder with its own BOARD_DATA moved that folder."""
     def setUp(self):
