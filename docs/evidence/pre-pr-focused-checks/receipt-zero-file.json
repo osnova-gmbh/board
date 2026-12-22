@@ -1,0 +1,28 @@
+{
+  "schema": 2,
+  "scope": "local",
+  "result": "passed",
+  "complete": true,
+  "cancelled": false,
+  "skipped_required": [],
+  "key": {
+    "tree": "f8c31c685e17be44d517f776566104c8a3d1506d",
+    "base": "45fa97631b63439dbf52f303261e4d1a6b6b3824",
+    "os": "Linux-x86_64",
+    "python": "3.11",
+    "dependencies": "9f2696583122964a7d696a2d47ac4a3db6ad1bcb",
+    "selector": "focused-2",
+    "workflow": "78991a547c4f0765c224e8cdc0b7b67b21fe21da",
+    "mypy": "2.5.0"
+  },
+  "head_sha": "1a954628a960aaef81d7b2d4521929579f3541e6",
+  "covered": {
+    "unit": {},
+    "browser": {},
+    "full_unit": false,
+    "full_browser": false
+  },
+  "observations": {},
+  "prior_failed_attempts": [],
+  "passed_at": "2026-12-22T00:00:00+00:00"
+}

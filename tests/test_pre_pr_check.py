@@ -946,7 +946,7 @@ def _requested(local: pathlib.Path, tests: list[str], *, full: bool = False):
 
 
 def _key(local: pathlib.Path) -> dict[str, str]:
-    head, tree = pre_pr_check.head_shas(local)
+    _head, tree = pre_pr_check.head_shas(local)
     base = _git(local, "merge-base", "HEAD", "origin/main").stdout.strip()
     return pre_pr_check.coverage_key(local, tree_sha=tree, base_sha=base, mypy_version=pre_pr_check.pinned_mypy_version(local))
 
@@ -1095,7 +1095,7 @@ def test_discovery_evidence_explains_narrow_edit_shared_dependency_and_new_test(
     _git(local, "checkout", "-b", "feat/narrow")
     _commit_change(local, "app.py", "import shared\n\n\ndef compute_total(value: int) -> int:\n    return value + shared.helper() + 0\n\n\ndef handle_route(path: str) -> str:\n    return path\n", "narrow")
     narrow = _evidence(local)
-    assert _paths(narrow["selected_tests"]) == ["tests/test_app.py", "tests/test_shared_user.py"] or "tests/test_app.py" in _paths(narrow["selected_tests"])
+    assert "tests/test_app.py" in _paths(narrow["selected_tests"])
     assert "tests/test_unrelated.py" not in _paths(narrow["selected_tests"])
     assert all(item["why"] for item in narrow["selected_tests"])
 
