@@ -421,6 +421,7 @@ class CloudMerge(CloudMergeCase):
         self.pr["statusCheckRollup"] = [{"name": "tests", "status": "IN_PROGRESS", "conclusion": ""}]
         self.publish_github_state()
         self.assertEqual(self.wake_due(rounds=6), [])                            # still running: no wake
+        self.settle_pr_asks()
         self.pr["statusCheckRollup"] = [{"name": "tests", "conclusion": "SUCCESS"}]
         self.publish_github_state()
         t["waitFor"]["conds"][0].pop("checked")                                  # PR_EVERY has passed since the last ask
@@ -440,6 +441,14 @@ class CloudMerge(CloudMergeCase):
                 return woke
             time.sleep(0.1)
         return []
+
+    def settle_pr_asks(self):
+        """Let the board's gh ask about the pull request end before GitHub's state changes. A gh process can take
+        seconds to start on Windows: an ask still out when the checks turn green answers "in progress" after the test
+        has cleared gh's kept answers, keeps that answer, and holds the next asks back."""
+        from board import startwhen
+        self.assertTrue(startwhen._pr_busy.acquire(timeout=60), "the board's gh ask did not end within 60 s")
+        startwhen._pr_busy.release()
 
     def ciwatch_again(self):
         from board import ciwatch
