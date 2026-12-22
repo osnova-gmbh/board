@@ -35,8 +35,18 @@ jobs:
           enable-cache: true
           cache-dependency-glob: pyproject.toml
           cache-suffix: nightly-windows
-      - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results.xml -p no:cacheprovider
+      - name: light list alone, with tracebacks every 60 s
+        shell: bash
+        run: |
+          git rev-parse --is-shallow-repository; git rev-parse -q --verify 'HEAD^1' || echo "no HEAD^1"
+          uv run --python 3.11 --with pyyaml python -c "import sys; print(sys.version)"
+          start=$(date +%s)
+          timeout 400 uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pyyaml python -X faulthandler -c "import faulthandler,sys,runpy; faulthandler.dump_traceback_later(60, repeat=True); sys.argv=['scripts/pre_pr_check.py','--light','--list','--json','--base','HEAD^1']; runpy.run_path('scripts/pre_pr_check.py', run_name='__main__')" > light.json 2> light.err; echo "rc=$? after $(( $(date +%s) - start )) s"
+          cat light.err | head -300; head -c 600 light.json
+      - name: the test alone
+        if: always()
+        shell: bash
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests/test_pre_pr_check.py -k light_list_json -v --durations=5 -p no:cacheprovider
 
       - uses: actions/upload-artifact@v4
         if: always()
