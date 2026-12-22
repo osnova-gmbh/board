@@ -2262,6 +2262,8 @@ def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
     if (store.state["threads"].get(tid) or {}).get("waitingWinVerify"):
         queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
+    if tid == "ORCH":                    # one lane per thread: what the intake run holds waits for it to end
+        queued = [m for m in queued if not intake.claimed(m)]
     return next((m for m in queued if m.get("now")), queued[0] if queued else None)
 
 
