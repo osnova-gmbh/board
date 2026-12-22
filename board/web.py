@@ -458,7 +458,8 @@ class H(BaseHTTPRequestHandler):
         except _cookies.CookieError:
             return False
         got = jar[COOKIE].value if COOKIE in jar else ""
-        if not got or not hmac.compare_digest(got.encode(), config.SESSION.encode()):
+        matches = bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
+        if not matches:
             return False
         if session_left() <= 0:
             end_session("the session's lifetime ran out")
