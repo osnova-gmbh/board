@@ -26,6 +26,14 @@ ASKS_USER_KINDS = ("ask-user", "pause")
 _UNSET: Any = object()
 
 
+def question_key(t: Thread) -> str:
+    """Names the question a thread asks the user (the decision that put it, and its run): what stays the same while
+    the board keeps it, and changes when the thread asks again."""
+    raw = t.get("lastDecision")
+    ld: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    return f"{ld.get('at') or ''}|{ld.get('run') or ''}|{'worktree' if t.get('localWorktreePending') else ''}"
+
+
 def asks_user(tid: str, t: Thread | None = None, *, last_msg: Any = _UNSET) -> bool:
     """The thread's open question is the user's: its last decision put a question (or a pause) to them, nothing has run,
     been queued or been written in it since, and its row still shows that question. Nothing may re-run, re-decide or

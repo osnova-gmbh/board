@@ -610,8 +610,10 @@ class H(BaseHTTPRequestHandler):
         return ""
 
     def _agent_refused(self, tid: str, what: str) -> None:
-        store.log_decision({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board",
-                            "message": textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)})
+        msg = textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)
+        # the same caller refused for the same thing again is one entry an hour (a stale process asked 219 times)
+        store.log_decision_once({"thread": tid or "BOARD", "decision": "agent-refused", "source": "board", "message": msg},
+                                msg, quiet_s=3600.0)
 
     def _html(self, code: int, text: str, extra: dict[str, str] | None = None) -> None:
         body = ("<!doctype html><meta charset=utf-8><title>board</title><body style='font:15px system-ui,sans-serif;"

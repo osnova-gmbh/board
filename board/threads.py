@@ -158,10 +158,12 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
     if flags.get("auto") or flags.get("wake") or flags.get("autoRetry") or flags.get("resumed"):
         with store.lock:                             # a thread whose question is the user's is not nudged or continued by the board
             asking = status.asks_user(tid)
+            qkey = status.question_key(store.state["threads"].get(tid) or {}) if asking else ""
         if asking:
-            store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule",
-                                "message": textrules.short(text, 200),
-                                "reason": "its question is the user's: the board's own message waits for them to write or click"})
+            store.log_decision_once({"thread": tid, "decision": "ask-kept", "source": "rule",
+                                     "message": textrules.short(text, 200),
+                                     "reason": "its question is the user's: the board's own message waits for them to write or click"},
+                                    qkey)
             return None
     with store.lock:
         if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
