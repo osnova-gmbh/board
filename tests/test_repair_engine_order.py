@@ -53,7 +53,8 @@ class RepairEngineOrder(unittest.TestCase):
             self.assertEqual(pr_sweep._repair_engine(exclude={"claude"}), ("", ""))
 
 
-PULL = {"number": 7, "headRefOid": "a" * 40, "headRefName": "fix/x", "baseRefName": "main"}
+PULL = {"number": 7, "headRefOid": "a" * 40, "headRefName": "fix/x", "baseRefName": "main",
+        "updatedAt": "2025-01-01T00:00:00Z"}
 
 
 class RepairSkipAndWait(unittest.TestCase):
@@ -78,6 +79,7 @@ class RepairSkipAndWait(unittest.TestCase):
         def claim(*a):
             yield Lease()            # (the claim goes to GitHub; the engine choice under test does not)
         with patch.object(pr_sweep.claims, "claim", claim), \
+                patch.object(pr_sweep.ghcalls, "json_call", return_value={"state": "OPEN"}), \
                 patch.object(pr_sweep.threads, "new_thread", lambda *a, **k: started.append(k) or "T9"):
             got = pr_sweep.repair("osnova-gmbh/board", ".", PULL, "merge conflict", "osnova-gmbh/board#7", "", **kw)
         return got, started
