@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 
 from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, production, reviewgate, status, store, threads, trunk_webhooks
 
@@ -165,6 +166,41 @@ def idle(tid, *, allow_parked=False, pr_key=""):
 NO_REPAIR_ENGINE = "no engine of the configured order can run a cloud thread"
 
 
+def repair_hold(repo, p, now, *, owned=False):
+    """Why this board must not start a repair thread for the pull request, or "" when it may. A board repairs a pull
+    request when one of its own threads has it (owned), or when nobody does: another board's thread cannot be seen
+    from here, so a pull request nobody here owns counts as free only once nothing touched it for pr_stale_hours
+    (updatedAt is never older than the last push). A merged or closed pull request is never repaired. Unreadable
+    data holds the repair back."""
+    if owned:
+        return ""
+    state = str(p.get("state") or "").upper()
+    if state not in ("MERGED", "CLOSED"):
+        info = ghcalls.json_call("ciwatch", ["pr", "view", str(p["number"]), "-R", repo, "--json", "state"])
+        state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
+    if state in ("MERGED", "CLOSED"):
+        return f"it is already {state.lower()}"
+    touched = store.ts(p.get("updatedAt"))
+    limit = threshold("pr_stale_hours", 24)
+    if not touched:
+        return "when it was last pushed is unknown"
+    if now - touched < 3600 * limit:
+        return (f"no thread of this board has it and it changed {int((now - touched) / 3600)} h ago, "
+                f"within the {int(limit)} h stale limit: a thread on another board may own it")
+    return ""
+
+
+def _log_hold(key, head, why):
+    """Say once per head why a pull request was left alone."""
+    from . import ciwatch
+    with store.lock:
+        seen = ciwatch.box().setdefault("repairHeld", {})
+        if seen.get(key) == head + why:
+            return
+        seen[key] = head + why
+    store.log_decision({"thread": "BOARD", "decision": "pr-repair-skipped", "reason": f"{key}: {why}"})
+
+
 def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
     """Choose a healthy cloud engine for PR repair from the configured engines only: the primary engine and the
     continuity order for work. ("", "") when none of them can run a cloud thread (the caller skips and says why).
@@ -188,8 +224,13 @@ def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
     return (cloud_candidates[0], cloud_candidates[0]) if cloud_candidates else ("", "")
 
 
-def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None):
+def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None, owned: bool | None = None):
+    """owned: one of this board's threads has the pull request (default: tid names it)."""
     if production.skip(repo, "PR repair"):
+        return ""
+    why_held = repair_hold(repo, p, time.time(), owned=bool(tid) if owned is None else owned)
+    if why_held:
+        _log_hold(key, str(p.get("headRefOid") or ""), why_held)
         return ""
     number, head = p["number"], p["headRefOid"]
     branch = str(p.get("headRefName") or "")
@@ -648,6 +689,14 @@ def sweep(repo, w, prs, now):
         if not tid and not cloud_stuck_eng and ownbranches.claimed_elsewhere("", pr["branch"]):
             _note(steps, key, "", f"{reason}: its branch is claimed by another thread, which repairs it", )
             continue
+        if reason != "green and unqueued" and not tid:
+            why_held = repair_hold(repo, p, now)
+            if why_held:
+                with store.lock:
+                    hanging.pop(key, None)
+                _log_hold(key, pr["head"], why_held)
+                _note(steps, key, "", f"{reason}: left alone, {why_held}")
+                continue
         budget -= 1
         if reason == "green and unqueued":
             if queue(repo, w["cwd"], p, tid, default_branch=default_branch):
@@ -661,7 +710,8 @@ def sweep(repo, w, prs, now):
         else:
             target_tid = "" if cloud_stuck_eng else tid
             why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason
-            owner = repair(repo, w["cwd"], p, why_reason, key, target_tid, exclude_engines={cloud_stuck_eng} if cloud_stuck_eng else None)
+            owner = repair(repo, w["cwd"], p, why_reason, key, target_tid, exclude_engines={cloud_stuck_eng} if cloud_stuck_eng else None,
+                           owned=bool(tid))
             with store.lock:
                 if not owner:
                     hanging.pop(key, None)  # No lease or admission. Do not ask ORCH to duplicate it in the review round.
