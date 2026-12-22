@@ -4,6 +4,7 @@ import copy
 import pathlib
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -32,7 +33,14 @@ def parent():
     store.state.update(threads={"T1": t, "R1": {"kind": "review", "reviewOf": "T1"}},
                        messages=[msg], permissions=[])
     store.DECISIONS_LOG.unlink(missing_ok=True)
+    before = set(threading.enumerate())
     yield t, msg
+    # the summary and settling each review return starts end with their test: left running, they settled this file's
+    # threads while the next file on the worker ran (test_t667_cloud_verification then failed in the pre-push batch)
+    for worker in [w for w in threading.enumerate() if w not in before
+                   and getattr(getattr(w, "_target", None), "__module__", "") == "board.summaries"]:
+        worker.join(timeout=120)
+        assert not worker.is_alive(), f"summary still running: {worker.name}"
     store.procs.clear()
 
 

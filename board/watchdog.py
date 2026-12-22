@@ -134,6 +134,29 @@ def _target_base(repo: str, cwd: str) -> str:
 _pr_probe_at: dict[str, float] = {}
 
 
+def log_pr_recovery(report: dict[str, Any], dispatched_prs: list[str], pruned_keys: list[str], acted_prs: list[str]) -> bool:
+    """Log what a PR recovery sweep did, unless it did something. The same PRs at the same heads and the same counts is the
+    sweep's earlier answer: logged once. True when an entry was written."""
+    if not (report["reconciled"] or report["pruned"] or report["trunkReconciled"] or report["prReconciled"] or report["prQueued"]):
+        return False
+    fingerprint = json.dumps([dispatched_prs, pruned_keys, acted_prs, report["reconciled"], report["trunkReconciled"],
+                              report["prReconciled"], report["prQueued"]])
+    return store.log_decision_once({
+        "thread": "BOARD",
+        "decision": "watchdog-pr-recovery",
+        "source": "watchdog",
+        "checked": report["checked"],
+        "seeded": report["seeded"],
+        "reconciled": report["reconciled"],
+        "dispatched": dispatched_prs[:16],
+        "pruned": pruned_keys[:16],
+        "trunkReconciled": report["trunkReconciled"],
+        "prReconciled": report["prReconciled"],
+        "prQueued": report["prQueued"],
+        "acted": acted_prs[:16],
+    }, fingerprint)
+
+
 def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> dict[str, Any]:
     """Bounded invariant checker for active-repo open/conflicted/ejected/green/merged PR recovery.
 
@@ -425,24 +448,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             else:
                 SqliteBoardStore.signal_prs(config.DATA, repo, {pr_num}, 0.0)
 
-    if report["reconciled"] or report["pruned"] or report["trunkReconciled"] or report["prReconciled"] or report["prQueued"]:
-        # the same PRs at the same heads and the same counts is the sweep's earlier answer: logged once
-        fingerprint = json.dumps([dispatched_prs, pruned_keys, acted_prs, report["reconciled"], report["trunkReconciled"],
-                                  report["prReconciled"], report["prQueued"]])
-        store.log_decision_once({
-            "thread": "BOARD",
-            "decision": "watchdog-pr-recovery",
-            "source": "watchdog",
-            "checked": report["checked"],
-            "seeded": report["seeded"],
-            "reconciled": report["reconciled"],
-            "dispatched": dispatched_prs[:16],
-            "pruned": pruned_keys[:16],
-            "trunkReconciled": report["trunkReconciled"],
-            "prReconciled": report["prReconciled"],
-            "prQueued": report["prQueued"],
-            "acted": acted_prs[:16],
-        }, fingerprint)
+    log_pr_recovery(report, dispatched_prs, pruned_keys, acted_prs)
     return report
 
 

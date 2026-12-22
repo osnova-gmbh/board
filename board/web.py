@@ -1332,6 +1332,19 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(stop, bool):
             return self._json(400, {"error": "stop must be true or false"})
         why = " ".join(str(body.get("why") or "").split())
+        if on and tid != "ORCH" and holds.says_finished(why):
+            # finished work is closed, not held: when nothing is open the thread goes to "accept as done" (or is
+            # accepted by the existing guarded rules) and no hold is set; with open work the hold stands
+            with store.lock:
+                already = holds.hold_of(store.state["threads"].get(tid))
+            if not already:
+                from . import decisions
+                got = decisions.mark_complete_if_ready(tid, reason=f"finished: {why}"[:200], source=by, finished=True)
+                if got.get("complete") or got.get("auto_accepted"):
+                    store.log_decision({"thread": tid, "decision": "hold-finished", "source": by, "reason": why,
+                                        "message": "not held: nothing is open", "auto_accepted": got.get("auto_accepted", False)})
+                    return self._json(200, {"ok": True, "hold": None, "closed_instead": True,
+                                            "auto_accepted": bool(got.get("auto_accepted"))})
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or (on and tid == "ORCH"):

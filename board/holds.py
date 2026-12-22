@@ -15,6 +15,19 @@ RELEASE_LABEL = "continue here"
 RELEASE_TEXT = "The hold is lifted: continue where you stopped."
 
 
+# A hold reason that says the work is finished: such a hold is offered or done as "accept as done" when nothing is open.
+FINISHED_WHY = re.compile(r"(?i)\b(?:finished|complete[d]?|done|merged|nothing\s+(?:is\s+)?(?:left|open|remaining|to\s+do)|"
+                          r"left\s*:\s*nothing|no\s+(?:further|more|open)\s+work)\b")
+NOT_FINISHED_WHY = re.compile(r"(?i)\b(?:not\s+(?:yet\s+)?(?:finished|done|merged|complete)|unfinished|unmerged|still\s+(?:open|"
+                              r"running)|until|waiting|before|after)\b")
+
+
+def says_finished(why: str | None) -> bool:
+    """The reason of a hold says in plain words that the work is finished ("finished", "merged", "left: nothing")."""
+    why = " ".join(str(why or "").split())
+    return bool(FINISHED_WHY.search(why)) and not NOT_FINISHED_WHY.search(why)
+
+
 def hold_of(t: Thread | dict[str, Any] | None) -> dict[str, Any] | None:
     h = (t or {}).get("hold")
     return h if isinstance(h, dict) else None

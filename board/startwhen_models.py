@@ -243,6 +243,7 @@ def condition_dict(condition: Any) -> dict[str, Any]:
 class PrInfo(WireModel):
     state: Literal["MERGED", "CLOSED", "OPEN"]
     checks: Literal["green", "failed", "pending"]
+    nochecks: bool = False            # gh reported no check at all on the pull request (not even a pending one)
 
 
 class RunInfo(WireModel):
