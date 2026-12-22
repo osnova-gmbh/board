@@ -1552,6 +1552,22 @@ def prod_name(text: str, pol: dict[str, Any]) -> bool:
     return False
 
 
+def is_production_repo(repo: str, pol: dict[str, Any] | None = None) -> bool:
+    """The GitHub repository (owner/name) is one of the user's own production systems (production_names): a name
+    equal to or contained in its owner/name, case-insensitive, read like prod_name. The board's automatic paths (CI
+    and nightly watch, PR sweep and recovery, repair leases) never start work there on their own; what the user or a
+    supervisor dispatches there by hand is not affected."""
+    repo = str(repo or "").strip().lower().removesuffix(".git")
+    if not repo:
+        return False
+    pol = pol or load()
+    names = [str(n).strip().lower() for n in pol.get("production_names") or [] if str(n).strip()]
+    if not names:
+        return False
+    parts = {repo, *repo.split("/")}
+    return any(n in parts for n in names) or prod_name(repo, pol)
+
+
 def repo_remotes(cwd: str) -> str:
     """The remote addresses of the repository a folder belongs to, read from its .git files (no program is started);
     '' when unknown. A merge or a push to the main branch of a repository the user calls production is production."""
