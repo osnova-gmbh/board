@@ -205,6 +205,8 @@ def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirr
     assert got, "the placed thread never reached the node"
     thread, msgs = got
     assert thread["cloud"] is True and thread["createdByFederation"]
+    # the node drives it in a folder of its own, so its run can start there (the master's paths mean nothing there)
+    assert thread["driver"] == "board" and thread["cwd"] and Path(thread["cwd"]).is_dir()
     assert msgs[0]["text"] == "write the quarterly report"
     assert msgs[0]["state"] == "queued" and msgs[0]["untrusted_remote"] is True
 

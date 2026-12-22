@@ -8,6 +8,7 @@ Nothing here starts a run by itself; release() hands the message back to runs.st
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from . import store, textrules
@@ -17,36 +18,54 @@ def is_remote(msg: dict[str, Any]) -> bool:
     return bool(msg.get("untrusted_remote")) and not msg.get("federationReleasedBy")
 
 
+def _must_wait(tid: str, msg: dict[str, Any]) -> bool:
+    return is_remote(msg) and (tid == "ORCH" or not (store.state["threads"].get(tid) or {}).get("cloud"))
+
+
+def _mark(tid: str, msg: dict[str, Any]) -> bool:
+    """Record the wait on the message and on the thread's row (call with the lock). True the first time."""
+    first = not msg.get("federationHeld")
+    t = store.state["threads"].get(tid) or {}
+    if tid == "ORCH":
+        msg.update(state="deleted", answer="not run: a message from another board never reaches the orchestrator",
+                   answeredAt=store.now())
+    else:
+        msg["federationHeld"] = True
+        t["federationHeld"] = True                    # the page shows "run it here" on the thread's card
+        if first and not t.get("needs"):
+            t["needs"] = "a message from another board waits: click to run it on this machine"
+    return first
+
+
+def _log_held(tid: str, msg: dict[str, Any]) -> None:
+    store.log_decision({"thread": tid, "decision": "federation-run-held", "source": "rule",
+                        "message": textrules.short(msg.get("text"), 200),
+                        "reason": ("a message from another board never reaches the orchestrator" if tid == "ORCH" else
+                                   "it came through federation: no local run starts without a click here")})
+
+
 def waits(tid: str, msg: dict[str, Any]) -> bool:
     """Whether msg waits for the owner's click (call with the lock): the queue sweep and the next-queued pick skip it,
-    so it neither fails after its tries nor blocks the owner's own messages behind it."""
-    if not is_remote(msg):
+    so it neither fails after its tries nor blocks the owner's own messages behind it. One not marked yet (it came
+    while the thread ran in the cloud, and the thread was moved to this machine since) is marked now, so the page
+    shows its "run it here" button instead of leaving it queued where nobody sees it."""
+    if not _must_wait(tid, msg):
         return False
-    return tid == "ORCH" or not (store.state["threads"].get(tid) or {}).get("cloud")
+    if tid != "ORCH" and not msg.get("federationHeld") and _mark(tid, msg):
+        _log_held(tid, msg)
+        # saved and shown once the caller lets go of the lock (no disk write under it)
+        threading.Thread(target=store.save_and_push, daemon=True, name="federation-held-push").start()
+    return True
 
 
 def hold(tid: str, msg: dict[str, Any]) -> bool:
     """True when msg must not start a local run now. Records the wait once, on the message and on the thread's row."""
     with store.lock:
-        if not is_remote(msg):
-            return False
-        t = store.state["threads"].get(tid) or {}
-        if not waits(tid, msg):
+        if not _must_wait(tid, msg):
             return False                              # a cloud run is not a run on this machine
-        first = not msg.get("federationHeld")
-        if tid == "ORCH":
-            msg.update(state="deleted", answer="not run: a message from another board never reaches the orchestrator",
-                       answeredAt=store.now())
-        else:
-            msg["federationHeld"] = True
-            t["federationHeld"] = True                # the page shows "run it here" on the thread's card
-            if first and not t.get("needs"):
-                t["needs"] = "a message from another board waits: click to run it on this machine"
+        first = _mark(tid, msg)
     if first:
-        store.log_decision({"thread": tid, "decision": "federation-run-held", "source": "rule",
-                            "message": textrules.short(msg.get("text"), 200),
-                            "reason": ("a message from another board never reaches the orchestrator" if tid == "ORCH" else
-                                       "it came through federation: no local run starts without a click here")})
+        _log_held(tid, msg)
         store.save_and_push()
     return True
 

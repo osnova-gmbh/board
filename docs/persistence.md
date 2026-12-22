@@ -163,7 +163,11 @@ the `federation` section, and private keys stay in `data/runtime/federation-keys
   `thread.create` with `cloud: true` and the first message as `thread.send` through the outbox,
   tries delivery at once and pulls the node's mirror. The thread id starts with the master's
   board id.
-- **Node.** It serves the signed listener and emits changes. A message from another board never
+- **Node.** It serves the signed listener and emits changes. A thread another board creates gets this
+  board's own default folder and is driven by this board, so its run can start here: in the node's cloud
+  (that folder needs a GitHub remote), or on the node's machine after the owner moves it there and clicks.
+  A federated message that came while the thread ran in the cloud is held for that click once the thread
+  moves to the node's machine. A message from another board never
   starts a local run without a click on that board (`board/federation_guard.py`; see
   `docs/research/cloud-orch-bridge-security.md` §7). `thread.send` to ORCH is refused. A
   federated `thread.create` takes `cloud` and defaults to the cloud.

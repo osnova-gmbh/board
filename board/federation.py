@@ -1063,6 +1063,13 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
     store.save_and_push()
 
 
+def live_thread_defaults() -> dict[str, Any]:
+    """What a thread another board makes here gets from this board: this board drives it, in its own default folder
+    (another board's paths mean nothing here), so its run can start: in the cloud, or here after the owner's click."""
+    from . import threads as board_threads            # orchestration peer, imported late
+    return {"cwd": board_threads.default_folder(), "driver": "board", "run": "idle"}
+
+
 class FederationRuntime:
     """Manages optional background loops, remote listener, and live state sync when federation is enabled."""
 
@@ -1153,6 +1160,7 @@ class FederationRuntime:
                 max_concurrent=self.cfg.max_concurrent_requests,
                 request_timeout_s=self.cfg.request_timeout_s,
                 mutation_hook=reconcile_live_mutation if self.reconcile_live_state else None,
+                thread_defaults=live_thread_defaults if self.reconcile_live_state else None,
             )
         if self.cfg.runs_master:
             t_outbox = threading.Thread(target=self._outbox_loop, daemon=True, name="federation-outbox")
