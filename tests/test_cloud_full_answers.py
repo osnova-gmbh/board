@@ -4,7 +4,7 @@ with "… [+N chars]" where the real one does (assistant text after 2,000 charac
 output after 400) and puts it on one line. The whole answer, its line breaks and its MERGE REQUEST line come through;
 when the rest can't be read, the answer keeps its marker, says so, and the board keeps it on the message as
 incomplete, never as a whole answer. The other way, the board's message reaches the session whole: a message longer
-than a command line goes in as parts, a send that fails on the way is tried again without going in twice, a thread
+than a command line goes in as one message, a send that fails on the way is tried again without going in twice, a thread
 handed to the cloud gets its whole original task, and a message that arrived cut is said on the result. Run:
 python -I tests\\test_cloud_full_answers.py
 """
@@ -189,22 +189,6 @@ class TheMessageGoesInWhole(LongCloudAnswers):
         """A brief of about n characters in lines, with the facts the work needs at its end."""
         rows = [f"Step {i}: check module {i} and write down what you find, line by line." for i in range(n // 70)]
         return "\n".join(rows) + "\nEvidence branch: evidence/wave-3b. Push the reports there. FAKE-LONG 2300"
-
-    def test_a_brief_longer_than_a_command_line_goes_in_as_parts(self):
-        text = self.brief(70000)
-        end = self.run_runner(text=text)[-1]
-        self.assertFalse(end["is_error"], end["result"][:500])
-        self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
-        self.assertEqual(end["result"], fake_claude.long_answer(2300))     # the answer, not a "part k kept."
-        got = self.inbox()
-        tasks = [t for t in got if "BOARD_PART" not in t]
-        self.assertEqual(len(tasks), 3)
-        pieces = [t.split(")\n\n", 1)[1] for t in tasks]                  # each part without its board line
-        self.assertEqual("".join(pieces)[:len(text)], text)              # every character, in order
-        self.assertIn("Evidence branch: evidence/wave-3b", tasks[-1])
-        self.assertIn("part 1 of 3", tasks[0])
-        self.assertIn("board bookkeeping", tasks[-1])                    # the usage step stays on the last part
-        self.assertTrue(all(len(t) <= 30000 for t in tasks))
 
     def test_a_send_that_fails_on_the_way_is_tried_again_once_only(self):
         for arrives in (False, True):

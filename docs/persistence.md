@@ -145,6 +145,38 @@ single-board operation opens no extra listener, starts no federation worker thre
 no federation records, and requires zero external services. Master and VPS nodes share the
 exact same twelve-table `board.db` schema (version 2).
 
+### Switching it on per board
+
+Settings → Runs → **Fleet federation (this board's role)** is `federation.mode` in
+`board-settings.json`: `off` (the default), `master` (the main board) or `node` (a fleet board).
+Saving it stops and restarts the federation runtime at once. `off` wins over the older
+`federation.enabled`/`role` keys and their environment variables; without `mode` those still
+apply. The switch only picks the role: peers, the node's `remote_port` and trusted keys stay in
+the `federation` section, and private keys stay in `data/runtime/federation-keys.json`.
+
+- **Master.** `GET /api/fleet/threads` lists each node with the age of the master's last good
+  mirror pull (`mirror_age_s`) and each node's threads from `remote_threads`, tagged with their
+  board. A node's own orchestrator is left out. The page shows them read-only in the thread list,
+  with an "on <board> · mirror N s old" tag and no buttons, and they don't count in the tab
+  totals. The new-thread form's "runs on" list adds "board <node> · its cloud". Choosing it
+  posts `POST /api/threads/place` (the page only; agents and the relay are refused). That sends
+  `thread.create` with `cloud: true` and the first message as `thread.send` through the outbox,
+  tries delivery at once and pulls the node's mirror. The thread id starts with the master's
+  board id.
+- **Node.** It serves the signed listener and emits changes. A thread another board creates gets this
+  board's own default folder and is driven by this board, so its run can start here: in the node's cloud
+  (that folder needs a GitHub remote), or on the node's machine after the owner moves it there and clicks.
+  A federated message that came while the thread ran in the cloud is held for that click once the thread
+  moves to the node's machine. A message from another board never
+  starts a local run without a click on that board (`board/federation_guard.py`; see
+  `docs/research/cloud-orch-bridge-security.md` §7). `thread.send` to ORCH is refused. A
+  federated `thread.create` takes `cloud` and defaults to the cloud.
+- **Off.** No runtime, no listener, no outbox. Placing a thread answers 409 and queues nothing.
+
+`tests/test_federation_fleet.py` runs a master in-process against a real node board process on
+loopback. `tests/browser/test_federation_fleet_rows.py` drives the master's page with two board
+processes.
+
 When enabled, four flat modules implement hub-and-spoke multi-VPS federation while keeping all
 SQLite SQL encapsulated inside `board/db.py`:
 
