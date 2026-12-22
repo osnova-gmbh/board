@@ -1319,11 +1319,14 @@ class H(BaseHTTPRequestHandler):
     def _stop_thread(self, tid: str, why: str, by: str) -> dict[str, Any]:
         """The one way a stop ends a thread's run: hold it with stop (what waits in its queue that is not the user's
         goes), end its run the way the stop button does (a Claude cloud thread's session too), and set an idle
-        thread's row right. A thread that is done, or ORCH, is left alone. A hold the user set stays theirs. Returns
+        thread's row right. A thread that is done is left alone; ORCH is never held, only its runs end. A hold the user set stays theirs. Returns
         {"stopped": a run was ended, "dropped": queued messages dropped, "hold": the hold or None}. Sends no turn."""
+        if tid == "ORCH":                    # never held: only its main and intake runs end
+            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
+            return {"stopped": True, "dropped": 0, "hold": None}
         with store.lock:
             t = store.state["threads"].get(tid)
-            if t is None or tid == "ORCH" or t.get("status") == "done":
+            if t is None or t.get("status") == "done":
                 return {"stopped": False, "dropped": 0, "hold": None}
             running = tid in store.procs or t.get("run") == "running"
             old, dropped = holds.hold_of(t), 0
