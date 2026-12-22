@@ -1469,6 +1469,58 @@ def has_live_verification_proof(answer: str, note: str = "") -> bool:
     return False
 
 
+# A read-only task (no file changed) is proven by the read commands it ran and what they returned, not by tests or servers.
+READONLY_COMMAND = re.compile(
+    r"(?i)\b(?:gh\s+api|gh\s+(?:repo|pr|run)\s+(?:view|list|checks)|git\s+(?:ls-remote|ls-tree|rev-parse|rev-list|log|show|"
+    r"branch|status|diff|cat-file|describe)|curl\b[^\n]{0,80}\bhttps?://|(?:ls|find|wc|cat|head|grep|rg)\s+[^\n]{0,60}"
+    r"(?:\||tests?\b|\.py|\.md|-name|\.))")
+READONLY_OUTPUT = re.compile(r"(?:->|=>|→|\bgave\b|\breturned\b|\boutput\b|\bprinted\b|\bshows?\b|\bresulted\b)", re.I)
+READONLY_OUTPUT_VALUE = re.compile(r"(?i)\b[0-9a-f]{7,40}\b|\brefs/heads/\w|(?:->|=>|→|:|=)\s*\S")
+READONLY_NOT_APPLICABLE = re.compile(
+    r"(?i)\b(?:not\s+(?:applicable|needed|required|relevant)|n/?a|do(?:es)?\s+not\s+apply|doesn'?t\s+apply|"
+    r"no\s+(?:test\s+suite|tests?|server|browser)\s+(?:was\s+|were\s+)?(?:needed|required|relevant|applicable)|"
+    r"nothing\s+to\s+(?:test|run|verify)|out\s+of\s+scope|read-?only)\b")
+READONLY_FAILURE = re.compile(
+    r"(?i)\b(?:http\s*[45]\d\d|[45]\d\d\s+(?:not\s+found|forbidden|unauthorized|error)|fatal:|permission\s+denied|"
+    r"could\s+not\s+(?:read|resolve|connect)|not\s+found|command\s+failed|failed\s+with)\b")
+READONLY_UNPROVEN = "read-only report does not cite the read commands it ran with their outputs"
+
+
+def has_readonly_proof(answer: str, note: str = "") -> bool:
+    """True for a report of a task that changed no file: it cites at least one concrete read-only command with its output
+    and has no failure. "I did not run tests/server/browser" counts only when the same clause says it does not apply."""
+    if textrules.verification_gap(answer, note):
+        return False
+    combined = f"{answer or ''}\n{note or ''}"
+    clauses = [c.strip() for c in VERIFICATION_CLAUSE_SPLIT.split(combined) if c.strip()]
+    for i, clause in enumerate(clauses):
+        if VERIFICATION_HARD_FAILURE.search(clause) or _has_incomplete_fraction(clause):
+            return False
+        if VERIFICATION_FAILURE.search(clause) and not VERIFICATION_FAILURE_RESOLVED.search(clause):
+            return False
+        if VERIFICATION_NEGATED_REPORT.search(clause) and not READONLY_NOT_APPLICABLE.search(" ".join(clauses[i:i + 2])):
+            return False
+        if READONLY_FAILURE.search(clause):
+            return False
+    for line in combined.splitlines():
+        if READONLY_COMMAND.search(line) and READONLY_OUTPUT.search(line) and READONLY_OUTPUT_VALUE.search(line):
+            return True
+    return False
+
+
+def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
+    """The thread's measured work holds no file, no non-doc path and no red CI. Not under the lock: it runs git and gh."""
+    if not t.get("cwd"):
+        return False                      # nothing can be measured: the generic proof rule applies
+    if t.get("pr") or thread_waits.PR_IN_TEXT.search(answer or ""):
+        return False                      # a thread with a pull request is no read-only report: never measured here
+    measure = reviewgate.work_of(tid, t) or {}
+    paths = measure.get("paths") or []
+    if measure.get("files") or paths or (measure.get("ci") and measure.get("ci") != "green"):
+        return False
+    return True
+
+
 def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
     """Return (resolved owner/repo#num refs, unresolved bare PR #num refs) mentioned in text."""
     resolved: list[str] = []
@@ -1649,6 +1701,11 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
             return pr_code, pr_why
     # live proof is owed for operational changes; a read-only report thread that measurably changed nothing makes none
     if not assessment and not report and not has_live_verification_proof(answer, note):
+        if not measured_operations and changed_no_files(tid, t, answer):
+            if has_readonly_proof(answer, note):
+                return "", ""
+            if READONLY_COMMAND.search(answer or "") or READONLY_NOT_APPLICABLE.search(answer or ""):
+                return "unverified", READONLY_UNPROVEN
         return "unverified", "report does not prove live execution or verification"
     return "", ""
 
@@ -1657,6 +1714,11 @@ def auto_accept_bounce_message(why: str, stamp: str = "", report: bool = False) 
     """Instruction sent back to a thread immediately when guarded auto-accept rejects premature completion. A read-only
     report thread (report=True) is never told to run a live verification: that demand is for operational changes."""
     at = f" ({stamp})" if stamp else ""
+    if why == READONLY_UNPROVEN:
+        return (f"Cite the evidence for your read-only report{at}. Guarded auto-accept blocked completion: {why}. "
+                "This task changed no files, so no tests, server/browser checks or PR merges are due. Report the "
+                "concrete read-only commands you ran (gh api, git ls-remote, git ls-tree, git rev-parse, curl to a read "
+                "endpoint) with their outputs, then LEFT: nothing and GOAL REACHED: yes.")
     if report:
         return (f"Finish the report's remaining work before completion{at}. Completion was blocked: {why}. Do what is "
                 "really left of the task, read-only. Scope notes and 'could not check' disclosures are no open work: "
