@@ -277,7 +277,7 @@ def claude_run(tid, data=TMP, interactive=False):
     settings = json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"args": ["policy_hook.py", "--board-data", str(data),
                                                                           "--board-thread", tid, "--board-run", "r1"]}]}]}})
     flag = "" if interactive else "-p "
-    return f'"C:\\Users\\u\\.local\\bin\\claude.exe" {flag}--settings "{settings.replace(chr(34), chr(92) + chr(34))}"'
+    return f'"C:\\Users\\person\\.local\\bin\\claude.exe" {flag}--settings "{settings.replace(chr(34), chr(92) + chr(34))}"'
 
 
 def runner(tid):
@@ -338,8 +338,8 @@ class OrphanProcesses(unittest.TestCase):
 
     def test_never_the_claude_app_an_interactive_session_this_board_or_a_live_run(self):
         me = os.getpid()
-        ps = [proc(501, "claude.exe", "\"C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.2\\claude.exe\" --type=renderer",
-                   9 * HOUR, exe="C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.2\\claude.exe"),
+        ps = [proc(501, "claude.exe", "\"C:\\Users\\person\\AppData\\Local\\AnthropicClaude\\app-1.2\\claude.exe\" --type=renderer",
+                   9 * HOUR, exe="C:\\Users\\person\\AppData\\Local\\AnthropicClaude\\app-1.2\\claude.exe"),
               proc(502, "claude.exe", claude_run("T1", interactive=True), 9 * HOUR),
               proc(me, "python.exe", runner("T1"), 9 * HOUR),
               proc(503, "python.exe", runner("T1"), 9 * HOUR)]
@@ -404,7 +404,7 @@ class FinishedTests(unittest.TestCase):
         return host, res
 
     def test_a_browser_whose_playwright_driver_is_gone_is_stopped_at_its_root(self):
-        exe = "C:\\Users\\u\\AppData\\Local\\ms-playwright\\chromium-1200\\chrome-win\\chrome.exe"
+        exe = "C:\\Users\\person\\AppData\\Local\\ms-playwright\\chromium-1200\\chrome-win\\chrome.exe"
         main = proc(10, "chrome.exe", f'"{exe}" --remote-debugging-pipe --user-data-dir=C:\\T\\playwright_chromiumdev_profile-x',
                     HOUR, exe=exe)
         renderer = proc(11, "chrome.exe", f'"{exe}" --type=renderer', HOUR, ppid=10, exe=exe)

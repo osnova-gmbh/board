@@ -22,8 +22,9 @@ from collections.abc import Callable
 from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
+from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -1383,6 +1384,17 @@ class H(BaseHTTPRequestHandler):
                 k for k, t in store.state["threads"].items() if t.get("cwd") and usage.repo_of(str(t["cwd"])).lower() == repo]
             return ("", [k for k in ids if k != "ORCH" and store.state["threads"][k].get("status") != "done"])
 
+    def _federation_run(self, body):
+        """POST /api/threads/federation-run {thread}: the owner's click that lets the messages another board sent to
+        this thread run on this machine (board/federation_guard.py). The page's only: no agent calls it."""
+        tid = str(body.get("thread") or "")
+        held = federation_guard.release(tid)
+        if not held:
+            return self._json(409, {"error": "no message from another board waits in this thread"})
+        store.save_and_push()
+        runs.start_run(tid, held[0])
+        return self._json(200, {"ok": True, "released": len(held)})
+
     def _hold(self, body, on):
         """POST /api/threads/hold {thread, why, stop}: the thread is held (board/holds.py); with stop, its running agent
         is stopped as the user's stop button does it (a steerable run ends its turn softly, any other is ended with
@@ -2601,9 +2613,16 @@ class H(BaseHTTPRequestHandler):
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
             # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
             # still go to the user, as in every thread
+            # a brief (the orchestrator's, a supervisor's through the relay, any agent's) is a typed object with title,
+            # first_message, engine, size and cloud (board/brief.py); the page's own form sends the user's message and
+            # the board fills in the rest
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
                 return (403, {"error": "only the orchestrator and the user create cloud threads"})
-            # Only the first message is needed: the title comes from its first line, the goal from its words, and the
+            if not self._authed:
+                why = brief.check(body)
+                if why:
+                    return (400, {"error": why})
+            # The page's form needs only the first message: the title comes from its first line, the goal from its words, and the
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
@@ -2621,7 +2640,11 @@ class H(BaseHTTPRequestHandler):
             asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
             if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):
                 return (400, {"error": "pi_model is for engine pi"})
-            engine, model, why = agents.pick_engine(body.get("engine"), asked)
+            # a brief names its engine; the board's own default is run as before when named (its start reports a
+            # missing program), any other must be on this PC
+            named = body.get("engine")
+            named = None if str(named or "").strip().lower() == agents.threads_engine() else named
+            engine, model, why = agents.pick_engine(named, asked)
             if why:
                 return (400, {"error": why})
             in_cloud = None
@@ -2667,7 +2690,7 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return (400, {"error": "size is tiny, small, medium, large or hierarchical"})
+                return (400, {"error": "size is small, medium, large or hierarchical"})
             # the brief's own reasoning effort and ultracode (missing: the size's, from the settings; agents.thread_effort)
             teffort = str(body.get("effort") or "").strip().lower()
             if teffort and teffort not in (*agents.CLAUDE_EFFORTS, agents.ULTRACODE):
@@ -2676,6 +2699,13 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": "ultracode is true or false"})
             ultracode = body.get("ultracode") is True or teffort == agents.ULTRACODE
             teffort = "" if teffort == agents.ULTRACODE else teffort
+            tspeed = str(body.get("speed") or "").strip().lower()
+            if tspeed not in ("", *brief.SPEEDS):
+                return (400, {"error": "speed is normal or fast"})
+            # ultracode and speed are per engine: one the engine lacks is left out, said once in the decision log
+            skipped = brief.ignored(engine, body, cloud=bool(to_cloud))
+            ultracode = ultracode and "ultracode" not in skipped
+            tspeed = "" if "speed" in skipped else tspeed
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -2722,10 +2752,15 @@ class H(BaseHTTPRequestHandler):
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      effort=teffort, **({"ultracode": True} if ultracode else {}),
+                                     **({"speed": tspeed} if tspeed == "fast" else {}),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
+            for field in skipped:
+                store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board", "held": False,
+                                    "message": f"{field} left out: the {engine} engine has no {field} "
+                                               "(board/brief.py ENGINE_FEATURES); the thread runs without it"})
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
@@ -2782,6 +2817,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
+        if self.path == "/api/threads/federation-run":
+            return self._federation_run(body)
         if self.path == "/api/control":
             return self._control(body)
         if self.path == "/api/threads/start-when":

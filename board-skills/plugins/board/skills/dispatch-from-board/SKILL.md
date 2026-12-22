@@ -61,24 +61,25 @@ Send `POST <base_url>/api/threads/new` with:
   - `Origin: <base_url>` (required on every `POST`; Board rejects mismatches)
   - `Content-Type: application/json`
   - Signed `X-Board-Relay` header for the exact body and path
-- JSON payload:
+- JSON payload, a typed brief (a missing, unknown or wrong-typed field gets a 400 naming it):
   - `first_message` (required): complete, self-contained task prompt. Require
     real live verification (observable HTTP, disk, CLI, or browser checks rather
     than mock-only sign-off). For code-change tasks, instruct the worker to run
     required checks, push its branch, open a PR, wait for CI checks to pass
     green, and end with `MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>` on
     its own line.
-  - `title` (optional): short thread title (inferred from `first_message` if omitted).
+  - `title` (required): short thread title.
   - `goal` (optional): concise success summary (inferred if omitted).
   - `cwd` (optional with signed relay; defaults to Board's default folder):
     existing folder path on the Board host when targeting a specific repo.
-  - `cloud`: `true` by default (run in the cloud; supported on `claude`, `codex`,
-    `antigravity`); set `false` only when the task explicitly requires local PC access.
-  - `engine`: `"claude"`, `"codex"`, or `"antigravity"` (select an installed
-    cloud-capable engine rather than blindly forwarding `pi` or a missing default).
-  - `model`: optional model identifier for that engine (or `cloud_model` for a
-    cloud-specific override).
-  - `size`: `"small"`, `"medium"`, `"large"`, or `"hierarchical"`.
+  - `cloud` (required): `true` unless the task needs the PC (`false` + `local_why`).
+  - `engine` (required): `"claude"`, `"codex"`, `"antigravity"` or `"pi"`.
+  - `size` (required): `"small"`, `"medium"`, `"large"`, `"hierarchical"` (Claude:
+    small/medium Sonnet, large/hierarchical Opus).
+  - `model`: optional (or `cloud_model`); `"haiku"` only for really small work with
+    nothing to get wrong (a status text, a label, a one-line doc fix).
+  - `effort` (`low`..`max`), `ultracode` (bool), `speed` (`normal`/`fast`): optional;
+    effort follows the model by default (Opus medium, Sonnet high, Haiku high).
   - `research`: optional boolean (`true` for research/report/review threads so
     Board extracts a digest and recommended follow-up actions).
   - `start_when`: optional list of conditions for deferred dispatch, e.g.:

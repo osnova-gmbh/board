@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux deploymen
 @pytest.fixture(autouse=True)
 def adapter_file(monkeypatch):
     """The scripts name no default adapter: these tests run the one adapter file the repository ships."""
-    monkeypatch.setenv("BOARD_VPS_PROVIDER", "hetzner")
+    monkeypatch.setenv("BOARD_VPS_PROVIDER", ADAPTER_PATH.stem)
 
 
 def test_deployment_sources():
@@ -252,9 +252,8 @@ def test_setup_installs_a_pinned_commit_and_no_provider_token_helper():
     setup = (LINUX / "setup-server.sh").read_text()
     assert "BOARD_COMMIT" in setup and "checkout -q --detach $BOARD_COMMIT" in setup
     assert 'git rev-parse HEAD' in setup
-    # no provider CLI or token helper is installed; an older one is removed
-    install_part = setup.split(f"rm -f /usr/local/bin/{ADAPTER.CLI}", 1)[1]
-    assert ADAPTER.CLI not in install_part.replace(f"/usr/local/bin/{helper}", "")
+    # no provider CLI or token helper is installed, and the script does not even name the CLI
+    assert ADAPTER.CLI not in setup
     assert f"releases/latest/download/{ADAPTER.CLI}" not in setup
     assert not (LINUX / helper).exists()
     docs = (ROOT / "docs/vps.md").read_text()
