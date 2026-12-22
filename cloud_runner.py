@@ -123,9 +123,11 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 # the cloud refuses a task while the account runs too many at once ("env[error] Too many tasks at once. Try again in a
 # few minutes."): the session then sits idle with the task never begun, and nothing sends it again (19 Dec: 14 runs
-# stood like that for 1.5 h after a burst of launches). The task goes in again after a short, growing, jittered wait.
+# stood like that for 1.5 h after a burst of launches). With the board's launch file the launch waits in its queue
+# (module docstring, queue) and the probes go out after a growing wait; without one (a run started by hand) the task
+# goes in again after a short, growing, jittered wait of this run's own.
 BUSY = re.compile(r"too many tasks", re.I)
-BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
+BUSY_TRIES = 12                           # without a launch file: refusals in a row before the run ends
 BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
 BUSY_FIRST = float(os.environ.get("BOARD_CLOUD_BUSY_WAIT_S") or 60)   # the first such wait (it doubles, jittered)
 # with cfg["overflow"] the first such refusal ends the run with this text: the board starts the thread on its other

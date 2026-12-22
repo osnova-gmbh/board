@@ -1,5 +1,5 @@
-"""A session whose sandbox the cloud refused ("Too many tasks at once") never gets the task: a new one is made after a
-wait that is this run's own, never the board's other runs'."""
+"""A session whose sandbox the cloud refused ("Too many tasks at once") never gets the task: a new one is made once the
+board's launch queue lets it go (tests/test_cloud_launch_queue.py), and no 429-style rate limit holds the other runs."""
 import json
 import os
 import pathlib
