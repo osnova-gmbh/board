@@ -94,6 +94,12 @@ MERGING = """Merging a pull request (when a go-ahead or a rule lets you):
 - After: wait for the run of main that your merge started, in the foreground: `gh run list --branch main --limit 1 --json databaseId,headSha,status` (its headSha is your merge commit, from `gh pr view <number> --json mergeCommit`; when the run is not there yet, look again in a minute), then `gh run watch <run id> --exit-status --interval 30` with a long timeout (without --interval it asks GitHub every 3 seconds and spends the shared limit). If that run was cancelled because a newer merge superseded it, watch the next run of main that contains your merge commit and report that result. Report its result in your reply: green, or red with the failing job and its first error lines. A red main after your merge is the first thing to fix: say so at the top of your report."""
 
 
+# 22 Dec: threads pushed untested and waited for CI to find out. Every thread now tests on its own machine first.
+TESTING = """Testing (every task):
+- The task's brief has a "Test:" line with the commands to run. Run them on your own machine before you push or open a pull request, and put the commands and their results in the pull request text. A brief without one: pick the task's own test and the repository's light check yourself, and say so in the pull request.
+- Don't push to find out. CI into the integration branch (staging) is the light run; the full suite is for main. Tests do not make paid model calls."""
+
+
 # How the decision engine decides and asks: the decision paths (prompts/decision-paths.md says where each comes from).
 ENGINE_PATHS = [
     "HOW YOU DECIDE AND ASK (the user's own rules, learned from how they answered the board's questions):",
@@ -191,7 +197,8 @@ def rules() -> str:
         text = text.replace(HARD_LIMITS, policy.agent_rules()).replace(
             STOP_WHEN, "a step needs a go-ahead you don't have (see who decides what, above), or you hit a decision point")
     marker = "Keep the reply short and plain. End EVERY reply"
-    text = text.replace(marker, ASKING + "\n" + CLEAR + "\n" + MERGING + "\n" + reviewing() + "\n" + marker)
+    text = text.replace(
+        marker, ASKING + "\n" + CLEAR + "\n" + TESTING + "\n" + MERGING + "\n" + reviewing() + "\n" + marker)
     if protected():
         text = text.replace("no changes to credentials, sign-ins or ssh-agent.",
                             f"no changes to credentials, sign-ins, ssh-agent or {protected()}.")
