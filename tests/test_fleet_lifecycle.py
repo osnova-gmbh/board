@@ -337,3 +337,101 @@ def test_the_real_deployment_scripts_pass_the_snapshot_through_the_adapter(tmp_p
     assert made.returncode == 0 and "server: board-4 at 192.0.2.50" in made.stdout
     logged = [json.loads(x) for x in (tmp_path / "p.log").read_text().splitlines()]
     assert ["create", "board-4", "4711"] in logged and ["delete", "board-2"] in logged
+
+
+FAKE_HCLOUD = f"#!{sys.executable}\n" + r'''
+import json, os, sys
+args = sys.argv[1:]
+path = os.environ["FAKE_HCLOUD_STATE"]
+state = json.load(open(path)) if os.path.exists(path) else {"servers": [], "images": [], "next": 100, "log": []}
+state["log"].append(args)
+want_json = args[-2:] == ["-o", "json"]
+if want_json:
+    args = args[:-2]
+def save():
+    json.dump(state, open(path, "w"))
+def out(value):
+    save(); print(json.dumps(value)); sys.exit(0)
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+def fail(text):
+    save(); print(text, file=sys.stderr); sys.exit(1)
+cmd = " ".join(args[:2]) if args[0] in ("server", "image", "ssh-key", "firewall", "context") else args[0]
+if cmd == "context active":
+    save(); print("fake")
+elif cmd == "server list":
+    out(state["servers"])
+elif cmd == "server create-image":
+    server = next((s for s in state["servers"] if s["name"] == args[-1]), None)
+    if not server: fail("server not found")
+    labels = dict(a.split("=", 1) for a in [args[i + 1] for i, x in enumerate(args) if x == "--label"])
+    state["next"] += 1
+    state["images"].append({"id": state["next"], "labels": labels, "server": server["id"]})
+    save(); print("quiet" if os.environ.get("FAKE_IMAGE_TEXT") == "quiet" else f"Image {state['next']} created from server {server['id']}")
+elif cmd == "image list":
+    sel = flag("--selector"); k, v = sel.split("=", 1)
+    out([i for i in state["images"] if i["labels"].get(k) == v])
+elif cmd == "server delete":
+    before = len(state["servers"])
+    state["servers"] = [s for s in state["servers"] if s["name"] != args[2]]
+    if len(state["servers"]) == before: fail("server not found")
+    save(); print("Server deleted")
+elif cmd == "server create":
+    image = flag("--image")
+    if image != "ubuntu-24.04" and not any(str(i["id"]) == image for i in state["images"]): fail("image not found: " + image)
+    state["next"] += 1
+    state["servers"].append({"name": flag("--name"), "id": state["next"], "image": image, "ip": f"192.0.2.{state['next'] % 200}"})
+    save(); print("Server created")
+elif cmd == "server describe":
+    out({"public_net": {"firewalls": [{"id": 7, "status": "applied"}]}})
+elif cmd == "server ip":
+    save(); print(next(s["ip"] for s in state["servers"] if s["name"] == args[2]))
+elif cmd == "ssh-key list": out([])
+elif cmd == "firewall list": out([])
+elif cmd == "firewall describe": out({"id": 7})
+else:
+    save(); print("ok")
+'''
+
+
+@pytest.mark.parametrize("image_text", ["normal", "quiet"])
+def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_stand_in_hcloud(fleetbox, monkeypatch, image_text):
+    """scripts/fleet.py -> the real server_lifecycle.py and create_board_server.py -> the real hetzner.py -> an
+    executable standing in for the hcloud CLI (BOARD's HCLOUD variable), which keeps a server list and images in a file."""
+    root = fleetbox["root"]
+    for script in ("server_lifecycle.py", "create_board_server.py", "hetzner.py"):
+        (root / "deploy/vps" / script).write_text((ROOT / "deploy/vps" / script).read_text())
+    hcloud = fleetbox["tmp"] / "hcloud"
+    hcloud.write_text(FAKE_HCLOUD)
+    hcloud.chmod(0o755)
+    state = fleetbox["tmp"] / "hcloud-state.json"
+    pub = fleetbox["tmp"] / "id.pub"
+    pub.write_text("ssh-ed25519 AAAA test\n")
+    state.write_text(json.dumps({"servers": [], "images": [], "next": 100, "log": []}))
+    for key, value in {"HCLOUD": hcloud, "FAKE_HCLOUD_STATE": state, "HCLOUD_TOKEN": "not-a-real-token",
+                       "FAKE_IMAGE_TEXT": image_text}.items():
+        monkeypatch.setenv(key, str(value))
+    monkeypatch.delenv("BOARD_VPS_PROVIDER", raising=False)
+    env = dict(os.environ, BOARD_DATA=str(fleetbox["tmp"] / "data"))
+    fleet.create(fleetbox["reg"], "board-2", ssh_key=str(pub), admin_ip="8.8.8.8", labels={"role": "worker"}, root=root)
+    assert [s["name"] for s in json.loads(state.read_text())["servers"]] == ["board-2"]
+    fleet.provision(fleetbox["reg"], "board-2", fleetbox["first"])
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/fleet.py"), "--root", str(root), *args], env=env,
+                              capture_output=True, text=True)
+    def hc_state():
+        return json.loads(state.read_text())
+    assert run("drain", "board-2").returncode == 0
+    snap = run("snapshot", "board-2")
+    image = str(hc_state()["images"][0]["id"])
+    assert snap.returncode == 0 and f"snapshot {image} taken" in snap.stdout, snap.stderr
+    assert hc_state()["images"][0]["labels"]["snapshot-of"] == "board-2"
+    gone = run("delete", "board-2", "--server")
+    assert gone.returncode == 0, gone.stderr
+    assert hc_state()["servers"] == []
+    back = run("recreate", "board-2", "--ssh-key", str(pub), "--admin-ip", "8.8.8.8")
+    assert back.returncode == 0, back.stderr
+    assert [(s["name"], s["image"]) for s in hc_state()["servers"]] == [("board-2", image)]
+    shown = json.loads(run("status", "--json").stdout)
+    assert [(v["state"], v["pinned"]) for v in shown] == [("provisioned", fleetbox["first"][:7])]

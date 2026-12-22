@@ -90,16 +90,27 @@ def server_ip(name: str) -> str:
     return hc("server", "ip", name)
 
 
+def _snapshot_ids(name: str) -> set[int]:
+    images = hc("image", "list", "--type", "snapshot", "--selector", f"snapshot-of={name}", want_json=True) or []
+    return {int(i["id"]) for i in images if "id" in i}
+
+
 def snapshot_server(name: str, description: str) -> str:
-    """Take a snapshot image of the server and return its id. Raises RuntimeError when there is no such server or the
-    provider refuses."""
+    """Take a snapshot image of the server and return its id. The snapshot carries the label snapshot-of=<name>: when the
+    CLI's text names no id, the snapshot with that label that was not there before is the one (so none is left unrecorded). Raises
+    RuntimeError when there is no such server or the provider refuses."""
     if not server_exists(name):
         raise RuntimeError(f"no server named {name}")
-    out = hc("server", "create-image", "--type", "snapshot", "--description", description, name)
-    found = re.search(r"Image (\d+) created", out)
-    if not found:
-        raise RuntimeError(f"snapshot of {name}: the provider did not report an image id")
-    return found.group(1)
+    before = _snapshot_ids(name)
+    out = hc("server", "create-image", "--type", "snapshot", "--description", description,
+             "--label", f"snapshot-of={name}", "--label", "managed-by=board-deploy", name)
+    found = re.search(r"Image (\d+)", out)
+    if found:
+        return found.group(1)
+    ids = sorted(_snapshot_ids(name) - before)
+    if not ids:
+        raise RuntimeError(f"snapshot of {name}: the provider reported no image id and none is labelled")
+    return str(ids[-1])
 
 
 def delete_server(name: str) -> bool:
