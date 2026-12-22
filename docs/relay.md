@@ -67,7 +67,8 @@ doc fix). Codex: tiny, small and medium on `codex_model_small` at high, large an
 
 What an engine leaves out or runs weaker is written to the decision log and to each of the thread's runs' ledger rows
 (`notes`). Every engine runs at normal speed unless the brief says fast (the owner's decision, 22 Dec, which ends the
-3 Dec "every Codex agent on ultrafast"; an older thread's `tier` counts for nothing). A cloud session gets the `ultracode`
+3 Dec "every Codex agent on ultrafast"). New threads get no `tier`; an older Codex thread keeps the `ultrafast` it has
+saved. A cloud session gets the `ultracode`
 key only with the setting `cloud_ultracode`: true. The thread's row shows the model and effort of its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a

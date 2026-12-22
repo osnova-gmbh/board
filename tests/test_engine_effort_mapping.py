@@ -91,11 +91,20 @@ class Efforts(unittest.TestCase):
 
 class Speed(unittest.TestCase):
     def test_speed_is_normal_unless_a_brief_asks_for_fast(self):
-        # the owner's decision (22 Dec): normal on every engine; an older thread's "tier" was written by default
+        # the owner's decision (22 Dec): normal on every engine unless the brief says fast
         for engine in ("codex", "claude", "pi", "antigravity"):
             self.assertEqual(agents.thread_speed({"engine": engine}), "normal", engine)
-            self.assertEqual(agents.thread_speed({"engine": engine, "tier": "ultrafast"}), "normal", engine)
             self.assertEqual(agents.thread_speed({"engine": engine, "speed": "fast"}), "fast", engine)
+            self.assertEqual(agents.thread_speed({"engine": engine, "tier": "ultrafast", "speed": "normal"}), "normal")
+
+    def test_an_older_codex_thread_keeps_its_saved_ultrafast_and_no_other_engine_takes_it(self):
+        self.assertEqual(agents.thread_speed({"engine": "codex", "tier": "ultrafast"}), "fast")
+        self.assertEqual(agents.thread_speed({"engine": "codex", "tier": "fast"}), "fast")
+        self.assertEqual(agents.thread_speed({"engine": "codex", "tier": "flex"}), "normal")
+        for engine in ("claude", "pi", "antigravity"):
+            self.assertEqual(agents.thread_speed({"engine": engine, "tier": "ultrafast"}), "normal", engine)
+        with settings(), CodexModels(CATALOG):
+            self.assertEqual(agents.tier_of({"id": "T1", "engine": "codex", "model": SOL2, "tier": "ultrafast"}), "ultrafast")
 
     def test_codex_s_service_tier_follows_the_speed_and_what_the_model_advertises(self):
         with settings(), CodexModels(CATALOG):
@@ -103,7 +112,7 @@ class Speed(unittest.TestCase):
             self.assertEqual(agents.tier_of(fast_astra), "priority")          # astra advertises no ultrafast
             fast_sol2 = {"id": "T1", "engine": "codex", "model": SOL2, "speed": "fast"}
             self.assertEqual(agents.tier_of(fast_sol2), "ultrafast")
-            normal = {"id": "T1", "engine": "codex", "model": SOL2, "tier": "ultrafast", "cwd": str(TMP)}
+            normal = {"id": "T1", "engine": "codex", "model": SOL2, "cwd": str(TMP)}
             self.assertEqual(agents.tier_of(normal), "")
             args = agents.codex_exec_args(normal, SOL2, "hi", [])
             self.assertIsNone(flag_after(args, "service_tier="))               # none sent: the model's default
