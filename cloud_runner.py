@@ -46,6 +46,12 @@ How (the route a board thread proved on 11 Dec 2026):
           "too many tasks", "queue": launches ahead}) every WAIT_REPORT seconds, and beats its entry; an entry whose run
           stopped beating for QUEUE_STALE is dropped, and a run started again for the same thread (queue_key, after a
           board restart) takes its old place. No cap on running sessions: the queue only holds while the cloud refuses.
+  census  at a busy refusal the run counts what holds the account's cloud tasks, as far as RemoteTrigger shows it (one
+          census for the whole board every CENSUS_GAP, through the launch file): every trigger ("list"), and for each
+          one that fired within CENSUS_HOURS, or runs on a schedule, its latest session's log ("list_runs",
+          "get_run_log"): working when its last event is not a result. It goes out as {"type": "board.refusal",
+          "census": {...}}, and the board splits it into its own runs, its sessions no run watches, other boards and
+          routines (board/cloudcensus.py), and logs it as a decision. A census never holds or ends the run.
   skills  a thread that asks for skills (skills_check) has its session opened with a check instead of "ready": one
           Skill call to skill_check.skill and a reply holding skill_check.expect, the first sentence of that skill's
           body. Anything else ends the run before the task is sent: the environment did not load the plugin (a plugin
@@ -146,6 +152,9 @@ WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
 QUEUE_POLL = float(os.environ.get("BOARD_CLOUD_QUEUE_POLL_S") or 3)      # how often a queued launch looks at its turn
 QUEUE_STALE = float(os.environ.get("BOARD_CLOUD_QUEUE_STALE_S") or 300)  # a queue entry not beaten this long: its run died
+CENSUS_GAP = float(os.environ.get("BOARD_CLOUD_CENSUS_GAP_S") or 120)    # one refusal census per this many seconds
+CENSUS_HOURS = 24                         # a trigger that fired this recently may still hold a cloud task
+CENSUS_READS = 80                         # session logs read at most by one census
 queue_key = ""                            # this run's place in the board's launch queue (run.json queue_key: the thread)
 queued = ""                               # the launch file this run holds a queue entry in ('' none)
 slot_held = False                         # this run's task began in the cloud: its end frees a slot for the queue
@@ -719,6 +728,74 @@ def queue_leave(cfg, freed):
         pass
 
 
+def _when(v):
+    """An API time ("2026-12-22T14:00:00Z") as epoch seconds, or None."""
+    try:
+        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp() if v else None
+    except ValueError:
+        return None
+
+
+def _census(cfg):
+    """What holds the account's cloud tasks, as far as RemoteTrigger shows it (module docstring, census)."""
+    got = api_json(remote(cfg["claude"], {"action": "list"}))
+    items = [t for t in (got.get("data") or got.get("triggers") or []) if isinstance(t, dict)]
+    now = time.time()
+    c = {"triggers": len(items), "enabled": 0, "scheduled": 0, "pending": 0, "fired": 0, "sessions": [], "unread": 0}
+    reads = 0
+    for t in items:
+        on = t.get("enabled") is not False
+        cron = bool(t.get("cron_expression") or t.get("cron"))
+        once = _when(t.get("run_once_at"))
+        c["enabled"] += on
+        c["scheduled"] += cron and on
+        if once and once > now and on:
+            c["pending"] += 1
+            continue
+        if not (cron or (once and 0 <= now - once <= CENSUS_HOURS * 3600)):
+            continue
+        c["fired"] += 1
+        if reads >= CENSUS_READS:
+            c["unread"] += 1
+            continue
+        reads += 1
+        queue_beat(cfg)                          # a census can take minutes: this run's queue entry stays alive
+        state = "unread"
+        try:
+            runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": t.get("id")})).get("data") or []
+            if not runs:
+                state = "no session"
+            else:
+                sid = "session_" + str(runs[0]["id"]).split("_", 1)[1]
+                lines = read_log(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+                last = lines[-1][1] if lines else ""
+                state = "idle" if last == "result" or last.startswith("env[error]") else "working" if lines else "empty"
+        except Exception:                        # one unreadable session never ends the census
+            c["unread"] += 1
+        c["sessions"].append({"name": str(t.get("name") or "")[:90], "kind": "scheduled" if cron else "once", "state": state})
+    return c
+
+
+def census(cfg, where):
+    """At a busy refusal: what holds the account's cloud tasks, said once for the board every CENSUS_GAP. Best effort."""
+    path = cfg.get("launch_file")
+    try:
+        if path and not _queue_change(path, lambda st, now: (now - float(st.get("census_at") or 0) >= CENSUS_GAP
+                                                            and st.update(census_at=now) is None)):
+            return
+        c = _census(cfg)
+    except Exception as e:                       # the run goes on whatever the census does
+        c = {"error": str(e)[:200]}
+    c["where"] = where
+    if path:
+        try:
+            c["queue"] = _queue_change(path, lambda st, now: {"waiting": sum(not v.get("out") for v in st["queue"].values()),
+                                                              "out": sum(bool(v.get("out")) for v in st["queue"].values())})
+        except Exception:                        # noqa: S110 -- the queue's numbers only
+            pass
+    emit({"type": "board.refusal", "at": round(clock(), 3), "census": c})
+
+
 def create(cfg, body):
     """Create the one-off cloud task, spaced out from the board's other launches and tried again after a 429."""
     for attempt in range(resumed_attempts(cfg, "rate-limit"), CREATE_TRIES):
@@ -874,6 +951,7 @@ def start(cfg):
             queue_done(cfg)                       # a launch got through: the next queued one goes at once
             return sid, url, trig
         switch_off(cfg, trig, "refused")              # its session was refused: the next try is a new trigger
+        census(cfg, "launch")
         if cfg.get("overflow"):
             # the board starts the thread on its other subscription cloud instead of waiting here (board/cloudoverflow.py)
             say(f"· the cloud refused the new session ({refused[:120]}); the board starts the thread on another cloud")
@@ -1358,6 +1436,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 continue                            # the message went in again after that (before a board restart)
             if kind.startswith("env[error]") and BUSY.search(text) and not started:
                 busy += 1
+                census(cfg, "task")
                 if cfg.get("overflow"):
                     say("· the cloud runs too many tasks at once; the board starts the thread on another cloud")
                     finish(OVERFLOW_TEXT, error=True)
