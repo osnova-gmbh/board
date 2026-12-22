@@ -13,11 +13,13 @@ with the board's own numbers next to them: its cloud runs going, its cloud revie
 was not confirmed ended (last STOP_HOURS), the launch queue, and the Claude account's usage as the board's quota
 telemetry last read it (board/quota.py: its Yellow/Red level and each window's use and reset), so a refusal can be
 told apart from a usage limit. Logged as a decision ("cloud-refusal-census") on the
-refused thread, so the real ceiling can be read from decisions.jsonl. Counting only: nothing is capped or held here."""
+refused thread, so the real ceiling can be read from decisions.jsonl. Nothing is capped or held here; the one thing a
+census ends is a working session of a thread that is done or stopped with no run going (board/cloudend.py census_end),
+found by its session id."""
 import time
 from typing import Any
 
-from . import engines, quota, store
+from . import cloudend, engines, quota, store
 
 STOP_HOURS = 6
 
@@ -74,3 +76,4 @@ def record(tid: str, ev: dict[str, Any]) -> None:
     with store.lock:
         entry = split(census)
     store.log_decision({"thread": tid, "decision": "cloud-refusal-census", "source": "rule", "census": entry})
+    cloudend.census_end(census)

@@ -777,7 +777,7 @@ def _census(cfg):
             continue
         reads += 1
         queue_beat(cfg)                          # a census can take minutes: this run's queue entry stays alive
-        state = "unread"
+        state, sid = "unread", ""
         try:
             runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": t.get("id")})).get("data") or []
             if not runs:
@@ -789,7 +789,8 @@ def _census(cfg):
                 state = "idle" if last == "result" or last.startswith("env[error]") else "working" if lines else "empty"
         except Exception:                        # one unreadable session never ends the census
             c["unread"] += 1
-        c["sessions"].append({"name": str(t.get("name") or "")[:90], "kind": "scheduled" if cron else "once", "state": state})
+        c["sessions"].append({"name": str(t.get("name") or "")[:90], "kind": "scheduled" if cron else "once", "state": state,
+                              **({"session": sid} if sid else {})})
     return c
 
 

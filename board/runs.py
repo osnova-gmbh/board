@@ -18,7 +18,7 @@ from typing import Any
 from . import retries
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
+from . import cloudend, cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
 from . import federation_guard
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
@@ -2428,7 +2428,8 @@ def can_steer(tid, t, m=None):
 def stop_run(tid, by="user"):
     """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree. A
     Claude cloud thread's turn runs on in its claude.ai session after the watcher here ends, so the stop goes into the
-    session at once as well (cloud.stop_session), never queued behind the turn it stops."""
+    session at once as well (cloud.stop_session), never queued behind the turn it stops; so does a session that went
+    on after the thread's last run ended without its result (board/cloudend.py)."""
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -2452,6 +2453,8 @@ def stop_run(tid, by="user"):
             t["stopping"] = True
         cloud_sid = (str(t.get("cloudSid") or "") if t.get("cloud") and (p or m or t.get("run") == "running")
                      and cloud.provider(t) == engines.CLAUDE else "")
+        if not cloud_sid and not p and not m and tid != "ORCH":
+            cloud_sid = cloudend.loose(tid, t)      # no run going, but its session went on after the last one ended
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2460,8 +2463,7 @@ def stop_run(tid, by="user"):
         if rhand[0]:
             reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
     if cloud_sid:
-        threading.Thread(target=cloud.stop_session, args=(tid, cloud_sid, by), daemon=True,
-                         name=f"cloud-stop-{tid}").start()
+        cloudend.start_send(tid, cloud_sid, by)
     if stop_file and p:
         pid = p.pid
 
@@ -2756,6 +2758,7 @@ def sweep_queue() -> list[str]:
     starts it again by itself. A decision line is written for a real start, the first refusal and the give-up only:
     on 18-19 Dec four cloud-blocked threads logged ~1,400 queue-unstuck lines an hour each without one start."""
     started = free_slots()                   # what waits for a local slot, when one is free (after a restart too)
+    cloudend.report_queued(SWEEP_AFTER)      # a cloud thread's message the board will not start is said once
     with store.lock:
         todo = stranded()
     for tid, m in todo:

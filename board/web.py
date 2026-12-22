@@ -22,6 +22,7 @@ from collections.abc import Callable
 from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
+from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
@@ -1084,6 +1085,7 @@ class H(BaseHTTPRequestHandler):
         if closed:
             store.save_and_push()
             for tid in closed:
+                cloudend.end(tid)
                 orch.user_answered(tid, "moved it to done")
         return self._json(200, {"ok": True, "closed": closed})
 
@@ -1098,7 +1100,7 @@ class H(BaseHTTPRequestHandler):
         if actor:
             by, acceptance = None, ""
         manual_done = to == "done" and (by == "you" or bool(acceptance))
-        stop_active = False
+        stop_active, loose = False, ""
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
@@ -1127,6 +1129,8 @@ class H(BaseHTTPRequestHandler):
                     return (409, {"error": "the thread is running or waiting to start"})
             if to == "done":
                 from . import delivery
+                if not stop_active:      # read before closing replaces its row
+                    loose = cloudend.loose(tid, t)
                 if manual_done:
                     dismiss_guard = delivery.dismiss(tid, release_guard=False)
                 elif delivery.pending(tid):
@@ -1165,6 +1169,8 @@ class H(BaseHTTPRequestHandler):
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done":
+            if loose:                    # a cloud session that went on after the thread's last run gets the stop too
+                cloudend.start_send(tid, loose, actor or ("user" if by == "you" else str(by or "user")))
             local_worktree.cleanup(tid)
             scratch.cleanup(tid)
         if to == "done" and by == "you":
@@ -1448,6 +1454,7 @@ class H(BaseHTTPRequestHandler):
                 old = holds.hold_of(t)
                 if old and old.get("by") == "user" and by != "user":
                     return self._json(409, {"error": "the user already holds this thread", "hold": old})
+                loose = cloudend.loose(tid, t) if stop else ""     # read before the hold replaces its row
                 dropped = holds.put(tid, t, why, by, stop=stop)
                 h = holds.hold_of(t)
                 running = tid in store.procs or t.get("run") == "running"
@@ -1460,6 +1467,8 @@ class H(BaseHTTPRequestHandler):
         stopped = bool(stop and running)
         if stopped:
             runs.stop_run(tid)
+        elif loose:                      # no run going: a cloud session that outlived the last one gets the stop
+            cloudend.start_send(tid, loose, by)
         holds.log(tid, "hold", h, by, stopped=stopped, dropped=dropped)
         store.save_and_push()
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
