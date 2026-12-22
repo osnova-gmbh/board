@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import cloud, config, runs, store  # noqa: E402
+from board import cloud, config, runs, store
+
+assert config.DATA == DATA, "tests must never touch the real data folder"
 
 FAKE = '''import json, pathlib, sys
 pathlib.Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]), encoding="utf-8")
