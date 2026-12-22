@@ -85,10 +85,12 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
                         BOARD_POLICY='strict', BOARD_PAGE_FROM_DISK='1', BOARD_NO_BROWSER='1', BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0',
                         BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control), BOARD_MOBILE_BEARER_TOKEN=self.bearer)
         (self.data / 'settings.json').write_text(json.dumps({'ci_watch': False, 'agents': 'claude'}), encoding='utf-8')
-        (self.data / 'state.json').write_text(json.dumps({
+        seed = {
             'threads': {tid: {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data),
                              'status': 'need', 'run': 'idle', 'hold': {'by': 'user', 'why': 'test hold'}}
-                        for tid in ('ORCH', 'T5')}, 'messages': [], 'permissions': []}), encoding='utf-8')
+                        for tid in ('ORCH', 'T5')}, 'messages': [], 'permissions': []}
+        self.prepare_seed(seed)
+        (self.data / 'state.json').write_text(json.dumps(seed), encoding='utf-8')
         self.control = self.data / 'fixture-control'
         self.control.mkdir()
         self.log = self.enterContext((self.data / 'server.log').open('w+', encoding='utf-8'))

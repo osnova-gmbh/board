@@ -1,0 +1,84 @@
+"""Closed rows stay Done and consistent across a real Board restart; open work keeps its own tab."""
+import json
+import time
+
+from test_server_restart_http import FullBoard
+
+OLD = '2026-12-18T02:00:00Z'
+
+
+class ClosedRows(FullBoard):
+    def prepare_seed(self, seed):
+        th, msgs = seed['threads'], seed['messages']
+        for tid in ('D1', 'D2', 'D3', 'U', 'H', 'Q', 'P'):
+            th[tid] = {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data), 'status': 'need',
+                       'run': 'idle', 'updated': OLD}
+        for tid in ('D1', 'D2', 'D3'):
+            th[tid]['status'] = 'done'
+        th['T5'].pop('hold')
+        th['T5']['status'] = 'done'
+        th['H']['hold'] = {'by': 'user', 'why': 'owner holds the review', 'stop': True}
+        msgs.append({'id': 'old', 'thread': 'D1', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD})
+        msgs.append({'id': 'held1', 'thread': 'D3', 'state': 'held', 'principal': 'board', 'text': 'held notice', 'at': OLD})
+        msgs.append({'id': 'del1', 'thread': 'D3', 'state': 'deleted', 'principal': 'board', 'text': 'deleted notice', 'at': OLD})
+        msgs.append({'id': 'own', 'thread': 'U', 'state': 'queued', 'principal': 'user', 'text': 'owner input', 'at': OLD})
+        msgs.append({'id': 'rev', 'thread': 'H', 'state': 'queued', 'principal': 'board', 'text': 'held review', 'at': OLD})
+        seed['permissions'].append({'id': 'perm1', 'thread': 'P', 'state': 'waiting', 'tool': 'Bash', 'step': 'ls', 'at': OLD})
+
+    def tabs(self):
+        _, raw = self.request('/api/state')
+        data = json.loads(raw)
+        return {tid: t['tab'] for tid, t in data['threads'].items() if tid != 'ORCH'}   # the orchestrator is not counted
+
+    def counts(self):
+        _, raw = self.request('/api/state?lazy=1')
+        return json.loads(raw)['tabCounts']
+
+    def tab_of(self, tid):
+        return self.tabs()[tid]
+
+    def settle(self):
+        self.until(lambda: self.tabs(), lambda tabs: tabs['P'] == 'need')
+        time.sleep(3)         # past the start-up sweep
+
+    def check_closed_and_open_rows(self):
+        tabs = self.tabs()
+        self.assertEqual((tabs['T5'], tabs['D2'], tabs['D1'], tabs['D3']), ('done',) * 4)
+        self.assertEqual(tabs['H'], 'paused')
+        counts = self.counts()
+        for tab in ('working', 'done', 'paused'):
+            self.assertEqual(counts[tab], sum(1 for v in tabs.values() if v == tab), (tab, tabs))
+        self.assertGreaterEqual(counts['done'], 2)
+        by_id = {m['id']: m for m in self.snapshot()['messages']}
+        self.assertEqual((by_id['old']['state'], by_id['held1']['state'], by_id['del1']['state']), ('queued', 'held', 'deleted'))
+        self.assertEqual(by_id['rev']['state'], 'queued')            # the owner's hold keeps the review queued
+        saved = self.snapshot()['threads']
+        self.assertEqual(saved['H']['hold']['by'], 'user')
+        self.assertTrue(all(saved[t]['status'] == 'done' for t in ('T5', 'D1', 'D2', 'D3')))
+
+    def test_genuine_owner_input_on_a_closed_row_still_starts_and_reopens_it(self):
+        self.settle()
+        self.until(self.snapshot, lambda snap: {m['id']: m for m in snap['messages']}['own']['state'] != 'queued')
+        self.assertNotEqual(self.tab_of('U'), 'done')
+
+    def test_closed_idle_rows_hold_and_permission_stay_put_across_restart(self):
+        self.settle()
+        self.check_closed_and_open_rows()
+        before = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        self.request('/api/restart', {})
+        self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != before)
+        self.until(lambda: self.tabs(), lambda tabs: tabs['D2'] == 'done')
+        time.sleep(3)
+        self.check_closed_and_open_rows()
+
+    def test_a_new_user_request_reopens_only_its_own_closed_row_and_running_work_counts(self):
+        self.settle()
+        self.request('/api/send', {'thread': 'D2', 'text': 'Main work FAKE-SLOW 60', 'via': 'typed', 'request_id': 'r1'})
+        self.addCleanup(self.request, '/api/stop', {'thread': 'D2'})
+        tabs = self.until(self.tabs, lambda t: t['D2'] == 'working')
+        self.assertEqual(tabs['T5'], 'done')
+        self.assertEqual(self.counts()['working'], sum(1 for v in tabs.values() if v == 'working'))
+        self.request('/api/stop', {'thread': 'D2'})
+        tabs = self.until(self.tabs, lambda t: t['D2'] != 'working')
+        self.assertEqual(tabs['T5'], 'done')
+        self.assertEqual(self.counts()['working'], sum(1 for v in tabs.values() if v == 'working'))

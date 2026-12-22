@@ -2598,6 +2598,8 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
+        if t.get("status") == "done":        # a closed thread is reopened by its owner, never by an old automatic notice
+            queued = [m for m in queued if m.get("principal") == "user"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
         if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
