@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "model",
+ "source": "Claude Code's documented HTTP 400 wording for a model it may not start (code.claude.com/docs/en/errors)",
+ "text": "API Error: 400 Claude Code 2.1.219 does not support this model; version 2.1.255 or newer is required. Run claude update to update."
+}

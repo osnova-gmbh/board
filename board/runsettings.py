@@ -93,7 +93,7 @@ def catalog() -> list[dict[str, Any]]:
     for key, title, default in [
         ("models.small", "Claude · small / normal (Sonnet)", agents.CLAUDE_SONNET),
         ("models.medium", "Claude · medium (Sonnet)", agents.CLAUDE_SONNET),
-        ("models.large", "Claude · large (Opus)", agents.CLAUDE_OPUS),
+        ("models.large", "Claude · large, unsized, orchestrator, reviews (Opus)", agents.CLAUDE_OPUS),
         ("models.hierarchical", "Claude · complex (Opus)", agents.CLAUDE_OPUS),
         ("codex_model_small", "Codex · small / normal (Sol)", "gpt-6.1-sol"),
         ("codex_model_large", "Codex · large / complex (Astra)", "gpt-6.3-astra"),

@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "model",
+ "source": "Claude Code's documented wording for a model outside the plan (code.claude.com/docs/en/errors)",
+ "text": "Claude Opus is not available with the Claude Pro plan. If you have updated your subscription plan recently, run /logout and /login for the plan to take effect."
+}

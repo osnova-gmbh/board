@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "",
+ "source": "an HTTP 400 for a request setting, not for the model (composed from the API's wording)",
+ "text": "API Error: 400 {\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", \"message\": \"\\\"thinking.type.enabled\\\" is not supported for this model. Use \\\"thinking.type.adaptive\\\".\"}}"
+}

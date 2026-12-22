@@ -68,6 +68,10 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
     if t.get("engine") == engine and (t.get("model") or "") == model:
         return ""
     was_cloud, old_engine = bool(t.get("cloud")), t.get("engine")
+    if old_engine != engine:
+        from . import continuity
+        continuity.keep_named(t)
+        model = model or (continuity.model_for(engine, t) if engine == engines.CLAUDE else "")
     if was_cloud and old_engine != engine:
         from . import cloud
         cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
