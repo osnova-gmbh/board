@@ -633,6 +633,19 @@ def skills_loaded(check, lines):
     return ""
 
 
+def switch_off(cfg, trig, why):
+    """Switch off a cloud task (trigger) this run gives up on, so the cloud never fires it again. 22 Dec: a launch the
+    cloud refused ("too many tasks") or that never showed a session left its trigger enabled; the cloud kept firing it
+    (its next run time moved on), so each refusal added a launch that competed for the very slots the board waited for.
+    Only triggers whose session never started come here: a started session's trigger is the thread's own and stays.
+    Best effort: a failed call is said and never ends the run."""
+    try:
+        api_json(remote(cfg["claude"], {"action": "update", "trigger_id": trig, "body": {"enabled": False}}))
+        say(f"· the cloud task {trig} is switched off ({why}): the cloud does not fire it again")
+    except Exception as e:                       # the run goes on whatever this call does
+        say(f"· the cloud task {trig} could not be switched off ({str(e)[:120]}); the cloud may fire it again")
+
+
 def start(cfg):
     """A new cloud session with every repository: returns (session id, url, trigger id)."""
     check = cfg.get("skills_check")
@@ -667,6 +680,7 @@ def start(cfg):
                 found = runs[0]
                 break
         if found is None:
+            switch_off(cfg, trig, "no session")
             raise RuntimeError(f"the cloud task {trig} never started a session")
         sid = "session_" + found["id"].split("_", 1)[1]
         url = found.get("url") or f"https://claude.ai/code/{sid}"
@@ -696,6 +710,7 @@ def start(cfg):
                     finish("core skills did not load", error=True)
                 say("· the core skills loaded in the cloud session")
             return sid, url, trig
+        switch_off(cfg, trig, "refused")              # its session was refused: the next try is a new trigger
         if cfg.get("overflow"):
             # the board starts the thread on its other subscription cloud instead of waiting here (board/cloudoverflow.py)
             say(f"· the cloud refused the new session ({refused[:120]}); the board starts the thread on another cloud")
