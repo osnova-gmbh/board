@@ -244,7 +244,9 @@ class RoutineNeedsYou(unittest.TestCase):
 CARDS_SCRIPT = r'''
 import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
-from board import settle, store
+from board import ownbranches, settle, store
+ownbranches.record("CCONFLICT", "git switch -c fix/claimed")
+ownbranches.record("COTHER", "git switch -c fix/claimed")
 store.state.clear()
 store.state.update(json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")))
 store.flush(cache=False)
@@ -293,6 +295,10 @@ class PermissionCards(unittest.TestCase):
             "CPROTECTED": ("Edit", {"file_path": ".claude/settings.json"}, ["flagged-step"], "permission-owner", False),
             "CFOREIGN": ("Bash", {"command": "git push origin HEAD:fix/someone-else"}, ["push-feature", "flagged-step"],
                          "permission-owner", False),
+            "CCONFLICT": ("PowerShell", {"command": "git push origin HEAD:fix/claimed"}, ["push-feature"],
+                          "permission-owner", False),
+            "CMIXED": ("Bash", {"command": "git push origin HEAD:fix/parser HEAD:fix/another"}, ["push-feature"],
+                       "permission-owner", False),
             "CRM": ("Bash", {"command": "rm -rf data/exports"}, ["local-work", "flagged-step"], "permission-owner", False),
             "CSPEND": ("Bash", {"command": "stripe charges create --amount 4000"}, ["spend-big"], "permission-owner", False),
             "CMAIN": ("Bash", {"command": "git push origin HEAD:main"}, ["push-default"], "permission-owner", False),
