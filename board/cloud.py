@@ -104,6 +104,28 @@ def repos(t: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(u for u in [own, *extra] if u))
 
 
+def has_history(tid: str, t: dict[str, Any]) -> bool:
+    """Whether the thread ran before (an earlier cloud session, an answer, a branch of its own). A brand-new thread has none:
+    its first message is the whole task, so a handover in front of it would only repeat it and wrongly say it ran on the
+    user's PC (22 Dec: a 22,079-character brief went out as 48,353 characters, in two parts)."""
+    if t.get("cloudSid") or ownbranches.of(tid):
+        return True
+    with store.lock:
+        return any(m["thread"] == tid and m.get("answer") and not m.get("review") for m in store.state["messages"])
+
+
+def opening(tid: str, t: dict[str, Any], *, read_only: bool | None = None) -> str:
+    """What goes in front of the message of a new cloud session: the handover when the thread ran before, else nothing
+    (the thread's folder still gets its hooks)."""
+    if has_history(tid, t):
+        return handover(tid, t, read_only=read_only)
+    from . import agents
+    cwd = str(t.get("cwd") or "")
+    if cwd and not (agents.read_only(t) if read_only is None else bool(read_only)):
+        ensure_hooks(cwd)
+    return ""
+
+
 def handover(tid: str, t: dict[str, Any], *, read_only: bool | None = None) -> str:
     """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
     from . import agents
@@ -553,7 +575,9 @@ def _target_branch_note(thread: dict[str, Any]) -> str:
 def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, read_only: bool) -> str:
     """The shared native-provider payload: handover, repository access and all cloud turn and commit rules."""
     if not session_id:
-        text = handover(tid, thread, read_only=read_only) + "\n\nThe user's message:\n" + text
+        start = opening(tid, thread, read_only=read_only)
+        if start:
+            text = start + "\n\nThe user's message:\n" + text
     text += ("\n\nRequired repositories: " + ", ".join(repos(thread)) + ". Use this cloud environment's configured repository "
              "access; clone a missing repository there. Report missing access rather than using credentials from this PC.")
     text += "\n\n" + WAIT_RULE

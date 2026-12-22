@@ -61,7 +61,9 @@ class Cloud:
             known = cloud.session(t)
         start = self.handover(t, tid) + MESSAGE_MARK
         if not known:
-            text = start + text
+            # a brand-new thread's first message is its whole task: nothing in front of it (cloud.opening)
+            first = cloud.opening(tid, t)
+            text = (first + MESSAGE_MARK + text) if first else text
         cfg = cloud.run_config(tid, t, text)
         # Creation can be interrupted before there is a session to attach to.
         # Only the replacement runner inherits the interrupted operation's budget.
