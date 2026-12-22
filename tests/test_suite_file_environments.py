@@ -49,3 +49,49 @@ def test_a_file_that_sets_board_settings_at_import_leaves_the_next_file_its_own_
                        cwd=suite, env=env, capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "2 passed" in r.stdout, r.stdout
+
+
+IMPORTER = '''import os
+import test_a_sets_settings as a          # imported (and its BOARD_SETTINGS set) by the file collected before
+AT_IMPORT = os.environ.get("BOARD_SETTINGS")
+
+
+def test_a_file_importing_another_test_file_has_what_that_import_set():
+    assert AT_IMPORT == a.AT_IMPORT == "from-the-leaking-file.json"
+    assert os.environ["BOARD_SETTINGS"] == "from-the-leaking-file.json"
+'''
+
+FIRST_IMPORTER = '''import os
+import test_z_sets_data                    # collected only later: imported here first
+
+
+def test_the_first_importer_sees_its_import():
+    assert os.environ["BOARD_DATA"] == "data-of-z"
+'''
+
+LATE = '''import os
+os.environ["BOARD_DATA"] = "data-of-z"
+
+
+def test_a_file_imported_first_by_another_still_runs_with_what_its_import_set():
+    assert os.environ["BOARD_DATA"] == "data-of-z"
+'''
+
+
+def test_a_test_file_imported_by_another_keeps_its_environment_in_both_orders():
+    """69 test files import another test file (its board, its helpers). Python runs that file once: whichever of the
+    two files is collected second still needs the environment the first import set (Windows nightly, 22 Dec 2026:
+    test_wait_and_prose_close found no BOARD_DATA when test_fewer_questions had been collected before it)."""
+    suite = pathlib.Path(tempfile.mkdtemp(prefix="board-file-env-imports-"))
+    conftest = pathlib.Path(__file__).with_name("conftest.py")
+    (suite / "conftest.py").write_text(conftest.read_text(encoding="utf-8"), encoding="utf-8")
+    files = {"test_a_sets_settings.py": LEAKER, "test_b_reads_settings.py": READER, "test_c_imports_a.py": IMPORTER,
+             "test_m_imports_z_first.py": FIRST_IMPORTER, "test_z_sets_data.py": LATE}
+    for name, text in files.items():
+        (suite / name).write_text(text, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("BOARD_ONLY_IN_A", "PYTEST_CURRENT_TEST")}
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+                        *(str(suite / name) for name in sorted(files))],
+                       cwd=suite, env=env, capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "5 passed" in r.stdout, r.stdout
