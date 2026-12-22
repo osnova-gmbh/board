@@ -15,6 +15,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMP_DATA = Path(tempfile.mkdtemp(prefix='board-cloud-reviews-'))
+# This file's board reads these at import. They are put back once it is loaded: pytest imports every test file before it
+# runs any, and left set they gave each file imported after this one these settings instead of its own.
+_ENV_BEFORE = {key: os.environ.get(key) for key in ('BOARD_DATA', 'BOARD_SETTINGS')}
 os.environ['BOARD_DATA'] = str(TEMP_DATA)
 os.environ['BOARD_SETTINGS'] = str(TEMP_DATA / 'settings.json')
 (TEMP_DATA / 'settings.json').write_text(json.dumps({'default_where': 'cloud'}), encoding='utf-8')
@@ -28,6 +31,12 @@ for name in list(sys.modules):
         del sys.modules[name]
 
 from board import agents, cloud, config, continuity, engines, ownbranches, reviews, store, visual_review
+
+for _key, _value in _ENV_BEFORE.items():
+    if _value is None:
+        os.environ.pop(_key, None)
+    else:
+        os.environ[_key] = _value
 from board.engines import antigravity, antigravity_cloud, codex_cloud
 from board.engines.base import RunContext
 from board.engines.cloud import ENGINE as CLOUD_ENGINE
