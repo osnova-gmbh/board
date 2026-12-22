@@ -1610,8 +1610,9 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                kind = "· waiting for a cloud slot:" if note.startswith("· waiting for a cloud slot:") else "· waiting for a cloud launch slot"
-                if live and live[-1].startswith(kind):
+                wait_kind = ("· waiting for a cloud slot:" if note.startswith("· waiting for a cloud slot:")
+                             else "· waiting for a cloud launch slot")
+                if live and live[-1].startswith(wait_kind):
                     live[-1] = note                      # the same wait moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)
