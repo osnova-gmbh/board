@@ -8,19 +8,27 @@ from unittest.mock import Mock, patch
 
 TMP = tempfile.TemporaryDirectory()
 os.environ["BOARD_DATA"] = TMP.name
-os.environ["BOARD_SETTINGS"] = os.path.join(TMP.name, "board-settings.json")   # never the checkout's own file
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from board import agents, config, continuity, engines, summaries
 import json
 
 
+MINE = pathlib.Path(TMP.name) / "settings.json"        # never the checkout's own board-settings.json
+
+
 def settings(**kw):
-    config.SETTINGS_FILE.write_text(json.dumps(kw))
+    MINE.write_text(json.dumps(kw))
 
 
 class SummaryFailover(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(config, "SETTINGS_FILE", MINE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        MINE.write_text("{}")
+
     def tearDown(self):
-        config.SETTINGS_FILE.write_text("{}")
+        MINE.write_text("{}")
 
     def test_priority_and_limit_during_call(self):
         for target in ("codex", "antigravity", "pi"):
