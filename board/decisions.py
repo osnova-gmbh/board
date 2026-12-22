@@ -2267,6 +2267,7 @@ def stale_deciding() -> list[str]:
 NOT_SETTLING = frozenset({
     "step", "engine-retry", "engine-fallback", "reason-returned", "ask-returned", "park-returned", "step-returned",
     "hold-returned", "notify", "notify-blocked", "agent-refused", "start-skipped", "queue-unstuck", "redecide",
+    "continue-dropped",
     "stale-deciding", "undecided", "go-ahead-taken-back", "order-held", "decision-held", "decision-rejected",
     "restart-note-dropped", "policy",
     "watchdog-pr-recovery", "watchdog-cloud-observe", "watchdog-cloud-guard-released",

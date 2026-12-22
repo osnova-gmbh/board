@@ -259,6 +259,10 @@ def _routine_class(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], 
         return "continue-parked"
     last = _last_msg(tid, messages)
     if last and last.get("state") == "stopped" and not holds.hold_of(t) and not last.get("remoteAbandoned"):
+        if t.get("cutOff") == last.get("id") and last.get("answer") == store.CUT_OFF_ANSWER:
+            # the start cut this run off: its cloud answer may still be collected (cloudobserve) and the board's own
+            # restart path continues it otherwise (app.continue_cut_off); a second continue here ran a spent turn again
+            return ""
         return "continue-stopped"
     if textrules.is_none(needs):
         return "verify-empty"
@@ -324,6 +328,11 @@ def _send(tid: str, cls: str, text: str, by: str, did: str, *, revalidate: bool 
         _note(tid, t, cls, did, by, now)
         mine = str(t.get("updated") or "")
     flags: dict[str, Any] = {"by_orch": True, "orch_kind": "continue", "settled": cls}
+    if cls == "continue-stopped":
+        with store.lock:
+            last = _last_msg(tid, store.state["messages"])
+        if last and last.get("state") == "stopped":
+            flags["continues"] = last.get("id")       # runs.stale_continue drops it if an answer came in meanwhile
     if by == ORCHESTRATOR:
         flags["decider"] = "orchestrator"
     else:

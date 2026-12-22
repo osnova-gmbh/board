@@ -456,8 +456,34 @@ def start_run(tid, msg):
                 refresh_local_running()
 
 
+def stale_continue(tid, msg):
+    """Under the lock: msg is the decider's continue of a stopped run (settle: msg['continues']) and that run's answer
+    came in after it was queued (a cut-off cloud turn collected at the start), so continuing would run the turn again."""
+    basis = msg.get("continues")
+    if not basis or msg.get("state") != "queued":
+        return False
+    mine = [m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") != "deleted"
+            and m is not msg and not m.get("review") and not m.get("compact")]
+    at = next((i for i, m in enumerate(mine) if m.get("id") == basis), None)
+    if at is None:
+        return False
+    after = mine[at + 1:]
+    return any(m.get("state") == "answered" for m in after)
+
+
 def _start_run(tid, msg):
     from . import cloudturns, delivery
+    with store.lock:
+        stale = stale_continue(tid, msg)
+        if stale:
+            msg.update(state="deleted", answer="not sent: the stopped run's answer came in meanwhile",
+                       answeredAt=store.now())
+    if stale:
+        store.log_decision({"thread": tid, "decision": "continue-dropped", "source": "rule",
+                            "message": textrules.short(msg.get("text"), 200),
+                            "reason": "the run it would continue was answered after it was queued"})
+        store.save_and_push()
+        return
     with store.lock:
         t = store.state["threads"][tid]
         if t.get("cloud") and cloud.provider(t) == engines.CODEX and (stop_held(t) or t.get("status") == "done"):
