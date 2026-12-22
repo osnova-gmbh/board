@@ -374,15 +374,18 @@ def waits_for_slot(tid, msg) -> bool:
 
 
 def free_slots() -> list[str]:
-    """Start the threads that wait for a local slot, longest waiting first, while slots are free. Returns them."""
+    """Start the threads that wait for a local or cloud slot, longest waiting first, while slots are free. Returns
+    them. A pool that fills on the way (another run took its slot) is skipped from then on: the other pools' waiting
+    threads still start."""
     started: list[str] = []
+    blocked: set[str] = set()                    # pools found full in this pass
     for _ in range(len(store.state["threads"]) + 1):
         with store.lock:
             waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
                              if isinstance(t.get("slotWait"), dict) and tid not in store.procs and tid not in _starting)
             if not waiting:
                 break
-            blocked: set[str] = set()
+            pool = ""
             for _, tid in waiting:
                 candidate = store.state["threads"][tid]
                 if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
@@ -404,7 +407,8 @@ def free_slots() -> list[str]:
         start_run(tid, m)
         with store.lock:
             if store.state["threads"][tid].get("slotWait"):
-                break                            # it waits again (another run took the slot meanwhile)
+                blocked.add(pool)                # it waits again (another run took the slot meanwhile): its pool is
+                continue                         # full, the other pools' waiting threads may still start
         started.append(tid)
     return started
 

@@ -24,7 +24,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import cloud, config, runs, store
+from board import cloud, config, quota, runs, store
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
@@ -60,6 +60,10 @@ class RefusalCensus(unittest.TestCase):
                                  setattr(runs, "GIVE_UP", saved[2])))
         runs.STALL_QUIET, runs.WATCH_EVERY, runs.GIVE_UP = 60, 0.2, 10
         store.state["threads"], store.state["messages"] = {}, []
+        # the board's quota telemetry read the Claude account's five-hour window at 62 % (board/quota.py)
+        self.addCleanup(store.state.pop, "quota", None)
+        quota.see("claude", {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "rateLimitType": "five_hour", "utilization": 0.62, "resetsAt": stamp(3)}})
         for tid, title in (("T5", "report"), ("T6", "six"), ("T7", "seven"), ("T8", "eight")):
             store.state["threads"][tid] = {"id": tid, "title": title, "engine": "claude", "cloud": True, "cwd": str(TMP),
                                            "status": "working" if tid in ("T5", "T6") else "idle"}
@@ -104,6 +108,8 @@ class RefusalCensus(unittest.TestCase):
         self.assertEqual((c["boardRuns"], c["boardReviews"], c["stopsUnconfirmed"]), (2, 1, 1))
         self.assertEqual(c["queue"], {"waiting": 0, "out": 0})           # the first refusal: nothing queued yet
         self.assertNotIn("error", c)
+        self.assertEqual(c["quota"]["level"], "green")                    # a refusal, not the usage limit
+        self.assertEqual([round(w["used"]) for w in c["quota"]["windows"].values()], [62])
 
     def test_a_census_the_account_cannot_answer_is_logged_as_such_and_the_run_goes_on(self):
         d = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
