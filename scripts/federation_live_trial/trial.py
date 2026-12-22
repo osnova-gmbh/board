@@ -31,8 +31,11 @@ sys.path.insert(0, str(REPO))
 from board import federation  # noqa: E402
 from board.db import SqliteBoardStore  # noqa: E402
 from board.federation_crypto import generate_keypair  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # python -I leaves the script's own folder off sys.path
+from verdict import exit_code, summary  # noqa: E402
 
 RESULTS: list[tuple[str, bool]] = []
+EXPECTED_CHECKS = 18         # the checks below (S3 runs once per board): fewer that ran is a failed trial
 
 
 def check(name, ok, detail=""):
@@ -303,6 +306,6 @@ finally:
             except subprocess.TimeoutExpired:
                 p.kill()
 
-passed = sum(ok for _, ok in RESULTS)
-print(f"\nLIVE TRIAL: {passed}/{len(RESULTS)} checks passed (workdir {D})")
-sys.exit(0 if passed == len(RESULTS) else 1)
+oks = [ok for _, ok in RESULTS]
+print(f"\n{summary('LIVE TRIAL', oks, EXPECTED_CHECKS)} (workdir {D})")
+sys.exit(exit_code(oks, EXPECTED_CHECKS))

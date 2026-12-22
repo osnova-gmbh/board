@@ -266,7 +266,7 @@ class CodexDriver(unittest.TestCase):
         self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))
         self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in cfg["gate"]))
         self.assertTrue(cfg["alive"].endswith("codex-gate-alive"))
-        self.assertEqual((cfg["tier"], cfg["effort"]), ("ultrafast", "medium"))   # no size: Opus-style work
+        self.assertEqual((cfg["tier"], cfg["effort"]), ("", "medium"))   # no size: Opus-style work; no speed asked: no service tier
 
     def test_a_read_only_thread_is_never_steerable_and_runs_in_the_read_only_sandbox(self):
         plan = self.plan(self.ctx(steering=True, mode="plan"))
@@ -456,8 +456,20 @@ class CloudDriver(unittest.TestCase):
             plan = engines.get(engines.CLOUD).plan_run(ctx)
         self.assertTrue(plan.args[-2].endswith("cloud_runner.py"))
         cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
-        self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))      # a new session is told where the thread stands
+        self.assertEqual(cfg["text"], "do the thing")                                       # a brand-new thread's task goes out alone
         self.assertEqual((plan.runner_engine, plan.exe), ("", ""))                          # nothing to steer into
+
+    def test_a_new_session_of_a_thread_that_ran_before_is_told_where_it_stands(self):
+        import json
+        from board import cloud, store
+        ctx = self.ctx()
+        earlier = {"id": "m0", "thread": "T1", "text": "start", "answer": "did the first part"}
+        store.state["messages"].append(earlier)
+        self.addCleanup(store.state["messages"].remove, earlier)
+        with mock.patch.object(cloud, "run_config", lambda tid, t, text: {"repos": ["https://github.com/o/r"], "text": text}):
+            plan = engines.get(engines.CLOUD).plan_run(ctx)
+        cfg = json.loads(pathlib.Path(plan.args[-1]).read_text(encoding="utf-8"))
+        self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))
 
     def test_a_thread_whose_folder_has_no_github_remote_does_not_start(self):
         from board import cloud

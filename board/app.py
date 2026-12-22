@@ -317,6 +317,9 @@ def main() -> None:
     # behind ~100 ms of pure-Python page-state building each hand-over waited a full interval.
     sys.setswitchinterval(SWITCH_INTERVAL_S)
     selfupdate.mark_start()
+    wrong_folder = "" if os.environ.get("BOARD_CANARY") == "1" else selfupdate.folder_mismatch()
+    if wrong_folder:
+        raise SystemExit(wrong_folder)             # before the port, the data folder or any thread is touched
     if os.environ.get("BOARD_CANARY") == "1":
         store.state = store.load()
         with Server(("127.0.0.1", config.PORT), web.H) as canary:
@@ -421,6 +424,8 @@ def main() -> None:
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
+    from . import threadcontrol
+    orch.WATCHES.append(threadcontrol.tick)         # a re-dispatched brief goes in once its old run has ended
     from . import settle
     orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
@@ -430,9 +435,10 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import claims, cloudhelper, cloudobserve, pr_recovery, watchdog
+    from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
     orch.WATCHES.append(claims.tick)
     orch.WATCHES.append(pr_recovery.tick)
+    orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
     orch.WATCHES.append(cloudobserve.tick)
     orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
     orch.WATCHES.append(watchdog.tick)
@@ -442,6 +448,7 @@ def main() -> None:
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
+    start_housekeeping()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
@@ -455,6 +462,8 @@ def main() -> None:
         web.resume_answers()
         from . import federation
         federation.start_if_enabled()
+        from . import fleet_autoscale
+        fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
     quiet.STARTED.set()
     if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _terminate)
@@ -470,6 +479,16 @@ def start_cleanup() -> bool:
     if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
         return False
     threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
+    return True
+
+
+def start_housekeeping() -> bool:
+    """The memory housekeeping's schedule (board/housekeeping.py): its jobs run only once board-settings.json switches
+    them on, and never on a test board. True when it started."""
+    if cleanup.is_test_data() or os.environ.get("BOARD_HOUSEKEEPING") == "0":
+        return False
+    from . import housekeeping
+    threading.Thread(target=housekeeping.loop, daemon=True, name="housekeeping").start()
     return True
 
 

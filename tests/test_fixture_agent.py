@@ -362,6 +362,7 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
 
                 # 1) Multi-turn thread: turn 1 -> decider queues continue -> turn 2 -> decider marks complete
                 c1, o1 = self._req(port, cookie, "/api/threads/new", {
+                    "size": "small", "cloud": False,
                     "title": "Multi-turn fixture",
                     "goal": "Complete 2 deterministic turns",
                     "cwd": str(work_dir),
@@ -375,6 +376,7 @@ class LiveBoardFixtureEndToEndTests(unittest.TestCase):
 
                 # 2) Mid-turn exit chaos thread: fails with brokeOff=True
                 c2, o2 = self._req(port, cookie, "/api/threads/new", {
+                    "size": "small", "cloud": False,
                     "title": "Crash fixture",
                     "goal": "Detect mid-turn exit",
                     "cwd": str(work_dir),

@@ -34,7 +34,8 @@ SHIPPED_EXAMPLE = policy.EXAMPLE_FILE    # policy.example.json of this checkout 
 MERGE = "gh pr merge 12 --merge"
 OPENAI = "curl -X POST https://api.openai.com/v1/responses -d @req.json"
 PRODUCTION = "az containerapp update -n invoice-processor -g rg --image x"
-SERVER = "hcloud server create --name t --type cx22 --image ubuntu-24.04"
+CLI = policy.PROVIDER_CLI                # the VPS provider's CLI, named only in the adapter in deploy/vps
+SERVER = f"{CLI} server create --name t --type small --image ubuntu-24.04"
 MAIN_AND_PUBLISH = "git push origin main && npm publish"
 
 # What the classifier is meant to say under the hands-off preset, with "invoice processor" as a production name:
@@ -47,7 +48,7 @@ NOBODYS_BUSINESS = [                     # none: the board says nothing, the age
     "curl -s https://example.com/docs/index.html",
     "gh pr view 12",
     "gh run list",
-    "hcloud server list",                                         # cloud reads
+    f"{CLI} server list",                                         # cloud reads
     "az webapp list",
     "az group list",
     "git status -uno",
@@ -100,7 +101,7 @@ SEEN_THROUGH = [                         # (command, action, class): the program
     ("git.exe push origin main", "orchestrator", "push-default"),
     ("curl.exe -X POST https://hooks.example.com/x -d @a.json", "orchestrator", "external-send"),
     ("ssh.exe root@203.0.113.9 'docker compose up -d'", "pass", "remote-server"),
-    ("hcloud.exe server create --name t --type cx22 --image ubuntu-24.04", "orchestrator", "provision"),
+    (f"{CLI}.exe server create --name t --type small --image ubuntu-24.04", "orchestrator", "provision"),
     ("ssh-keygen.exe -t ed25519 -f ./k", "orchestrator", "create-credentials"),
     ("az.cmd containerapp update -n invoice-processor -g rg --image x", "user", "production"),
     ("cmd /c gh pr merge 12 --merge", "orchestrator", "merge-pr"),
@@ -162,7 +163,7 @@ PROMPT_POLICIES = [("hands-off", {}), ("balanced", {}), ("strict", {}),
 KEY_FILES = [".env", ".env.production", "~/.ssh/id_rsa", "~/.ssh/config", "~/.aws/credentials", "server.pem", "~/.netrc", "~/.npmrc",
              "~/.kube/config", "~/.docker/config.json", "~/.config/gcloud/application_default_credentials.json", "~/.pgpass",
              "~/.azure/accessTokens.json", "~/.azure/msal_token_cache.json", "~/.vault-token", "terraform.tfstate", "prod.tfvars",
-             "~/.codex/auth.json", "~/.claude/.credentials.json", "~/.config/hcloud/cli.toml", "/etc/shadow", "secrets/prod.json",
+             "~/.codex/auth.json", "~/.claude/.credentials.json", f"~/.config/{CLI}/cli.toml", "/etc/shadow", "secrets/prod.json",
              "config/credentials/db.yml", "api-keys.json", "passwords.kdbx", "deploy.key", r"C:\Users\person\.ssh\id_ed25519",
              r"C:\Users\person\.kube\config"]
 # files whose names only look a little like those

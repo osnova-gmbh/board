@@ -1560,7 +1560,7 @@
     "tests/test_git_config_hooks_policy.py",
     "tests/test_grant_computations_real.py",
     "tests/test_guard_computations_real.py",
-    "tests/test_hetzner_runner_scripts.py",
+    "tests/test_vps_runner_scripts.py",
     "tests/test_markdown_rendering.py",
     "tests/test_merge_permissions_http.py",
     "tests/test_merge_policy_git.py",

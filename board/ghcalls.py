@@ -23,7 +23,7 @@ from typing import Any
 LOW = 500                       # fewer calls left than this: the pollers wait until the limit resets
 RATE_EVERY = 60                 # s between two reads of the limits (gh api rate_limit: GitHub does not count it)
 HOUR = 3600
-POLLERS = frozenset({"ciwatch", "startwhen", "rounds", "batches", "selfupdate", "trunk_webhooks", "pr_recovery", "watchdog"})
+POLLERS = frozenset({"ciwatch", "startwhen", "rounds", "batches", "selfupdate", "trunk_webhooks", "pr_recovery", "watchdog", "hotfixsweep"})
 KEEP_MAX = 500                  # cached answers kept, at most
 RATE_LIMITED = re.compile(r"(?i)rate limit|HTTP 403: API rate|secondary rate")
 

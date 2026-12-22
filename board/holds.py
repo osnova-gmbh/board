@@ -6,12 +6,26 @@ before the message is queued, so the thread's reply to it is never answered with
 stop and move to the cloud were sent "resume" right after their reply, and kept running here). No message text is read
 to guess an order: only the explicit call or flag sets a hold. Non-done held threads surface in the dedicated "paused"
 tab unless actively snoozed, so stopped/held incomplete work stays visible without crowding "needs you" or "waiting"."""
+import re
 from typing import Any
 from . import store
 from .shapes import Message, Thread
 
 RELEASE_LABEL = "continue here"
 RELEASE_TEXT = "The hold is lifted: continue where you stopped."
+
+
+# A hold reason that says the work is finished: such a hold is offered or done as "accept as done" when nothing is open.
+FINISHED_WHY = re.compile(r"(?i)\b(?:finished|complete[d]?|done|merged|nothing\s+(?:is\s+)?(?:left|open|remaining|to\s+do)|"
+                          r"left\s*:\s*nothing|no\s+(?:further|more|open)\s+work)\b")
+NOT_FINISHED_WHY = re.compile(r"(?i)\b(?:not\s+(?:yet\s+)?(?:finished|done|merged|complete)|unfinished|unmerged|still\s+(?:open|"
+                              r"running)|until|waiting|before|after)\b")
+
+
+def says_finished(why: str | None) -> bool:
+    """The reason of a hold says in plain words that the work is finished ("finished", "merged", "left: nothing")."""
+    why = " ".join(str(why or "").split())
+    return bool(FINISHED_WHY.search(why)) and not NOT_FINISHED_WHY.search(why)
 
 
 def hold_of(t: Thread | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -69,3 +83,41 @@ def user_message(m: Message | dict[str, Any]) -> bool:
 def log(tid: str, decision: str, h: dict[str, Any] | None, source: str, **extra: Any) -> None:
     store.log_decision({"thread": tid, "decision": decision, "source": source,
                         "reason": (h or {}).get("why", ""), **extra})
+
+
+_HARD_WORDS = re.compile(r"(?i)(?<![a-z0-9])(customers?|kunden?|clients?|production|prod|live|websites?|web-?sites?)(?![a-z0-9])")
+
+
+def hard_reason(t: Thread | dict[str, Any] | None) -> str:
+    """Why a hold is never lifted by a bulk resume ("" when it may be): a hold the owner set, a stop order, or a thread
+    on customer systems, production or a website (named in its folder, title, repository or hold reason, or one of the
+    user's own production names, or a folder the user's never-touch list covers). A bulk "resume" lifts only the
+    rest: the holds the board or a supervisor set for flow. One thread's own Resume button is the user's choice and
+    is not limited by this."""
+    h = hold_of(t)
+    if not h or not t:
+        return ""
+    by = str(h.get("by") or "")
+    if by == "user":
+        return "owner hold"
+    if h.get("stop"):
+        return "stop order"
+    return protected(t, str(h.get("why") or ""))
+
+
+def protected(t: Thread | dict[str, Any], why: str = "") -> str:
+    """Why work in this thread is never started in bulk ("" when it may be): it is on customer systems, production or
+    a website (named in its folder, title, repository or `why`, or one of the user's own production names), or in a
+    folder the user's never-touch list covers. When the policy can't be read, it counts as protected."""
+    text = " ".join(str(x or "") for x in (t.get("title"), t.get("cwd"), t.get("repo"), why))
+    if _HARD_WORDS.search(text):
+        return "customer, production or website"
+    try:
+        from . import policy
+        pol = policy.load()
+        if policy.prod_name(text, pol) or policy.is_production_repo(str(t.get("repo") or ""), pol) \
+                or policy.never_folder_holds(pol["never_touch"], str(t.get("cwd") or "")):
+            return "production or protected folder"
+    except Exception:
+        return "unreadable policy"        # when unsure, the hold stays
+    return ""

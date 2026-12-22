@@ -107,13 +107,16 @@ class AlwaysIsRemembered(Base):
         self.assertEqual(self.ask("npm publish", run="r2")[0], "allow", "a further step of that kind: no new card")
         self.assertEqual(self.ask("npm publish --tag next", tid="T2")[0], "card", "another thread still asks")
 
-    def test_allow_once_for_a_per_step_kind_holds_for_this_run_only(self):
+    def test_allow_once_for_production_stands_for_that_kind_on_this_thread(self):
+        # the owner's order (recorded decisions carry over): their own yes to a production step on a card stands for
+        # that kind of step on that thread and that resource until the thread closes; another thread still asks
         what, rid = self.ask(PROD)
         self.assertEqual(what, "card")
         self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
         self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
         self.t["runId"] = "r2"
-        self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
+        self.assertEqual(self.ask(PROD, run="r2")[0], "allow", "the owner's recorded yes to that kind")
+        self.assertEqual(self.ask(PROD, tid="T2")[0], "card", "another thread still asks")
 
     def test_always_on_a_card_holds_for_this_kind_of_step_in_later_runs(self):
         what, rid = self.ask("npm publish")

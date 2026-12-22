@@ -1,0 +1,84 @@
+# Changelog
+
+All notable changes to the board, at a summary level. The last stable tag is `stable-20261215`; everything below
+is on `staging` since then.
+
+## Unreleased
+
+### Fixed
+
+- A board that is told which branch to run (self-update on, or a branch set by name) no longer starts from a folder
+  that holds another branch: it starts nothing and names the mismatch. `/api/health` now shows the running build,
+  the folder's head and GitHub's head (`github`), plus `branchMismatch` when the folder is on the wrong branch.
+  `BOARD_ALLOW_OTHER_BRANCH=1` skips the check for a work branch run on purpose.
+- The real-gateway interop workflow no longer reports success when it could not run: without the cogit-core read
+  token a token job says so (warning and step summary) and the interop job shows as skipped.
+- Work done by the zero-cost fixture agent no longer starts an automatic review on a real, paid reviewer engine;
+  the board records the review as not needed for that work.
+- The README documents the real install and start steps (`uv sync`, then `uv run python -I server.py`) and the
+  declared dependencies, instead of a standard-library-only start.
+- A run the board started just before it was killed is adopted at the next start (Linux) instead of running on
+  unknown beside a second one; runs whose thread is gone, done or already running are stopped.
+- Deleting a thread deletes its messages, their view rows and its permission cards instead of keeping the bodies.
+- The page's session has a server-side lifetime (7 days, `BOARD_SESSION_LIFETIME_S`) and `POST /logout` ends it;
+  the cookie's lifetime follows the session's instead of 365 days.
+- `update-board.sh` rolls back to the previous commit and restarts it when the updated board does not come up
+  healthy, not only when the syntax checks fail.
+
+### Added
+
+- This changelog.
+
+## Since stable-20261215
+
+### Orchestration and decisions
+
+- Cheaper decision calls (short system prompt, read-only tools, caching) and a decision-engine mode with presets
+  and a guarded auto-accept for verified, finished threads.
+- Routine "needs you" endings are settled by the decision engine or the orchestrator; repeated done-check refusals
+  go to the orchestrator instead of another send.
+- Held steps can be approved by the orchestrator or a signed supervisor and are bound to the exact step asked for;
+  no permission card is dropped quietly.
+- Deferred threads can wait on typed conditions with explicit time zones and composable outcomes.
+
+### Reviews
+
+- Independent reviews need an actionable verdict and, for merges, an approval of the current head.
+- A review that ends without a verdict counts as a failed attempt with bounded retries and one event; late
+  findings reach a thread that went on working; verdicts are recovered from explanatory cloud answers.
+
+### Engines, cloud and continuity
+
+- Engines that ran out come back by themselves; Yellow/Red quota levels steer work away before a subscription
+  runs out, and two failed runs in a row hand a thread to the next engine.
+- Cloud runs share one helper process for their reads, start one by one, overflow to another cloud provider when
+  one is full, and keep a single native cloud turn after an uncertain submission.
+- Usage accounting counts each token once across all engines.
+- A zero-cost replay fixture agent for benchmarks and chaos tests.
+
+### Restarts, storage and updates
+
+- Gentle restarts: live runs and cloud sessions are re-attached and cut-off threads are relaunched at a steady
+  pace; closed threads stay closed.
+- SQLite storage with durable writes, bounded live streams and fixes for several save and restore faults.
+- Self-update targets the staging branch by default, survives restarts and rolls back automatically.
+
+### Federation
+
+- Board federation over the Go messaging gateway: per-peer outbox scheduling, paged thread history and strict
+  paging parameters, with live multi-process and multi-board trials.
+
+### Security
+
+- Opt-in mobile authentication (proof-of-possession and bearer) with peer guards, hardened fences, HTTP fuzz
+  fixes, Windows job containment and removal of tracked home-folder paths.
+
+### Interface
+
+- A flat newest-first list with optional batch grouping, full paginated thread history, local times per message,
+  read-only file citations, a statistics redesign and several narrow-screen fixes.
+
+### Tests and CI
+
+- Real-behaviour suites (live HTTP, SSE, disk, processes, 550-thread browser runs), nightly fuzz and mutation
+  jobs, a fast Windows smoke job, sharded Linux CI and many timing-dependent tests fixed at their causes.

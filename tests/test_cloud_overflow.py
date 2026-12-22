@@ -116,7 +116,8 @@ class Overflow(unittest.TestCase):
         events = [json.loads(x) for x in lines]
         # the runner gave up at the first refusal instead of waiting (BUSY_WAIT 30 s would show as board.waiting)
         self.assertEqual((self.dir / "fake" / "creates.txt").read_text(), "1")
-        self.assertFalse(any(e.get("type") == "board.waiting" for e in events))
+        # (its task's start, before the refusal shows, is said too: that is no wait for the busy cloud)
+        self.assertFalse(any(e.get("type") == "board.waiting" and e.get("why") != "task start" for e in events))
         self.assertFalse(any(e.get("type") == "board.cloud" for e in events), "no Claude session ever ran")
         self.assertTrue(events[-1]["is_error"])
         self.assertIn("too many tasks at once", events[-1]["result"])
@@ -162,7 +163,8 @@ class Overflow(unittest.TestCase):
         runner, cfg = self.plan_cfg()
         self.assertTrue(runner.endswith("codex_cloud_runner.py"), runner)
         self.assertIn("Claude's cloud is full (25 tasks running)", cfg["text"])
-        self.assertIn("You continue board thread T22.", cfg["text"])
+        # a thread that never ran gets no handover: its first message is the whole task, sent once (22 Dec)
+        self.assertNotIn("You continue board thread T22.", cfg["text"])
         self.assertEqual(store.state["threads"]["T22"]["engine"], "codex")
 
         runs.start_run("T23", message("T23", "m2", "go on"))

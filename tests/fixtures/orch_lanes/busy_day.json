@@ -1,0 +1,154 @@
+{
+ "about": "orchestrator busy day replay: main turns and board notes (events, review rounds, CI watch)",
+ "intake_s": 70,
+ "board_turn_s": 180,
+ "main": [
+  {
+   "at": 0,
+   "s": 1800,
+   "text": "watch CI of T2001's pull request until green, then report"
+  },
+  {
+   "at": 1700,
+   "s": 1500,
+   "text": "plan wave 3 with T2002 and T2003"
+  },
+  {
+   "at": 3300,
+   "s": 2100,
+   "text": "follow T2004's merge and the staging run after it"
+  },
+  {
+   "at": 5500,
+   "s": 1200,
+   "text": "check the nightly runs and T2005's restart notes"
+  },
+  {
+   "at": 6800,
+   "s": 1800,
+   "text": "watch CI of T2006's pull request until green"
+  }
+ ],
+ "notes": [
+  {
+   "at": 120,
+   "kind": "events",
+   "thread": "T2007"
+  },
+  {
+   "at": 300,
+   "kind": "review-round",
+   "thread": "T2008"
+  },
+  {
+   "at": 420,
+   "kind": "ci-watch",
+   "thread": "T2001"
+  },
+  {
+   "at": 610,
+   "kind": "events",
+   "thread": "T2009"
+  },
+  {
+   "at": 900,
+   "kind": "review-round",
+   "thread": "T2010"
+  },
+  {
+   "at": 940,
+   "kind": "ci-watch",
+   "thread": "T2011"
+  },
+  {
+   "at": 1300,
+   "kind": "events",
+   "thread": "T2007"
+  },
+  {
+   "at": 1900,
+   "kind": "review-round",
+   "thread": "T2012"
+  },
+  {
+   "at": 2050,
+   "kind": "ci-watch",
+   "thread": "T2008"
+  },
+  {
+   "at": 2400,
+   "kind": "events",
+   "thread": "T2002"
+  },
+  {
+   "at": 2700,
+   "kind": "review-round",
+   "thread": "T2013"
+  },
+  {
+   "at": 3000,
+   "kind": "ci-watch",
+   "thread": "T2009"
+  },
+  {
+   "at": 3600,
+   "kind": "events",
+   "thread": "T2010"
+  },
+  {
+   "at": 3650,
+   "kind": "review-round",
+   "thread": "T2014"
+  },
+  {
+   "at": 4100,
+   "kind": "ci-watch",
+   "thread": "T2004"
+  },
+  {
+   "at": 4500,
+   "kind": "events",
+   "thread": "T2011"
+  },
+  {
+   "at": 5000,
+   "kind": "review-round",
+   "thread": "T2015"
+  },
+  {
+   "at": 5600,
+   "kind": "ci-watch",
+   "thread": "T2012"
+  },
+  {
+   "at": 5900,
+   "kind": "events",
+   "thread": "T2013"
+  },
+  {
+   "at": 6200,
+   "kind": "review-round",
+   "thread": "T2005"
+  },
+  {
+   "at": 7000,
+   "kind": "ci-watch",
+   "thread": "T2014"
+  },
+  {
+   "at": 7300,
+   "kind": "events",
+   "thread": "T2015"
+  },
+  {
+   "at": 7800,
+   "kind": "review-round",
+   "thread": "T2007"
+  },
+  {
+   "at": 8300,
+   "kind": "ci-watch",
+   "thread": "T2006"
+  }
+ ]
+}

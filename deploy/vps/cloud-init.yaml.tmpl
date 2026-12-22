@@ -1,0 +1,18 @@
+#cloud-config
+# First boot of a board's VPS (docs/vps.md): joins the owner's tailnet with a one-off auth key, then deletes every copy of
+# the key on the machine. Fill it with deploy/vps/render_cloud_init.py; never commit a filled copy.
+# SSH is open on the tailnet only: the provider's firewall has no SSH rule (create_board_server.py --no-public-ssh).
+hostname: @HOSTNAME@
+manage_etc_hosts: true
+package_update: true
+packages: [ca-certificates, curl, gnupg, jq]
+write_files:
+  - path: /root/.tailnet-authkey
+    permissions: "0600"
+    owner: root:root
+    content: "@TAILSCALE_AUTH_KEY@"
+runcmd:
+  - [bash, -euxo, pipefail, -c, "install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /etc/apt/keyrings/tailscale.gpg && echo 'deb [signed-by=/etc/apt/keyrings/tailscale.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main' > /etc/apt/sources.list.d/tailscale.list && apt-get update -q && apt-get install -y -q tailscale && systemctl enable --now tailscaled"]
+  - [bash, -euo, pipefail, -c, "tailscale up --auth-key=file:/root/.tailnet-authkey --hostname=@HOSTNAME@ --accept-dns=false && for _ in $(seq 1 30); do [ \"$(tailscale status --json | jq -r .BackendState 2>/dev/null)\" = Running ] && break; sleep 2; done"]
+  # the key is spent: remove it from the disk and from cloud-init's own copies of this file
+  - [bash, -c, "shred -u /root/.tailnet-authkey; rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i /var/lib/cloud/instance/cloud-config.txt /var/lib/cloud/instance/scripts/runcmd /var/lib/cloud/instance/scripts/* /var/lib/cloud/instances/*/user-data.txt* /var/lib/cloud/instances/*/cloud-config.txt /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/seed/*/user-data 2>/dev/null; true"]

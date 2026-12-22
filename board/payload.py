@@ -39,6 +39,7 @@ _WAITING_STUB_KEYS = frozenset({
     "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
+    "runModel", "runEffort", "cloudModel", "cloudEffort", "effort", "ultracode", "size",
     "driver", "olderCount", "autoAllowed", "localWorktreePending",
 })
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
@@ -250,9 +251,14 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or t.get("slotWait") or status.cloud_blocked(t)) else (runnable | {"queued"})
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
-                            queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
+                            queued=any(m.get("state") in t_runnable and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in ms), permission=tid in cards)
         nt["effective"] = _effective_dict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older_count
+        if t.get("hold"):
+            from . import holds       # late: holds imports store, which imports this module
+            hard = holds.hard_reason(t)       # a hold a bulk "resume" never lifts (owner, stop order, customer, production)
+            if hard:
+                nt["holdHard"] = hard
         nt["autoAllowed"] = auto.get(tid, 0)
         parent_tid = str(t.get("reviewOf") or t.get("parent") or "")
         if parent_tid and parent_tid in raw_threads and not nt.get("parentTitle"):

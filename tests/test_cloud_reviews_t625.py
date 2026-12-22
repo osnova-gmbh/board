@@ -107,7 +107,9 @@ def isolated_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for sub in (data_dir, data_dir / 'pending', data_dir / 'decisions', data_dir / 'logs'):
         sub.mkdir(parents=True, exist_ok=True)
     settings_path = tmp_path / 'settings.json'
-    settings_path.write_text(json.dumps({'default_where': 'cloud'}), encoding='utf-8')
+    # cloud_helper off: planning a Claude cloud run must not start the board's helper with the installed claude CLI;
+    # a helper left running kept the test worker from ending (the pre-push run waited on it for good).
+    settings_path.write_text(json.dumps({'default_where': 'cloud', 'cloud_helper': False}), encoding='utf-8')
     monkeypatch.setenv('BOARD_DATA', str(data_dir))
     monkeypatch.setenv('BOARD_SETTINGS', str(settings_path))
     monkeypatch.setattr(config, 'DATA', data_dir)
@@ -356,6 +358,45 @@ def test_normal_cloud_work_handover_keeps_commit_and_push_rules(
         capture_output=True, text=True, check=True,
     )
     assert hooks_cfg.stdout.strip() == '.githooks'
+
+
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'antigravity'])
+def test_first_payload_of_a_new_cloud_thread_carries_the_no_attribution_rule(
+    tmp_path: Path, isolated_board: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """A new write-enabled cloud thread of every provider is told: no Co-Authored-By, Claude-Session or generated-by lines."""
+    _install_cloud_shims(tmp_path, monkeypatch)
+    repo = _init_git_repo(tmp_path / 'repo', with_hooks=True)
+    subprocess.run(['git', *config.GIT_SAFE, '-C', str(repo), 'checkout', '-q', '-b', 'feat/work'], check=True)
+    wt = {
+        'id': 'W_ATTR', 'title': 'Implement feature', 'goal': 'Implement feature cleanly.',
+        'cwd': str(repo), 'engine': provider, 'mode': 'default',
+        'cloud': True, 'cloudProvider': provider, 'run': 'idle',
+    }
+    msg = {'id': 'wa1', 'thread': 'W_ATTR', 'text': 'Finish implementation', 'state': 'queued'}
+    with store.lock:
+        store.state['threads'] = {'W_ATTR': wt}
+        store.state['messages'] = [msg]
+    ownbranches.record('W_ATTR', 'git push origin feat/work')
+
+    plan = CLOUD_ENGINE.plan_run(RunContext('W_ATTR', wt, msg, f'run-attr-{provider}', 'Finish implementation'))
+    text = str(json.loads(Path(plan.args[-1]).read_text(encoding='utf-8'))['text'])
+
+    assert cloud.ATTRIBUTION_RULE in text, provider
+    for needle in ('Co-Authored-By:', 'Claude-Session:', 'Generated with', 'never force-push a shared branch'):
+        assert needle in cloud.ATTRIBUTION_RULE
+
+
+def test_no_attribution_rule_is_in_write_payloads_only(tmp_path: Path, isolated_board: Path) -> None:
+    """native_text and run_config give the rule to write-enabled threads and not to read-only inspection."""
+    repo = _init_git_repo(tmp_path / 'repo')
+    t = {'id': 'T_AT', 'title': 'Work', 'cwd': str(repo), 'engine': 'codex', 'mode': 'default'}
+    with store.lock:
+        store.state['threads'] = {'T_AT': t}
+        store.state['messages'] = [{'id': 'm1', 'thread': 'T_AT', 'text': 'Work', 'state': 'queued'}]
+    assert cloud.ATTRIBUTION_RULE in cloud.native_text('T_AT', t, 'Work', session_id='', read_only=False)
+    assert cloud.ATTRIBUTION_RULE in cloud.native_text('T_AT', t, 'Work', session_id='sid', read_only=False)
+    assert cloud.ATTRIBUTION_RULE not in cloud.native_text('T_AT', t, 'Work', session_id='', read_only=True)
 
 
 def test_native_text_explicit_readonly_suppresses_handover_push_instructions(

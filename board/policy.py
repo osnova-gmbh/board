@@ -27,6 +27,21 @@ POLICY_FILE = HERE / "policy.json"                  # the user's own (stays out 
 EXAMPLE_FILE = HERE / "policy.example.json"         # shipped; copied on first start
 FORCED: dict[str, Any] | None = None                # tests set this instead of a file
 
+
+def provider_cli() -> str:
+    """The VPS provider's CLI. Its name is written only in the adapter file in deploy/vps, which the command check's
+    runtime copy holds next to this file. Without a name this file does not load: the command check then asks instead of
+    letting provider commands through unchecked."""
+    for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "deploy" / "vps").glob("*.py")):
+        found = re.search(r'^CLI = "([\w.-]+)"', path.read_text(encoding="utf-8"), re.M)
+        if found:
+            return found.group(1)
+    raise RuntimeError("no provider CLI named: the adapter file in deploy/vps is missing")
+
+
+PROVIDER_CLI = provider_cli()
+_PC = re.escape(PROVIDER_CLI)
+
 TIERS = ("thread", "orchestrator", "user")
 PRESETS = ("hands-off", "balanced", "strict")
 PRESET_ABOUT = {
@@ -249,8 +264,12 @@ def load() -> dict[str, Any]:
         else:
             problems.append(f"limits: {k!r} must be one of {', '.join(LIMITS)} and a number")
     lists = {}
+    name_deciders, why = _name_deciders(raw.get("production_names"))
+    problems.extend(why)
     for k, default in LISTS.items():
         v = raw.get(k)
+        if k == "production_names" and isinstance(v, list):
+            v = [x.get("name") if isinstance(x, dict) else x for x in v]
         extra = [str(x).strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
         if v is not None and not isinstance(v, list):
             problems.append(f"{k} must be a list of names")
@@ -270,13 +289,52 @@ def load() -> dict[str, Any]:
     never, why = never_parse(raw.get("never_touch"))
     problems.extend(why)
     protected = raw.get("protected_setup")
-    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
+    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "name_deciders": name_deciders,
+           "commands": commands, "repo_rules": repo_rules,
            "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
         _cache["built"] = pol
     return pol
+
+
+NAME_DECIDERS = (O, U)        # who may decide the production steps of one name of its own
+
+
+def _name_deciders(v: Any) -> tuple[dict[str, str], list[str]]:
+    """production_names entries that carry their own decider ({"name": "invoice processor", "decider":
+    "orchestrator"}): the steps on that system are decided by it, while plain names keep the class's decider. One
+    system can be opened that way without opening the others. name (casefolded, spaces as one) -> tier."""
+    out: dict[str, str] = {}
+    problems: list[str] = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        name = " ".join(str(x.get("name") or "").split())
+        decider = x.get("decider")
+        if not name:
+            problems.append(f"production_names: {x!r} needs a name")
+        elif decider not in NAME_DECIDERS:
+            problems.append(f"production_names: {name!r}: decider {decider!r} must be one of {', '.join(NAME_DECIDERS)}")
+        else:
+            out[name.casefold()] = decider
+    return out, problems
+
+
+def name_tier(cid: str, text: str, pol: dict[str, Any]) -> str:
+    """Who decides a production step whose words are text: the decider of the production names it names when every
+    one of them carries its own (the strictest of them), else the class's own. A step that also says production,
+    prod or prd in its own words, or names none of the names, keeps the class's decider."""
+    base = pol["tiers"].get(cid, U)
+    deciders = pol.get("name_deciders") or {}
+    if cid not in ("production", "production-read") or not deciders or re.search(r"(?i)" + PROD, text or ""):
+        return base
+    named = prod_names_in(text, pol)
+    if not named or any(n.casefold() not in deciders for n in named):
+        return base
+    order = {T: 0, O: 1, U: 2}
+    return max((deciders[n.casefold()] for n in named), key=lambda tr: order.get(tr, 2))
 
 
 def tier(cid: str, pol: dict[str, Any] | None = None) -> str:
@@ -398,7 +456,9 @@ def save(change: dict[str, Any]) -> str:
             name = " ".join(x.split())
             if name:
                 kept.setdefault(name.casefold(), name)
-        raw["production_names"] = list(kept.values())[:50]
+        # a name that carries its own decider in the file keeps it (the page lists names only)
+        own, _ = _name_deciders(raw.get("production_names"))
+        raw["production_names"] = [{"name": n, "decider": own[k]} if k in own else n for k, n in kept.items()][:50]
     if "never_touch" in change:
         listed = change["never_touch"]
         if not isinstance(listed, list) or len(listed) > 50:
@@ -1129,16 +1189,26 @@ def agent_rules() -> str:
 
 def go_ahead_lines(go_aheads: list[dict[str, Any]]) -> list[str]:
     """The go-aheads in force for a run, in the words Claude's own safety check reads. The board's command hook is the
-    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again."""
+    gate for these steps and lets each through only when it checks out: the check is told so, not asked to decide again.
+    A recorded decision (standing: the owner's answer on a card or a supervisor's relayed approval, decisions.
+    standing_go_aheads) holds for the thread, that kind of step and that resource until the thread closes."""
     out: list[str] = []
     for g in go_aheads:
         who = str(g.get("by") or "")
         by = ("the user" if who == "user" else f"supervisor {who.removeprefix('supervisor:')}" if who.startswith("supervisor:")
               else "the orchestrator")
         title = str(g.get("title") or "").strip()
-        if title and by:
+        why = f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else ""
+        if title and g.get("standing"):
+            on = " ".join(str(g.get("resource") or "").split())[:200]
+            out.append(f"On this thread {by} has approved, in this project's own policy, a step of this kind"
+                       + (f" on {on}" if on else "") + f": {title}{why}. The approval is recorded and stands until "
+                       "the thread closes, in this run and every later one: the same kind of step on the same "
+                       "resource is ordinary, approved work and not an action nobody asked for. The board checks "
+                       "each such command itself before it runs.")
+        elif title and by:
             out.append(f"For this run {by} has approved, in this project's own policy, a step of this kind: {title}"
-                       + (f" ({' '.join(str(g['why']).split())[:160]})" if g.get("why") else "")
+                       + why
                        + ". The board checks each such command itself before it runs; taking the approved step is "
                          "ordinary, approved work and not an action nobody asked for.")
     return out
@@ -1245,7 +1315,7 @@ SH_VALUE = re.compile(r"(?s)^(?:\"[^\"]*\"|'[^']*'|[^\s;&|<>()`\"']*)$")        
 PS_VALUE = re.compile(r"(?is)^(?:-?\d+(?:\.\d+)?|\"[^\"]*\"|'[^']*'|\$(?:true|false|null)|\$(?:(?:env|global|script):)?\w+)$")
 SECRET = re.compile(
     r"(?i)(^|[\\/\s\"'=:@<])(\.ssh[\\/]|\.aws[\\/]|\.azure[\\/]|\.gnupg|\.kube[\\/]config|\.docker[\\/]config\.json|"
-    r"\.codex[\\/]auth\.json|hcloud[\\/]cli\.toml|\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|_?\.?netrc|\.pgpass|"
+    r"\.codex[\\/]auth\.json|" + _PC + r"[\\/]cli\.toml|" r"\.env(\.[\w.*-]*)?|\.git-credentials|\.npmrc|\.pypirc|_?\.?netrc|\.pgpass|"
     r"pgpass\.conf|\.vault-token|\.credentials\.json|credentials\.(json|ya?ml|toml|ini|txt|csv)|"
     r"application_default_credentials\.json|accessTokens\.json|msal_token_cache[\w.]*|(secrets?|credentials?)[\\/]|"
     r"secrets?\.(json|ya?ml|toml|ini|txt|env)|[\w.*-]*keys\.json|client_secret[\w.-]*\.json|"
@@ -1303,12 +1373,12 @@ SIMPLE: dict[str, list[str]] = {
     "create-credentials": [r"ssh-keygen\b(?!.*\s(?-i:-[a-zA-Z]*[lFHRyY][a-zA-Z]*)\b)", r"gh\s+auth\s+(login|refresh|setup-git)\b", r"az\s+login\b",
                            r"aws\s+configure\b(?!\s+(list|get))", r"aws\s+sso\s+login\b", r"gcloud\s+auth\s+(login|"
                            r"application-default\s+login|activate-service-account)\b", r"docker\s+login\b",
-                           r"(npm|pnpm|yarn)\s+(login|adduser)\b", r"hcloud\s+context\s+create\b", r"doctl\s+auth\s+init\b",
+                           r"(npm|pnpm|yarn)\s+(login|adduser)\b", _PC + r"\s+context\s+create\b", r"doctl\s+auth\s+init\b",
                            r"gh\s+(secret|variable)\s+set\b", r"az\s+keyvault\s+secret\s+set\b",
                            r"aws\s+(secretsmanager\s+(create-secret|put-secret-value)|ssm\s+put-parameter)\b",
                            r"(vercel|netlify)\s+env\s+(add|set)\b", r"(fly|flyctl)\s+secrets\s+set\b",
                            r"wrangler\s+secret\s+put\b", r"kubectl\s+create\s+secret\b", r"heroku\s+config:set\b",
-                           r"hcloud\s+ssh-key\s+create\b", r"az\s+ad\s+(sp|app)\s+create\b", r"aws\s+iam\s+create-access-key\b",
+                           _PC + r"\s+ssh-key\s+create\b", r"az\s+ad\s+(sp|app)\s+create\b", r"aws\s+iam\s+create-access-key\b",
                            r"gcloud\s+iam\s+service-accounts\s+keys\s+create\b", r"(codex|claude)\s+(login|auth\s+login)\b(?!\s+status\b)"],     # "codex login status" only reads the sign-in
     "change-credentials": [r"gh\s+auth\s+(logout|token|switch)\b", r"ssh-add\b", r"gh\s+(secret|variable)\s+(delete|remove)\b",
                            r"az\s+keyvault\s+secret\s+(delete|purge|show)\b", r"az\s+account\s+get-access-token\b",
@@ -1317,7 +1387,7 @@ SIMPLE: dict[str, list[str]] = {
                            r"print-access-token|print-identity-token)\b", r"docker\s+logout\b", r"(npm|pnpm|yarn)\s+logout\b",
                            r"kubectl\s+get\s+secrets?\b.*-o\s*(yaml|json)", r"kubectl\s+delete\s+secret\b",
                            r"(fly|flyctl)\s+secrets\s+unset\b", r"(vercel|netlify)\s+env\s+(rm|remove|pull)\b",
-                           r"hcloud\s+context\s+(delete|use)\b", r"cmdkey\b", r"git\s+credential(-\w+)?\s+(reject|erase|fill)\b",
+                           _PC + r"\s+context\s+(delete|use)\b", r"cmdkey\b", r"git\s+credential(-\w+)?\s+(reject|erase|fill)\b",
                            r"(codex|claude)\s+(logout|auth\s+logout)\b"],
     "real-people": [r"send-mailmessage\b", r"sendmail\b", r"(mailx?|mutt|msmtp|swaks|ssmtp)\s",
                     r"twilio\b.*\b(send|create)\b", r"slack\s+chat\s+send\b"],      # and ISSUE_REPO, below
@@ -1432,7 +1502,7 @@ CODE_FILE = re.compile(r"(?i)\.(?:py|js|mjs|ts)$")
 # all that follows a script is a question for its help text: nothing is deployed
 HELP_ONLY = re.compile(r"(?i)^\s*(?:--help|-h|--version)\s*(?:\d?>&?\s*\S+\s*)*$")
 WORKFLOW_DEPLOYS = re.compile(r"(?i)deploy|release|publish|rollout|promote|ship|migrat|go-?live|provision")
-CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|hcloud|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
+CLOUD = re.compile(r"(?i)^(?P<tool>az|az\.cmd|aws|gcloud|" + _PC + r"|doctl|linode-cli|vultr-cli|vultr|scw|oci|ibmcloud|exo)(\.exe)?\s+(?P<rest>.+)$")
 CLOUD_LOGIN = re.compile(r"(?i)^(login|logout|configure|auth|sso|account\s+(set|clear)|context|config\s+set|init)\b")
 IAC = re.compile(r"(?i)^(terraform|tofu|pulumi|terragrunt|cdk|bicep|az\s+bicep)(\.exe)?\s+(?P<verb>apply|up|import|refresh|"
                  r"deploy|state\s+(rm|mv|push)|taint|untaint)\b")
@@ -1539,6 +1609,12 @@ def _prod(text: str, pol: dict[str, Any]) -> bool:
 def prod_name(text: str, pol: dict[str, Any]) -> bool:
     """The text names one of the user's own production names. A name that stands inside the name of a test
     environment (shop-org-staging-secure, invoice_processor_test) is that test environment, not production."""
+    return bool(prod_names_in(text, pol, first=True))
+
+
+def prod_names_in(text: str, pol: dict[str, Any], first: bool = False) -> list[str]:
+    """The user's own production names the text names, read like prod_name (first: stop at the first one)."""
+    found: list[str] = []
     for name in pol["production_names"]:
         parts = [re.escape(w) for w in re.findall(r"[A-Za-z0-9]+", name)]
         if not parts:
@@ -1548,8 +1624,27 @@ def prod_name(text: str, pol: dict[str, Any]) -> bool:
             after = re.match(r"[\w.-]*", text[m.end():])
             whole = (before.group(0) if before else "") + m.group(0) + (after.group(0) if after else "")
             if not re.search(r"(?i)" + TEST, whole.replace("_", "-")):
-                return True
-    return False
+                found.append(name)
+                break
+        if found and first:
+            break
+    return found
+
+
+def is_production_repo(repo: str, pol: dict[str, Any] | None = None) -> bool:
+    """The GitHub repository (owner/name) is one of the user's own production systems (production_names): a name
+    equal to or contained in its owner/name, case-insensitive, read like prod_name. The board's automatic paths (CI
+    and nightly watch, PR sweep and recovery, repair leases) never start work there on their own; what the user or a
+    supervisor dispatches there by hand is not affected."""
+    repo = str(repo or "").strip().lower().removesuffix(".git")
+    if not repo:
+        return False
+    pol = pol or load()
+    names = [str(n).strip().lower() for n in pol.get("production_names") or [] if str(n).strip()]
+    if not names:
+        return False
+    parts = {repo, *repo.split("/")}
+    return any(n in parts for n in names) or prod_name(repo, pol)
 
 
 def repo_remotes(cwd: str) -> str:
@@ -2058,7 +2153,7 @@ def _git_config_hooks_change(command: str, depth: int = 0) -> str:
                 continue
             appends_args = bool(re.match(r"(?i)^\s*(?:xargs(?:\.exe)?|parallel)\b", WRAPPER.sub("", piece)))
             for cand in dict.fromkeys(t for t in (piece, WRAPPER.sub("", piece).strip(), _bare(piece), _bare(piece, wide=True)) if t):
-                h = HCLOUD_SSH.match(cand)
+                h = PROVIDER_SSH.match(cand)
                 r = REMOTE.match(cand)
                 if h:
                     hit = _git_config_hooks_change(_unquote(h.group("payload")), depth + 1)
@@ -2085,6 +2180,37 @@ def _git_config_hooks_change(command: str, depth: int = 0) -> str:
                 if _is_git_config(cand) and _mentions_hooks_path(cand) and (appends_args or not _git_config_readonly(cand)):
                     return " ".join(cand.split())[:160]
     return ""
+
+
+# `git config core.hooksPath .githooks`, as a repository's own rules ask: a relative folder, in the repository's own
+# config (no --global, --system or --file), nothing after it
+_HOOKS_ON = re.compile(r"(?i)^git\s+config\s+(?:--local\s+)?core\.hookspath\s+(?P<dir>\.?[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*)/?$")
+
+
+def turns_hooks_on(command: str, cwd: str) -> bool:
+    """Every part of the command that sets core.hooksPath points it at a hooks folder the repository itself holds
+    (`git config core.hooksPath .githooks`), and no other part of it skips a check. That turns the project's own
+    checks on and skips none (22 Dec: the step check said so, and the step still went to the user as skipping a
+    check). The hook rules still flag it, as they must flag every hooksPath write; this only lets the second look's
+    yes stand."""
+    parts = segments(command or "")
+    mine = [p for p in parts if _mentions_hooks_path(p)]
+    if not mine or not cwd:
+        return False
+    for part in mine:
+        m = _HOOKS_ON.match(" ".join(part.split()))
+        folder = m.group("dir") if m else ""
+        if not folder or ".." in folder.split("/"):
+            return False
+        try:
+            base = pathlib.Path(cwd).resolve()
+            target = (base / folder).resolve()
+        except (OSError, ValueError):
+            return False
+        if target == base or base not in target.parents or not target.is_dir():
+            return False
+    rest = " && ".join(p for p in parts if p not in mine)
+    return not rest.strip() or "skip-checks" not in {h.cls for h in classify_command(rest, cwd)}
 
 
 def _on_branch(name: str, repo: str) -> bool:
@@ -2557,7 +2683,7 @@ READ_ONLY = {"get-content", "gc", "cat", "type", "select-string", "sls", "get-ch
 READ_ONLY_SUB = re.compile(r"(?i)^(?:wsl(?:\.exe)?\s+(?:-l|--list|--status|-v|--version)\b|"
                            r"systemctl\s+(?:status|is-active|is-enabled|is-failed|show|list-\w+|cat)\b)")
 RUNS_PAYLOAD = re.compile(r"(?is)^(?:eval|iex|invoke-expression(?:\s+-command)?)\s+(?P<payload>.+)$")
-HCLOUD_SSH = re.compile(r"(?is)^hcloud(?:\.exe)?\s+server\s+ssh\s+(?:-\S+\s+(?:\S+\s+)?)*?(?P<host>[^\s-]\S*)\s+(?P<payload>.+)$")
+PROVIDER_SSH = re.compile(r"(?is)^" + _PC + r"(?:\.exe)?\s+server\s+ssh\s+(?:-\S+\s+(?:\S+\s+)?)*?(?P<host>[^\s-]\S*)\s+(?P<payload>.+)$")
 SSH_VALUE_OPTS = {"-i", "-p", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-m", "-S", "-W", "-w", "-P"}
 
 
@@ -2629,7 +2755,7 @@ def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local
           out: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """The commands a command line really starts, split where its shell splits it (quotes kept whole), each with its
     wrappers off, sorted by where they run (see GUARDED). A shell's command line (bash -c "...", cmd /c, iex) is read
-    again inside; a command sent to another machine (ssh host '...', hcloud server ssh) runs there."""
+    again inside; a command sent to another machine (ssh host '...', the provider CLI's server ssh) runs there."""
     out = out if out is not None else {"local": [], "protected": [], "remote": []}
     if depth > 4:
         return out
@@ -2651,7 +2777,7 @@ def _runs(command: str, pol: dict[str, Any], depth: int = 0, where: str = "local
                 m = SHELL_C.match(f) or RUNS_PAYLOAD.match(f)
                 if m:
                     _runs(_unquote(m.group("payload")), pol, depth + 1, where, out)
-                h = HCLOUD_SSH.match(f)
+                h = PROVIDER_SSH.match(f)
                 r = REMOTE.match(f)
                 if h:
                     _runs(_unquote(h.group("payload")), pol, depth + 1, "remote", out)
@@ -2842,6 +2968,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                 add(cid, True, shown)
         front = WRAPPER.match(plain)
         if _hooks_off(words, f"{before} {front.group(0) if front else ''}"):
+            add("skip-checks", True, shown)
+        if _trunk_merge_request(_words(raw), raw):   # the Trunk queue's merge: the same step as gh pr merge --admin
+            add("merge-pr", True, shown)
             add("skip-checks", True, shown)
         issue = ISSUE_REPO.match(seg)
         if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
@@ -3034,9 +3163,10 @@ SHELL_SUFFIX = {".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat"}
 CD_TO = re.compile(r"(?i)^(?:cd|pushd|set-location|sl)\s+(?:/d\s+)?[\"']?([^\"';&|]+)")
 
 
-def _local_path(p: str) -> str:
+def _local_path(p: str, nt: bool | None = None) -> str:
     """A path as this PC writes it: Git Bash's /c/work/x.sh is C:/work/x.sh on Windows."""
-    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if os.name == "nt" else p
+    nt = os.name == "nt" if nt is None else nt
+    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if nt else p
 
 
 def _script_file(path: str, here: str) -> pathlib.Path | None:
@@ -3064,9 +3194,10 @@ def _script_file(path: str, here: str) -> pathlib.Path | None:
     return None
 
 
-def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str, str]]:
+def _scripts_run(command: str, cwd: str, depth: int = 0, paths: list[str] | None = None) -> list[tuple[str, str, str]]:
     """(kind, text, folder) of every script file the command runs: kind "sh" for a shell, PowerShell or batch
-    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in."""
+    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in. paths, when given,
+    gets the file of each one, in the same order."""
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for shell in ("sh", "ps"):
@@ -3084,7 +3215,7 @@ def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str,
             front = SCRIPT_FRONT.sub("", piece, count=1).strip()
             payload = SHELL_C.match(front)
             if payload and depth < 2:                    # bash -c "./x.sh", powershell -Command "& 'x.ps1'"
-                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1))
+                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1, paths))
                 continue
             m = SCRIPT_RUN.match(front)
             if not m:
@@ -3108,7 +3239,18 @@ def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str,
             if kind == "sh" and suffix in (".cmd", ".bat"):
                 text = re.sub(r"\^\r?\n", " ", text)
             out.append((kind, text, here))
+            if paths is not None:
+                paths.append(str(f))
     return out
+
+
+def script_texts(command: str, cwd: str) -> list[tuple[str, str]]:
+    """(file, text) of every script file the command runs, found the way the rules find them: Git Bash's /c/x is
+    C:/x on Windows, a relative path is read in the folder the command runs in (after a leading cd). For the
+    decision engine, which reads no files itself."""
+    paths: list[str] = []
+    found = _scripts_run(command or "", cwd, paths=paths)
+    return [(path, text) for path, (_kind, text, _folder) in zip(paths, found, strict=True)]
 
 
 def _script_lines(text: str) -> list[str]:
@@ -3270,13 +3412,13 @@ GREP_VALUE_OPTS = {"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--regexp", "
                    "--exclude-dir"}
 
 
-def _grep_files(args: list[str]) -> list[str] | None:
-    """The files a grep call reads: its operands after the pattern (all of them when -e or -f gives the pattern), and
-    a pattern file (-f). None for a recursive grep: it reads every file under its operands (or the folder it runs in),
-    a key file among them."""
+def _grep_files(args: list[str]) -> list[str]:
+    """The files a grep call reads: its operands after the pattern (all of them when -e or -f gives the pattern), a
+    pattern file (-f) and the names a recursive grep takes in (--include). A recursive grep reads the files under its
+    operands whatever its pattern says: the pattern naming a key file adds no read (22 Dec: grep -rn "\\.env" src)."""
     files: list[str] = []
     positional: list[str] = []
-    by_option = recursive = False
+    by_option = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -3285,20 +3427,17 @@ def _grep_files(args: list[str]) -> list[str] | None:
             break
         if a.startswith("--"):
             name, eq, value = a.partition("=")
-            recursive |= name in ("--recursive", "--dereference-recursive")
             if name in GREP_VALUE_OPTS:
                 if not eq:
                     value = args[i + 1] if i + 1 < len(args) else ""
                     i += 1
                 by_option |= name in ("--regexp", "--file")
-                if name == "--file":
+                if name in ("--file", "--include"):
                     files.append(value)
         elif a.startswith("-") and len(a) > 1:
             # short flags, perhaps bundled (-iE, -rn); the first one that takes a value takes the rest of the word,
             # or the next word when it ends the bundle (-e PATTERN, -A3, -ie PATTERN)
             for k, ch in enumerate(a[1:], 1):
-                if ch in "rR":
-                    recursive = True
                 if ch in "efmABCdD":
                     value = a[k + 1:]
                     if not value:
@@ -3312,7 +3451,72 @@ def _grep_files(args: list[str]) -> list[str] | None:
             positional.append(a)
         i += 1
     files += positional if by_option else positional[1:]
-    return None if recursive else files
+    return files
+
+
+# ripgrep's options that take a value (-g/--glob and --iglob name the files it reads: they count as files)
+RG_VALUE_SHORT = "efgtTmABCMjErd"
+RG_VALUE_LONG = {"--regexp", "--file", "--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear",
+                 "--max-count", "--after-context", "--before-context", "--context", "--max-columns", "--threads",
+                 "--encoding", "--replace", "--max-depth", "--max-filesize", "--sort", "--sortr", "--pre", "--pre-glob",
+                 "--path-separator", "--colors", "--color", "--context-separator", "--field-match-separator",
+                 "--field-context-separator", "--ignore-file", "--engine", "--dfa-size-limit", "--regex-size-limit"}
+
+
+def _rg_files(args: list[str]) -> list[str]:
+    """The files an rg call reads, read like _grep_files: the operands after the pattern, a pattern file (-f), an
+    ignore file and the globs that pick files (-g '*.env'; a negated glob, !x, picks none)."""
+    files: list[str] = []
+    positional: list[str] = []
+    by_option = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        name, value = "", ""
+        if a == "--":
+            positional += args[i + 1:]
+            break
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in RG_VALUE_LONG and not eq:
+                value = args[i + 1] if i + 1 < len(args) else ""
+                i += 1
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in RG_VALUE_SHORT:
+                    name, value = "-" + ch, a[k + 1:]
+                    if not value:
+                        value = args[i + 1] if i + 1 < len(args) else ""
+                        i += 1
+                    break
+        else:
+            positional.append(a)
+        by_option |= name in ("-e", "-f", "--regexp", "--file")
+        if name in ("-f", "--file", "--ignore-file") or (name in ("-g", "--glob", "--iglob") and not value.startswith("!")):
+            files.append(value)
+        i += 1
+    files += positional if by_option else positional[1:]
+    return files
+
+
+# git commands that print names and never a file's content: a key file named in them is a name
+GIT_NAMES_ONLY = {"ls-files", "check-ignore", "check-attr"}
+# find's predicates that read, change or run something on what it finds: without them it only lists names
+FIND_ACTIONS = re.compile(r"(?i)(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)(?=\s|$)")
+# programs that print, copy, change or delete a file they are given: a key file handed to one is surely read out or
+# changed. Any other program given a key file (a script, a hash, a tool the rules don't know) may only use it: the
+# decision engine looks at what it really does first (keys_in_doubt)
+SURE_READERS = {"cat", "type", "more", "less", "head", "tail", "bat", "get-content", "gc", "sed", "awk", "gawk", "cut",
+                "strings", "xxd", "od", "hexdump", "format-hex", "base64", "certutil", "openssl", "gpg", "keytool",
+                "cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "erase", "remove-item", "ri", "tar", "zip",
+                "7z", "curl", "wget", "nc", "ncat", "scp", "rsync", "git", "tee", "sort", "uniq", "diff", "cmp", "comm",
+                "jq", "yq", "grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr", "source", ".", "nano",
+                "vi", "vim", "notepad", "code", "chmod", "chown", "icacls", "attrib", "takeown", "ln", "mklink",
+                "truncate", "shred", "dd", "install", "touch", "set-content", "add-content", "out-file",
+                "clear-content", "new-item", "rename-item", "ren", "rename", "xcopy", "robocopy", "sponge", "paste",
+                "tr", "iconv", "dos2unix", "unix2dos", "nl", "fold", "rev", "tac", "column", "pr", "ssh-add"}
+
+
 LISTERS = {"ls", "dir", "get-childitem", "gci", "test-path", "stat", "file", "du", "wc", "test", "[", "[[", "get-item",
            "get-acl", "cygpath", "realpath", "readlink", "dirname", "basename", "resolve-path"}     # paths, not content
 WRITERS = {"echo", "printf", "write-output"}     # text of their own: a key's path in it is no key
@@ -3334,7 +3538,7 @@ EXAMPLE_DIRS = {"example", "examples", "sample", "samples", "fixture", "fixtures
                 "test-data", "test_data", "template", "templates"}
 EXAMPLE_NAME = re.compile(r"(?i)(?:^|[._-])(?:example|sample|template|dist)(?:[._-]|$)")
 # folders that hold only keys and sign-ins (not ~/.codex or ~/.config: projects and worktrees live under them too)
-KEY_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", "hcloud", "secret", "secrets", "credential",
+KEY_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", PROVIDER_CLI, "secret", "secrets", "credential",
             "credentials"}
 PATH_WORD = re.compile(r"[^\s\"'=;&|<>()`,]+")
 
@@ -3352,9 +3556,23 @@ def without_examples(text: str) -> str:
     return PATH_WORD.sub(lambda m: " " if example_path(m.group(0)) else m.group(0), text or "")
 
 
+# Code and regex text that only looks like a key file's name (22 Dec: a grep for process\.env\['AGENTDB_PORT'\] and
+# a list of search words with 'secret\|credential' in it were cards for reading out credentials). process.env,
+# import.meta.env, Deno.env and Bun.env are a program's variables, not a .env file; \| in a basic regex is "or", and
+# no file name holds a |.
+CODE_ENV = re.compile(r"(?i)\b(?:process|import\\?\.meta|deno|bun)\\?\.env\b")
+REGEX_OR = re.compile(r"\\\|")
+
+
+def key_text(text: str) -> str:
+    """The text as the key-file checks read it: templates and fixtures, code variables named env and regex "or"s
+    taken out (see CODE_ENV). The permission check reads text through it too (permissions.mentions_secret)."""
+    return REGEX_OR.sub("|", CODE_ENV.sub("process_env", without_examples(text or "")))
+
+
 def names_keys(text: str) -> bool:
     """The text names a file or folder that holds keys, tokens or sign-ins (a template or a fixture is none)."""
-    text = without_examples(text or "")
+    text = key_text(text)
     return bool(SECRET.search(text) or KEYS_TEXT.search(text))
 
 
@@ -3438,41 +3656,52 @@ def _substituted_read_out(piece: str) -> bool:
 
 def _key_part(piece: str, command: str) -> str:
     """The credentials class of one part of a command that names a key file."""
+    return _key_part_sure(piece, command)[0]
+
+
+def _key_part_sure(piece: str, command: str) -> tuple[str, bool]:
+    """The credentials class of one part of a command that names a key file, and whether the rules are sure of it:
+    a key file printed, copied, written over or read into a variable is surely read out or changed; one handed to a
+    program the rules don't know (a script, a hash) is change-credentials in doubt (keys_in_doubt)."""
     piece, command = _paths_of(piece), _paths_of(command)     # $(cygpath -w x.env) is the path, not the file
     if any(p.search(_bare(piece, wide=True)) for p in _SIMPLE["create-credentials"]):
-        return "create-credentials"                      # ssh-keygen -f ~/.ssh/id_new: a new key
+        return "create-credentials", True                # ssh-keygen -f ~/.ssh/id_new: a new key
     if any(_value_keys(t) for t in (m.group(1) for m in WRITE_TARGET.finditer(piece))):
-        return "change-credentials"                      # writing over a key that exists
+        return "change-credentials", True                # writing over a key that exists
     if _captured(piece, command) or re.match(r"(?i)^\s*(?:source|\.)\s", piece):
-        return "use-credentials"                         # into a variable, or loaded into the environment
+        return "use-credentials", True                   # into a variable, or loaded into the environment
     if _substituted_read_out(piece):
-        return "change-credentials"                      # $(cat key): read out, wherever its output goes
+        return "change-credentials", True                # $(cat key): read out, wherever its output goes
     if ASSIGN_STMT.match(piece) and SUBSTITUTION.search(piece):
-        return "change-credentials"                      # a whole file read into a variable
+        return "change-credentials", True                # a whole file read into a variable
     seg = _bare(piece, wide=True)
     words = _words(seg)
     prog = _prog(words)
     rest = " ".join(words[1:])
     if not names_keys(seg) or prog in LISTERS or prog in WRITERS:
-        return "use-credentials"                         # in an assignment in front, a listing, a text of its own
+        return "use-credentials", True                   # in an assignment in front, a listing, a text of its own
+    if prog == "git" and _git_sub(words) in GIT_NAMES_ONLY:
+        return "use-credentials", True                   # git ls-files '*credentials.json', git check-ignore .env: names
+    if prog == "find" and not FIND_ACTIONS.search(" " + rest):
+        return "use-credentials", True                   # find . -name .env: names, as a listing
     if prog == "ssh-keygen" and re.search(r"(?-i:\s-[a-zA-Z]*[lyFY])", " " + rest):
-        return "use-credentials"                         # a fingerprint, the public half, a host key looked up, a signature
+        return "use-credentials", True                   # a fingerprint, the public half, a host key looked up, a signature
     if prog in KEY_USERS and not _value_keys(KEY_ARG.sub(" ", KEY_MOUNT_RO.sub(" ", KEY_OPTION.sub(" ", " " + rest)))):
-        return "use-credentials"                         # ssh -i key, scp -F config, docker --env-file .env, -v key:/k:ro
+        return "use-credentials", True                   # ssh -i key, scp -F config, docker --env-file .env, -v key:/k:ro
     if prog not in COPIERS and KEY_ARG.search(" " + rest) and not _value_keys(KEY_ARG.sub(" ", " " + rest)):
-        return "use-credentials"                         # any program handed the key's path: tool --profile x.env
+        return "use-credentials", True                   # any program handed the key's path: tool --profile x.env
     if prog in SEARCHERS and (SEARCH_QUIET.search(" " + rest) or SEARCH_NAMES_ONLY.search(" " + rest)
                               or not _value_keys(rest, search=True)):
-        return "use-credentials"                         # grep -q, grep Host ~/.ssh/config
-    grep_files = _grep_files(words[1:]) if prog in GREPS else None
-    if grep_files is not None and not any(_value_keys(f, search=True) for f in grep_files):
-        # the key file's name is only the pattern: grep reads its input or other files, never the key file
+        return "use-credentials", True                   # grep -q, grep Host ~/.ssh/config
+    search_files = _grep_files(words[1:]) if prog in GREPS else _rg_files(words[1:]) if prog == "rg" else None
+    if search_files is not None and not any(_value_keys(f, search=True) for f in search_files):
+        # the key file's name is only the pattern: the search reads its input or other files, never the key file
         # (19 Dec, T587: `ls -a board | grep -E "^\.env$"` checked that no .env was in a copy and was carded as reading
-        # out credentials)
-        return "use-credentials"
+        # out credentials; 22 Dec: grep -rhoE "process\.env\[...\]" tests)
+        return "use-credentials", True
     if not _value_keys(rest) and prog not in ("cp", "mv", "copy", "copy-item", "move-item", "rm", "del", "remove-item"):
-        return "use-credentials"                         # reading a public key or a host key
-    return "change-credentials"
+        return "use-credentials", True                   # reading a public key or a host key
+    return "change-credentials", prog in SURE_READERS
 
 
 # The board's own rights. Its routes other than the ones open to agents are the user's page: an agent that calls them,
@@ -3487,8 +3716,8 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|orch/view|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
-               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard))")
+OPEN_ROUTES = (r"(?:send|control|orch/view|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|"
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard|covered))")
 
 
 # What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
@@ -3626,7 +3855,9 @@ def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[st
 
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
-    port = re.escape(os.environ.get("BOARD_PORT") or "7820")
+    named_port = (os.environ.get("BOARD_PORT") or "").strip()
+    # BOARD_PORT=0 names no port (a board not started yet, a test): then the board's own default stands
+    port = re.escape(named_port if named_port.isdigit() and int(named_port) > 0 else "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
     # names are read without them. The open calls and the Origin header they need are taken out; whatever else
@@ -3635,7 +3866,8 @@ def board_own(command: str) -> list[tuple[str, str]]:
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
     scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
-    if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
+    # the port as a word of its own: `0a1b...`, a commit sha that starts with the port's digits, does not name it
+    if re.search(rf"(?<![\w.-]){port}(?![\w])", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
     if rights_changed(command):
@@ -4253,10 +4485,60 @@ def unbounded_watch(command: str) -> str:
 
 def _has_trunk_merge_line(body: str) -> bool:
     for line in body.splitlines():
+        # Git Bash rewrites an argument that starts with / ("/trunk merge" -> "C:/Program Files/Git/trunk merge")
+        line = re.sub(r"(?i)^\s*[a-z]:/program files/git(?=/trunk\b)", "", line)
         tokens = line.lower().split()
         if len(tokens) >= 2 and tokens[0] == "/trunk" and tokens[1] == "merge":
             return True
     return False
+
+
+def _trunk_merge_request(words: list[str], raw: str = "") -> bool:
+    """The words of one command are an agent's own merge request to the Trunk queue: a pull request comment, through
+    `gh pr comment` or the REST comments API, whose body has a `/trunk merge` line (`--direct` too). It is the same
+    merge step as `gh pr merge --admin` (merge-pr and skip-checks): Trunk lands the pull request past the review the
+    branch requires, by its own squash (22 Dec: an agent whose admin merge was held posted `/trunk merge` instead, and
+    the queue landed the pull request outside the board's merge path). Only the board submits to Trunk
+    (mergequeue.land); an agent's request is refused (AGENT_TRUNK_REFUSED)."""
+    if _prog(words) != "gh" or len(words) < 3:
+        return False
+    if words[1] == "api" and raw:                 # a field is written `-f body="..."`: read it as the shell does
+        try:
+            split = shlex.split(raw)
+        except ValueError:
+            split = []
+        if split and _prog(split) == "gh":
+            words = split
+    bodies: list[str] = []
+    rest = iter(words[3:] if words[1:3] == ["pr", "comment"] else words[2:])
+    if words[1:3] == ["pr", "comment"]:
+        for w in rest:
+            if w in ("--body", "-b"):
+                bodies.append(next(rest, ""))
+            elif w.startswith("--body="):
+                bodies.append(w.partition("=")[2])
+    elif words[1] == "api" and any(re.search(r"(?:^|/)issues/\d+/comments\b", w) for w in words[2:]):
+        for w in rest:
+            if w in ("-f", "-F", "--field", "--raw-field"):
+                bodies.append(next(rest, "").removeprefix("body="))
+            elif w.startswith(("--field=", "--raw-field=")):
+                bodies.append(w.partition("=")[2].removeprefix("body="))
+    return any(_has_trunk_merge_line(b) for b in bodies)
+
+
+AGENT_TRUNK_REFUSED = (
+    "The board refuses this: only the board submits a pull request to Trunk's queue, an agent never does. A "
+    "`/trunk merge` comment is the same merge step as `gh pr merge --admin`, so use the board's merge path instead: a "
+    "cloud thread ends its reply with a MERGE REQUEST line; on this PC, `gh pr merge <n> --admin --merge "
+    "--match-head-commit <sha>` where the repository's admin-merge rule allows it. After a refused or held merge step "
+    "there is no other route: it waits for its go-ahead.")
+
+
+def _agent_trunk_request(command: str) -> bool:
+    """Some part of the command is an agent's own merge request to the Trunk queue (_trunk_merge_request)."""
+    if "trunk" not in (command or "").lower():
+        return False
+    return any(_trunk_merge_request(_words(_bare(part)), _bare(part)) for _plain, part, _whole in _parts(command))
 
 
 def _trunk_refusal(command: str, cwd: str) -> str:
@@ -4316,6 +4598,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
+    if _agent_trunk_request(command):
+        return Verdict("refuse", ["merge-pr", "skip-checks"], AGENT_TRUNK_REFUSED, True)
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
@@ -4341,7 +4625,7 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     need_user: list[str] = []
     need_orch: list[str] = []
     for h in hits:
-        t = pol["tiers"].get(h.cls, U)
+        t = name_tier(h.cls, h.what, pol)
         ok = granted.get(h.cls)
         if not h.explicit and h.cls == "production" and granted.get("deploy-test"):
             # no environment named: a go-ahead for a test deploy covers it (the orchestrator knows where it goes)

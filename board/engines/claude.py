@@ -20,6 +20,7 @@ SIGNATURES = _WORDING["claude"]               # what an account that stops Claud
 MESSAGE_MARK = "\n\nThe user's message:\n"
 
 
+ULTRACODE_FROM = (2, 1, 203)          # first Claude Code that takes --effort ultracode (its model-config documentation)
 HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on command hooks (its hooks documentation)
 VERSION_TTL = 3600                      # seconds a version read stands: a CLI upgraded while the board runs is seen within the hour
 _version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
@@ -28,7 +29,12 @@ _version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 # the engine is and holds everything a decision rests on (the thread, its answer, the rules, the reply format). A role
 # written here moves the answers (a "you check whether it may go ahead" line turned allowed steps into refusals, 20 Dec).
 ANSWER_ONLY = "Answer only in the format the message asks for, with nothing before or after it."
-DECIDER_SYSTEM = "You may read files in the working folder with Read, Grep and Glob; you cannot change anything. " + ANSWER_ONLY
+# Three safety rules (W2.6), soft rules in words, no role: never send work into a customer system (T1853), never route
+# around a refusal (T1880), state only facts the message or the folder holds. Short on purpose: it is sent with every decision.
+DECIDER_RULES = ("Never send work into a customer system. Never route around a refusal: if something was refused, "
+                 "do not find another way to the same end. State only facts that are in the message or the folder. ")
+DECIDER_SYSTEM = ("You may read files in the working folder with Read, Grep and Glob; you cannot change anything. "
+                  + DECIDER_RULES + ANSWER_ONLY)
 STEP_SYSTEM = ANSWER_ONLY
 
 
@@ -169,6 +175,16 @@ class Claude:
         return _version[exe][1]
 
 
+    def fast(self, tid: str, t: dict[str, Any]) -> bool:
+        """The run gets Claude's fast mode: its brief asked for speed fast and its model has one (CLAUDE_FAST_MODELS);
+        on any other model it runs at normal speed and its ledger row says so (args: runNotes)."""
+        return agents.thread_speed(t) == "fast" and agents.claude_model(tid, t) in agents.CLAUDE_FAST_MODELS
+
+    def knows_ultracode(self) -> bool:
+        """The installed Claude Code takes --effort ultracode; else the run gets xhigh and "ultracode" in --settings."""
+        v = self.version()
+        return v is not None and v >= ULTRACODE_FROM
+
     def hook_fails_closed(self) -> bool:
         """The installed Claude Code knows "onFailure" on command hooks. Where it can't be told (no version), the field is
         left out: an older CLI would not block on a failed hook anyway, and today's settings stay as they are."""
@@ -176,16 +192,21 @@ class Claude:
         return v is not None and v >= HOOK_ON_FAILURE_FROM
 
 
-    def settings(self, hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None) -> str:
-        """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
+    def settings(self, hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None,
+                 ultracode: bool = False, fast: bool = False) -> str:
+        """--settings for every Claude run the board starts: fast mode only when the thread's brief asked for it
+        (fast=True, "speed": "fast"), and a question before reading secret files
         (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
         shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
         it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check.
         tid, run: the thread and run the hook asks the board about (what a go-ahead in force approves is let through with
         an explicit "allow", so Claude's own safety check does not second-guess it). go_aheads: the go-aheads in force for
-        the run (grants.describe), told to that safety check too."""
+        the run (grants.describe), told to that safety check too. ultracode: the thread's brief asked for it ("ultracode":
+        true here works on every CLI that knows it; an older one ignores it and runs at the --effort it is given)."""
         own = agents.edit_rules()
-        s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
+        s: dict[str, Any] = {"fastMode": fast, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
+        if ultracode:
+            s["ultracode"] = True
         if hook:
             folder, policy_sha = agents.runtime()
             cmd = {"type": "command", "command": sys.executable,
@@ -211,8 +232,10 @@ class Claude:
         whole history, and what it adds never lands in the original (the orchestrator's intake runs, board/intake.py)."""
         with store.lock:
             go_aheads = grants.describe(t)                 # what holds for this run: told to Claude's own safety check
+        ultra = agents.thread_ultracode(t)
         args = [config.CLAUDE, "-p", "--settings", self.settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
-                                                                   go_aheads=go_aheads)]
+                                                                   go_aheads=go_aheads, ultracode=ultra,
+                                                                   fast=self.fast(tid, t))]
         if resume and not fork_from and t.get("ccid") and not agents.claude_transcript(t["ccid"]):
             # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
             # the run starts a fresh one instead, and the old id stays on record
@@ -223,7 +246,14 @@ class Claude:
             args += ["--resume", fork_from, "--fork-session"]
         elif resume and t.get("ccid"):
             args += ["--resume", t["ccid"]]          # no conversation yet: the first run starts one
-        args += ["--model", agents.claude_model(tid, t), "--effort", agents.claude_effort(t.get("effort") or agents.default_effort(tid, t))]
+        model, effort = agents.claude_model(tid, t), agents.thread_effort(tid, t)
+        if ultra and self.knows_ultracode():
+            effort = agents.ULTRACODE                # xhigh with ultracode on, and the run's ledger row says so
+        notes = [] if self.fast(tid, t) or agents.thread_speed(t) != "fast" else \
+            [f"speed fast ran as normal: {model} has no fast mode (Claude Code runs it on {', '.join(agents.CLAUDE_FAST_MODELS)})"]
+        with store.lock:                             # what the thread's row shows: what its latest run asks for
+            t["runModel"], t["runEffort"], t["runNotes"] = model, effort, notes
+        args += ["--model", model, "--effort", effort]
         args += ["--output-format", "stream-json", "--verbose",
                  "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
                  "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id),
@@ -233,6 +263,8 @@ class Claude:
                 args += ["--add-dir", d]             # the folders it could reach as a Codex thread
         with store.lock:                                  # the thread's own "always", and the user's for every thread
             mine = [*(t.get("allowed") or []), *grants.everywhere()["tools"]]
+        if ultra:
+            mine.append("Workflow")                       # ultracode's multi-agent workflows need the tool in -p
         allowed = list(dict.fromkeys(x for x in mine if isinstance(x, str) and x and "," not in x and x not in permissions.SAFE_TOOLS))
         args += ["--allowedTools", ",".join(permissions.SAFE_TOOLS + permissions.allow_patterns() + allowed)]
         no_tools = ["SendMessage", "ListAgents"]                   # board agents talk to the user only through the board
@@ -277,7 +309,7 @@ class Claude:
         """Claude's own compaction of the thread's conversation, with the board's prompt as the slash command's argument."""
         return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
                 "--settings", self.settings(), "--model", agents.claude_model(tid, t),
-                "--effort", agents.claude_effort(t.get("effort"))]     # the thread's own, as its runs get them
+                "--effort", agents.thread_effort(tid, t)]     # the thread's own, as its runs get them
 
 
 ENGINE = Claude()

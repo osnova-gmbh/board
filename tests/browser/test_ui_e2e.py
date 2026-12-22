@@ -331,13 +331,25 @@ def check_controls(page, screenshots):
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
     expect(cards.first).to_contain_text("Power of the Swarm")
-    expect(cards.first.locator("strong")).to_contain_text("pts/day")
+    expect(cards.first.locator("strong")).to_contain_text("delivered work (points a day)")
     expect(cards.nth(1)).to_contain_text("/thread")
     expect(cards.nth(1)).to_contain_text("/day")
     cost, green = cards.nth(2), cards.nth(3)
     expect(green.locator("strong")).to_have_text("80%")
     engines = page.locator('section.sc-engines[data-evidence="tokens"]')
     expect(engines).to_be_visible()
+    expect(engines.locator("tbody tr").last).to_contain_text("Total")
+    measures = page.locator('section.sc-measures[data-evidence="measures"]')
+    expect(measures.locator("tbody tr")).to_have_count(9)
+    for name in ("Decision engine", "Orchestrator", "Supervisors", "Owner", "Cost per clean merged PR", "Threads per day",
+                 "Owner decisions per thread", "Refusals per start", "Card wait"):
+        expect(measures).to_contain_text(name)
+    expect(measures).to_contain_text("80%")
+    measures.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    capture(page, screenshots, "04_desktop_1440_measures.png", "stats measures")
+    expect(engines.locator("thead th").nth(1)).to_have_attribute("aria-sort", "descending")   # most runs first by default
+    engines.locator('[data-sc-sort="0"]').click()
+    expect(engines.locator("thead th").first).to_have_attribute("aria-sort", "ascending")
     expect(engines.locator("tbody tr").last).to_contain_text("Total")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
@@ -366,6 +378,9 @@ def check_controls(page, screenshots):
     expect(engines.locator("tbody tr").first.locator("td").nth(2)).to_be_visible()
     expect(engines.locator("tbody tr").last.locator("td").nth(2)).to_be_visible()
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
+    measures.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    assert measures.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    capture(page, screenshots, "04_mobile_390_measures.png", "stats measures")
     page.set_viewport_size(desktop)
     expect(green.locator("strong")).to_have_text("70%")
     page.locator('[data-evidence="cycle"] > summary').click()
@@ -508,8 +523,8 @@ def test_board(tmp_path):
     threads = state["threads"]
     work = tmp_path / "work"
     work.mkdir()
-    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True)
-    threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
+    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True, title="Validate migration 512 against the archived reports")
+    threads["T512"]["hold"] = {"by": "orchestrator", "why": "waits for the judge"}      # a flow hold: bulk resume lifts it
     threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     threads["T514"]["waitFor"] = {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": "2099-01-01T00:00:00Z"}],
                                   "set": threads["T514"]["updated"]}

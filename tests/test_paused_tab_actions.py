@@ -161,7 +161,7 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
         self.assertEqual(state["threads"]["T_S1"]["tab"], "paused")
         self.assertEqual(state["threads"]["T_S1"]["hold"]["by"], "user")
 
-    def test_resume_held_resumes_unsnoozed_user_and_system_holds_in_paused(self):
+    def test_resume_held_lifts_only_flow_holds_in_paused(self):
         future = "2099-01-01T00:00:00Z"
         with store.lock:
             store.state["threads"].update({
@@ -171,24 +171,45 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
                         "hold": {"by": "orchestrator", "why": "judge"}},
                 "T_P": {"id": "T_P", "title": "proposal", "status": "need", "driver": "board", "held": True},
                 "T_Z": {"id": "T_Z", "title": "snoozed hold", "status": "need", "driver": "board",
-                        "hold": {"by": "user", "why": "later"}, "snoozeUntil": future},
+                        "hold": {"by": "orchestrator", "why": "later"}, "snoozeUntil": future},
             })
         store.save_and_push()
 
-        st, res = self.req("POST", "/api/resume-held", {})
+        st, res = self.req("POST", "/api/resume-held", {"threads": ["T_U", "T_O", "T_P", "T_Z"]})
         self.assertEqual(st, 200)
-        self.assertEqual(res["resumed"], ["T_U"])      # no list (Settings): only the user's own holds
+        self.assertEqual(set(res["resumed"]), {"T_O", "T_P"})      # the owner's hold and the snoozed one stay
         with store.lock:
-            self.assertEqual(holds.hold_of(store.state["threads"]["T_O"])["by"], "orchestrator")
-            self.assertTrue(store.state["threads"]["T_P"].get("held"))
-        st, res = self.req("POST", "/api/resume-held", {"threads": ["T_O", "T_P", "T_Z"]})
-        self.assertEqual(st, 200)
-        self.assertEqual(set(res["resumed"]), {"T_O", "T_P"})
-        with store.lock:
-            self.assertIsNone(holds.hold_of(store.state["threads"]["T_U"]))
+            self.assertEqual(holds.hold_of(store.state["threads"]["T_U"])["by"], "user")
             self.assertIsNone(holds.hold_of(store.state["threads"]["T_O"]))
             self.assertFalse(store.state["threads"]["T_P"].get("held"))
-            self.assertEqual(holds.hold_of(store.state["threads"]["T_Z"])["by"], "user")
+            self.assertIsNotNone(holds.hold_of(store.state["threads"]["T_Z"]))
+
+    def test_resume_held_keeps_customer_and_production_holds(self):
+        with store.lock:
+            store.state["threads"].update({
+                "T_CUST": {"id": "T_CUST", "title": "fix customer invoice sync", "status": "need", "driver": "board",
+                           "hold": {"by": "orchestrator", "why": "judge"}},
+                "T_PROD": {"id": "T_PROD", "title": "rollout", "status": "need", "driver": "board",
+                           "hold": {"by": "board", "why": "waiting on production deploy window"}},
+                "T_PLAIN": {"id": "T_PLAIN", "title": "refactor parser", "status": "need", "driver": "board",
+                            "hold": {"by": "orchestrator", "why": "judge"}},
+            })
+        store.save_and_push()
+        st, state = self.req("GET", "/api/state")
+        th = state["threads"]
+        self.assertTrue(th["T_CUST"].get("holdHard"))
+        self.assertTrue(th["T_PROD"].get("holdHard"))
+        self.assertFalse(th["T_PLAIN"].get("holdHard"))
+        for body in ({}, {"threads": ["T_CUST", "T_PROD", "T_PLAIN"]}):
+            st, res = self.req("POST", "/api/resume-held", body)
+            self.assertEqual(st, 200)
+            self.assertEqual(res["resumed"], ["T_PLAIN"])
+            with store.lock:
+                self.assertIsNotNone(holds.hold_of(store.state["threads"]["T_CUST"]))
+                self.assertIsNotNone(holds.hold_of(store.state["threads"]["T_PROD"]))
+                self.assertIsNone(holds.hold_of(store.state["threads"]["T_PLAIN"]))
+            with store.lock:
+                store.state["threads"]["T_PLAIN"]["hold"] = {"by": "orchestrator", "why": "judge"}
 
     def test_start_waiting_starts_startwhen_and_wakes_snoozed_without_forcing_slot_or_waitfor(self):
         future = "2099-01-01T00:00:00Z"

@@ -21,7 +21,7 @@ import uuid
 from . import thread_ids
 
 REMOTE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
-REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels"})
+REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels", "cloud"})
 REMOTE_THREAD_UPDATE_FIELDS = frozenset({"title", "needs", "status", "tags", "note", "labels"})
 REMOTE_SEND_FIELDS = frozenset({"text", "message_id", "status", "spend_usd"})
 REMOTE_ALLOWED_STATUSES = frozenset({"open", "working", "need"})
@@ -354,6 +354,48 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS runs_compact_due ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL",
     )
 
+    # The fleet registry (board/fleet.py, docs/fleet.md): one row per server of the board's own fleet.
+    _FLEET_DDL = (
+        """CREATE TABLE IF NOT EXISTS fleet_machines (
+            name TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            address TEXT NOT NULL DEFAULT '',
+            tailnet_host TEXT NOT NULL DEFAULT '',
+            labels_json TEXT NOT NULL DEFAULT '{}',
+            pinned_commit TEXT NOT NULL DEFAULT '',
+            health_json TEXT NOT NULL DEFAULT '{}',
+            checked_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS fleet_machines_state ON fleet_machines(state)",
+    )
+    # The fleet autoscaler's ledger (board/fleet_autoscale.py): its timers and its decision lines.
+    _FLEET_AUTOSCALE_DDL = (
+        "CREATE TABLE IF NOT EXISTS fleet_autoscale_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        """CREATE TABLE IF NOT EXISTS fleet_decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            action TEXT NOT NULL,
+            machine TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL,
+            dry_run INTEGER NOT NULL DEFAULT 0)""",
+    )
+    # The fleet lifecycle (board/fleet_lifecycle.py): drains and snapshots.
+    _FLEET_LIFECYCLE_DDL = (
+        """CREATE TABLE IF NOT EXISTS fleet_drains (
+            name TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            settled_at TEXT NOT NULL DEFAULT '')""",
+        """CREATE TABLE IF NOT EXISTS fleet_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            image TEXT NOT NULL,
+            pinned_commit TEXT NOT NULL DEFAULT '',
+            taken_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS fleet_snapshots_name ON fleet_snapshots(name, id)",
+    )
+    _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
+
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -463,6 +505,19 @@ class SqliteBoardStore:
                     con.execute("PRAGMA user_version=3")
                 con.commit()
 
+            # Like the runs table: added when missing, no schema version to bump.
+            for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
+                               ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL)):
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
+                    con.execute("BEGIN IMMEDIATE")
+                    try:
+                        for stmt in ddl:
+                            con.execute(stmt)
+                        con.commit()
+                    except BaseException:
+                        con.rollback()
+                        raise
+
     @staticmethod
     def _backup(path: Path) -> None:
         # Called with the writer reservation held. A second connection sees the
@@ -558,6 +613,47 @@ class SqliteBoardStore:
             except BaseException:
                 con.rollback()
                 raise
+
+    DECISION_INDEX = "permissions_thread_state"
+
+    def ensure_decision_threads(self) -> bool:
+        """The decision records (permissions rows) name their thread by a foreign key to the threads table, and the
+        per-thread filter has its index. A table without the key (an older board's) is rebuilt with it: a row keeps its
+        thread_id when that is a thread, else gets the thread its body names (code or UUID), else none. Idempotent;
+        True when the table was rebuilt."""
+        def has_key(con: sqlite3.Connection) -> bool:
+            return any(r[2] == "threads" and r[3] == "thread_id"
+                       for r in con.execute("PRAGMA foreign_key_list(permissions)").fetchall())
+
+        def indexed(con: sqlite3.Connection) -> bool:
+            return con.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                               (self.DECISION_INDEX,)).fetchone() is not None
+
+        with self._connection() as con:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"permissions", "threads"} <= tables or (has_key(con) and indexed(con)):
+                return False
+        rebuilt = False
+        with self._transaction() as con:
+            if not has_key(con):
+                # every board wrote these columns (schema 1); a schema-3 board has threads.display_id
+                con.execute("""CREATE TABLE permissions_keyed (
+                    id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL,
+                    state TEXT, created_at TEXT, body_json TEXT NOT NULL)""")
+                con.execute("""INSERT INTO permissions_keyed (id, thread_id, seq, state, created_at, body_json)
+                    SELECT p.id,
+                           CASE WHEN p.thread_id IN (SELECT id FROM threads) THEN p.thread_id
+                                ELSE (SELECT t.id FROM threads t WHERE t.display_id = json_extract(p.body_json, '$.thread')
+                                      OR t.id = json_extract(p.body_json, '$.thread')) END,
+                           p.seq, p.state, p.created_at, p.body_json
+                    FROM permissions p""")
+                con.execute("DROP TABLE permissions")
+                con.execute("ALTER TABLE permissions_keyed RENAME TO permissions")
+                rebuilt = True
+            con.execute(f"CREATE INDEX IF NOT EXISTS {self.DECISION_INDEX} ON permissions(thread_id, state)")
+            if con.execute("PRAGMA foreign_key_check(permissions)").fetchone():
+                raise ValueError("Invalid thread reference in the decision records")
+        return rebuilt
 
     def backfill_principals(self) -> None:
         """One-way metadata migration, including otherwise immutable finished rows."""
@@ -741,6 +837,138 @@ class SqliteBoardStore:
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
                     (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+
+    def fleet_autoscale_value(self, key: str) -> str | None:
+        """One timer or note of the fleet autoscaler (board/fleet_autoscale.py)."""
+        with self._connection() as con:
+            row = con.execute("SELECT value FROM fleet_autoscale_state WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def put_fleet_autoscale_value(self, key: str, value: str | None) -> None:
+        """Set one autoscaler value; None removes it."""
+        with self._transaction() as con:
+            if value is None:
+                con.execute("DELETE FROM fleet_autoscale_state WHERE key=?", (key,))
+            else:
+                con.execute("INSERT INTO fleet_autoscale_state(key, value) VALUES (?, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    def fleet_autoscale_keys(self, prefix: str) -> list[str]:
+        """The autoscaler keys that start with `prefix`."""
+        with self._connection() as con:
+            rows = con.execute("SELECT key FROM fleet_autoscale_state WHERE substr(key, 1, ?)=? ORDER BY key",
+                               (len(prefix), prefix)).fetchall()
+        return [r[0] for r in rows]
+
+    def add_fleet_decision(self, at: str, action: str, machine: str, reason: str, dry_run: bool) -> None:
+        """Append one decision line of the autoscaler."""
+        with self._transaction() as con:
+            con.execute("INSERT INTO fleet_decisions(at, action, machine, reason, dry_run) VALUES (?, ?, ?, ?, ?)",
+                        (at, action, machine, reason, int(dry_run)))
+
+    def fleet_decisions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """The last `limit` decision lines, oldest first."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute("SELECT at, action, machine, reason, dry_run FROM fleet_decisions "
+                               "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows][::-1]
+
+    def last_fleet_change_at(self) -> str | None:
+        """When the fleet last really changed (a dry run never counts), as written."""
+        with self._connection() as con:
+            row = con.execute("SELECT at FROM fleet_decisions WHERE dry_run=0 AND action IN ('up', 'down') "
+                              "ORDER BY id DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def last_fleet_decision(self) -> tuple[str, str, str] | None:
+        """(action, machine, reason) of the newest decision line."""
+        with self._connection() as con:
+            row = con.execute("SELECT action, machine, reason FROM fleet_decisions ORDER BY id DESC LIMIT 1").fetchone()
+        return (row[0], row[1], row[2]) if row else None
+
+    def fleet_drain(self, name: str) -> dict[str, Any] | None:
+        """The lifecycle's drain row of one machine (board/fleet_lifecycle.py)."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM fleet_drains WHERE name=?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def put_fleet_drain(self, name: str, now: str, *, settled: bool) -> None:
+        with self._transaction() as con:
+            con.execute("INSERT OR IGNORE INTO fleet_drains(name, started_at) VALUES (?, ?)", (name, now))
+            if settled:
+                con.execute("UPDATE fleet_drains SET settled_at=? WHERE name=? AND settled_at=''", (now, name))
+
+    def clear_fleet_drain(self, name: str) -> None:
+        with self._transaction() as con:
+            con.execute("DELETE FROM fleet_drains WHERE name=?", (name,))
+
+    def add_fleet_snapshot(self, name: str, image: str, pinned_commit: str, now: str) -> dict[str, Any]:
+        with self._transaction() as con:
+            con.row_factory = sqlite3.Row
+            cur = con.execute("INSERT INTO fleet_snapshots(name, image, pinned_commit, taken_at) VALUES (?, ?, ?, ?)",
+                              (name, image, pinned_commit, now))
+            return dict(con.execute("SELECT * FROM fleet_snapshots WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def latest_fleet_snapshot(self, name: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM fleet_snapshots WHERE name=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def read_only_launch_demand(path: Path) -> tuple[list[str], list[str]] | None:
+        """Thread bodies and queued message bodies of a board database opened read-only; None when it cannot be
+        read. The fleet autoscaler (board/fleet_autoscale.py) reads Main's demand this way."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            return None
+        with closing(con):
+            try:
+                threads = [r[0] for r in con.execute("SELECT body_json FROM threads")]
+                queued = [r[0] for r in con.execute("SELECT body_json FROM messages WHERE state='queued'")]
+            except sqlite3.Error:
+                return None
+        return threads, queued
+
+    @staticmethod
+    def read_only_kv(path: Path, key: str) -> str | None:
+        """One kv value_json of a board database opened read-only; None when missing or unreadable."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            return None
+        with closing(con):
+            try:
+                row = con.execute("SELECT value_json FROM kv WHERE key=?", (key,)).fetchone()
+            except sqlite3.Error:
+                return None
+        return row[0] if row else None
+
+    def fleet_machines(self, name: str | None = None) -> list[dict[str, Any]]:
+        """Rows of the fleet registry (board/fleet.py), by name; one name, or all of them."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            if name is None:
+                rows = con.execute("SELECT * FROM fleet_machines ORDER BY name").fetchall()
+            else:
+                rows = con.execute("SELECT * FROM fleet_machines WHERE name=?", (name,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def put_fleet_machine(self, name: str, fields: dict[str, Any], now: str) -> None:
+        """Insert or update one fleet row; only the known columns can be written."""
+        unknown = set(fields) - set(self._FLEET_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown fleet columns: {sorted(unknown)}")
+        with self._transaction() as con:
+            con.execute("INSERT OR IGNORE INTO fleet_machines(name, state, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                        (name, fields.get("state", "created"), now, now))
+            cols = sorted(fields)
+            assignments = "".join(f"{c}=?, " for c in cols)
+            con.execute(f"UPDATE fleet_machines SET {assignments}updated_at=? WHERE name=?",  # noqa: S608
+                        (*(fields[c] for c in cols), now, name))
 
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
         with self._connection() as con:
@@ -951,6 +1179,21 @@ class SqliteBoardStore:
                         (seq, event["event_id"], thread, principal, effective or principal, correlation, cause, kind,
                          canonical({"ext": ext}), event["record_hash"], event["created_at"]))
         return event
+
+    @staticmethod
+    def read_thread_bodies_readonly(path: Path) -> list[tuple[str, str]] | None:
+        """(display id, body JSON) of every thread of a board.db opened read-only (another board's, maybe), or None
+        when it cannot be read. Nothing is written, no table is made."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+        except sqlite3.Error:
+            return None
+        try:
+            return [(str(code), str(body)) for code, body in con.execute("SELECT display_id, body_json FROM threads")]
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
 
     @staticmethod
     @contextmanager
@@ -2046,10 +2289,21 @@ class SqliteBoardStore:
                 raise RevisionConflict(thread_id, expected_rev=expected_rev, actual_rev=actual_rev)
             if not row:
                 return 0
-            con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (row[1],))
-            con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (row[1],))
-            con.execute("DELETE FROM threads WHERE id=?", (row[1],))
+            self._purge_thread_rows(con, row[1])
             return actual_rev
+
+    @staticmethod
+    def _purge_thread_rows(con: sqlite3.Connection, uid: str) -> None:
+        """Delete a thread with its content: its messages (bodies and their @view rows) and its permission cards. Only
+        unlinking them (thread_id NULL) kept every message body, and the next load brought them back into the state."""
+        mids = [str(r[0]) for r in con.execute("SELECT id FROM messages WHERE thread_id=?", (uid,)).fetchall()]
+        for i in range(0, len(mids), 500):
+            chunk = mids[i:i + 500]
+            con.execute(f"DELETE FROM kv WHERE key IN ({','.join('?' * len(chunk))})",  # noqa: S608
+                        ["@view:" + mid for mid in chunk])
+        con.execute("DELETE FROM messages WHERE thread_id=?", (uid,))
+        con.execute("DELETE FROM permissions WHERE thread_id=?", (uid,))
+        con.execute("DELETE FROM threads WHERE id=?", (uid,))
 
     @staticmethod
     def _thread_spend_usd(con: sqlite3.Connection, thread_id: str, body: dict[str, Any]) -> float:
@@ -2181,6 +2435,11 @@ class SqliteBoardStore:
                 body: dict[str, Any] = {
                     k: v for k, v in src.items() if k in REMOTE_THREAD_CREATE_FIELDS
                 }
+                # A federated thread runs in the cloud unless the receiving owner clicks to run it here.
+                cloud_val = src.get("cloud", True)
+                if not isinstance(cloud_val, bool):
+                    raise ValueError("cloud must be true or false")
+                body["cloud"] = cloud_val
                 body["id"] = thread_id
                 body["status"] = status_val
                 body.setdefault("title", "")
@@ -2244,6 +2503,8 @@ class SqliteBoardStore:
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body}
             elif op == "thread.send":
+                if thread_id == "ORCH":
+                    raise PermissionError("cannot send to reserved ORCH thread remotely")
                 if row is None:
                     raise KeyError(f"thread not found: {thread_id}")
                 disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)
@@ -2311,9 +2572,7 @@ class SqliteBoardStore:
                 if thread_id == "ORCH":
                     raise PermissionError("cannot delete reserved ORCH thread remotely")
                 if row is not None:
-                    con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (uid,))
-                    con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (uid,))
-                    con.execute("DELETE FROM threads WHERE id=?", (uid,))
+                    self._purge_thread_rows(con, uid)
                 new_rev = actual_rev + 1
                 change_seq = self._emit_change_in_tx(
                     con, thread_id, new_rev, "thread.deleted",

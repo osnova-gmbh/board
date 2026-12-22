@@ -497,6 +497,10 @@ class Cloud(Base):
         cfg = cloud.run_config("T1", self.t, "Fix the parser.")
         self.assertIn(cloud.PUSH_RULE, cfg["text"])
 
+    def test_every_cloud_message_says_no_attribution_lines(self) -> None:
+        cfg = cloud.run_config("T1", self.t, "Fix the parser.")
+        self.assertIn(cloud.ATTRIBUTION_RULE, cfg["text"])
+
     def _stub_cloud_providers(self, **missing: str) -> None:
         from board.engines import antigravity_cloud, codex_cloud
         for mod, key in ((codex_cloud, "codex"), (antigravity_cloud, "antigravity")):

@@ -22,7 +22,14 @@ waits on a thread that is itself blocked is blocked too ("T05 can't start: ...")
 and only its first row asks. A condition that can no longer happen (the PR was closed without a merge, the named thread was
 discarded or is gone) makes the waiting thread blocked: its row says "blocked: <why>", the user and the orchestrator
 are told once (a board event), and its start / discard buttons stay. A date can't become impossible. When the reason
-goes away (the PR is reopened) it waits again. What can't be undone stays met once it held (a merged PR, a run that
+goes away (the PR is reopened) it waits again.
+
+A wait that can't come true by itself is told the same way, once, with its reason (stalled): a PR wait on a repository
+that runs no checks on it and has no merge rule; a merge wait whose checks are red (the board merges green heads only);
+a goal_reached wait on a thread that sits idle while its own PR was closed, or merged (its work landed by another route)
+without it ever reporting its goal reached; a date wait whose purpose names one PR that has already merged. Such a wait
+is blocked but never discarded by "otherwise": "discard", and when it can fire after all (checks turn green, the date
+passes, the PR merges) it still does. A waitFor wait is woken with the reason instead. What can't be undone stays met once it held (a merged PR, a run that
 succeeded, a time passed, an answer or a message seen). What can change is looked at again every round until the thread
 starts (unmet): another thread's state (accepted as done and then reopened; reported its goal reached and then sent
 back to work) and a PR's checks (green, then red after a new push). The board looks every
@@ -62,6 +69,9 @@ REPORT_MAX = 3000                 # characters of another thread's last report a
 PR_IS = ("merged", "green", "closed", "failed")
 OTHERWISE = ("ask", "discard")    # a thread whose condition can no longer happen: blocked and asks (default), or discarded
 UPSTREAM = "can't start: "        # the reason of a block passed down from a thread this one waits on
+NO_CHECKS_AFTER = 900             # seconds a pull request shows no check at all before its repository counts as running none
+IDLE_AFTER = 1200                 # seconds a thread rests, its own PR closed or merged, before a goal_reached wait on it is told
+FOR_PR_RE = re.compile(r"(?i)\b([\w.-]+/[\w.-]+)#(\d+)\b|github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 
 
 def otherwise_of(body: dict[str, Any]) -> tuple[str, str]:
@@ -203,9 +213,66 @@ def impossible(c: dict[str, Any]) -> str:
     if c.get("thread") and c.get("outcome") and _thread_done(o) and not _outcome_matches(c):
         return f"{ref} finished with a different outcome"
     up = waiting(o)
-    if c.get("thread") and up and up.get("blocked"):
+    if c.get("thread") and up and up.get("blocked") and not up.get("stall"):
         return f"{ref} {UPSTREAM}{up['blocked']}"     # the chain is dead above it: said on every row below
     return ""
+
+
+def stalled(c: dict[str, Any], now_s: float | None = None) -> str:
+    """Why an unmet condition can't come true by itself (nobody is going to make it so), in plain words, or ''. Unlike
+    impossible() it may still come true (someone merges by hand, a push turns the checks green, the date passes), so a
+    stalled wait is told, not discarded. Under the lock. PRs use the state gh last gave."""
+    if c.get("met"):
+        return ""
+    now_s = time.time() if now_s is None else now_s
+    if "pr" in c and c.get("prState") == "OPEN" and c.get("is") in (None, "", "merged", "green"):
+        since = c.get("noChecks")
+        if since is not None and float(c.get("checked") or now_s) - float(since) >= NO_CHECKS_AFTER:
+            if c.get("is") == "green":
+                return f"PR {c['pr']} has no checks at all, so its checks can't turn green"
+            if not c.get("mergeRule"):
+                return f"PR {c['pr']} has no checks and its repository has no merge rule, so nothing will merge it"
+        if c.get("is") != "green" and c.get("checks") == "failed":
+            return f"PR {c['pr']} has red checks, and the board lands no red head"
+        return ""
+    if "at" in c and c.get("forPr") and c.get("forPrState") == "MERGED":
+        return f"PR {c['forPr']}, which this date wait is for, has already merged"
+    ref = c.get("thread")
+    o = store.state["threads"].get(ref) if ref else None
+    if not o or o.get("discarded"):
+        return ""                                    # impossible() says so
+    up = waiting(o)
+    if up and up.get("blocked") and up.get("stall"):
+        return f"{ref} {UPSTREAM}{up['blocked']}"     # stalled above it: said on every row below, told where it began
+    if c.get("is") != "goal_reached":
+        return ""
+    pr = o.get("pr") if isinstance(o.get("pr"), dict) else {}
+    state = str(pr.get("state") or "").upper()
+    if state not in ("MERGED", "CLOSED") or o.get("status") == "done" or o.get("claimsDone") or o.get("complete"):
+        return ""
+    busy = ref in store.procs or o.get("run") == "running" or up or o.get("waitFor") or \
+        any(m["thread"] == ref and m.get("state") in ("queued", "running", "steering", "intake") for m in store.state["messages"])
+    if busy or now_s - store.ts(o.get("updated")) < IDLE_AFTER:
+        return ""
+    if state == "CLOSED":
+        return f"{ref}'s PR {pr.get('ref') or ''} was closed without a merge and {ref} is idle without reporting its goal reached"
+    return f"{ref}'s work landed (PR {pr.get('ref') or ''} merged) but {ref} is idle and never reported its goal reached"
+
+
+def for_pr(text: str) -> str:
+    """The one pull request (owner/repo#n) a wait's purpose names, or '' when it names none or several."""
+    refs = {(m.group(1) or m.group(3)) + "#" + (m.group(2) or m.group(4)) for m in FOR_PR_RE.finditer(text or "")}
+    return next(iter(refs)) if len({r.lower() for r in refs}) == 1 else ""
+
+
+def _purpose(tid: str, t: dict[str, Any], key: str) -> str:
+    """What a wait is for, in its own words: the instruction recorded with a waitFor, a waiting thread's first message.
+    Under the lock."""
+    if key == "waitFor":
+        w = t.get("waitFor") or {}
+        return f"{w.get('then') or ''} {w.get('note') or ''}"
+    msg = first_message(tid)
+    return str((msg or {}).get("text") or "")
 
 
 def plain(sw: dict[str, Any]) -> str:
@@ -262,14 +329,17 @@ def checks_of(rollup: Any) -> str:
     return "pending"
 
 
-def pr_info(pr: str, caller: str = "startwhen") -> dict[str, str] | None:
-    """{"state": MERGED | CLOSED | OPEN, "checks": green | failed | pending} as gh says it, or None."""
+def pr_info(pr: str, caller: str = "startwhen") -> dict[str, Any] | None:
+    """{"state": MERGED | CLOSED | OPEN, "checks": green | failed | pending, "nochecks": no check at all} as gh says
+    it, or None."""
     m = PR_RE.match(pr)
     j = _gh_json(["pr", "view", m.group(2), "--repo", m.group(1), "--json", "state,statusCheckRollup"], caller) if m else None
     if not isinstance(j, dict) or not j.get("state"):
         return None
     try:
-        return PrInfo.model_validate({"state": str(j["state"]).upper(), "checks": checks_of(j.get("statusCheckRollup"))}).model_dump()
+        rollup = j.get("statusCheckRollup")
+        return PrInfo.model_validate({"state": str(j["state"]).upper(), "checks": checks_of(rollup),
+                                      "nochecks": not any(isinstance(x, dict) for x in rollup or [])}).model_dump()
     except ValidationError:
         return None
 
@@ -475,6 +545,19 @@ def mark(key: str, now_s: float) -> bool:
                     continue
                 if c.get("met") and not (c.get("pr") and c.get("is") in ("green", "failed")):
                     continue
+                if "at" in c and key in ("startWhen", "waitFor") and not _met_now(c, sw.get("set") or "", now_s):
+                    if "forPr" not in c:
+                        # a wait whose purpose names no PR is looked at again next round: an empty note would change
+                        # the condition the user or the orchestrator set
+                        named = for_pr(_purpose(tid, t, key))
+                        if named:
+                            c["forPr"] = named
+                            changed = True
+                    if c.get("forPr") and c.get("forPrState") != "MERGED" and \
+                            now_s - float(c.get("checked") or 0) >= PR_EVERY:
+                        c["checked"] = now_s
+                        asks.append((tid, c))
+                    continue
                 if "pr" in c or "run" in c:
                     # a closed pull request or a finished run that failed (the condition can't hold any more unless
                     # someone reopens or re-runs it) is asked only every FINISHED_EVERY seconds
@@ -526,10 +609,18 @@ def due(now_s: float | None = None) -> list[str]:
             sw = waiting(t)
             if not sw:
                 continue
-            why = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
-            if why and sw.get("otherwise") == "discard" and not holds.hold_of(t):
-                not_taken.append((tid, why))         # the branch not taken: discarded below, nobody is asked
+            dead = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
+            if dead and sw.get("otherwise") == "discard" and not holds.hold_of(t):
+                not_taken.append((tid, dead))        # the branch not taken: discarded below, nobody is asked
                 continue
+            stall = "; ".join(w for w in (stalled(c, now_s) for c in sw.get("conds") or []) if w)
+            why = "; ".join(w for w in (dead, stall) if w)
+            if bool(stall and not dead) != bool(sw.get("stall")):
+                if stall and not dead:
+                    sw["stall"] = True               # it may still come true: never discarded for this
+                else:
+                    sw.pop("stall", None)
+                changed = True
             if why != (sw.get("blocked") or ""):
                 changed = True
                 if why:
@@ -579,10 +670,29 @@ def _check_prs(asks: list[tuple[str, dict[str, Any]]]) -> bool:
                 if ri and ri["status"] == "COMPLETED" and ri["conclusion"] in GOOD:
                     c["met"] = store.now()
             continue
+        if "at" in c:
+            info = pr_info(str(c.get("forPr") or ""))
+            with store.lock:
+                if info and info["state"] != c.get("forPrState"):
+                    c["forPrState"] = info["state"]
+                    changed = True
+            continue
         info = pr_info(c["pr"])
+        rule = bool(info and info.get("nochecks") and info["state"] == "OPEN" and _merge_rule(c["pr"]))
         with store.lock:
             if info and (info["state"], info["checks"]) != (c.get("prState"), c.get("checks")):
                 c["prState"], c["checks"] = info["state"], info["checks"]
+                changed = True
+            if info and info.get("nochecks") and info["state"] == "OPEN":
+                if c.get("noChecks") is None:
+                    c["noChecks"] = float(c.get("checked") or time.time())   # since when gh shows no check at all
+                    changed = True
+                if bool(c.get("mergeRule")) != rule:
+                    c["mergeRule"] = rule
+                    changed = True
+            elif info and c.get("noChecks") is not None:
+                c.pop("noChecks", None)
+                c.pop("mergeRule", None)
                 changed = True
             if info and pr_holds(c, info):
                 c["met"] = c.get("met") or store.now()
@@ -591,7 +701,18 @@ def _check_prs(asks: list[tuple[str, dict[str, Any]]]) -> bool:
     return changed
 
 
-def pr_holds(c: dict[str, Any], info: dict[str, str]) -> bool:
+def _merge_rule(pr: str) -> bool:
+    """The user's repository rules name the pull request's repository (an agent may merge there). Outside the lock."""
+    from . import policy
+    m = PR_RE.match(pr)
+    repo = m.group(1).lower() if m else ""
+    try:
+        return bool(repo) and any(str(r.get("repo") or "").lower() == repo for r in policy.load().get("repo_rules") or [])
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def pr_holds(c: dict[str, Any], info: dict[str, Any]) -> bool:
     """A pull request condition holds by gh's answer."""
     return {"green": info["checks"] == "green", "closed": info["state"] == "CLOSED",
             "failed": info["checks"] == "failed"}.get(c.get("is") or "", info["state"] == "MERGED")

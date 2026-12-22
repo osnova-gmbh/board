@@ -41,8 +41,53 @@ so the key is not hidden from agents: being named as an agent is the defence.
 python scripts/relay.py send <thread> "fix the findings, then report"
 python scripts/relay.py send <thread> "stop" --stop-order --why "the user asked"
 python scripts/relay.py --via codex reopen <thread>
-python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "size": "small"}'
+python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "engine": "claude", "size": "small", "cloud": true}'
 ```
+
+A brief is a typed object (board/brief.py): `title`, `first_message`, `engine`, `size` (tiny, small, medium, large,
+hierarchical) and `cloud` (true/false) are required; optional are `model`, `effort` (low, medium, high, xhigh, max),
+`ultracode` (true/false), `speed` (normal, fast), `goal`, `cwd`, `repo`, `research`, `repos`, `start_when` and the board's other
+dispatch fields (`local_why`, `cloud_model`, `cloud_env`, `skills`, `pi_model`, `topic`, `follow_up_of`, `otherwise`,
+`where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it.
+
+A thread names a local folder (`cwd`), or a GitHub repository (`repo`: `owner/name` or its github.com address), or
+nothing; `cwd` and `repo` together are refused (more repositories for a cloud thread go in `repos`).
+
+* `cwd`: the existing folder the thread works in; one that does not exist is refused.
+* `repo` with `"cloud": true`: the cloud session starts with that repository and nothing is cloned on this PC; the
+  thread's own folder is an empty scratch folder.
+* `repo` with `"cloud": false`: the board clones the repository into `data/clones/<token>/<name>` (git, with the
+  signed-in GitHub CLI as the credential for a private one) and the thread works there. A clone that fails refuses the
+  brief and leaves nothing behind.
+* neither: the thread gets its own empty folder `data/scratch/<thread>`, made when it is dispatched. A cloud thread with
+  neither needs `repos`: a cloud session without a repository cannot start.
+
+The folder the board made is recorded on the thread (`scratch`: `path`, `kind` scratch or clone). When the thread is
+closed (accepted as done, closed by relay, or discarded) the cleanup removes it: a scratch folder always, a clone only
+when it holds no changed files and every commit is on a remote branch. The hourly cleanup also removes the folder of
+a thread that was closed earlier. Reopening the thread makes the empty folder again. The page's own new-thread form and
+a supervisor that name neither still get the board's default folder.
+
+A Claude thread's model follows its size (`models.<size>`: tiny, small and medium Sonnet, large and hierarchical Opus)
+and its effort the model (`effort.<opus|sonnet|haiku>`: Opus medium, Sonnet high, Haiku high). Haiku is never chosen
+by size: name `"model": "haiku"` for really small work with nothing to get wrong (a status text, a label, a one-line
+doc fix). Codex: tiny, small and medium on `codex_model_small` at high, large and hierarchical on `codex_model_large` at
+`codex_effort_large` (medium). Pi and Antigravity: their settings model at high. A brief's `effort`, `ultracode` and
+`speed` override these for that thread, per engine:
+
+| field | Claude | Codex | Pi | Antigravity |
+|---|---|---|---|---|
+| `effort` | `--effort` / `session_context.effort` | `model_reasoning_effort`, max and ultra as they are; Codex Cloud: left out | `--thinking` (Pi clamps it) | `--effort` / ACP `thought_level` |
+| `ultracode` | `--settings` ultracode with the Workflow tool, xhigh in a cloud session; refused on a model without xhigh | effort `ultra` where the model offers it, else refused; cloud: left out | left out | left out |
+| `speed: fast` | fast mode on Opus 5.5 and Fable 5.2, normal on any other model; cloud: left out | `service_tier` ultrafast where the model advertises it, else priority; cloud: left out | left out | left out |
+| `speed: normal` | no fast mode | no `service_tier` sent | – | – |
+| `cloud: true` | cloud session | Codex Cloud | refused | its cloud |
+
+What an engine leaves out or runs weaker is written to the decision log and to each of the thread's runs' ledger rows
+(`notes`). Every engine runs at normal speed unless the brief says fast (the owner's decision, 22 Dec, which ends the
+3 Dec "every Codex agent on ultrafast"). New threads get no `tier`; an older Codex thread keeps the `ultrafast` it has
+saved. A cloud session gets the `ultracode`
+key only with the setting `cloud_ultracode`: true. The thread's row shows the model and effort of its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a
 second board.)
@@ -74,6 +119,10 @@ own principal (`supervisor:<via>`), never as the user:
 | reopen one closed card | `/api/status` with `status: "need"` | `status-reopen` records the supervisor and driver name |
 | continue a thread | `/api/continue` | a `continue` message with `principal: supervisor:<via>`, `relay: <via>`; a `continue` decision with `by` |
 | switch its engine | `/api/threads/engine` (already a program route) | `engine` decision with `source` and `by: supervisor:<via>` |
+| stop a run | `/api/stop` | the stop hold carries `by: supervisor:<via>`; a Claude cloud thread's session gets the stop at once, recorded as a `cloud-stop` decision with `sent` |
+| stop by order | `/api/send` with `stop_order: true` | the same stop as `/api/stop` (hold with stop, run ended, a Claude cloud session told); the order's words are only logged, no turn is queued |
+| thread control | `/api/control` | start, stop, hold, release, re-dispatch and report for a group of threads ([thread-control.md](thread-control.md)); each thread's decision is `control-<op>` with `source: supervisor:<via>`; queued turns carry `principal: supervisor:<via>` |
+| stop a group | `/api/threads/hold` with `batch` or `repo` and `stop: true` | every thread of the batch or repository that is not done is held and its run ended once; answers `threads` and `stopped` |
 | retire a stuck cloud request | `/api/threads/cloud-request/abandon` | `cloud-request-abandoned` decision, the run receipt and the stop hold all carry `by: supervisor:<via>` |
 
 A relayed close is not the user's acceptance: it refuses (409) a running thread, one with a user message on its way,

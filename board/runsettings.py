@@ -102,6 +102,11 @@ def catalog() -> list[dict[str, Any]]:
         ("pi_model", "Pi · default (DeepSeek, both tiers)", config.PI_MODEL),
     ]:
         out.append(_s(key, "Runs", title, "model", default))
+    # Claude's reasoning effort by the model a thread runs on (agents.thread_effort); a brief's own "effort" or
+    # "ultracode" wins
+    for family, default in agents.CLAUDE_MODEL_EFFORT.items():
+        out.append(_s(f"effort.{family}", "Runs", f"Claude effort · {family.capitalize()}", "choice", default,
+                      options=list(agents.CLAUDE_EFFORTS)))
     out += [
         _s("review_routing.mode", "Reviews", "Reviewer routing", "choice", "auto", options=["auto", "matrix"]),
         _s("review_routing.matrix", "Reviews", "From → to", "routes", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX}),

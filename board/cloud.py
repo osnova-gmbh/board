@@ -104,6 +104,28 @@ def repos(t: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(u for u in [own, *extra] if u))
 
 
+def has_history(tid: str, t: dict[str, Any]) -> bool:
+    """Whether the thread ran before (an earlier cloud session, an answer, a branch of its own). A brand-new thread has none:
+    its first message is the whole task, so a handover in front of it would only repeat it and wrongly say it ran on the
+    user's PC (22 Dec: a 22,079-character brief went out as 48,353 characters, in two parts)."""
+    if t.get("cloudSid") or ownbranches.of(tid):
+        return True
+    with store.lock:
+        return any(m["thread"] == tid and m.get("answer") and not m.get("review") for m in store.state["messages"])
+
+
+def opening(tid: str, t: dict[str, Any], *, read_only: bool | None = None) -> str:
+    """What goes in front of the message of a new cloud session: the handover when the thread ran before, else nothing
+    (the thread's folder still gets its hooks)."""
+    if has_history(tid, t):
+        return handover(tid, t, read_only=read_only)
+    from . import agents
+    cwd = str(t.get("cwd") or "")
+    if cwd and not (agents.read_only(t) if read_only is None else bool(read_only)):
+        ensure_hooks(cwd)
+    return ""
+
+
 def handover(tid: str, t: dict[str, Any], *, read_only: bool | None = None) -> str:
     """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
     from . import agents
@@ -170,16 +192,19 @@ def _inside(path: str, base: pathlib.Path) -> bool:
     return a == b or a.startswith(b.rstrip("\\/") + os.sep)
 
 
-def needs_this_pc(cwd: str, engine: str) -> str:
+def needs_this_pc(cwd: str, engine: str, repo: str = "") -> str:
     """Why a new thread must stay on this PC, or '' when its native subscription cloud can do it: an unsupported
     remote interface, the board's own data, or a folder with no GitHub remote the
-    cloud can clone (the cloud session gets only that repository, never the PC's files)."""
+    cloud can clone (the cloud session gets only that repository, never the PC's files). repo: the brief names a GitHub
+    repository and no folder, so there is no folder to look at; with neither, the thread has only its scratch folder."""
     actual = engine_of({"engine": engine})
     if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return f"the board has no subscription cloud runner for {engine}"
-    if _inside(cwd, config.DATA):
+    if not cwd and not repo:
+        return "it names no folder or repository: it works in its own scratch folder on this PC"
+    if cwd and _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
-    if not github_url(_git(cwd, "remote", "get-url", "origin")):
+    if cwd and not github_url(_git(cwd, "remote", "get-url", "origin")):
         return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
                 "clone")
     if actual == CODEX:
@@ -214,7 +239,7 @@ def orch_place(t: dict[str, Any]) -> tuple[bool, str]:
     return True, ""
 
 
-def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
+def place(asked: Any, cwd: str, engine: str, why: Any = "", repo: str = "") -> tuple[bool, str]:
     """Where a new thread runs: (True, '') in the cloud, else (False, why it stays on this PC). asked: the request's
     "cloud" (None when it doesn't say: then the setting, and the cloud unless the work needs this PC); why: the
     caller's words for a request that says this PC."""
@@ -224,7 +249,7 @@ def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
         return False, " ".join(str(why).split())[:200]       # a declared PC dependency overrides the default
     if default_where() == "local":
         return False, "the board's setting default_where is local"
-    reason = needs_this_pc(cwd, engine)
+    reason = needs_this_pc(cwd, engine, repo)
     return (False, reason) if reason else (True, "")
 
 
@@ -366,6 +391,33 @@ def off_refused(t: dict[str, Any]) -> bool:
 PROVIDERS = (CLAUDE, CODEX, ANTIGRAVITY)
 
 
+# What a stopped Claude cloud thread's session is told. The CLI has no call that interrupts or archives a cloud session
+# (Claude Code 2.1.345: RemoteTrigger offers list, get, create, update, run, list_runs and get_run_log), but a message
+# sent while the session works reaches its model at the next step, like a message typed during a turn.
+STOP_ORDER = ("BOARD STOP: this thread was stopped. Stop now: start no further tool call, command, commit, push or pull "
+              "request, and do not finish the task. Reply with one line, STOPPED, and the state you left.")
+
+
+def stop_session(tid: str, sid: str, by: str = "user") -> bool:
+    """Send the stop into a Claude cloud thread's running session at once (`claude -p ... --cloud <session>`, the route
+    every board message to a cloud session takes) and record whether the session took it."""
+    said, ok = "", False
+    try:
+        p = subprocess.run([config.CLAUDE, "-p", STOP_ORDER, "--cloud", sid, "--output-format", "json"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                           env=config.clean_env(strip_session=True))
+        said = (p.stdout + p.stderr)[-300:].strip()
+        try:
+            ok = bool(json.loads(p.stdout.strip().splitlines()[-1]).get("ok"))
+        except (ValueError, IndexError, AttributeError):
+            ok = False
+    except (OSError, subprocess.SubprocessError) as e:
+        said = f"{type(e).__name__}: {e}"[:300]
+    store.log_decision({"thread": tid, "decision": "cloud-stop", "source": by, "session": sid, "sent": ok,
+                        "message": STOP_ORDER if ok else "the stop did not reach the cloud session: " + said})
+    return ok
+
+
 def provider(t: dict[str, Any]) -> str:
     """The native subscription a remote session belongs to. Older cloud sessions are Claude's."""
     return str(t.get("cloudProvider") or engine_of(t))
@@ -414,8 +466,8 @@ def session(t: dict[str, Any]) -> str:
         same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
         return str(t.get("cloudSid") or "") if same else ""
     from . import agents
-    if t.get("effort") and t.get("cloudEffort") != agents.claude_effort(t["effort"]):
-        return ""
+    if t.get("cloudEffort") and t["cloudEffort"] != agents.thread_effort(str(t.get("id") or ""), t):
+        return ""   # a session keeps the effort it was made with: another effort (a brief's, the size's) is a new one
     if t.get("cloudSkills") and t["cloudSkills"] != t.get("cloudSessionSkills"):
         return ""  # the existing session never passed this plugin opener
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
@@ -503,6 +555,17 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
              "branch. Never push to main.)")
 
 
+# The "no attribution" setting lives only in this PC's local agent settings; a cloud session has none, and its tool
+# added Co-Authored-By, Claude-Session and "Generated with" lines to commits and pull request text (22 Dec: six pull
+# requests rebuilt by hand). The cloud session takes no such setting from the board (its session context has no
+# attribution field), so the rule travels in the payload, for every cloud provider.
+ATTRIBUTION_RULE = ("(board: no attribution lines. Never put `Co-Authored-By:`, `Claude-Session:` or "
+                    "\"Generated with ...\" lines, or any other generated-by footer, into a commit message or a pull "
+                    "request title or body. If your tool adds one by itself, remove it before you push: amend a commit "
+                    "that is not pushed yet; on a branch that is already pushed, add a new commit or edit the pull "
+                    "request text instead, and never force-push a shared branch.)")
+
+
 def _target_branch_note(thread: dict[str, Any]) -> str:
     from . import prompts
     cwd = str(thread.get("cwd") or "")
@@ -515,7 +578,9 @@ def _target_branch_note(thread: dict[str, Any]) -> str:
 def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, read_only: bool) -> str:
     """The shared native-provider payload: handover, repository access and all cloud turn and commit rules."""
     if not session_id:
-        text = handover(tid, thread, read_only=read_only) + "\n\nThe user's message:\n" + text
+        start = opening(tid, thread, read_only=read_only)
+        if start:
+            text = start + "\n\nThe user's message:\n" + text
     text += ("\n\nRequired repositories: " + ", ".join(repos(thread)) + ". Use this cloud environment's configured repository "
              "access; clone a missing repository there. Report missing access rather than using credentials from this PC.")
     text += "\n\n" + WAIT_RULE
@@ -523,7 +588,7 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
         text += "\n\nThis request is read-only: inspect and report only. Do not edit files, commit, push or publish."
     else:
         target_note = _target_branch_note(thread)
-        text += "\n\n" + PUSH_RULE + "\n\n" + WIN_VERIFY_RULE + "\n\n" + MERGE_RULE + (f"\n\n{target_note}" if target_note else "")
+        text += ("\n\n" + PUSH_RULE + "\n\n" + ATTRIBUTION_RULE + "\n\n" + WIN_VERIFY_RULE + "\n\n" + MERGE_RULE) + (f"\n\n{target_note}" if target_note else "")
     return text
 
 # A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
@@ -538,7 +603,10 @@ MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API 
               "The board merges it from the PC when the pull request is your own and goes into the repository's target branch, "
               "every check of that head is green and the head contains the current target branch or touches no file it changed "
               "since, and tells you the merge commit in its next message, or why it refused. Then watch that target branch's "
-              "run for the merge commit through REST, as that message says, and report its result.)")
+              "run for the merge commit through REST, as that message says, and report its result. Before you push, run only the "
+              "tests of the files you changed or created and the tests that cover the files you touched, not the whole suite, "
+              "and put the command and its result in the pull request. CI into staging runs only lint, type checks and those "
+              "unit tests; the full suite runs only for main.)")
 
 # A Linux cloud session cannot run Windows-only checks (win32/nt, ACLs, restart scripts, board_env, cmd/ps1).
 # The board runs a bounded verification helper in a clean detached staging worktree when requested (board/winverify.py).
@@ -558,10 +626,16 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     from . import agents, cloudhelper, cloudoverflow, continuity            # (they import this module)
     target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
-             if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
+             if agents.read_only(t) else f"{PUSH_RULE}\n\n{ATTRIBUTION_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
+            "model": model(t), "effort": agents.thread_effort(tid, t), "env_id": env_id(t),
+            # a brief's ultracode: the session runs at xhigh with the Workflow tool; "ultracode" goes into its
+            # session_context only with the setting cloud_ultracode (not documented for cloud sessions yet)
+            **({"ultracode": True, "ultracode_context": config.setting("cloud_ultracode", False) is True}
+               if agents.thread_ultracode(t) else {}), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
+            # the thread's place in the board's launch queue: a run started again for it (a restart) keeps it
+            "queue_key": tid,
             # the board's one process for the runs' RemoteTrigger calls (cloudhelper.py); '' when it is turned off
             "helper_file": cloudhelper.ensure(),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on

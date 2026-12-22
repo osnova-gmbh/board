@@ -230,7 +230,7 @@ def test_paused_tab_layout_contrast_and_visual_matrix(tmp_path: Path, theme: str
             expected_per_tab = [
                 ("need", {"ORCH", "T101", "T102", "T103"}, "accept (2)"),
                 ("working", {"ORCH", "T104"}, "stop (1)"),
-                ("paused", {"ORCH", "T105", "T106"}, "resume (2)"),
+                ("paused", {"ORCH", "T105", "T106"}, "resume (1)"),
                 ("waiting", {"ORCH", "T107", "T108", "T109", "T110"}, "start (2)"),
                 ("done", {"ORCH", "T111"}, None),
                 ("all", {"ORCH", *(f"T{n}" for n in range(101, 112))}, None),
@@ -337,16 +337,18 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         expect(page.locator("#n-paused")).to_have_text("3")
         assert not pid_alive(live_pid), "Stop left the provider child alive"
 
-        # 3. Paused -> resume (3): resumes user-held T104 & T105 and orchestrator-held T106 with the same button.
+        # 3. Paused -> resume (1): only orchestrator-held T106 lifts; the owner's holds on T104 (stopped) and T105 stay.
         page.locator('.toolbar .tab[data-f="paused"]').click()
-        expect(page.locator("#accept-done")).to_have_text("resume (3)")
+        expect(page.locator("#accept-done")).to_have_text("resume (1)")
         with page.expect_response("**/api/resume-held") as resp:
             page.locator("#accept-done").click()
         assert resp.value.status == 200
-        assert set(resp.value.json()["resumed"]) == {"T104", "T105", "T106"}
-        expect(page.locator("#n-paused")).to_have_text("0")
+        assert set(resp.value.json()["resumed"]) == {"T106"}
+        expect(page.locator("#n-paused")).to_have_text("2")
+        expect(page.locator("#accept-done")).to_be_disabled()
         state = page.request.get("/api/state").json()
         assert state["threads"]["T106"]["tab"] != "paused"
+        assert state["threads"]["T104"]["hold"]["by"] == "user" and state["threads"]["T105"]["hold"]["by"] == "user"
         assert "hold" not in state["threads"]["T106"]
 
         # 4. Waiting -> start (2): starts startWhen T107 & wakes snoozed T110, leaves slotWait T108 & waitFor T109 intact.

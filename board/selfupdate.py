@@ -120,6 +120,48 @@ def mark_start() -> None:
     START = _rev("HEAD")
 
 
+def _explicit_branch(cfg: dict[str, Any] | None = None) -> str:
+    """The branch the board was told to run (BOARD_SELF_UPDATE_BRANCH or the self_update.branch setting), '' if none."""
+    env_branch = _valid_branch(os.environ.get("BOARD_SELF_UPDATE_BRANCH"))
+    if env_branch:
+        return env_branch
+    settings = (config.settings() if cfg is None else cfg).get("self_update") or {}
+    return _valid_branch(settings.get("branch")) if isinstance(settings, dict) else ""
+
+
+def mismatch_text(branch: str, commit: str, tracked: str, running: bool = False) -> str:
+    """What the board says when its folder holds another branch than the one it is set to run: at start (it starts
+    nothing) or, with ``running``, in GET /api/health (the board already runs and keeps serving the code it loaded)."""
+    held = f"{branch} ({commit[:7]})" if branch not in ("", "HEAD") else f"no branch, a detached commit ({commit[:7]})"
+    head = f"The board's folder {REPO} holds {held}, but this board is set to run {tracked}"
+    back = f"git -C {REPO} switch {tracked}"
+    if running:
+        return (f"{head}: the folder and the code this board loaded are not the same branch. It keeps serving the code "
+                f"it started with and will not update. Switch the folder back ({back}) or change the board's branch "
+                f"setting, then restart it.")
+    return (f"{head}: the folder and the code it would serve are not the same branch. Nothing was started. Switch the "
+            f"folder back ({back}) or change the board's branch setting, then start it again.")
+
+
+def folder_mismatch() -> str:
+    """'' when the board may serve from its folder; else the sentence that names the mismatch. It applies to a board
+    that is told which branch to run: self-update on (auto) or a branch set by name. Another branch in the folder
+    means the code that would serve is not the branch the board reports. BOARD_ALLOW_OTHER_BRANCH=1 skips the check
+    (a developer running a work branch on purpose). A folder git cannot read is not refused."""
+    if os.environ.get("BOARD_ALLOW_OTHER_BRANCH") == "1" or not (REPO / ".git").exists():
+        return ""
+    cfg = config.settings()
+    if mode(cfg) != "auto" and not _explicit_branch(cfg):
+        return ""
+    rc, branch = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
+    if rc not in (0, 1) or (rc == 1 and branch):          # 1 with no output is a detached HEAD; anything else, git failed
+        return ""
+    tracked = target_branch(cfg=cfg)
+    if branch == tracked:
+        return ""
+    return mismatch_text(branch, START or _git_safe("rev-parse", "HEAD")[1], tracked)
+
+
 def seen(now: float | None = None) -> None:
     """The page says the user clicked or typed (POST /api/seen)."""
     global _last_active
@@ -160,10 +202,22 @@ def signature_at(commit: str) -> str:
         return ""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-sig-"))
     try:
-        (tmp / "policy.py").write_text(src + "\n", encoding="utf-8")
+        (tmp / "board").mkdir()
+        (tmp / "board" / "policy.py").write_text(src + "\n", encoding="utf-8")
+        # policy.py reads the provider CLI's name from the adapter file in deploy/vps: that commit's, else this folder's
+        rc, listing = _git("ls-tree", "--name-only", commit, "deploy/vps/", timeout=20)
+        names = [n for n in listing.split() if n.endswith(".py")] if rc == 0 else []
+        (tmp / "deploy" / "vps").mkdir(parents=True)
+        for name in names:
+            rc, text = _git("show", f"{commit}:{name}", timeout=20)
+            if rc == 0:
+                (tmp / name).write_text(text, encoding="utf-8")
+        if not names:
+            for path in (config.HERE / "deploy" / "vps").glob("*.py"):
+                shutil.copyfile(path, tmp / "deploy" / "vps" / path.name)
         env = dict(os.environ, BOARD_HOME=str(config.HERE))
         code = "import sys; sys.path.insert(0, sys.argv[1]); import policy; print(policy.signature())"
-        r = subprocess.run([sys.executable, "-I", "-c", code, str(tmp)], capture_output=True, text=True, timeout=60,
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(tmp / "board")], capture_output=True, text=True, timeout=60,
                            env=env, cwd=str(tmp), creationflags=config.NO_WINDOW if os.name == "nt" else 0)
         out = (r.stdout or "").strip().splitlines()
         return out[-1] if r.returncode == 0 and out else ""
@@ -867,8 +921,9 @@ def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
 
 
 _health_git_lock = threading.Lock()
-# (repo, monotonic time, (folder, branch, dirty), upstream branch): what GET /api/health shows of the checkout
-_health_git_cache: tuple[str, float, tuple[str, str, bool], str] | None = None
+# (repo, monotonic time, (folder, branch, dirty), upstream branch, GitHub's commit of the tracked branch): what
+# GET /api/health shows of the checkout
+_health_git_cache: tuple[str, float, tuple[str, str, bool], str, str] | None = None
 _health_refreshing = threading.Event()     # one background refresh at a time
 
 
@@ -897,14 +952,21 @@ def _read_git_status() -> tuple[str, str, bool]:
     return folder, branch, dirty
 
 
-def _refresh_health_git() -> tuple[tuple[str, str, bool], str]:
-    """Read the checkout's status and upstream (two git processes) and keep them for GET /api/health."""
+def _read_remote_head(upstream: str) -> str:
+    """The commit of origin/<tracked branch> as the last fetch left it (GitHub's head as far as the board has seen it)."""
+    rc, out = _git_safe("rev-parse", "--verify", "-q", f"origin/{target_branch(upstream)}^{{commit}}")
+    return out if rc == 0 else ""
+
+
+def _refresh_health_git() -> tuple[tuple[str, str, bool], str, str]:
+    """Read the checkout's status, upstream and GitHub's head (three git processes) and keep them for GET /api/health."""
     global _health_git_cache
     status = _read_git_status()
     upstream = _upstream_branch()
+    remote = _read_remote_head(upstream)
     with _health_git_lock:
-        _health_git_cache = (str(REPO), time.monotonic(), status, upstream)
-    return status, upstream
+        _health_git_cache = (str(REPO), time.monotonic(), status, upstream, remote)
+    return status, upstream, remote
 
 
 def _refresh_health_git_bg() -> None:
@@ -923,8 +985,8 @@ def warm_health() -> None:
         threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
 
 
-def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], str | None]:
-    """The checkout's (folder, branch, dirty) and its upstream branch for GET /api/health.
+def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], str | None, str]:
+    """The checkout's (folder, branch, dirty), its upstream branch and GitHub's head for GET /api/health.
 
     max_age 0 reads them now. With max_age > 0 (the HTTP path) no git process runs in the request once a snapshot
     exists: a snapshot older than max_age is answered as it is and read again in the background. On Windows one
@@ -932,12 +994,13 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], 
     itself rewrites, so every probe ran git again. The upstream is None when it was not read."""
     if max_age <= 0:
         if not (REPO / ".git").exists():
-            return ("", "", False), None
-        return _read_git_status(), None
+            return ("", "", False), None, ""
+        status = _read_git_status()
+        return status, None, _read_remote_head("")
     with _health_git_lock:
         cached = _health_git_cache
     if cached is None and not (REPO / ".git").exists():
-        return ("", "", False), None
+        return ("", "", False), None, ""
     if cached is None or cached[0] != str(REPO):
         if _health_refreshing.is_set():          # the startup read is under way: wait for it (once, at startup)
             for _ in range(200):
@@ -953,16 +1016,38 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], 
     if time.monotonic() - cached[1] >= max_age and not _health_refreshing.is_set():
         _health_refreshing.set()
         threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
-    return cached[2], cached[3]
+    return cached[2], cached[3], cached[4]
 
 
 # Coalesce filesystem reads during bursts of probes. Save faults stay live.
 _health_disk: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
 
 
+def load_info(cfg: dict[str, Any]) -> dict[str, Any]:
+    """What the fleet controller reads (board/fleet_autoscale.py): the 5-minute load per core, the agent runs going,
+    the cap for local runs and the launches waiting for a slot. Never waits for store.lock: when it is held, the run
+    count is the last one known and the waiting count is left out (unknown)."""
+    from . import runs
+    out: dict[str, Any] = {"open_runs": runs.local_running_fast()}
+    try:
+        cap = int(cfg.get("local_runs_max", config.LOCAL_RUNS_MAX))
+    except (TypeError, ValueError):
+        cap = config.LOCAL_RUNS_MAX
+    out["runs_max"] = cap if cap > 0 else config.LOCAL_RUNS_MAX
+    if sys.platform != "win32":                  # Windows has no load average: the field stays out (unknown)
+        with suppress(OSError):
+            out["load_per_core"] = round(os.getloadavg()[1] / (os.cpu_count() or 1), 3)
+    if store.lock.acquire(blocking=False):
+        try:
+            out["queued"] = sum(1 for t in store.state["threads"].values() if t.get("slotWait"))
+        finally:
+            store.lock.release()
+    return out
+
+
 def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
-    (folder, branch, dirty), upstream = _health_git_status(max_age=max_age)
+    (folder, branch, dirty), upstream, remote = _health_git_status(max_age=max_age)
     from . import storage
     global _health_disk
     cached = _health_disk
@@ -975,21 +1060,26 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         if max_age > 0:
             _health_disk = (now, key, cfg, pressure)
     effective_mode = mode(cfg)
+    tracked = target_branch(upstream, cfg)
+    wrong = bool(folder) and (mode(cfg) == "auto" or bool(_explicit_branch(cfg))) and branch != tracked
     return {
         "ok": True,
         "port": config.PORT,
         "dataDir": config.DATA.name,
         "running": START[:7],
         "folder": folder[:7],
+        "github": remote[:7],
         "branch": branch,
+        "branchMismatch": mismatch_text(branch, folder, tracked, running=True) if wrong else "",
         "dirty": dirty,
         "selfUpdateMode": effective_mode,
-        "selfUpdateBranch": target_branch(upstream, cfg),
+        "selfUpdateBranch": tracked,
         "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
         "saveProblem": store.has_save_problem(),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
         "storage": dict(pressure),
+        **load_info(cfg),
     }
 
 

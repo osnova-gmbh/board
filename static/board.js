@@ -502,6 +502,7 @@
       : deciding(t) ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
       : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
+      : t.federationHeld&&t.status!=="done"&&onBoard&&!isOrch(t) ? `<button class="act primary" data-act-fed="${esc(t.id)}" title="run the message another board sent on this machine">run it here</button>`
       : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
       : isOrch(t) ? optBtns
       : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
@@ -630,7 +631,7 @@
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)&&!(m.federationHeld&&!m.federationReleasedBy)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -680,7 +681,7 @@
   let stopConfirmOpen=false;
   const needAcceptable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
   const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!snoozed(t));
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!t.holdHard&&!snoozed(t));
   const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
   function primaryActionSpec(tab){
     if(tab==="need"){
@@ -696,7 +697,7 @@
     if(tab==="paused"){
       const list=resumableHeld();
       return {show:true,kind:"resume",targets:list,label:list.length?`resume (${list.length})`:"resume",disabled:!list.length,
-              title:list.length?`Lift user holds and resume ${list.length} paused thread${list.length>1?"s":""}`:"No user-held threads to resume"};
+              title:list.length?`Lift board holds and resume ${list.length} paused thread${list.length>1?"s":""}`:"No held threads the board may resume"};
     }
     if(tab==="waiting"){
       const list=waitingStartable();
@@ -1935,7 +1936,10 @@
     ctx.style.left=left+"px"; ctx.style.top=top+"px";
   }
   // which agent runs a thread: claude, codex, pi or antigravity (with its model, if the thread has its own), shown in the row
-  const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`:"")+
+  // (then the model and effort its latest run asked for: a local run's command line, a cloud session's own; "haiku · low")
+  const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`+
+    (()=>{ const m=String((t.cloud?t.cloudModel:t.runModel)||"").replace(/^claude-/,"").replace(/-\d[\d.-]*$/,""), e=String((t.cloud?t.cloudEffort:t.runEffort)||"");
+      return m||e?`<span class="row-engine row-run" title="${esc("latest run: model "+(m||"?")+" · effort "+(e||"?")+(t.ultracode?" · ultracode asked by the brief":""))}">${esc([m,e].filter(Boolean).join(" · "))}</span>`:""; })():"")+
     (t&&t.cloud?(typeof t.cloudUrl==="string"&&/^https:\/\//i.test(t.cloudUrl)?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its provider's session">cloud<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 8L8 2M3.5 2H8v4.5"/></svg></a>`:`<span class="row-engine row-cloud" title="runs in the cloud through its provider subscription">cloud</span>`):"")+
     (t&&!t.cloud&&t.localWhy?`<span class="row-engine row-local" title="${esc("runs on this PC: "+t.localWhy)}">this pc</span>`:"");   // why it isn't in the cloud, the default
   // the new-thread form: just the message, and the folder from a list of recently used ones (GET /api/folders).
@@ -2091,6 +2095,7 @@
     const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
     const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await scrPost(as.dataset.thread,"/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
+    const af=e.target.closest("[data-act-fed]"); if(af){ e.stopPropagation(); af.disabled=true; try{ await scrPost(af.dataset.actFed,"/api/threads/federation-run",{thread:af.dataset.actFed}); }catch(err){ af.disabled=false; status(err.message,true); } return; }
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; markStopping(tid); renderTable();
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
@@ -2282,6 +2287,8 @@
       if(f.costs) lines.push(scrLine("Costs: "+f.costs));
       if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
     const acts=[], warn=[];
+    // a message from another board waits for this click: nothing from federation starts a run on this machine alone
+    if(t.federationHeld&&!running&&!base.orch&&onBoard) acts.push({label:"run it here", primary:true, title:"run the message another board sent on this machine", path:"/api/threads/federation-run", body:{thread:t.id}});
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
     else if(!waiting){
@@ -2691,6 +2698,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
   function usageHtml(d){ const ft=n=>{ n=Number(n)||0; if(n>=1e9) return (n/1e9).toFixed(1)+"B"; if(n>=1e6) return Math.round(n/1e6)+"M"; if(n>=1e3) return Math.round(n/1e3)+"K"; return String(Math.round(n)); }, fu=v=>{ v=Number(v)||0; if(v>=1e6) return "$"+(v/1e6).toFixed(1)+"M"; if(v>=1e3) return "$"+(v/1e3).toFixed(1)+"K"; if(v>=10) return "$"+Math.round(v); return "$"+v.toFixed(2); }; return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span><span title="${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":""}">${r.measured_runs?ft(r.tokens)+" tokens":"Tokens unknown"}</span> · <span title="${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2):""}">${(r.spend_runs||r.measured_calls)?fu(r.estimated_spend)+" estimated":"Spend unknown"}</span></span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}</article>`; }
+  const POINTS_HELP="Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), divided by the days in the period. A thread with a merged pull request counts once.";
   function quietScorecard(d,q,per,filt){
     const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
     const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
@@ -2728,7 +2736,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const dpt=metrics.decisionsPerThread||{}, dpd=metrics.decisionsPerDay||{}, scope=dpd.decisionsScope||dpt.decisionsScope||{};
     const pts=v=>v==null?"—":num(v);
     const powerCard=section("powerOfSwarm",`<span class="sc-kicker">North star · output</span><span>Power of the Swarm</span>`
-      +`<strong>${pts(pow.value)}<em>pts/day</em></strong><small>${deltaOf("powerOfSwarm","pts/day")}</small>`
+      +`<strong>${pts(pow.value)}<em title="${esc(POINTS_HELP)}">delivered work (points a day)</em></strong><small>${deltaOf("powerOfSwarm","points a day")}</small>`
       +`<span class="sc-line">${num(pow.swarmPoints||0)} pts · ${num(pc.mergedPRs||0)} merged PRs (${num(pc.weightedMergedPRs||0)}p) + ${num(pc.completedThreadsWithoutPR||0)} done without a PR (${num(pc.weightedCompletedThreadsWithoutPR||0)}p)${px.mean!=null?` · avg size ${num(px.mean)}`:""}${px.triagedShare!=null?` · ${num(100*px.triagedShare)}% sized by the orchestrator`:""}</span><span class="sc-more">formula & size breakdown</span>`,
       `<p>Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), per day. A thread with a merged pull request counts once. ${pow.prSource==="heuristic"?"No canonical merge was recorded, so pull requests named in answers stand in.":"Merges come from the board's merge records."}</p>${detail(pow)}${detail(ref.powerOfSwarm)}`,"sc-star");
     const sw=["work","orch","stale"], stot=sw.reduce((a,k)=>a+(scope[k]||0),0);
@@ -2743,16 +2751,45 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const tw=c.tokens.find(t=>t.key===(q.period==="day"?"1d":"7d"))||c.tokens[c.tokens.length-1];
     const usd=r=>r.spend!=null?fmt(r.spend,"USD"):r.knownUSD?fmt(r.knownUSD,"USD")+" known":"—";
     const big=n=>{n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?Math.round(n/1e3)+"K":String(n);};
+    const sortKeys=r=>[String((r.engine||r.kind||"")+" "+(r.model||"")).toLowerCase(),r.runs||0,r.new||0,r.cacheWrite||0,r.output||0,r.cacheRead||0,(r.spend!=null?r.spend:r.knownUSD)||0];
+    const sortBy=q.sort&&Number.isInteger(q.sort.col)&&q.sort.col>=0&&q.sort.col<7?q.sort:{col:1,dir:-1};
+    const sortRows=list=>list.map(r=>[sortKeys(r),r]).sort((a,b)=>{const x=a[0][sortBy.col],y=b[0][sortBy.col]; return (x<y?-1:x>y?1:a[0][0]<b[0][0]?-1:1)*sortBy.dir;}).map(x=>x[1]);
+    const sortTable=(headers,rows,foot)=>`<div class="sc-scroll"><table class="sc-sortable"><thead><tr>${headers.map((h,i)=>`<th aria-sort="${sortBy.col===i?(sortBy.dir>0?"ascending":"descending"):"none"}"><button type="button" class="sc-sort" data-sc-sort="${i}">${h}<i aria-hidden="true">${sortBy.col===i?(sortBy.dir>0?" ▲":" ▼"):""}</i></button></th>`).join("")}</tr></thead><tbody>${[...rows,...foot].map(r=>`<tr>${r.map(x=>`<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
     const tokRow=r=>[`<b>${esc(r.engine||r.kind||"")}</b>${[r.kind&&r.engine?r.kind:"",r.model].filter(Boolean).map(x=>" · "+esc(x)).join("")}`,num(r.runs),big(r.new),big(r.cacheWrite),big(r.output),big(r.cacheRead),usd(r)];
     const tokHead=["Engine / model","Runs","Input","Writes","Output","Cache reads","API USD"];
     const polls=tw?.pollHelpers||[], pollRuns=polls.reduce((a,r)=>a+r.runs,0);
     const engines=tw?`<section class="sc-engines" data-evidence="tokens"><div class="sc-engines-h"><h3>Engines & tokens · ${esc(tw.label)}</h3><span>${num(tw.runsWithoutFigures)} runs without figures · ${num(tw.helpersWithoutFigures)} helpers without figures${tw.failedHelpers?` · ${num(tw.failedHelpers)} failed helpers`:""}</span></div>`
-      +table(tokHead,[...tw.rows,...(tw.coreHelpers||[])].map(tokRow).concat([[`<b>Total</b>`,num(tw.totals.runs),big(tw.totals.new),big(tw.totals.cacheWrite),big(tw.totals.output),big(tw.totals.cacheRead),usd(tw.totals)]]))
+      +sortTable(tokHead,sortRows([...tw.rows,...(tw.coreHelpers||[])]).map(tokRow),[[`<b>Total</b>`,num(tw.totals.runs),big(tw.totals.new),big(tw.totals.cacheWrite),big(tw.totals.output),big(tw.totals.cacheRead),usd(tw.totals)]])
       +`<p>All runs · filters do not apply. Input, writes and output are new tokens; cache reads are separate. USD is the API-list equivalent; subscription engines show what is known.</p>`
       +(polls.length?section("polls",`Cloud relay polls · ${num(pollRuns)} calls`,table(tokHead,polls.map(tokRow))):"")
       +((tw.byKind||[]).length?section("bykind","By run kind",table(["Kind","Runs","Input","Writes","Output","Cache reads","API USD"],tw.byKind.map(tokRow))):"")
       +section("gens",`Runtime generations · ${now.generations.length}`,now.generations.map(g=>`<p>${esc(g.gen.slice(0,8))} · ${g.runs} runs · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`).join("")||"<p>None recorded.</p>")
       +`</section>`:"";
+    // the six measures of who decides and what it costs, this period against the one before it
+    const ms=k=>metrics[k]||{}, rs=k=>ref[k]||{};
+    const pct=v=>v==null?"—":num(v)+"%";
+    const mins=v=>v==null?"—":num(v)+" min";
+    const shareCell=(src,k)=>{const sp=src.deciderSplit||{}; return sp.shares&&sp.shares[k]!=null?`${pct(sp.shares[k])} <small>(${num(sp.counts[k])} of ${num(sp.denominator)})</small>`:"—";};
+    const costCell=a=>{ if(!a||!a.coverage) return "—";
+      if(a.value!=null) return fmt(a.value,"USD")+(a.status==="partial"?" <small>lower bound</small>":"");
+      if(a.matureCohortCostPerCleanMergedPR!=null) return fmt(a.matureCohortCostPerCleanMergedPR,"USD")+" <small>day before</small>";
+      if(a.knownCostPerMergedPR!=null) return fmt(a.knownCostPerMergedPR,"USD")+" <small>per merge so far</small>";
+      return a.totalMerges===0?"no merged PR":"not measured"; };
+    const target=k=>{const t=(ms("deciderSplit").targets||{})[k]; return t?(t[0]===t[1]?num(t[0]):num(t[0])+"–"+num(t[1]))+"%":"—";};
+    const deciderRows=[["engine","Decision engine"],["orchestrator","Orchestrator"],["supervisor","Supervisors"],["owner","Owner"]]
+      .map(([k,l])=>[`<b>${l}</b> <small>share of decisions</small>`,shareCell(metrics,k),c.reference?shareCell(ref,k):"—",target(k)]);
+    const refText=c.reference?(q.baseline?"Baseline":(q.period==="day"?"Yesterday":"Last week")):"Reference";
+    const curText=q.period==="day"?"Today":"This week";
+    const perStart=a=>a.value==null?"—":`${num(a.value)} <small>(${num(a.refusals)} in ${num(a.starts)} starts)</small>`;
+    const wait=a=>a.value==null?(a.pending?`${num(a.pending)} waiting`:"—"):`${mins(a.value)} <small>p50 · p90 ${mins(a.p90)}${a.pending?` · ${num(a.pending)} still waiting`:""}${a.coverage.missing?` · ${num(a.coverage.missing)} not timed`:""}</small>`;
+    const measures=`<section class="sc-engines sc-measures" data-evidence="measures"><div class="sc-engines-h"><h3>Measures · who decides, what it costs</h3></div>`
+      +table(["Measure",curText,refText,"Target"],[...deciderRows,
+        [`<b>Cost per clean merged PR</b> <small>merged PRs with no hotfix in 24 h</small>`,costCell(metrics.costPerCleanMergedPR),c.reference?costCell(ref.costPerCleanMergedPR):"—","—"],
+        [`<b>Threads per day</b> <small>work threads active</small>`,fmt(ms("threadsPerDay").value,"/day"),fmt(rs("threadsPerDay").value,"/day"),"—"],
+        [`<b>Owner decisions per thread</b> <small>fewer is better</small>`,fmt(ms("decisionsPerThread").value,"/thread"),fmt(rs("decisionsPerThread").value,"/thread"),"—"],
+        [`<b>Refusals per start</b> <small>refused steps and starts per run start</small>`,perStart(ms("refusalsPerStart")),perStart(rs("refusalsPerStart")),"—"],
+        [`<b>Card wait</b> <small>minutes a card waited for the owner</small>`,wait(ms("cardWaitMinutes")),wait(rs("cardWaitMinutes")),"—"]])
+      +`<p>Decision engine: log entries from the engine, step checks included. Orchestrator: its runs. Supervisors: their messages, holds and stops. Owner: decisions that reached the owner. Shares are of all four together.</p></section>`;
     const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
     const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
     const quotaCell=pools=>pools?.map(p=>{
@@ -2773,6 +2810,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
       <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
       <div class="sc-grid">${cards}</div>
+      ${measures}
       ${engines}
       ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
       ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}
@@ -2855,7 +2893,7 @@ ${note}${d.scorecard?"</details>":""}`; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
   let dashOn=false, dashSeq=0;
-  const dashQ={period:"week",by:"engine",f:{},open:{},baseline:""};
+  const dashQ={period:"week",by:"engine",f:{},open:{},baseline:"",sort:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
@@ -2887,7 +2925,7 @@ ${note}${d.scorecard?"</details>":""}`; }
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
-      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||"";
+      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
@@ -2897,7 +2935,8 @@ ${note}${d.scorecard?"</details>":""}`; }
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
       },true);
-      s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
+      s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; }
+        const so=e.target.closest("[data-sc-sort]"); if(so){ const col=Number(so.dataset.scSort), cur=dashQ.sort||{col:1,dir:-1}; dashQ.sort={col,dir:cur.col===col?-cur.dir:(col===0?1:-1)}; dashKeep(); dashLoad(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
       s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
         if(e.target.matches("[data-sc-baseline]")){ dashQ.baseline=e.target.value; dashLoad(); return; }

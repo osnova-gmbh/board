@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fleet panel · option A · table</title>
+<link rel="stylesheet" href="../../../static/board.css"><link rel="stylesheet" href="sketch.css">
+<style>
+/* A: one table like the thread list; autoscale is one strip above it. Rows stay in the board's grammar. */
+.strip{border-top:1px solid var(--rule);border-bottom:1px solid var(--row);padding:14px 0;margin-bottom:6px;display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;justify-content:space-between}
+.strip .auto{flex:1 1 auto}
+.grid{border-top:1px solid var(--rule);background:#fbfaf58c}
+.gr{display:grid;grid-template-columns:minmax(150px,1.4fr) 104px minmax(120px,1.2fr) 70px 78px minmax(100px,1fr) 238px;gap:0 12px;align-items:center;padding:12px;border-bottom:1px solid var(--row)}
+.gr.h{font:400 10px var(--mono);letter-spacing:.5px;color:var(--head);border-bottom:1px solid #d1d6c6;padding-block:12px}
+.gr .c-act{justify-self:end}
+.gr .machine{display:flex;flex-direction:column;gap:3px;min-width:0}
+.gr .lbl{display:none;font:400 10px var(--mono);color:var(--muted)}
+.gr .full{grid-column:1/-1}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 12px;font:400 10px var(--mono);color:var(--muted)}
+.foot .act{font-size:12px}
+@media (max-width:1180px){.gr{grid-template-columns:minmax(100px,1fr) 100px minmax(100px,1fr) 56px 70px 90px;}.gr .c-act{grid-column:1/-1;justify-self:start;padding-top:6px}.gr.h .c-act{display:none}}
+@media (max-width:820px){
+  .gr.h{display:none}
+  .gr{grid-template-columns:1fr 1fr;gap:8px 12px;padding:14px 4px}
+  .gr .lbl{display:block}
+  .gr .c-name{grid-column:1/-1}
+  .gr .c-load{grid-column:1/-1}
+  .gr .c-act{grid-column:1/-1}
+  .strip .auto{width:100%}
+  .fleet-head{align-items:flex-start}
+}
+</style></head><body>
+<div id="app"></div>
+<script src="sketch.js"></script>
+<script>
+const app = document.getElementById("app");
+app.innerHTML = Fleet.frame("option a · one table, autoscale strip above");
+const root = document.getElementById("fleet");
+function draw() {
+  const list = Fleet.live();
+  root.innerHTML = `
+    <div class="fleet-head"><h1>fleet</h1><span class="live on"><i></i>health read 40 s ago</span></div>
+    <p class="fleet-sub">${Fleet.summaryText()}. Each machine runs its own board; threads can be moved off one before it is stopped.</p>
+    <div class="strip">${Fleet.autoHtml()}</div>
+    <div class="grid" role="table" aria-label="fleet machines">
+      <div class="gr h" role="row"><span role="columnheader">machine</span><span role="columnheader">state</span><span role="columnheader">load</span><span role="columnheader">threads</span><span role="columnheader">cost / h</span><span role="columnheader">idle timer</span><span role="columnheader" class="c-act">actions</span></div>
+      ${list.map(m => `<div class="gr" role="row" data-m="${m.name}">
+        <span class="c-name machine" role="cell"><span class="name">${m.name}</span><span class="mono-s">${m.pool} · ${m.size} · ${m.pin}${m.onPin ? "" : " (not on its pin)"}</span>${m.note ? `<span class="mono-s" style="color:var(--warn-ink)">${m.note}</span>` : ""}</span>
+        <span role="cell"><span class="lbl">state</span>${Fleet.stateHtml(m)}</span>
+        <span class="c-load" role="cell"><span class="lbl">load</span>${Fleet.loadHtml(m)}</span>
+        <span role="cell"><span class="lbl">threads</span><span class="mono-s">${m.threads}</span></span>
+        <span role="cell"><span class="lbl">cost / h</span><span class="mono-s">${Fleet.money(m.perHour)}</span></span>
+        <span role="cell"><span class="lbl">idle timer</span><span class="mono-s">${Fleet.idleText(m)}</span></span>
+        <span class="c-act" role="cell">${Fleet.actsHtml(m)}</span>
+        ${Fleet.confirmHtml(m) ? `<div class="full" role="cell">${Fleet.confirmHtml(m)}</div>` : ""}
+      </div>`).join("")}
+      ${list.length ? "" : `<div class="empty-note">no machines yet. Add one to give threads somewhere else to run.</div>`}
+    </div>
+    <div class="foot"><span>autoscale keeps ${Fleet.auto.min} to ${Fleet.auto.max} machines; the idle timer stops an empty one after ${Fleet.auto.idleOf} min</span>
+      <button class="act primary" id="add" title="creates and provisions a new machine">+ add machine</button></div>`;
+  Fleet.bindAuto(root); Fleet.bindActs(root, draw);
+  root.querySelector("#add").onclick = () => Fleet.add();
+}
+Fleet.on(draw); draw();
+</script></body></html>

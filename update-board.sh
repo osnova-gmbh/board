@@ -3,7 +3,8 @@
 #   ./update-board.sh [--non-interactive] [--check] [--wait-timeout SECONDS]
 # BOARD_PORT (7820) and BOARD_DATA (./data) work as for start-board.sh. The branch is the checkout's own upstream (main or staging).
 # Steps: refuse a dirty tree, wait until no thread has a live run (read from BOARD_DATA/board.db), fetch, fast-forward only,
-# py_compile + node --check, restart, wait for /api/health, confirm the threads that were active are still there.
+# py_compile + node --check, restart, wait for /api/health (rolled back to the old commit and restarted when it fails),
+# confirm the threads that were active are still there. BOARD_UPDATE_HEALTH_TRIES: health checks, 2 s apart (90).
 # --check changes nothing: it reports tree, upstream, active runs and whether an update is waiting.
 # Without --non-interactive it pauses before closing, so a double-click window stays readable.
 cd "$(dirname "$0")" || exit 1
@@ -104,34 +105,52 @@ if [ "$OLD" != "$NEW" ]; then
 fi
 
 # 5. restart
+stop_board() {
+    # stop the server that owns the port (SIGTERM, then SIGKILL after 30 s; agents re-attach after a restart)
+    PIDS=$(port_owner)
+    [ -n "$PIDS" ] || return 0
+    kill $PIDS 2>/dev/null
+    for _ in $(seq 1 30); do [ -z "$(port_owner)" ] && break; sleep 1; done
+    [ -z "$(port_owner)" ] || { kill -9 $(port_owner) 2>/dev/null; sleep 2; }
+    [ -z "$(port_owner)" ]
+}
+start_board() {
+    mkdir -p "$DATA/logs"
+    BOARD_NO_BROWSER=1 nohup sh ./start-board.sh >>"$DATA/logs/update-board.log" 2>&1 &
+}
+HEALTH_TRIES=${BOARD_UPDATE_HEALTH_TRIES:-90}
+case "$HEALTH_TRIES" in ''|*[!0-9]*) HEALTH_TRIES=90 ;; esac
+healthy_on() {   # the board answers /api/health on commit $1 within HEALTH_TRIES x 2 s
+    for _ in $(seq 1 "$HEALTH_TRIES"); do
+        sleep 2
+        if health && [ "$(running_sha)" = "$1" ]; then return 0; fi
+    done
+    return 1
+}
 if [ "$UP" = 1 ]; then
     if [ "$OLD" = "$NEW" ]; then say "nothing new; the board keeps running"; finish 0; fi
     IDS=$(active) || fail "board.db became unreadable"
     [ -z "$IDS" ] || { BEFORE=$IDS; say "a run started meanwhile ($IDS); the board resumes it after the restart"; }
-    # stop the server that owns the port (SIGTERM, then SIGKILL after 30 s; agents re-attach after a restart), then start it again.
     # The board's own restart request answers only to the board page's session, so a script cannot use it. Its state is
     # written moments after every change; wait a few seconds so the last answer is saved before the process goes.
     sleep 5
-    PIDS=$(port_owner)
-    [ -n "$PIDS" ] || fail "cannot find the process listening on port $PORT; restart the board by hand"
-    kill $PIDS 2>/dev/null
-    for _ in $(seq 1 30); do [ -z "$(port_owner)" ] && break; sleep 1; done
-    [ -z "$(port_owner)" ] || { kill -9 $(port_owner) 2>/dev/null; sleep 2; }
-    [ -z "$(port_owner)" ] || fail "port $PORT is still in use after stopping the server; not starting a second one"
-    mkdir -p "$DATA/logs"
-    BOARD_NO_BROWSER=1 nohup sh ./start-board.sh >>"$DATA/logs/update-board.log" 2>&1 &
-else
-    mkdir -p "$DATA/logs"
-    BOARD_NO_BROWSER=1 nohup sh ./start-board.sh >>"$DATA/logs/update-board.log" 2>&1 &
+    [ -n "$(port_owner)" ] || fail "cannot find the process listening on port $PORT; restart the board by hand"
+    stop_board || fail "port $PORT is still in use after stopping the server; not starting a second one"
 fi
+start_board
 
-# 6. health
+# 6. health; an update that does not come up healthy is rolled back and the old commit started again
 WANT=$(git rev-parse HEAD | cut -c1-7)
-for _ in $(seq 1 90); do
-    sleep 2
-    if health && [ "$(running_sha)" = "$WANT" ]; then OK=1; break; fi
-done
-[ "${OK:-0}" = 1 ] || fail "the board did not report health on commit $WANT within 3 minutes (see $DATA/logs)"
+if ! healthy_on "$WANT"; then
+    [ "$OLD" != "$NEW" ] || fail "the board did not report health on commit $WANT within $((HEALTH_TRIES * 2)) s (see $DATA/logs)"
+    say "the board did not report health on commit $WANT within $((HEALTH_TRIES * 2)) s; rolling back to $(echo "$OLD" | cut -c1-7)"
+    stop_board || fail "health check failed on $WANT and port $PORT stays in use; not rolled back (see $DATA/logs)"
+    git reset --keep "$OLD" >/dev/null 2>&1 || fail "health check failed on $WANT and the rollback to $(echo "$OLD" | cut -c1-7) failed"
+    start_board
+    PREV=$(echo "$OLD" | cut -c1-7)
+    healthy_on "$PREV" || fail "health check failed on $WANT; rolled back to $PREV, but it is not healthy either (see $DATA/logs)"
+    fail "health check failed on $WANT; rolled back to $PREV and the board runs there again (see $DATA/logs)"
+fi
 say "board healthy on port $PORT at $WANT"
 
 # 7. previously active threads: each must still exist, and one that was running must run again (agent process alive)

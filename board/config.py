@@ -181,6 +181,8 @@ def setting(name: str, default: Any = None) -> Any:
       codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
       models           {"small", "medium", "large", "hierarchical"}: Claude's model by the work's size; "large" also for the orchestrator, reviews, probes and threads without a size
+      effort           {"opus", "sonnet", "haiku"}: Claude's effort by the model a work thread runs on (agents.thread_effort); "orch" (the orchestrator), "work" (probes, and any run whose model is none of these), "decider", "summary"
+      cloud_ultracode  true: a brief's ultracode also goes into the cloud session's context (else the session runs at xhigh)
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
@@ -238,6 +240,33 @@ def codex_catalog() -> list[str]:
     except (OSError, ValueError, AttributeError):
         return []
     return [str(m["slug"]) for m in models if isinstance(m, dict) and m.get("slug") and m["slug"] not in CODEX_NOT_WORK]
+
+
+def _codex_model_info(model: str) -> dict[str, Any] | None:
+    """The entry of Codex's own model list (~/.codex/models_cache.json) for one model, or None."""
+    try:
+        models = json.loads((pathlib.Path.home() / ".codex" / "models_cache.json").read_text(encoding="utf-8")).get("models")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return next((m for m in models or [] if isinstance(m, dict) and m.get("slug") == model), None)
+
+
+def _ids(items: Any, key: str) -> set[str] | None:
+    if not isinstance(items, list):
+        return None
+    return {str(x.get(key) if isinstance(x, dict) else x).lower() for x in items if x}
+
+
+def codex_efforts(model: str) -> set[str] | None:
+    """The reasoning efforts the model advertises (its "supported_reasoning_levels"); None when the list doesn't say."""
+    info = _codex_model_info(model)
+    return _ids(info.get("supported_reasoning_levels"), "effort") if info else None
+
+
+def codex_tiers(model: str) -> set[str] | None:
+    """The service tiers the model advertises (its "service_tiers" ids); None when the list doesn't say."""
+    info = _codex_model_info(model)
+    return _ids(info.get("service_tiers"), "id") if info and "service_tiers" in info else None
 
 
 CODEX_MODEL_LARGE = "gpt-6.3-astra"     # Codex's counterpart of Opus work (the orchestrator, reviews, large and hierarchical threads)

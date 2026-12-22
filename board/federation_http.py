@@ -344,6 +344,10 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         except db.IdempotencyConflict as exc:
             return 409, {"error": exc.code, "request_id": request_id}, False
         except PermissionError as exc:
+            if op == "thread.send" and thread_id == "ORCH":
+                store.log_decision({"thread": "ORCH", "decision": "federation-send-refused", "source": "rule",
+                                    "principal": key.principal.id,
+                                    "reason": "a message from another board never reaches the orchestrator"})
             return 403, {"error": str(exc)}, False
         except TimeoutError:
             return 410, {"error": "expired", "request_id": request_id}, False

@@ -38,11 +38,13 @@ from . import (
     delivery,
     holds,
     limits,
+    measurements,
     mergequeue,
     ownbranches,
     policy,
     pr_recovery,
     pr_sweep,
+    production,
     rounds,
     runs,
     senders,
@@ -133,6 +135,29 @@ def _target_base(repo: str, cwd: str) -> str:
 _pr_probe_at: dict[str, float] = {}
 
 
+def log_pr_recovery(report: dict[str, Any], dispatched_prs: list[str], pruned_keys: list[str], acted_prs: list[str]) -> bool:
+    """Log what a PR recovery sweep did, unless it did something. The same PRs at the same heads and the same counts is the
+    sweep's earlier answer: logged once. True when an entry was written."""
+    if not (report["reconciled"] or report["pruned"] or report["trunkReconciled"] or report["prReconciled"] or report["prQueued"]):
+        return False
+    fingerprint = json.dumps([dispatched_prs, pruned_keys, acted_prs, report["reconciled"], report["trunkReconciled"],
+                              report["prReconciled"], report["prQueued"]])
+    return store.log_decision_once({
+        "thread": "BOARD",
+        "decision": "watchdog-pr-recovery",
+        "source": "watchdog",
+        "checked": report["checked"],
+        "seeded": report["seeded"],
+        "reconciled": report["reconciled"],
+        "dispatched": dispatched_prs[:16],
+        "pruned": pruned_keys[:16],
+        "trunkReconciled": report["trunkReconciled"],
+        "prReconciled": report["prReconciled"],
+        "prQueued": report["prQueued"],
+        "acted": acted_prs[:16],
+    }, fingerprint)
+
+
 def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> dict[str, Any]:
     """Bounded invariant checker for active-repo open/conflicted/ejected/green/merged PR recovery.
 
@@ -160,6 +185,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     # prs_of reads each thread's messages from one grouping instead of scanning all of them per thread.
     with store.lock, rounds.indexed():
         active_threads: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, list[str], bool]] = []
+        episodes: dict[str, str] = {}
         for tid, t in store.state["threads"].items():
             if (
                 tid == "ORCH"
@@ -179,6 +205,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             refs = rounds.prs_of(tid, t)
             if tq or bound_pr or refs:
                 active_threads.append((tid, cwd, tq, bound_pr, refs, bool(t.get("complete"))))
+                episodes[tid] = str(t.get("episodeId") or tid)
         tw_raw = store.state.get("trunkWebhooks")
         trunk_box = dict(tw_raw.get("tracked") or {}) if isinstance(tw_raw, dict) and isinstance(tw_raw.get("tracked"), dict) else {}
 
@@ -190,7 +217,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
         if cwd not in origins:
             origins[cwd] = policy.repo_identity(cwd)
         repo = origins[cwd]
-        if not repo or pr_sweep.excluded(repo):
+        if not repo or pr_sweep.excluded(repo) or production.skip(repo, "PR recovery"):
             continue
         owned = [b for b in sorted(ownbranches.of(tid)) if b and not cloudmerge.PROTECTED.match(b)]
         if cwd not in bases:
@@ -251,6 +278,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     # Reconcile bounded due rows from pr-recovery.sqlite3 without racing pr_recovery.worker().
     pruned_keys: list[str] = []
     dispatched_prs: list[str] = []
+    acted_prs: list[str] = []                    # PRs the sweep merged or queued, with the head it saw
     checked_keys: set[str] = set()
     if pr_recovery._lock.acquire(blocking=False):
         try:
@@ -397,9 +425,14 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             )
             if res_c.get("changed"):
                 report["prReconciled"] += 1
+                acted_prs.append(f"merged {key}@{head[:12]}")
             continue
         if pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft"):
             continue
+        # first-pass green is the first complete check run of the open pull request, seen here (outside store.lock),
+        # not only once it reaches the merge gate: by then a red first run may have been fixed and pushed over
+        measurements.emit_pr_observation(repo, pr_num, thread=tid, episode_id=episodes.get(tid) or tid, info=info,
+                                         source="GitHub")
         with store.lock:
             live = store.state["threads"].get(tid)
             if isinstance(live, dict):
@@ -414,6 +447,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 can_queue = pr_sweep.idle(tid, allow_parked=True, pr_key=key)
             if can_queue and pr_sweep.queue(repo, cwd, info, tid):
                 report["prQueued"] += 1
+                acted_prs.append(f"queued {key}@{head[:12]}")
         elif reason in ("merge conflict", "Trunk ejection") and is_verified and branch:
             pr_recovery.track(repo, pr_num, tid, branch, base)
             if reason == "Trunk ejection":
@@ -421,20 +455,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             else:
                 SqliteBoardStore.signal_prs(config.DATA, repo, {pr_num}, 0.0)
 
-    if report["reconciled"] or report["pruned"] or report["trunkReconciled"] or report["prReconciled"] or report["prQueued"]:
-        store.log_decision({
-            "thread": "BOARD",
-            "decision": "watchdog-pr-recovery",
-            "source": "watchdog",
-            "checked": report["checked"],
-            "seeded": report["seeded"],
-            "reconciled": report["reconciled"],
-            "dispatched": dispatched_prs[:16],
-            "pruned": pruned_keys[:16],
-            "trunkReconciled": report["trunkReconciled"],
-            "prReconciled": report["prReconciled"],
-            "prQueued": report["prQueued"],
-        })
+    log_pr_recovery(report, dispatched_prs, pruned_keys, acted_prs)
     return report
 
 

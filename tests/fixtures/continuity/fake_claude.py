@@ -11,7 +11,9 @@ What a call does when the account is in:
   stream-json run (the board's agent run, via steer_runner.py): appends "claude" to engines.txt in its folder when the
       message names engines.txt, says "tick n" every 3 s for N seconds when the message says FAKE-SLOW N, and answers
       with the board's closing lines
-  --output-format json (the decision engine, summaries): a short fixed answer
+  --output-format json (the decision engine, summaries): a short fixed answer; a walkthrough review (a message asking
+      for "verdict" and "must_fix") gets control "video_review" (a verdict object) as JSON, else a PASS verdict, and
+      the call's record says which API keys its environment had ("api_keys") and its --tools
   --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call it asks for, against a simulated
       cloud session (create, list_runs, get_run_log)
   mcp serve (cloud_helper.py's child): an MCP server on stdio that offers RemoteTrigger and answers the same three
@@ -33,7 +35,10 @@ no result), "lost-always" never answers one, "env-once" answers the first with t
 longer one is answered "part k kept.". Control "send_fail": N makes the first N sends fail on the way ("read
 ECONNRESET"); with "send_fail_arrives": true the message still goes into the session. Control "arrive_cut": N keeps
 only the first N characters of every message that goes into the session. Every message that went into a session is
-in <dir>/inbox-<session>.jsonl, whole.
+in <dir>/inbox-<session>.jsonl, whole. Control "max_working": N refuses a new session (as "busy_creates" does) while N
+sessions still work: made, not refused, not stopped, and not finished (their last turn's result already shown). A
+message that is the board's stop order ("BOARD STOP: ...") ends the session's turn at once: it answers STOPPED and no
+longer works.
 """
 import datetime
 import http.client
@@ -157,7 +162,8 @@ def json_call(c):
     text = arg("-p") or ""
     if not text or text.startswith("-"):
         text = sys.stdin.read() if not sys.stdin.isatty() else ""
-    record(c, "json", text[:4000])
+    keys = sorted(k for k in os.environ if k.endswith(("_API_KEY", "_AUTH_TOKEN")))
+    record(c, "json", text[:4000], api_keys=keys, tools=arg("--tools") or "")
     if limited(c):
         out({"type": "result", "subtype": "success", "is_error": True, "result": c.get("notice") or "limit",
              "api_error": "usage_limit_reached", "total_cost_usd": 0.0})
@@ -167,6 +173,11 @@ def json_call(c):
     if all(field in text for field in ('"title"', '"subtitle"', '"summary"', '"buttons"')):
         answer = json.dumps({"title": "Checked the result", "subtitle": "The controlled provider completed its step.",
                              "summary": "Task: check the result.\nDone.", "open": "", "buttons": []})
+    if '"verdict"' in text and '"must_fix"' in text:
+        answer = json.dumps(c.get("video_review") or {
+            "verdict": "PASS", "summary": "All four Board surfaces render cleanly.",
+            "areas": {"main_tabs": "ok", "settings": "ok", "screens": "ok", "messaging": "ok"},
+            "must_fix": [], "should_fix": []})
     out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "total_cost_usd": 0.0,
          "session_id": "fake-json"})
 
@@ -380,6 +391,10 @@ def trigger_answer(c, inp, direct=False):
     action, now = inp.get("action"), time.time()
     if direct and limited(c):
         now = min(now, float(c.get("limit_from") or 0))
+    if action == "create" and c.get("max_working") is not None:
+        with cloud_lock(c):                               # one create at a time: a cap is counted, never raced past
+            locked = {k: v for k, v in c.items() if k != "max_working"}
+            return trigger_answer({**locked, "max_working_locked": c["max_working"]}, inp, direct)
     if action == "create":
         trig = "trig_" + uuid.uuid4().hex[:10]
         sid = "session_" + trig.split("_", 1)[1]
@@ -389,12 +404,34 @@ def trigger_answer(c, inp, direct=False):
         made.write_text(str(n))
         with (made.parent / "triggers.txt").open("a", encoding="utf-8") as f:     # the triggers made, in order
             f.write(trig + "\n")
-        if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
+        body = inp.get("body") or {}
+        with (made.parent / "triggers.jsonl").open("a", encoding="utf-8") as f:   # ... as "list" shows them
+            f.write(json.dumps({"id": trig, "name": body.get("name"), "run_once_at": body.get("run_once_at"),
+                                "enabled": body.get("enabled", True)}) + "\n")
+        if n <= int(c.get("busy_creates") or 0) or full(c, now):   # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
             save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
         return 200, json.dumps({"trigger": {"id": trig}}), None
+    if action == "list":
+        # the account's triggers: the ones made here (switched off by "update"), then the control's "account": other
+        # triggers {"id", "name", "run_once_at" | "cron_expression", "working": bool}, each with a session of its own
+        d = pathlib.Path(c["dir"])
+        made = [json.loads(x) for x in (d / "triggers.jsonl").read_text(encoding="utf-8").splitlines()] \
+            if (d / "triggers.jsonl").exists() else []
+        off = {json.loads(x)["trigger"] for x in (d / "updates.jsonl").read_text(encoding="utf-8").splitlines()} \
+            if (d / "updates.jsonl").exists() else set()
+        for t in made:
+            t["enabled"] = t["id"] not in off
+        extra = []
+        for t in c.get("account") or []:
+            sid = "session_" + t["id"].split("_", 1)[1]
+            if not session_file(c, sid).exists():
+                done = [] if t.get("working") else [[now - 50, "result", "success is_error=false — done"]]
+                save_session(c, sid, {"events": [[now - 60, "assistant", "working on it"], *done]})
+            extra.append({k: v for k, v in t.items() if k != "working"})
+        return 200, json.dumps({"data": made + extra}), None
     if action == "update":
         calls = pathlib.Path(c["dir"]) / "updates.jsonl"
         calls.parent.mkdir(parents=True, exist_ok=True)
@@ -420,6 +457,50 @@ def trigger_answer(c, inp, direct=False):
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
     return 400, json.dumps({"error": f"unknown action {action}"}), None
+
+
+class cloud_lock:
+    """The simulated cloud's own lock (a file made exclusively), so concurrent creates count working sessions in turn."""
+    def __init__(self, c):
+        self.path = pathlib.Path(c["dir"]) / "cloud.lock"
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.time() + 60
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except FileExistsError:
+                if time.time() > deadline:
+                    self.path.unlink(missing_ok=True)
+                time.sleep(0.02)
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+
+
+def working(c, now):
+    """How many simulated sessions still hold a sandbox (control "max_working")."""
+    n = 0
+    for f in pathlib.Path(c["dir"]).glob("cloud-session_*.json"):
+        try:
+            s = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        ev = s.get("events") or []
+        if s.get("archived") or s.get("stopped"):
+            continue
+        last = max(ev, key=lambda e: e[0]) if ev else None
+        if any(e[1] == "user" for e in ev) and last and last[1] == "result" and last[0] <= now:
+            continue                                      # its turn ended: the sandbox is free again
+        n += 1
+    return n
+
+
+def full(c, now):
+    cap = c.get("max_working_locked")
+    return cap is not None and working(c, now) >= int(cap)
 
 
 def mcp_serve():
@@ -521,6 +602,17 @@ def take(c, sid, text):
         text = text[:int(c["arrive_cut"])]
     with open(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"at": time.time(), "text": text}, ensure_ascii=False) + "\n")
+    if text.startswith("BOARD STOP:"):                    # the board's stop order: the turn ends now
+        now = time.time()
+        s = load_session(c, sid)
+        s["events"] = [e for e in s.get("events", []) if e[0] <= now] + [
+            [now, "user", text], [now + 0.5, "assistant", "STOPPED"], [now + 0.6, "result", "success is_error=false — STOPPED"]]
+        s["stopped"] = True
+        save_session(c, sid, s)
+        return
+    s = load_session(c, sid)
+    if s.pop("stopped", None):                            # a new turn after a stop: the session works again
+        save_session(c, sid, s)
     plan_turn(c, sid, text, time.time())
 
 

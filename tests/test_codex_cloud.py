@@ -108,7 +108,8 @@ class CloudIdentity(unittest.TestCase):
             text = self.planned(t, task + "\nMore detail")["text"]
             self.assertEqual(text.splitlines()[0], task)
             self.assertEqual(store.state["threads"]["T1"]["title"], task)
-            self.assertIn("You continue board thread T1", text)
+            self.assertNotIn("You continue board thread T1", text)   # a brand-new thread: no handover
+            self.assertNotIn("The user's message:", text)
             self.assertIn(cloud.MERGE_RULE, text)
             self.assertIn("More detail", text)
 

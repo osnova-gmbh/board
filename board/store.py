@@ -155,6 +155,20 @@ def _remember_store(path: pathlib.Path, sig: tuple[str, int, int, int], repo: Sq
             del _board_stores[other]
 
 
+def ensure_decision_threads(repo: BoardStore) -> bool:
+    """The decision records (the permission cards and their answers, board.db's permissions table) are read per thread
+    (decisions.recorded_decisions: an answer stands for its thread until it closes), so each row names its thread by a
+    foreign key to the threads table: an existing database without that key is upgraded here, once (the SQL stays in
+    SqliteBoardStore.ensure_decision_threads). True when the table was rebuilt."""
+    if not isinstance(repo, SqliteBoardStore):
+        return False
+    try:
+        return repo.ensure_decision_threads()
+    except OSError as e:          # a busy or read-only database: decided as before, tried again at the next open
+        print("could not add the thread key to the decision records:", e, flush=True)
+        return False
+
+
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
     db_path = config.STATE_FILE.with_name("board.db")
@@ -165,6 +179,7 @@ def board_store() -> BoardStore:
             if cached is not None and cached[0] == sig and cached[1] is not None:
                 return cached[1]
     repo = SqliteBoardStore(db_path)
+    ensure_decision_threads(repo)
     new_sig = _db_file_sig(db_path)
     if new_sig is not None:
         with _board_store_lock:
@@ -409,6 +424,61 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
                          answer=CUT_OFF_ANSWER)
                 t["cutOff"] = m["id"]
+
+
+def _stop_orphan(pid: int) -> bool:
+    """SIGTERM to a run's own process group (runs.spawn starts each run in a new session): its children go with it."""
+    if sys.platform == "win32":
+        return False                               # adopt.run_roots finds none there
+    import signal
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGTERM)
+        else:
+            os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return False
+    return True
+
+
+def _orphan_runs() -> list[dict[str, Any]]:
+    """Runs this board started that the saved state does not hold (Linux: found by their mark, board/adopt.py). The
+    board was killed between starting a run and saving it: the state still has the run's message queued (or cut off
+    above), and the process went on under init. Such a run is adopted as its thread's run, as a re-attached one is;
+    one the board can't take (its thread is gone or done, or the thread already holds a live run) is stopped, so it
+    never works beside another. Returns the decisions to log."""
+    from . import adopt
+    notes: list[dict[str, Any]] = []
+    held = {r[0] for r in REATTACH}
+    roots = sorted(adopt.run_roots(skip=_known), key=lambda r: r[4], reverse=True)      # newest first
+    for tid, pid, log, run, _started in roots:
+        t = state["threads"].get(tid)
+        m = None
+        if t is not None and tid not in held and t.get("run") != "running" and t.get("status") != "done":
+            m = next((x for x in state["messages"] if x["thread"] == tid and x["id"] == t.get("cutOff")), None) \
+                or next((x for x in state["messages"] if x["thread"] == tid and x["state"] == "queued"), None)
+        if m is not None and t is not None:
+            t.update(run="running", status="working", pid=pid, pidStarted=peers.started(pid), log=log, runId=run)
+            if t.get("cutOff") == m["id"]:
+                t.pop("cutOff", None)
+                m.pop("answer", None)
+                m.pop("answeredAt", None)
+            m.update(state="running", live="", startedAt=m.get("startedAt") or now())
+            REATTACH.append((tid, m, pid, log))
+            held.add(tid)
+            _known.add(pid)
+            notes.append({"thread": tid, "decision": "run-adopted", "source": "board", "pid": pid, "run": run,
+                          "reason": "a run of this thread was still going after the board was killed, unknown to the saved state"})
+            continue
+        if not _stop_orphan(pid):
+            continue
+        notes.append({"thread": tid, "decision": "orphan-run-stopped", "source": "board", "pid": pid, "run": run,
+                      "reason": "a run the board started was still going after a restart, and its thread "
+                                + ("is gone" if t is None else "is done" if t.get("status") == "done" else "already has its run")})
+    return notes
+
+
+_START_NOTES = _orphan_runs() if not CANARY else []
 _live = {r[0] for r in REATTACH}
 if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
     for _tid in [k for k in state["logCarry"] if k not in _live]:
@@ -1417,6 +1487,27 @@ def log_decision(entry: dict[str, Any]) -> None:
             _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(entry)
 
 
+_once_lock = threading.Lock()
+
+
+def log_decision_once(entry: dict[str, Any], key: str, *, quiet_s: float | None = None) -> bool:
+    """Log a decision unless the thread's last decision of the same kind was made from the same inputs: `key` names them
+    (the question being kept, the PRs and heads a sweep acted on). The entry carries the key, so a changed state has a
+    new key and is logged and decided again. quiet_s: also log an unchanged one again after that many seconds (None:
+    never). True when the entry was written. (22 Dec: ask-kept 399 times, watchdog-pr-recovery 249 and agent-refused
+    219, each one the same answer to the same state.)"""
+    entry["key"] = key
+    with _once_lock:
+        with _dec_lock:
+            _ready()
+            kept = _index.get(str(entry.get("thread"))) or ()
+            last = next((d for d in reversed(kept) if d.get("decision") == entry.get("decision")), None)
+        if last and last.get("key") == key and (quiet_s is None or time.time() - ts(last.get("at")) < quiet_s):
+            return False
+        log_decision(entry)
+    return True
+
+
 def recent_decisions(tid: str, n: int = 5, since_s: float | None = None) -> list[dict[str, Any]]:
     """The thread's last n logged decisions (at most INDEX_KEEP), oldest first, optionally only the last since_s seconds.
     From memory: the file is read once, at the first call."""
@@ -1427,3 +1518,7 @@ def recent_decisions(tid: str, n: int = 5, since_s: float | None = None) -> list
         cut = time.time() - since_s
         out = [d for d in out if ts(d.get("at")) >= cut]
     return out[-n:] if n > 0 else []
+
+
+for _note in _START_NOTES:          # the runs adopted or stopped at start (_orphan_runs), now that the log can be written
+    log_decision(_note)

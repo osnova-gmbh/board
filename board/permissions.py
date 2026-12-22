@@ -55,7 +55,7 @@ def is_secret_path(raw: object) -> bool:
 
 def mentions_secret(text: object) -> bool:
     """A glob, a search pattern or a command that names a secret file anywhere in it."""
-    return bool(SECRET_TEXT.search(policy.without_examples(str(text or ""))))
+    return bool(SECRET_TEXT.search(policy.key_text(str(text or ""))))
 
 
 def inside(cwd: object, raw: object) -> bool:
@@ -738,6 +738,35 @@ def restore_cards(t: dict[str, Any]) -> None:
     t.pop("askedClasses", None)
 
 
+def superseded(t: dict[str, Any], by: str) -> list[dict[str, Any]]:
+    """A newer instruction from the orchestrator or a signed supervisor reached the thread: the unanswered cards it
+    still carries (shown as its question, or waiting to be asked) are stale now, and go. 22 Dec: one card from 16:10
+    was raised again after each of three relayed instructions (19:02-19:14), in place of what the thread reported. A
+    card of a kind this sender may never approve (grants.alone_for) stays for the user; so does the orchestrator's own
+    held step, unless a supervisor, whose word counts as the user's here, sent the newer one. Returns the cards that
+    went. Under the lock."""
+    asked, pending = t.get("askedStep") or {}, t.get("heldAsk")
+    cards = held_cards(asked) + held_cards(pending)
+    gone = [c for c in cards if not grants.alone_for(by, [k for k in c.get("classes") or [] if k in policy.BY_ID],
+                                                    c.get("command"))]
+    prose = pending if isinstance(pending, dict) and not pending.get("card") and pending.get("q") else None
+    drop_prose = prose is not None and grants.is_supervisor(by) and not grants.alone_for(by, prose.get("classes") or [],
+                                                                                        prose.get("q"))
+    if not gone and not drop_prose:
+        return []
+    restore_cards(t)                                 # what was shown goes back with the rest, then the stale ones go
+    pending = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
+    commands = {str(c.get("command")) for c in gone}
+    keep = [c for c in held_cards(pending) if str(c.get("command")) not in commands]
+    prose = None if drop_prose or not pending or pending.get("card") else pending
+    if keep or prose:
+        t["heldAsk"] = held_of(keep, prose) if keep else {k: v for k, v in (prose or {}).items() if k != "cards"}
+    else:
+        t.pop("heldAsk", None)
+    return [*gone, *([{"command": str(pending.get("q")), "rule": "the orchestrator's held step", "classes":
+                       list(pending.get("classes") or [])}] if drop_prose and pending else [])]
+
+
 def held_cards(held: dict[str, Any] | None) -> list[dict[str, Any]]:
     """The unanswered cards a held step carries, each with its own command and rule (an older single-card shape is
     read as one card)."""
@@ -888,6 +917,9 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     if error := request_limit_error(req):
         return "deny", {"message": error, "by": "input limit"}
     what, more = _route(t, req)
+    from . import decisions                          # the thread's recorded decisions on this kind and resource
+    if carried := decisions.carried_route(t, req, what, more):
+        return carried
     if what == "card" and t is not None:
         quiet = unanswered_of(str(req.get("thread") or ""), str(req.get("run") or "") or grants.run_now(t), step_text(req),
                               (more.get("policy") or {}).get("classes") or ())
@@ -967,6 +999,11 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any], *, guard_only: bool = 
                 return "orchestrator", {"classes": list(v.classes), "script": more,
                                         "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
+        # a held card that named no kind of step, approved as this exact command (grants.approve_held)
+        if not v.classes and (by := grants.approved_command(t, command, run)):
+            grants.used(t, [grants.FLAGGED], run or grants.run_now(t))
+            return "allow", {"by": "approval", "approvedBy": by,
+                             "why": f"{grants.by_words(by)} approved this exact command"}
         # A standing shell permission does not cover an unclassified extra step.
         if not v.classes and (why := _step_rule(t, req, command, cwd)):
             return "allow", {"by": "rule", "why": why}

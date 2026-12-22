@@ -158,10 +158,12 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
     if flags.get("auto") or flags.get("wake") or flags.get("autoRetry") or flags.get("resumed"):
         with store.lock:                             # a thread whose question is the user's is not nudged or continued by the board
             asking = status.asks_user(tid)
+            qkey = status.question_key(store.state["threads"].get(tid) or {}) if asking else ""
         if asking:
-            store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule",
-                                "message": textrules.short(text, 200),
-                                "reason": "its question is the user's: the board's own message waits for them to write or click"})
+            store.log_decision_once({"thread": tid, "decision": "ask-kept", "source": "rule",
+                                     "message": textrules.short(text, 200),
+                                     "reason": "its question is the user's: the board's own message waits for them to write or click"},
+                                    qkey)
             return None
     with store.lock:
         if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
@@ -223,6 +225,9 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
         waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
                    or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
+        if tid == "ORCH" and not busy:
+            from . import intake         # one lane per thread: a note about a thread the intake run holds waits for it
+            busy = intake.claimed(msg)
     store.save_and_push()
     if not busy:
         runs.start_run(tid, msg)
@@ -407,7 +412,7 @@ def ensure_orch() -> bool:
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-        "model": "", "effort": "high", "tier": "ultrafast",
+        "model": "", "effort": "",      # its effort: the setting "effort"."orch" (agents.default_effort); speed: agents.thread_speed
         "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
     }
     from . import cloud
@@ -482,7 +487,9 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
-SIZES = ("small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+SIZES = ("tiny", "small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+# tiny: a chore (a status text, a label, a one-line doc fix): Sonnet by default (Haiku when the brief names it), and the
+# review gate treats it as small
 LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
 
 
@@ -497,18 +504,36 @@ def estimate_size(first: str) -> str:
     return "medium" if len(text) < 4000 else "large"
 
 
+DRAIN_FILE = "drain"      # in the data folder: the fleet tool puts it there, and this board takes no new threads (docs/fleet.md)
+
+
+class Draining(ValueError):
+    """The board has a drain marker: threads that run go on, no new thread starts."""
+
+
+def draining() -> bool:
+    return (config.DATA / DRAIN_FILE).exists()
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
-               admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, **extra: Any) -> str:
+               admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, effort: str = "",
+               own_folder: bool = False, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
     With start_when (conditions checked by startwhen.check) the thread waits to start: its first message is kept and
-    nothing runs until the board sees the conditions hold (board/startwhen.py)."""
+    nothing runs until the board sees the conditions hold (board/startwhen.py).
+    effort: the brief's own reasoning effort ('' by default: the run takes the one its size gives, agents.thread_effort);
+    a brief's ultracode comes in extra (ultracode=True).
+    own_folder: the brief named no folder (cwd is ''): the thread gets its own scratch folder under the board's data
+    folder, made here once its id is known, and removed when the thread is closed (board/scratch.py)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
+    if draining():
+        raise Draining("this board is draining: it takes no new threads until the drain marker is removed")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
     if not cloud_launch:
@@ -529,6 +554,10 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
         width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
         tid = f"T{max(nums or [0]) + 1:0{width}d}"
+        if own_folder:
+            from . import scratch
+            cwd = scratch.make(tid)
+            extra["scratch"] = {"path": cwd, "kind": "scratch"}
         where = " ".join(str(where or cwd).split())
         store.state["threads"][tid] = {
             "id": tid, "title": title[:80], "goal": goal, "where": where, "whereShort": pathlib.Path(cwd).name,
@@ -537,7 +566,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "mode": "default", "allowed": [],
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
-            "effort": "high", "tier": "ultrafast", "steering": True,
+            "effort": effort, "steering": True,      # (no "tier": its speed is agents.thread_speed)
             "created": store.now(), **extra, "uuid": str(uuid.uuid4()), "displayId": tid,
         }
         if callable(first):

@@ -10,9 +10,10 @@ PI_READ_TOOLS = "read,grep,find,ls"     # no shell, no edits: Pi answers the dec
 
 
 def thinking(e: str) -> str:
-    """An effort as pi --thinking takes it (off, minimal, low, medium, high, xhigh)."""
+    """An effort as pi --thinking takes it (off, minimal, low, medium, high, xhigh, max: pi 1.6 takes max and clamps
+    it to what the model has)."""
     e = str(e or "").strip().lower()
-    return {"max": "xhigh", "ultra": "xhigh", "none": "off"}.get(e, e) if e else "low"
+    return {"ultra": "max", "none": "off"}.get(e, e) if e else "low"
 
 
 

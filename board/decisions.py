@@ -1,6 +1,7 @@
 """The decision engine: exactly one decision for every finished run, checked against the hard rules and carried out."""
 import difflib
 import logging
+import os
 import re
 import threading
 import time
@@ -79,6 +80,32 @@ REPORT_ONLY = ("REPORT-ONLY THREAD: the board keeps this thread read-only, so it
                "When the report meets the task, decide complete; the board's accept path does the rest.")
 RESEARCH = ("RESEARCH THREAD: a live end-to-end verification is owed only for a code or config change this thread itself "
             "made; for its research or report, never order one.")
+
+# 22 Dec: next steps that were the thread's own local work (editing AGENTS.md as its brief asked, checking a doc's
+# wording, the light pre-PR check) went to the user as "only you may approve"
+LOCAL_WORK = ("LOCAL WORK IS YOURS: reading, checking a doc's wording, editing a file in the thread's own folder that its "
+              "brief asks to change (AGENTS.md too), local tests and the light pre-PR check are local work inside the "
+              "brief: continue with them and name no class of the user's for them. A path or a word in a file's text "
+              "(deploy/vps, a release note) is no step. Turning the project's own hooks on (git config core.hooksPath "
+              ".githooks) skips no check.")
+SHOWN_RELAYED = 4           # a signed supervisor's last messages to the thread the engine sees
+
+
+def relayed_lines(tid: str, msgs: list[Message], mk: str) -> list[str]:
+    """A signed supervisor's last messages to this thread: its answers count as the user's for the thread's own
+    questions and the steps the user keeps for themselves here, except what stays the user's alone (the owner's call,
+    22 Dec). Shown as the supervisor's, never as the user's words."""
+    theirs = [m for m in msgs if m.get("thread") == tid and grants.is_supervisor(m.get("principal"))
+              and m.get("state") != "deleted"][-SHOWN_RELAYED:]
+    if not theirs:
+        return []
+    return [*fence.lines("A signed supervisor's last messages to this thread, relayed for the user (oldest first)",
+                         [f"- {m.get('at')} ({m.get('principal')}): {textrules.short(m.get('text'), 300)}" for m in theirs], mk),
+            "They answer the thread's questions and approve the steps the user keeps for themselves here, as the user's "
+            "own words would: a question one of them answered is answered; never ask it again. Production of the user's "
+            "systems, pushing or merging to the main branch, money and secrets in clear stay the user's alone. Say in "
+            "REASON that the supervisor answered, never that the user did."]
+
 
 PAST_HOURS = 24            # the engine is shown its earlier decisions for the thread from this far back, not older ones
 PAST_KINDS = {*brakes.ENGINE_KINDS, *brakes.LEGACY_KINDS, "park-returned", "hold-returned", "ask-returned"}
@@ -205,6 +232,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         " at a time: a yes for one of those is used up after the run that carried it out)",
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
+        *recorded_lines(t),
         *refusal_lines(t),
         *classifier.lines(t),
         *classifier.earlier(t, mk),
@@ -219,6 +247,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "The user's own last messages to this thread (oldest first; what they put off stays put off, what they said yes "
         "to stays yes):\n" + (said or "none"),
         *put_off_lines(tid, msgs),
+        *relayed_lines(tid, msgs, mk),
         *from_others_lines(tid, msgs, time.time(), mk),
         *open_items_lines(tid, msgs),
         *fence.lines("Git, read by the board (branch and last commits; no command of yours is needed for these)",
@@ -237,6 +266,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "Reply with ONLY these lines:",
         "DECISION: " + " | ".join(kinds),
         "REASON: <ONE short sentence, at most 25 words: the policy class, the rule or the key evidence>",
+        LOCAL_WORK,
         "CLASS: <the policy class ids this decision is about, comma-separated. For continue: every class your instruction "
         "tells the agent to act on that is not the agent's own. For ask-user: the class that makes it the user's. Leave "
         "the line out when none applies>",
@@ -528,8 +558,9 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                 t0["needs"] = t0.get("asked") or ""
             if t0.get("status") == "working":
                 t0["status"] = "need"
-            store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
-                                "reason": "its question is the user's: not decided again until they write or click"})
+            store.log_decision_once({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
+                                     "reason": "its question is the user's: not decided again until they write or click"},
+                                    status.question_key(t0))
             store.save_and_push()
             return "asked"
     with store.lock:
@@ -991,6 +1022,8 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     # not done is not asked for), and the classes the engine itself named for it
     text = ". ".join([d.get("ask_user") or "", *[str(o.get("text") or "") for o in d.get("options") or []]])
     theirs = [c for c in dict.fromkeys([*declared, *useronly.affirmed(text, pol, declared)]) if policy.tier(c, pol) == policy.U]
+    if not theirs and useronly.names_listed_system(text, pol):
+        return ""         # work into a system on the production list is always the user's to send: the question goes to them (T1853)
     if not theirs:
         return "it names no step or choice the policy keeps for the user" + (
             f" (its class: {', '.join(declared)}, which the policy gives to the orchestrator or the agent)" if declared else "")
@@ -1862,6 +1895,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "continue":
         with store.lock:
             need = {} if not message or GENERIC.match(message) else grants.missing(preview, message, declared)
+        if not need and message and not GENERIC.match(message) and useronly.names_listed_system(message, policy.load()):
+            need = {"production": "a system on the production list"}        # the one hard limit, whatever the preset (T1853)
+            reason += " · it sends work into a system on the production list"
         if need:
             # B8: send the thread the part it may do; the step only the user may approve becomes a precise question
             with store.lock:
@@ -2659,6 +2695,7 @@ def mark_complete_if_ready(
     pr_ref: str = "",
     pr_verified: bool = True,
     save: bool = True,
+    finished: bool = False,
 ) -> dict[str, Any]:
     """Set complete=True (clearing stale Continue options) or immediately auto-accept when eligible.
 
@@ -2724,7 +2761,7 @@ def mark_complete_if_ready(
         raw_ld = t.get("lastDecision")
         ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
         ld_complete = ld.get("kind") == "complete"
-        if not pr_merged and not ld_complete:
+        if not pr_merged and not ld_complete and not finished:
             return {"changed": False, "complete": False, "auto_accepted": False}
 
         # Respect explicit user reopen of a previously closed thread.
@@ -2739,6 +2776,8 @@ def mark_complete_if_ready(
              and not m.get("review") and not m.get("compact")),
             None,
         )
+        if finished and not pr_merged and not ld_complete and not (last_msg or {}).get("answer"):
+            return {"changed": False, "complete": False, "auto_accepted": False}    # nothing reported: nothing to close on
         if not pr_merged and ld_complete:
             ld_at = store.ts(ld.get("at"))
             if last_msg is not None:
@@ -2907,3 +2946,265 @@ def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64) -
             repaired.append(tid)
     return repaired
 
+
+
+# ---- Recorded decisions carry over ---------------------------------------------------------------------------------
+# The owner's order (T2097): an answer the owner gave on a card, or a supervisor's relayed approval, is a standing
+# go-ahead (or a standing no) for that thread, that kind of step and that resource until the thread closes. No new
+# store: the cards are the decision records in board.db's permissions table (thread_id references threads, see
+# store.ensure_decision_threads), loaded into store.state["permissions"]; a supervisor's yes to a held step is in the
+# thread's own row (goAheads.approved). Per card the board and the engines get that thread's earlier decisions,
+# filtered by thread, kind of step (policy class) and resource (the repository, host or path the step acts on).
+
+# kinds whose yes is never carried to another step: money, real people and keys stay one step at a time (grants.PER_STEP).
+# A change to production carries only on the owner's own yes to that very kind on that thread and that resource.
+NO_CARRY = frozenset(c for c in grants.PER_STEP if c != "production") | frozenset(grants.NOT_STEPS)
+UNCLASSIFIED = ("flagged-step",)    # no class of the policy names it: the kind is the script it runs, or the command
+RECORDS_SHOWN = 12
+_SCRIPT = re.compile(r"""(?i)(?:^|[\s'"=;&|(])((?:[a-z]:)?[\w.~/\\-]*[\w-]\.(?:sh|bash|ps1|py|cmd|bat|js|ts|rb|pl))(?=$|[\s'";&|)])""")
+_URL_HOST = re.compile(r"(?i)\b(?:https?|ssh|git|sftp|ftp|rsync|s3|gs|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?)://"
+                       r"(?:[^@/\s]+@)?\[?([a-z0-9][a-z0-9.:-]*[a-z0-9])\]?")
+_USER_HOST = re.compile(r"(?i)(?<![\w/.-])[a-z_][\w.-]*@([a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*)(?=[:\s'\"]|$)")
+_REPO_FLAG = re.compile(r"(?:^|\s)(?:-R|--repo)(?:\s+|=)['\"]?([\w.-]+/[\w.-]+)")
+_REPO_URL = re.compile(r"(?i)github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?(?=$|[/\s'\"#?])")
+_CODE_HOSTS = {"github.com", "api.github.com", "www.github.com"}
+
+
+def _norm_path(raw: str, base: str = "") -> str:
+    p = str(raw or "").strip().strip("'\"")
+    if not p:
+        return ""
+    if base and not re.match(r"^(?:[/\\~]|[A-Za-z]:)", p):
+        p = os.path.join(base, p)
+    return os.path.normcase(os.path.normpath(os.path.expanduser(p))).replace("\\", "/")
+
+
+RECORDS_FROM = "decisionsFrom"          # the thread's last close: its earlier records no longer stand
+RECORDS_REVOKED = "decisionsRevoked"    # class -> when the owner took that go-ahead back on the page
+
+
+def records_end(t: Thread | dict[str, Any], what: str = "") -> None:
+    """The thread was closed (what ""), or the owner took back the go-ahead for one kind of step (what: its class): the
+    recorded decisions up to now no longer stand for it. Called by grants.closed and grants.drop_always. Under the
+    lock."""
+    if what:
+        t.setdefault(RECORDS_REVOKED, {})[what] = store.now()
+    else:
+        t[RECORDS_FROM] = store.now()
+        t.pop(RECORDS_REVOKED, None)
+
+
+def thread_of(t: Thread | dict[str, Any] | None) -> str:
+    """The thread's code (T123) for its row. Under the lock."""
+    if not t:
+        return ""
+    tid = t.get("id")
+    if isinstance(tid, str) and tid:
+        return tid
+    return next((k for k, v in (store.state.get("threads") or {}).items() if v is t), "")
+
+
+def step_resource(req: dict[str, Any], t: Thread | dict[str, Any] | None = None) -> list[str]:
+    """What the step acts on, as the decision records are filtered by: the repositories and hosts its command names;
+    a file tool's file; otherwise the folder the command runs in. Pure (no file is read)."""
+    folder = str(req.get("cwd") or (t or {}).get("cwd") or "")
+    raw = req.get("input")
+    inp: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    tool = str(req.get("tool") or "")
+    if tool in policy.FILE_TOOLS:
+        path = inp.get(policy.FILE_TOOLS[tool])
+        return [f"path:{_norm_path(path, folder)}"] if isinstance(path, str) and path.strip() else [f"tool:{tool}"]
+    command = inp.get("command") if isinstance(inp.get("command"), str) else ""
+    if not command:
+        return [f"tool:{tool}"] + ([f"folder:{_norm_path(folder)}"] if folder else [])
+    repos = {r.lower() for r in _REPO_FLAG.findall(command)} | {r.lower() for r in _REPO_URL.findall(command)}
+    hosts = {h.lower() for h in (*_URL_HOST.findall(command), *_USER_HOST.findall(command))} - _CODE_HOSTS
+    out = sorted({f"repo:{r}" for r in repos} | {f"host:{h}" for h in hosts})
+    return out or [f"folder:{_norm_path(folder)}"]
+
+
+def step_kinds(classes: list[str] | tuple[str, ...] | None, req: dict[str, Any],
+               t: Thread | dict[str, Any] | None = None) -> list[str]:
+    """The kinds of step a decision record is about: the policy's classes of the step; for a step no class names (the
+    agent's own safety check stopped it), the script files it runs, or else the command itself."""
+    ks = sorted({c for c in classes or () if c in policy.BY_ID and c not in UNCLASSIFIED and c not in grants.NOT_STEPS})
+    if ks:
+        return ks
+    folder = str(req.get("cwd") or (t or {}).get("cwd") or "")
+    command = permissions.step_text(req)
+    scripts = sorted({f"script:{_norm_path(s, folder)}" for s in _SCRIPT.findall(command)})
+    return scripts or [f"step:{' '.join(command.split())[:600]}"]
+
+
+def _who(req: dict[str, Any]) -> str:
+    """Whose answer a card's record is: "user" (the owner's click), "supervisor:<via>", or "" for the
+    policy's, a rule's and the orchestrator's own (those are no standing decision)."""
+    by = str(req.get("by") or "")
+    if by.startswith("supervisor:"):
+        return by
+    if by in ("", "user") and not req.get("auto"):
+        return "user"                                # their click on the card ("user-words" is the engine's reading
+    #                                                  of their words: it carries one run, as before)
+    return ""
+
+
+def recorded_decisions(t: Thread | dict[str, Any] | None, kinds: list[str] | None = None,
+                       resource: list[str] | None = None) -> list[dict[str, Any]]:
+    """The thread's earlier decisions on steps, oldest first: the owner's and supervisors' answers on its cards and a
+    supervisor's yes to a held step, since the thread was last closed (a no only until the owner writes to the thread
+    again: their latest word, as grants.refused; an approval the owner revoked on the page ends then). kinds/resource: only the records about one
+    of these kinds and on (at least) this resource. Under the lock."""
+    tid = thread_of(t)
+    if not tid or not t:
+        return []
+    since = store.ts(t.get(RECORDS_FROM))
+    wrote = store.ts(store.last_user_message(tid, store.state.get("messages") or []).get("at"))
+    out: list[dict[str, Any]] = []
+    for p in store.state.get("permissions") or []:
+        if p.get("thread") != tid or p.get("state") not in ("allowed", "denied") or not (who := _who(p)):
+            continue
+        at = str(p.get("decidedAt") or p.get("at") or "")
+        if since and store.ts(at) <= since:
+            continue                                 # from before the thread was last closed
+        if p["state"] == "denied" and wrote and wrote >= store.ts(at):
+            continue                                 # a no stands until the owner writes to the thread again
+        # the kinds the step was routed as, and those its card named (the orchestrator may have passed it on as one)
+        kinds_of = {k for k in p.get("kinds") or [] if isinstance(k, str)}
+        kinds_of |= set(step_kinds((p.get("policy") or {}).get("classes") or [], p, t))
+        out.append({"id": p.get("id"), "at": at, "verdict": "allow" if p["state"] == "allowed" else "deny", "by": who,
+                    "kinds": sorted(kinds_of), "resource": step_resource(p, t),
+                    "step": textrules.short(permissions.step_text(p), 200), "run": p.get("run") or ""})
+    for c, g in ((t.get("goAheads") or {}).get("approved") or {}).items():
+        if not isinstance(g, dict) or not str(g.get("by") or "").startswith("supervisor:") or c not in policy.BY_ID:
+            continue
+        at = str(g.get("at") or "")
+        if since and store.ts(at) <= since:
+            continue
+        for cmd in g.get("commands") or [g.get("step") or ""]:
+            req = {"tool": "Bash", "input": {"command": str(cmd)}, "cwd": t.get("cwd") or ""}
+            out.append({"id": "", "at": at, "verdict": "allow", "by": str(g["by"]), "kinds": [c],
+                        "resource": step_resource(req, t), "step": textrules.short(str(cmd), 200), "run": g.get("used") or ""})
+    took_back = t.get(RECORDS_REVOKED)
+    gone: dict[str, Any] = took_back if isinstance(took_back, dict) else {}
+    for r in out:
+        if r["verdict"] == "allow":                  # a go-ahead the owner took back on the page ends here too
+            r["kinds"] = [k for k in r["kinds"] if not (k in gone and store.ts(r["at"]) <= store.ts(gone[k]))]
+    out = [r for r in out if r["kinds"]]
+    out.sort(key=lambda r: store.ts(r["at"]))
+    if kinds is not None:
+        out = [r for r in out if set(r["kinds"]) & set(kinds)]
+    if resource is not None:
+        out = [r for r in out if set(resource) <= set(r["resource"])]
+    return out
+
+
+def _carries(r: dict[str, Any], kinds: set[str]) -> set[str]:
+    """The kinds an approval record stands for in a later step: never money, people or keys; a supervisor's never a
+    kind only the owner approves (production among them)."""
+    usable = (set(r["kinds"]) & kinds) - NO_CARRY
+    if r["by"] != "user":
+        usable -= set(grants.USER_ALONE)
+    return usable
+
+
+def carried_over(t: Thread | dict[str, Any] | None, req: dict[str, Any],
+                 classes: list[str] | tuple[str, ...] | None) -> dict[str, Any] | None:
+    """The thread's recorded decision that already answers this step, or None (it is decided as before). The latest
+    record about each of its kinds on its resource counts: a no stands, and a yes covers the step when every kind of it
+    has one. Returns {"verdict": "allow"|"deny", "records": [...], "why": str}. Records the step's own kinds and resource
+    on req, so its answer is a record of the same kinds later. Under the lock."""
+    if not t:
+        return None
+    kinds = step_kinds(classes, req, t)
+    resource = step_resource(req, t)
+    req["kinds"] = kinds
+    need, covered, used = set(kinds), set[str](), list[dict[str, Any]]()
+    for r in reversed(recorded_decisions(t, kinds, resource)):
+        open_kinds = (set(r["kinds"]) & need) - covered
+        if not open_kinds:
+            continue
+        if r["verdict"] == "deny":
+            return {"verdict": "deny", "records": [r],
+                    "why": f"{grants.by_words(r['by']).split(',')[0]} refused this kind of step on this thread "
+                           f"({r['at']}: {r['step']})"}
+        usable = _carries(r, open_kinds)
+        if not usable:
+            continue
+        covered |= usable
+        used.append(r)
+        if need <= covered:
+            who = sorted({grants.by_words(x["by"]).split(",")[0] for x in used})
+            return {"verdict": "allow", "records": used,
+                    "why": f"{' and '.join(who)} approved this kind of step on this thread "
+                           f"({used[0]['at']}: {used[0]['step']}); it stands until the thread closes"}
+    return None
+
+
+def carried_route(t: Thread | dict[str, Any] | None, req: dict[str, Any], what: str,
+                  more: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """permissions.route's question to the records: a step that would go to the owner's card or to the orchestrator is
+    answered by the thread's earlier decision on its kind and resource. None: route it as before. Under the lock."""
+    if what not in ("card", "orchestrator") or t is None:
+        return None
+    classes = (more.get("policy") or {}).get("classes") or more.get("classes") or []
+    got = carried_over(t, req, list(classes))
+    if not got:
+        return None
+    tagged = [c for c in classes if c in policy.BY_ID] or list(UNCLASSIFIED)
+    if got["verdict"] == "allow":
+        return "allow", {"by": "recorded", "classes": tagged, "why": got["why"]}
+    return "deny", {"by": "recorded", "classes": tagged,
+                    "message": f"Not done: {got['why']}, and that no stands until the owner writes to the thread again. Leave this step "
+                               "out in every form (another command or script that does the same), finish the rest, "
+                               "and say in your report that it was refused."}
+
+
+def standing_go_aheads(t: Thread | dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The thread's recorded approvals of policy classes that still stand (no later no of the same kind on the same
+    resource), in grants.describe's shape with standing=True and the resource. Under the lock."""
+    recs = recorded_decisions(t)
+    out: dict[str, dict[str, Any]] = {}
+    for i, r in enumerate(recs):
+        if r["verdict"] != "allow":
+            continue
+        for c in sorted(_carries(r, set(r["kinds"]))):
+            if c not in policy.BY_ID:
+                continue
+            later_no = any(x["verdict"] == "deny" and c in x["kinds"] and set(r["resource"]) & set(x["resource"])
+                           for x in recs[i + 1:])
+            if not later_no:
+                out[c] = {"class": c, "title": policy.BY_ID[c].title, "by": r["by"], "standing": True,
+                          "resource": ", ".join(r["resource"]), "why": r["step"]}
+            else:
+                out.pop(c, None)
+    return list(out.values())
+
+
+def _record_words(r: dict[str, Any]) -> str:
+    who = grants.by_words(r["by"]).split(",")[0]
+    kinds = ", ".join(policy.BY_ID[k].title if k in policy.BY_ID else k for k in r["kinds"])
+    return (f"- {r['at']}: {who} {'APPROVED' if r['verdict'] == 'allow' else 'REFUSED'} {kinds} on "
+            f"{', '.join(r['resource'])} (step: {r['step']})")
+
+
+def recorded_lines(t: Thread | dict[str, Any] | None, req: dict[str, Any] | None = None,
+                   classes: list[str] | tuple[str, ...] | None = None) -> list[str]:
+    """The thread's recorded decisions for an engine's prompt: for one step (req), only those about its kinds and on
+    its resource; without one, the thread's latest."""
+    with store.lock:
+        if req is not None:
+            recs = recorded_decisions(t, step_kinds(classes, req, t), step_resource(req, t))
+        else:
+            recs = recorded_decisions(t)
+    if not recs:
+        return []
+    return ["RECORDED DECISIONS on this thread (the owner's answers on its cards and supervisors' relayed approvals; "
+            "they stand for this thread, that kind of step and that resource until the thread closes, also in a later "
+            "run or another script):",
+            *[_record_words(r) for r in recs[-RECORDS_SHOWN:]],
+            "A step of an APPROVED kind on the same resource is approved work: allow it, and never send it to the user "
+            "or tell the agent to ask for it again. A REFUSED kind stays refused in every form until the owner writes "
+            "to the thread again. The latest record of a "
+            "kind counts. A supervisor's yes never covers a kind only the user decides, and a change to production "
+            "only carries on the user's own yes to that very kind on this thread. Money, real people and keys are "
+            "asked step by step.", ""]

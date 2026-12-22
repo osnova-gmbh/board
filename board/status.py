@@ -26,6 +26,14 @@ ASKS_USER_KINDS = ("ask-user", "pause")
 _UNSET: Any = object()
 
 
+def question_key(t: Thread) -> str:
+    """Names the question a thread asks the user (the decision that put it, and its run): what stays the same while
+    the board keeps it, and changes when the thread asks again."""
+    raw = t.get("lastDecision")
+    ld: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    return f"{ld.get('at') or ''}|{ld.get('run') or ''}|{'worktree' if t.get('localWorktreePending') else ''}"
+
+
 def asks_user(tid: str, t: Thread | None = None, *, last_msg: Any = _UNSET) -> bool:
     """The thread's open question is the user's: its last decision put a question (or a pause) to them, nothing has run,
     been queued or been written in it since, and its row still shows that question. Nothing may re-run, re-decide or
@@ -464,8 +472,9 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
             and not t.get("slotWait") and not cloud_blocked(t)):
         runnable.add("queued")
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
-            or any(m.get("thread") == tid and m.get("state") in runnable for m in messages)):
-        return "working"
+            or any(m.get("thread") == tid and m.get("state") in runnable
+                   and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in messages)):
+        return "working"                   # (a message from another board that waits for the owner's click is no work)
     if t.get("status") == "done":
         return "done"
     if snoozed:

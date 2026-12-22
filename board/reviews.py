@@ -183,12 +183,48 @@ def reviewer_engine(t=None, visual=False):
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
 
 
+def verdict_before_stop(msg: Message, final: str | None, errored: bool) -> bool:
+    """A review run that was stopped after its reviewer's whole report had been read, before the board saved the run's
+    end: the report closes with a valid VERDICT block, so the review is over and the stop only came during publication.
+    Its report is kept as the answer and handed back once; the stop still ends everything after it. A report that was
+    cut, ended in an error or has no valid verdict stays a stopped run. Under the lock."""
+    return (msg.get("state") == "stopped" and bool(msg.get("review")) and not errored and not msg.get("incomplete")
+            and bool(final) and bool(verdict_block(textrules.split_closing(final))))
+
+
 def broke_off(msg):
     """The review's run ended without a verdict by itself: failed (a limit, a sign-in, a crash) or an empty answer. A run
     the user stopped is theirs, not an engine's error."""
     if msg.get("state") == "stopped":
         return False
     return msg.get("state") != "answered" or not str(msg.get("answer") or "").strip()
+
+
+LAUNCH_TRIES = 3        # launches of one cloud review that may start no session before it is reported as "launch failed"
+NO_SESSION_LAUNCH = re.compile(r"never started a session", re.I)
+
+
+def launch_without_session(rt: Thread, msg: Message) -> bool:
+    """The cloud review's launch made a trigger but no session ever came (T1848: counted as engines exhausted, sat 9 h).
+    The engine did not fail, so nothing is marked out and no other engine is tried: the same review is launched again
+    through the launch queue, LAUNCH_TRIES times in all; after that the review is reported once as "launch failed"
+    (review_handback). True when it is queued again. Under the lock."""
+    from . import retries
+    tries = retries.count(rt, "launch") + 1
+    due = tries < LAUNCH_TRIES
+    retries.record(rt, "launch", "no-session", tries, store.now() if due else "")
+    if not due:
+        rt["launchFailed"] = True
+        return False
+    store.preserve_finished(msg, carry_authority=True)
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete", "stalled"):
+        msg.pop(key, None)
+    msg.update(state="queued", now=True)
+    rt.update(status="working", needs="")
+    store.log_decision({"thread": rt.get("reviewOf") or "", "decision": "review-launch-retry", "child": msg.get("thread"),
+                        "source": "rule", "reason": f"the review's cloud launch started no session (try {tries} of {LAUNCH_TRIES}); "
+                                                    "it is launched again through the launch queue"})
+    return True
 
 
 def engine_fallback(
@@ -207,6 +243,8 @@ def engine_fallback(
     providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
+    if rt.get("cloud") and NO_SESSION_LAUNCH.search(str(msg.get("answer") or "")):
+        return launch_without_session(rt, msg)
     if sig and continuity.model_before(tid, rt, msg, sig):
         rt["status"] = "working"
         return True                    # the account refuses the model, not the engine: the review stays on Claude
@@ -292,11 +330,40 @@ def reusable_pass(t, msg, kind):
     return cloudmerge.approved(t, msg["recoveryRepo"], msg["recoveryPr"], msg["recoveryHead"])
 
 
+def automatic(msg) -> bool:
+    """A review the board or the orchestrator started by itself (the gate, the PR sweep, PR recovery), not one a person
+    asked for on the board."""
+    return bool(msg.get("auto") or msg.get("by_orch"))
+
+
+def fixture_work(t) -> bool:
+    """The thread's work is done by the zero-cost fixture agent (a benchmark or replay run, BOARD_FIXTURE_AGENT=1)."""
+    return str(t.get("engine") or "") == engines.FIXTURE
+
+
+def skip_fixture_review(tid, t, msg, kind) -> bool:
+    """An automatic review of fixture-agent work never starts: there is no real work to judge, and every reviewer
+    engine is a real, paid one (the fixture agent itself can't review). The gate counts the kind as accepted for this
+    work, so it doesn't ask again for the same run. Under the lock."""
+    if not (automatic(msg) and fixture_work(t)):
+        return False
+    why = f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine"
+    t.setdefault("gateAccepted", {})[kind] = {"by": "board", "at": store.now(), "why": why,
+                                              "work": (reviewgate.last_work(tid) or {}).get("id", "")}
+    msg.update(state="answered", answeredAt=store.now(), answer=why[0].upper() + why[1:] + ".")
+    return True
+
+
 def spawn_review(tid, msg, kind):
     """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
         t = store.state["threads"][tid]
         revision = t.get("decisionRevision", 0)
+        skipped = skip_fixture_review(tid, t, msg, kind)
+    if skipped:
+        store.log_decision({"thread": tid, "decision": "review-skipped", "review": kind, "reason": "fixture-agent work"})
+        store.save_and_push()
+        return ""
     if msg.get("recoveryHead"):
         diff = reviewgate.pr_diff(t["cwd"], str(msg["recoveryPr"]))
         if (diff.get("head") != msg["recoveryHead"] or str(diff.get("repo")).lower() != msg["recoveryRepo"]
@@ -415,7 +482,7 @@ def spawn_review(tid, msg, kind):
             reviewLocal=bool(local), reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
             model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),
-            tier=agents.tier_of(t), steering=False, engine=engine, mode="plan")
+            steering=False, engine=engine, mode="plan")      # its speed: its own engine's default (agents.thread_speed)
         with _created:
             if not published:
                 publish(rtid)
@@ -553,9 +620,16 @@ def review_handback(rtid, t, msg):
     s["answer_id"] = msg.get("id")
     if msg.get("state") in ("answered", "stopped"):
         t.pop("reviewExhausted", None)
+        t.pop("launchFailed", None)
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
-    if t.get("reviewExhausted"):
+    if t.get("launchFailed"):
+        from . import retries
+        t.update(status="need", complete=False, reviewDone=False)
+        retries.exhaust(rtid, t, msg, "launch", "no-session", retries.count(t, "launch") or 1,
+                        f"The review of {t.get('reviewOf') or rtid} could not start a cloud session after {LAUNCH_TRIES} launches. "
+                        "Launch it again or route it.", "launch failed")
+    elif t.get("reviewExhausted"):
         from . import retries
         t.update(status="need", complete=False, reviewDone=False)
         retries.exhaust(rtid, t, msg, "review", "review-failure", len(t.get("engineTries") or []) or 1,
