@@ -149,7 +149,11 @@ class Route(unittest.TestCase):
 
     def setUp(self):
         store.state["threads"], store.state["messages"] = {}, []
-        for p in (mock.patch.object(self.web.threads.runs, "start_run"), mock.patch.object(store, "save_and_push"),
+        sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
+        import stand_in                               # the stand-in Claude CLI: no real one, no paid call
+        fake = stand_in.make_claude(pathlib.Path(tempfile.mkdtemp(prefix="bin-", dir=TMP)))
+        for p in (mock.patch.object(config, "CLAUDE", fake),
+                  mock.patch.object(self.web.threads.runs, "start_run"), mock.patch.object(store, "save_and_push"),
                   mock.patch.object(self.web.cloud, "place", return_value=(False, "a test")),
                   mock.patch.object(self.web.H, "_page_or_supervisor", return_value=True)):
             p.start()

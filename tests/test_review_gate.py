@@ -635,7 +635,7 @@ class OwnWork(unittest.TestCase):
 class SizeOnNewThreads(unittest.TestCase):
     def test_the_orchestrator_prompt_asks_for_the_size(self):
         text = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
-        self.assertIn('"size": "<tiny, small, medium, large or hierarc', text)
+        self.assertIn('"size": "<small, medium, large or hierarc', text)
         self.assertIn('Always give size: before "accept as done" the board decides', text)
 
     def test_the_endpoint_checks_and_keeps_the_size(self):
