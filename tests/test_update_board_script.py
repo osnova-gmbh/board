@@ -286,6 +286,22 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertIn("rolled back", done.stderr)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
 
+    @unittest.skipIf(WINDOWS, "update-board.sh only: the PowerShell script has its own restart path")
+    def test_an_update_that_does_not_come_up_healthy_is_rolled_back_and_the_old_board_restarted(self):
+        self.start_server()
+        old = health(self.port)["running"]
+        before = git(self.clone, "rev-parse", "HEAD")
+        # it compiles, so the syntax checks pass, but the board never starts on it
+        bad = self.push_commit({"server.py": 'raise SystemExit("this commit cannot start")\n'})
+        self.env["BOARD_UPDATE_HEALTH_TRIES"] = "5"
+        done = self.update()
+        logs = "".join(f"\n--- {f.name}\n{f.read_text(errors='replace')[-3000:]}" for f in sorted((self.data / "logs").glob("*.log")))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr + logs)
+        self.assertIn(f"health check failed on {bad[:7]}; rolled back to {before[:7]} and the board runs there again", done.stderr)
+        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(self.clone, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertEqual(health(self.port)["running"], old)
+
     @unittest.skipIf(WINDOWS, "SIGTERM is how update-board.sh stops the board; Windows ends a process without a signal")
     def test_sigterm_stops_the_board_through_its_normal_exit(self):
         self.start_server()
