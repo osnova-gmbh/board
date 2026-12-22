@@ -1935,11 +1935,10 @@
     ctx.style.left=left+"px"; ctx.style.top=top+"px";
   }
   // which agent runs a thread: claude, codex, pi or antigravity (with its model, if the thread has its own), shown in the row
-  // the model and effort its latest run asked for (a local run's command line, a cloud session's own), short: "haiku · low"
-  const runTag=t=>{ const m=String((t&&(t.cloud?t.cloudModel:t.runModel))||"").replace(/^claude-/,"").replace(/-\d[\d.-]*$/,""),
-    e=String((t&&(t.cloud?t.cloudEffort:t.runEffort))||"");
-    return m||e?`<span class="row-engine row-run" title="${esc("latest run: model "+(m||"?")+" · effort "+(e||"?")+(t.ultracode?" · ultracode asked by the brief":""))}">${esc([m,e].filter(Boolean).join(" · "))}</span>`:""; };
-  const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`+runTag(t):"")+
+  // (then the model and effort its latest run asked for: a local run's command line, a cloud session's own; "haiku · low")
+  const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`+
+    (()=>{ const m=String((t.cloud?t.cloudModel:t.runModel)||"").replace(/^claude-/,"").replace(/-\d[\d.-]*$/,""), e=String((t.cloud?t.cloudEffort:t.runEffort)||"");
+      return m||e?`<span class="row-engine row-run" title="${esc("latest run: model "+(m||"?")+" · effort "+(e||"?")+(t.ultracode?" · ultracode asked by the brief":""))}">${esc([m,e].filter(Boolean).join(" · "))}</span>`:""; })():"")+
     (t&&t.cloud?(typeof t.cloudUrl==="string"&&/^https:\/\//i.test(t.cloudUrl)?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its provider's session">cloud<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 8L8 2M3.5 2H8v4.5"/></svg></a>`:`<span class="row-engine row-cloud" title="runs in the cloud through its provider subscription">cloud</span>`):"")+
     (t&&!t.cloud&&t.localWhy?`<span class="row-engine row-local" title="${esc("runs on this PC: "+t.localWhy)}">this pc</span>`:"");   // why it isn't in the cloud, the default
   // the new-thread form: just the message, and the folder from a list of recently used ones (GET /api/folders).
