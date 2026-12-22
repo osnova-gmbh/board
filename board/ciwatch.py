@@ -36,7 +36,7 @@ NIGHTLY_REPRO_HINTS: dict[str, str] = {
     "mutation": "python -I scripts/mutation_gate.py --min-kill 85 --out mutation-report.json",
     "nightly-uat": (
         "BOARD_RECORD_WALKTHROUGH=1 BOARD_RECORD_UAT=1 pytest tests/browser/test_nightly_walkthrough.py "
-        "tests/browser/ -v && python -I scripts/gemini_video_review.py --uat-dir uat-artifacts --strict"
+        "tests/browser/ -v && python -I scripts/nightly_video_review.py --uat-dir uat-artifacts"
     ),
     "nightly-windows": "pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q",
     "nightly": "re-run the commands of the failing scheduled workflow jobs",
