@@ -9,10 +9,16 @@ ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || true)
 
 has_non_delete=0
+# A push to a feature branch runs lint, types and the tests of the touched files (--light), the same selection as CI
+# into staging; a push to main or staging keeps the wide run.
+light=1
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_sha:-}" ]; do
     [ -z "${local_sha:-}" ] && continue
     if [ "$local_sha" != "$ZERO40" ] && [ "$local_sha" != "$ZERO64" ]; then
         has_non_delete=1
+        case "${remote_ref:-}" in
+            refs/heads/main|refs/heads/staging) light=0 ;;
+        esac
         local_commit=$(git rev-parse --verify "${local_sha}^{commit}" 2>/dev/null || echo "$local_sha")
         if [ -z "$HEAD_SHA" ] || [ "$local_commit" != "$HEAD_SHA" ]; then
             echo "[pre-push] Blocked push: ref ${local_ref:-<unknown>} (${local_sha}) does not match checked-out HEAD (${HEAD_SHA:-none})." >&2
@@ -53,7 +59,9 @@ else
     exit 1
 fi
 
-if ! "$PY" "$CHECK_SCRIPT" --from-hook; then
+MODE=""
+[ "$light" -eq 1 ] && MODE="--light"
+if ! "$PY" "$CHECK_SCRIPT" --from-hook $MODE; then
     echo "[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: uv run python -I scripts/pre_pr_check.py" >&2
     echo "[pre-push] Selection and result of this run: $(git rev-parse --git-dir 2>/dev/null || echo .git)/pre-pr-evidence.json" >&2
     exit 1

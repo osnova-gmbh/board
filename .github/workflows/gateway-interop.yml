@@ -3,8 +3,9 @@ name: gateway-interop
 # Runs Board federation against the real cogit.core Go Messaging Gateway.
 # cogit-core is private, so the job needs a read-only token in the
 # COGIT_CORE_READ_TOKEN repository secret (contents: read on osnova-gmbh/cogit-core).
-# Without it (or on fork PRs, which get no secrets) the job reports that it did
-# not run instead of passing silently.
+# Without it (or on fork PRs, which get no secrets) the token job says so in a
+# warning and the step summary, and the interop job is SKIPPED: its check shows
+# as skipped (neutral), never as a success that ran nothing.
 
 on:
   pull_request:
@@ -37,23 +38,37 @@ env:
   GO_VERSION: "1.27.5"
 
 jobs:
+  token:
+    name: gateway-interop token check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - name: Check for the cogit-core token
+        id: check
+        env:
+          HAS_TOKEN: ${{ secrets.COGIT_CORE_READ_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" = "true" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "available=false" >> "$GITHUB_OUTPUT"
+          msg="Real-gateway interop NOT run: COGIT_CORE_READ_TOKEN is not available to this run (unset, or a fork PR). The gateway-interop job is skipped."
+          echo "::warning title=gateway-interop skipped::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
   gateway-interop:
     name: gateway-interop (real cogit-messaging)
+    needs: token
+    # skipped, not passed, when the token is missing: the check shows as skipped
+    if: needs.token.outputs.available == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      HAS_TOKEN: ${{ secrets.COGIT_CORE_READ_TOKEN != '' }}
     steps:
-      - name: Report missing cogit-core token
-        if: env.HAS_TOKEN != 'true'
-        run: |
-          msg="Real-gateway interop NOT run: COGIT_CORE_READ_TOKEN is not available to this run (unset, or a fork PR)."
-          echo "::warning::$msg"
-          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
-        if: env.HAS_TOKEN == 'true'
       - name: Check out cogit-core (pinned)
-        if: env.HAS_TOKEN == 'true'
         uses: actions/checkout@v4
         with:
           repository: osnova-gmbh/cogit-core
@@ -62,12 +77,10 @@ jobs:
           path: cogit-core
           persist-credentials: false
       - uses: actions/setup-go@v5
-        if: env.HAS_TOKEN == 'true'
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: cogit-core/packages/agent-messaging/go/go.sum
       - name: Build cogit-messaging and token-fixture
-        if: env.HAS_TOKEN == 'true'
         working-directory: cogit-core/packages/agent-messaging/go
         run: |
           mkdir -p "$RUNNER_TEMP/gw"
@@ -75,21 +88,17 @@ jobs:
           go build -o "$RUNNER_TEMP/gw/token-fixture" ./cmd/token-fixture
           echo "COGIT_GATEWAY_BIN_DIR=$RUNNER_TEMP/gw" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v6
-        if: env.HAS_TOKEN == 'true'
         with:
           enable-cache: true
           cache-dependency-glob: pyproject.toml
           cache-suffix: gateway-interop
       - name: Federation tests against the real gateway (must not skip)
-        if: env.HAS_TOKEN == 'true'
         run: |
           uv run --python 3.11 --with pytest pytest tests/test_federation.py -q -rs -p no:cacheprovider | tee pytest.log
           if grep -q "SKIPPED.*requires cogit-messaging" pytest.log; then
             echo "::error::the real-gateway test was skipped although the binaries were built"; exit 1
           fi
       - name: Live trial (Master + 2 VPS processes + real gateway, real faults)
-        if: env.HAS_TOKEN == 'true'
         run: uv run --python 3.11 python -I scripts/federation_live_trial/trial.py
       - name: Five-VPS fleet trial (2 boards behind their own real gateways)
-        if: env.HAS_TOKEN == 'true'
         run: uv run --python 3.11 python -I scripts/federation_live_trial/fleet5.py

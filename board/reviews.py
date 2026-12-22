@@ -292,11 +292,40 @@ def reusable_pass(t, msg, kind):
     return cloudmerge.approved(t, msg["recoveryRepo"], msg["recoveryPr"], msg["recoveryHead"])
 
 
+def automatic(msg) -> bool:
+    """A review the board or the orchestrator started by itself (the gate, the PR sweep, PR recovery), not one a person
+    asked for on the board."""
+    return bool(msg.get("auto") or msg.get("by_orch"))
+
+
+def fixture_work(t) -> bool:
+    """The thread's work is done by the zero-cost fixture agent (a benchmark or replay run, BOARD_FIXTURE_AGENT=1)."""
+    return str(t.get("engine") or "") == engines.FIXTURE
+
+
+def skip_fixture_review(tid, t, msg, kind) -> bool:
+    """An automatic review of fixture-agent work never starts: there is no real work to judge, and every reviewer
+    engine is a real, paid one (the fixture agent itself can't review). The gate counts the kind as accepted for this
+    work, so it doesn't ask again for the same run. Under the lock."""
+    if not (automatic(msg) and fixture_work(t)):
+        return False
+    why = f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine"
+    t.setdefault("gateAccepted", {})[kind] = {"by": "board", "at": store.now(), "why": why,
+                                              "work": (reviewgate.last_work(tid) or {}).get("id", "")}
+    msg.update(state="answered", answeredAt=store.now(), answer=why[0].upper() + why[1:] + ".")
+    return True
+
+
 def spawn_review(tid, msg, kind):
     """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
         t = store.state["threads"][tid]
         revision = t.get("decisionRevision", 0)
+        skipped = skip_fixture_review(tid, t, msg, kind)
+    if skipped:
+        store.log_decision({"thread": tid, "decision": "review-skipped", "review": kind, "reason": "fixture-agent work"})
+        store.save_and_push()
+        return ""
     if msg.get("recoveryHead"):
         diff = reviewgate.pr_diff(t["cwd"], str(msg["recoveryPr"]))
         if (diff.get("head") != msg["recoveryHead"] or str(diff.get("repo")).lower() != msg["recoveryRepo"]

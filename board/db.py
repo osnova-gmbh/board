@@ -2046,10 +2046,21 @@ class SqliteBoardStore:
                 raise RevisionConflict(thread_id, expected_rev=expected_rev, actual_rev=actual_rev)
             if not row:
                 return 0
-            con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (row[1],))
-            con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (row[1],))
-            con.execute("DELETE FROM threads WHERE id=?", (row[1],))
+            self._purge_thread_rows(con, row[1])
             return actual_rev
+
+    @staticmethod
+    def _purge_thread_rows(con: sqlite3.Connection, uid: str) -> None:
+        """Delete a thread with its content: its messages (bodies and their @view rows) and its permission cards. Only
+        unlinking them (thread_id NULL) kept every message body, and the next load brought them back into the state."""
+        mids = [str(r[0]) for r in con.execute("SELECT id FROM messages WHERE thread_id=?", (uid,)).fetchall()]
+        for i in range(0, len(mids), 500):
+            chunk = mids[i:i + 500]
+            con.execute(f"DELETE FROM kv WHERE key IN ({','.join('?' * len(chunk))})",  # noqa: S608
+                        ["@view:" + mid for mid in chunk])
+        con.execute("DELETE FROM messages WHERE thread_id=?", (uid,))
+        con.execute("DELETE FROM permissions WHERE thread_id=?", (uid,))
+        con.execute("DELETE FROM threads WHERE id=?", (uid,))
 
     @staticmethod
     def _thread_spend_usd(con: sqlite3.Connection, thread_id: str, body: dict[str, Any]) -> float:
@@ -2311,9 +2322,7 @@ class SqliteBoardStore:
                 if thread_id == "ORCH":
                     raise PermissionError("cannot delete reserved ORCH thread remotely")
                 if row is not None:
-                    con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (uid,))
-                    con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (uid,))
-                    con.execute("DELETE FROM threads WHERE id=?", (uid,))
+                    self._purge_thread_rows(con, uid)
                 new_rev = actual_rev + 1
                 change_seq = self._emit_change_in_tx(
                     con, thread_id, new_rev, "thread.deleted",

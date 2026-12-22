@@ -3,6 +3,7 @@ prompts, get a "compare with the batch" button, send the orchestrator notes, and
 every thread of the batch has finished.
 Run:  python -I tests\\test_batches.py
 """
+import json
 import os
 import pathlib
 import sys
@@ -596,8 +597,28 @@ class Batches(unittest.TestCase):
 
     def test_only_the_orchestrator_and_the_user_group_threads(self):
         a, b = self.new("x"), self.new("y")
-        self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=a)[0])
-        self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=None)[0])
+
+        def logged_since(size):
+            if not store.DECISIONS_LOG.exists():
+                return []
+            with open(store.DECISIONS_LOG, encoding="utf-8") as f:
+                f.seek(size)
+                return [json.loads(line) for line in f.read().splitlines() if line.strip()]
+
+        for caller, audited, who in ((a, a, "an agent other than the orchestrator"), (None, "BOARD", "a caller the board can't name")):
+            size = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+            before = (dict(store.state.get("batches") or {}), {k: store.state["threads"][k].get("batch") for k in (a, b)})
+            code, out = post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=caller)
+            self.assertEqual(403, code, out)
+            self.assertEqual("only the orchestrator and the user group threads into batches", out["error"])
+            # the refusal is audited, under the caller's thread (or BOARD for a caller the board can't name) ...
+            refused = [d for d in logged_since(size) if d.get("decision") == "agent-refused"]
+            self.assertEqual([(audited, "board", f"{who} tried to group threads at /api/threads/batch")],
+                             [(d["thread"], d["source"], d["message"]) for d in refused])
+            # ... and nothing was grouped: no batch made, no thread moved, no batch decision logged
+            self.assertEqual(before, (dict(store.state.get("batches") or {}),
+                                      {k: store.state["threads"][k].get("batch") for k in (a, b)}))
+            self.assertEqual([], [d for d in logged_since(size) if str(d.get("decision", "")).startswith("batch-")])
         self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "t"})[0])
         self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "y" * batches.TOPIC_MAX})[0])
         for bad in ({"threads": [a, "T99"], "topic": "t"}, {"threads": [a]}, {"batch": "nope", "threads": [a]},

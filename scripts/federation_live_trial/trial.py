@@ -305,4 +305,5 @@ finally:
 
 passed = sum(ok for _, ok in RESULTS)
 print(f"\nLIVE TRIAL: {passed}/{len(RESULTS)} checks passed (workdir {D})")
-sys.exit(0 if passed == len(RESULTS) else 1)
+# A run in which no check ran is a failure, not a pass.
+sys.exit(0 if RESULTS and passed == len(RESULTS) else 1)
