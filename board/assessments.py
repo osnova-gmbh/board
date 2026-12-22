@@ -60,6 +60,13 @@ def _positive_clauses(text: str) -> str:
                      if not re.match(r"(?i)^\s*(?:do not|don't|never|no|without)\b", c))
 
 
+def _assignment_messages(tid: str) -> list[dict]:
+    """The thread's own messages in order, without review, compacted or deleted ones: the assignment is the first."""
+    with store.lock:
+        return [dict(m) for m in store.state["messages"] if m.get("thread") == tid and not m.get("review")
+                and not m.get("compact") and m.get("state") != "deleted"]
+
+
 def permitted(tid: str, answer: str = "", note: str = "") -> bool:
     """Only a full, user-authored assignment can allow adverse assessment results.
 
@@ -67,11 +74,9 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
     unless it repeats that contract. This is intentionally conservative; automatic
     retry messages and agents cannot grant or revoke user scope.
     """
-    with store.lock:
-        messages = [dict(m) for m in store.state["messages"] if m.get("thread") == tid and not m.get("review")
-                    and not m.get("compact") and m.get("state") != "deleted"]
-        if not messages or not grants._mine(messages[0]):
-            return False
+    messages = _assignment_messages(tid)
+    if not messages or not grants._mine(messages[0]):
+        return False
     for m in messages:
         if not grants._mine(m):
             continue
@@ -137,8 +142,7 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
         return "assessment report lacks concrete performed evidence"
     if MISSING.search(_plain(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
         return "assessment still names missing deliverables or unsupported evidence"
-    with store.lock:
-        original = next(str(m.get("text") or "") for m in store.state["messages"] if m.get("thread") == tid)
+    original = str(_assignment_messages(tid)[0].get("text") or "")
     requested = REPORT_COUNT.search(_plain(original))
     if requested:
         reported = REPORT_COUNT.search(_plain(answer))
