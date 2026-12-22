@@ -603,6 +603,14 @@ def create(cfg, body):
     raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
 
 
+def task_fires(body):
+    """When the cloud runs the one-off task (its run_once_at, epoch seconds); a minute and a half from now if unreadable."""
+    try:
+        return datetime.datetime.strptime(body["run_once_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return time.time() + 90
+
+
 def first_turn(lines):
     """The session's first turn from its log: (tool names called, reply text, whether it ended)."""
     tools, reply = [], []
@@ -678,7 +686,11 @@ def start(cfg):
         if not trig:
             raise RuntimeError("the cloud task was not created: " + json.dumps(made)[:300])
         refused, found = "", None
+        fires = task_fires(body)
         for _ in range(40):                                   # it fires about 90 s from now
+            # reported, so the board never closes a run whose task has not fired yet as silent (22 Dec: the 20 s
+            # before the first look were the run's only quiet stretch after its launch slot, and a slow look closed it)
+            emit({"type": "board.waiting", "for": "start", "until": round(fires, 3), "why": "task start"})
             time.sleep(START_POLL)
             runs = api_json(remote(cfg["claude"], {"action": "list_runs", "trigger_id": trig})).get("data") or []
             if runs:

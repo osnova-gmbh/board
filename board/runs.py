@@ -1094,6 +1094,8 @@ def slot_clock(at: float) -> str:
 
 
 def slot_note(act: "RunActivity") -> str:
+    if act.slot_why == "task start":            # the session is made; the cloud runs its task at that time
+        return f"· waiting for the cloud task to start until {slot_clock(act.slot_until)}"
     return (f"· waiting for a cloud launch slot until {slot_clock(act.slot_until)}"
             + (" (the cloud's rate limit)" if act.slot_why == "rate limit" else " (other launches go first)"))
 
@@ -1600,7 +1602,8 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                if live and live[-1].startswith("· waiting for a cloud launch slot"):
+                slot_line = "· waiting for a cloud launch slot"
+                if live and live[-1].startswith(slot_line) and note.startswith(slot_line):
                     live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)
