@@ -33,15 +33,17 @@ def summarize_then_settle(msg: Message) -> None:
 
 
 def summary_engines(thread_eng: Any = "") -> list[str]:
-    """The engines a summary may use: the configured order for work (continuity.order), else the thread's own engine or
-    the primary one. An engine the settings left out is never started for it."""
+    """The engines a summary may use: the configured order for work (continuity.order). Without an order only Claude: it
+    is the engine a thread of the settings' "agents" runs on when that is Claude, and the one engine every board has
+    when the settings name none. Codex and Pi never write a summary unless the order lists them. [] when the thread's
+    own engine is another one."""
     configured = continuity.order("work") if continuity.enabled() else []
-    if not configured:
-        if not isinstance(config.settings().get("agents"), str):
-            # the settings name no engine at all: every engine this PC has may write the note, the paid one last
-            return continuity.paid_last([engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI])
-        configured = [str(thread_eng or "") or agents.agents_engine()]
-    return list(dict.fromkeys(configured))
+    if configured:
+        return list(dict.fromkeys(configured))
+    if not isinstance(config.settings().get("agents"), str):
+        return [engines.CLAUDE]                      # the settings name no engine at all
+    own = str(thread_eng or "") or agents.agents_engine()
+    return [engines.CLAUDE] if own == engines.CLAUDE else []
 
 
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
@@ -53,6 +55,9 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     else:
         chain = summary_engines(thread_eng)
     skipped: list[str] = []
+    if not chain:
+        own = str(thread_eng or "") or agents.agents_engine()
+        skipped.append(f"{own}: the settings give no order for summaries, and without one only Claude writes them")
     for engine in chain:
         try:
             why = ("out of the account" if continuity.is_out(engine) else continuity.over_cap(engine, tid)

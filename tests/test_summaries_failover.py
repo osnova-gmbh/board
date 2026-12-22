@@ -61,11 +61,39 @@ class SummaryFailover(unittest.TestCase):
         self.assertEqual(calls, ["claude", "antigravity"])
         self.assertIn("claude: usage limit", str(ctx.exception))
 
-    def test_with_no_engine_named_in_the_settings_claude_may_write_the_note(self):
-        settings()
-        self.assertEqual(summaries.summary_engines(""), ["claude", "codex", "antigravity", "pi"])
-        settings(agents="claude")
+    def test_without_an_order_only_claude_writes_the_note_and_never_codex_or_pi(self):
+        settings()                                           # the settings name no engine at all
         self.assertEqual(summaries.summary_engines(""), ["claude"])
+        self.assertEqual(summaries.summary_engines("codex"), ["claude"])
+        settings(agents="claude")                            # an engine named, but no order
+        self.assertEqual(summaries.summary_engines(""), ["claude"])
+        self.assertEqual(summaries.summary_engines("claude"), ["claude"])
+        settings(agents="codex")
+        for own in ("", "codex", "pi", "antigravity"):
+            self.assertEqual(summaries.summary_engines(own), [], own)
+
+    def test_a_thread_of_another_engine_without_an_order_skips_with_a_reason_and_starts_nothing(self):
+        settings(agents="claude")
+        store = summaries.store
+        with store.lock:
+            store.state["threads"]["T7"] = {"id": "T7", "engine": "codex"}
+        try:
+            with patch.object(engines, "get") as get:
+                with self.assertRaises(RuntimeError) as ctx:
+                    summaries.summary_note("report", "T7")
+        finally:
+            with store.lock:
+                store.state["threads"].pop("T7", None)
+        get.assert_not_called()
+        self.assertIn("codex: the settings give no order for summaries", str(ctx.exception))
+
+    def test_without_an_order_a_claude_that_is_out_skips_with_the_reason(self):
+        settings()
+        with patch.object(continuity, "is_out", return_value=True), patch.object(engines, "get") as get:
+            with self.assertRaises(RuntimeError) as ctx:
+                summaries.summary_note("report", "T1")
+        get.assert_not_called()
+        self.assertIn("claude: out of the account", str(ctx.exception))
 
     def test_none_left_in_the_order_says_why(self):
         settings(continuity={"enabled": True, "order": {"work": ["claude"]}})
