@@ -5,6 +5,7 @@ session and reattach to it, so launch pacing and account probes cannot mask the 
 Each board is a separate process with its own BOARD_DATA and environment-controlled watchdog times.
 """
 import datetime
+import os
 import json
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import time
 
 import pytest
 
-from test_cloud_helper import HERE, Stage
+from test_cloud_helper import HERE, Stage, wait_for
 
 IDLE = 30
 # runs.tail polls for exit every ten 0.2 s sleeps and confirms it a second later.
@@ -77,6 +78,22 @@ finally:
 """
 
 
+def replace_file(path, text):
+    """Swap a file the board reads in one step: a read sees the old content or the new, never half. Windows refuses
+    the swap while a reader has the file open for a moment."""
+    temporary = path.with_name(path.name + ".next")
+    temporary.write_text(text, encoding="utf-8")
+    end = time.monotonic() + 10
+    while True:
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.05)
+
+
 def iso(at):
     return datetime.datetime.fromtimestamp(at, datetime.UTC).isoformat(timespec="milliseconds")
 
@@ -86,8 +103,30 @@ def test_only_provider_events_reset_cloud_silence(tmp_path, scenario):
     stage = Stage(tmp_path)
     try:
         stage.helper()
+        began = time.time()
+        fake = tmp_path / "fake"
+        fake.mkdir(exist_ok=True)
+        session_file = fake / "cloud-session_watch.json"
+        session_file.write_text(json.dumps({"events": [[began, "assistant", "session began"]]}), encoding="utf-8")
+        (tmp_path / "watched.json").write_text(json.dumps({
+            "claude": stage.claude, "helper_file": stage.file, "session": "session_watch",
+            "attach_since": iso(began - 1), "text": "watch the session", "poll": POLL,
+        }), encoding="utf-8")
+        env = stage.env(BOARD_DATA=str(stage.data), BOARD_CLAUDE=stage.claude, BOARD_CANARY="0",
+                        BOARD_SETTINGS=str(tmp_path / "settings.json"), BOARD_AUTHORITY=str(tmp_path / "authority.md"),
+                        BOARD_CLOUD_IDLE_S=str(IDLE), BOARD_STALL_QUIET_S=str(QUIET),
+                        BOARD_STALL_TOOL_S=str(PERIOD + QUIET), BOARD_WATCH_EVERY_S="0.1",
+                        BOARD_CLOUD_PROBE_QUIET_S="300")
+        p = subprocess.Popen([sys.executable, "-c", BOARD, str(tmp_path)], cwd=HERE, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        stage.started.append(p)
+        # The session's timeline starts when the board first reads it, not when the test began: the board process,
+        # its runner and the helper took 27 s to start on the Windows nightly (22 Dec 2026), longer than the whole
+        # session, and the run then found the session already over on its first read.
+        wait_for(lambda: [r for r in stage.records("mcp-call") if r["action"] == "get_run_log"], 120,
+                 "the board's first read of the session")
         started = time.time()
-        session_events = [[started, "assistant", "session began"]]
+        session_events = [[began, "assistant", "session began"]]
         if scenario == "progress":
             session_events += [[started + n, "assistant", f"progress {n}"] for n in range(2, PERIOD, 2)]
         elif scenario == "tool":
@@ -98,21 +137,7 @@ def test_only_provider_events_reset_cloud_silence(tmp_path, scenario):
         else:
             session_events += [[started + PERIOD, "assistant", "session finished"],
                                [started + PERIOD + 0.1, "result", "success is_error=false — session finished"]]
-        fake = tmp_path / "fake"
-        fake.mkdir(exist_ok=True)
-        (fake / "cloud-session_watch.json").write_text(json.dumps({"events": session_events}), encoding="utf-8")
-        (tmp_path / "watched.json").write_text(json.dumps({
-            "claude": stage.claude, "helper_file": stage.file, "session": "session_watch",
-            "attach_since": iso(started - 1), "text": "watch the session", "poll": POLL,
-        }), encoding="utf-8")
-        env = stage.env(BOARD_DATA=str(stage.data), BOARD_CLAUDE=stage.claude, BOARD_CANARY="0",
-                        BOARD_SETTINGS=str(tmp_path / "settings.json"), BOARD_AUTHORITY=str(tmp_path / "authority.md"),
-                        BOARD_CLOUD_IDLE_S=str(IDLE), BOARD_STALL_QUIET_S=str(QUIET),
-                        BOARD_STALL_TOOL_S=str(PERIOD + QUIET), BOARD_WATCH_EVERY_S="0.1",
-                        BOARD_CLOUD_PROBE_QUIET_S="300")
-        p = subprocess.Popen([sys.executable, "-c", BOARD, str(tmp_path)], cwd=HERE, env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-        stage.started.append(p)
+        replace_file(session_file, json.dumps({"events": session_events}))
         stdout, stderr = p.communicate(timeout=45)
         assert p.returncode == 0, stdout + stderr
         observed = json.loads(stdout.strip().splitlines()[-1])
