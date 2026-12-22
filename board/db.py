@@ -380,6 +380,20 @@ class SqliteBoardStore:
             reason TEXT NOT NULL,
             dry_run INTEGER NOT NULL DEFAULT 0)""",
     )
+    # The fleet lifecycle (board/fleet_lifecycle.py): drains and snapshots.
+    _FLEET_LIFECYCLE_DDL = (
+        """CREATE TABLE IF NOT EXISTS fleet_drains (
+            name TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            settled_at TEXT NOT NULL DEFAULT '')""",
+        """CREATE TABLE IF NOT EXISTS fleet_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            image TEXT NOT NULL,
+            pinned_commit TEXT NOT NULL DEFAULT '',
+            taken_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS fleet_snapshots_name ON fleet_snapshots(name, id)",
+    )
     _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
 
     def __init__(self, path: Path):
@@ -492,7 +506,8 @@ class SqliteBoardStore:
                 con.commit()
 
             # Like the runs table: added when missing, no schema version to bump.
-            for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL)):
+            for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
+                               ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
                     try:
@@ -830,6 +845,36 @@ class SqliteBoardStore:
         with self._connection() as con:
             row = con.execute("SELECT action, machine, reason FROM fleet_decisions ORDER BY id DESC LIMIT 1").fetchone()
         return (row[0], row[1], row[2]) if row else None
+
+    def fleet_drain(self, name: str) -> dict[str, Any] | None:
+        """The lifecycle's drain row of one machine (board/fleet_lifecycle.py)."""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM fleet_drains WHERE name=?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def put_fleet_drain(self, name: str, now: str, *, settled: bool) -> None:
+        with self._transaction() as con:
+            con.execute("INSERT OR IGNORE INTO fleet_drains(name, started_at) VALUES (?, ?)", (name, now))
+            if settled:
+                con.execute("UPDATE fleet_drains SET settled_at=? WHERE name=? AND settled_at=''", (now, name))
+
+    def clear_fleet_drain(self, name: str) -> None:
+        with self._transaction() as con:
+            con.execute("DELETE FROM fleet_drains WHERE name=?", (name,))
+
+    def add_fleet_snapshot(self, name: str, image: str, pinned_commit: str, now: str) -> dict[str, Any]:
+        with self._transaction() as con:
+            con.row_factory = sqlite3.Row
+            cur = con.execute("INSERT INTO fleet_snapshots(name, image, pinned_commit, taken_at) VALUES (?, ?, ?, ?)",
+                              (name, image, pinned_commit, now))
+            return dict(con.execute("SELECT * FROM fleet_snapshots WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def latest_fleet_snapshot(self, name: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM fleet_snapshots WHERE name=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+        return dict(row) if row else None
 
     @staticmethod
     def read_only_launch_demand(path: Path) -> tuple[list[str], list[str]] | None:
