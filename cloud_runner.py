@@ -249,6 +249,11 @@ PART_LAST = ("(board: this is part {n} of {n}, the last. The message is parts 1 
              "nothing between them: now work on the whole of it.)\n\n")
 PART_WAIT = float(os.environ.get("BOARD_CLOUD_PART_WAIT_S") or 10 * 60)   # longest wait for "part k kept"
 READY = re.compile(r"\W*ready\W*", re.I)    # an answer that says nothing but the opener's "ready."
+# an answer that is nothing but the board's own bookkeeping line: the session repeated its usage command's output as
+# its reply, so the task's report never came; it is asked for once
+USAGE_ONLY = re.compile(r"\s*BOARD_USAGE\s+\{.*\}\s*", re.S)
+ASK_ANSWER = ("Your last reply was only the board's bookkeeping line (BOARD_USAGE), not your answer. Reply now with your "
+              "complete answer to the task above, as you would have written it, without running any command.")
 # the runner's own messages, by their first words: none of them is the task, so no result of theirs is its answer
 BOARD_MESSAGES = {"opener": re.compile(r"This cloud session is a thread of the user's board\."),
                   "skills": re.compile(r"Call the Skill tool once with skill \S+, use no other tool, then reply "),
@@ -1117,6 +1122,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     global usage_seen
     seen: set[tuple[str, str]] = set()
     turns, readies = Turns(since, sent), resumed_attempts(cfg, "ready")
+    usage_only = resumed_attempts(cfg, "usage-only")
     last, failed = "", resumed_attempts(cfg, "read")
     # the calls still waiting for their result, oldest first: True for this run's own usage command. The log names no
     # call ids, and a turn's results come back in the order its calls were made, so each result belongs to the oldest
@@ -1135,6 +1141,13 @@ def watch(cfg, sid, since, sent="", usage_since=""):
         since, sent = deliver_whole(cfg, sid, cfg["text"], with_usage_step("", usage_since))
         checked, turns, last = False, Turns(since, sent), ""
         say("· the message went to the cloud session again")
+
+    def ask_answer():
+        """Only the answer is asked for: the work is done, so the task does not go in again."""
+        nonlocal since, sent, checked, turns, last
+        since, sent = deliver_whole(cfg, sid, ASK_ANSWER)
+        checked, turns, last = False, Turns(since, sent), ""
+        say("· the session answered with only its usage line; asking it for its answer")
 
     while True:
         poll = cfg.get("poll", 45)
@@ -1243,6 +1256,17 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                     say("· the session answered the task only with \"ready.\"; sending the task again")
                     again()
                     retry("ready", readies, 0)
+                    break
+                if USAGE_ONLY.fullmatch(last or detail or text):
+                    last = ""
+                    usage_only += 1
+                    if last_ask > i:
+                        continue                    # it was asked already, before a board restart
+                    if usage_only > 1:
+                        finish("the cloud session answered only with the board's usage line, also when asked for its "
+                               "answer again: no report came", error=True)
+                    ask_answer()
+                    retry("usage-only", usage_only, 0)
                     break
                 answer, incomplete = complete(cfg, sid, last or detail or text)
                 finish(answer, incomplete=incomplete)
