@@ -2707,6 +2707,7 @@ class H(BaseHTTPRequestHandler):
             why, tuned, notes = brief.plan(engine, bool(to_cloud), body, start_model)
             if why:
                 return (400, {"error": why})
+            tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {})}
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -2752,7 +2753,7 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     **tuned, **({"briefNotes": notes} if notes else {}),
+                                     **tuned_fields,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
