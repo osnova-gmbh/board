@@ -1,0 +1,5 @@
+{"type":"board.run","engine":"antigravity","model":"gemini-4-neon","effort":"high"}
+{"type":"board.session","engine":"antigravity","id":"session-agy-local","model":"gemini-4-neon"}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"turn.completed","usage":{"input_tokens":48565343,"cached_input_tokens":42142117,"output_tokens":186059}}
+{"type":"board.finished","stopped":false}
