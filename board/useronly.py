@@ -919,12 +919,16 @@ def _part_of_a_name(s: str, m: re.Match) -> bool:
 
 
 def names_listed_system(text: str, pol: dict) -> bool:
-    """The text sends work into or acts on a system named in the policy's production list (production_names): an acting
-    verb ("deploy to", "send ... into", "migrate", "restart") in front of the name. A name only mentioned is no step.
-    A name the user opened to the orchestrator on purpose (name_deciders) is not counted."""
+    """The text asks for work on a system named in the policy's production list (production_names): an acting verb
+    ("deploy to", "send ... into", "migrate", "restart") in front of the name, read like any step: a ban ("do not touch
+    X") or a name only mentioned is none. A name the user opened to the orchestrator on purpose (name_deciders) is not
+    counted."""
     opened = pol.get("name_deciders") or {}
-    closed = {**pol, "production_names": [n for n in pol.get("production_names") or [] if n not in opened]}
-    return any(not _part_of_a_name(sentence, m) for _, sentence in _sentences(text or "") for m in _name_matches(sentence, closed))
+    names = [n for n in pol.get("production_names") or [] if n not in opened]
+    if not names or not text:
+        return False
+    with_names, without = {**pol, "production_names": names}, {**pol, "production_names": []}
+    return "production" in affirmed(text, with_names) and "production" not in affirmed(text, without)
 
 
 def _step_matches(s: str, pol: dict | None = None) -> list[re.Match]:
