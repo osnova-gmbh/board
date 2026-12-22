@@ -72,6 +72,10 @@ def _run_paths_filter(tmp_path: pathlib.Path, changed_path: str) -> str:
         ("tests/test_waits.py", False, False, True),
         ("scripts/board_env.py", False, True, False),
         ("board/winverify.py", False, True, False),
+        ("board/cloudmerge.py", False, True, False),
+        ("tests/test_cloud_merge.py", False, True, False),
+        ("board/cloudmerge_notes.py", False, False, False),
+        ("tests/test_cloud_merge_notes.py", False, False, False),
         ("static/board.js", True, False, False),
     ],
 )
