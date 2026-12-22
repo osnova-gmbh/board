@@ -1459,6 +1459,8 @@ def has_readonly_proof(answer: str, note: str = "") -> bool:
 
 def changed_no_files(tid: str, t: Thread) -> bool:
     """The thread's measured work holds no file, no non-doc path and no red CI. Not under the lock: it runs git and gh."""
+    if not t.get("cwd"):
+        return False                      # nothing can be measured: the generic proof rule applies
     measure = reviewgate.work_of(tid, t) or {}
     paths = measure.get("paths") or []
     if measure.get("files") or paths or (measure.get("ci") and measure.get("ci") != "green"):
@@ -1637,7 +1639,8 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         if not measured_operations and changed_no_files(tid, t):
             if has_readonly_proof(answer, note):
                 return "", ""
-            return "unverified", READONLY_UNPROVEN
+            if READONLY_COMMAND.search(answer or "") or READONLY_NOT_APPLICABLE.search(answer or ""):
+                return "unverified", READONLY_UNPROVEN
         return "unverified", "report does not prove live execution or verification"
     return "", ""
 
