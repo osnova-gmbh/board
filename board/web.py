@@ -43,7 +43,7 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
 # The session lives on the server: the board's one session secret (config.SESSION) is good for SESSION_LIFETIME from
-# when it was made, across restarts (its start time is kept beside it in runtime/session-issued.json, under a digest of
+# when it was made, across restarts (its start time is kept beside it in runtime/cookie-lifetime.json, under a digest of
 # the secret, never the secret itself). After that, or after POST /logout, the board makes a new secret: every copy of
 # the old cookie counts for nothing, and the page reloads and gets the new one (there is no sign-in to repeat).
 SESSION_LIFETIME = max(1, int(os.environ.get("BOARD_SESSION_LIFETIME_S") or 7 * 86400))
@@ -52,7 +52,7 @@ _session_issued: dict[str, Any] = {}
 
 
 def _session_file() -> pathlib.Path:
-    return config.DATA / "runtime" / "session-issued.json"
+    return config.DATA / "runtime" / "cookie-lifetime.json"
 
 
 def session_issued() -> float:
