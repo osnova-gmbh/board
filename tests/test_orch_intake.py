@@ -76,7 +76,8 @@ class Base(unittest.TestCase):
             store.procs.clear()
         threads.ensure_orch()
         with store.lock:
-            store.state["threads"]["ORCH"].update(cwd=str(TMP), runId="main1")
+            # a local Claude orchestrator, as these tests describe: never the engine some settings file names
+            store.state["threads"]["ORCH"].update(cwd=str(TMP), runId="main1", engine=engines.CLAUDE)
 
     def tearDown(self):
         runs.start_run, runs.spawn, engines.get(engines.CLAUDE).args = self.saved["start_run"], self.saved["spawn"], self.saved["claude_args"]
