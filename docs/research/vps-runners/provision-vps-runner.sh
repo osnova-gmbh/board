@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Provision a hardened Hetzner Cloud host for osnova-gmbh private-repo GitHub Actions runners.
+# Provision a hardened VPS host for osnova-gmbh private-repo GitHub Actions runners.
 # Run ONLY from the owner's trusted workstation or control-plane host (never from an LLM VM).
 # Fetches HCLOUD_TOKEN dynamically from Azure Key Vault; writes no secrets to disk or cloud-init.
 
@@ -9,21 +9,21 @@ usage() {
   cat <<'EOF'
 Usage:
   AZURE_KEYVAULT_NAME=<vault> HCLOUD_SSH_KEY=<key-name> \
-    ./provision-hetzner-runner.sh [--dry-run] [--reconcile-firewall] [--types cx33,cx43] [--locations nbg1,hel1,fsn1] [server-name] [cloud-init-file]
+    ./provision-vps-runner.sh [--dry-run] [--reconcile-firewall] [--types type-a,type-b] [--locations loc-a,loc-b,loc-c] [server-name] [cloud-init-file]
 
 Options:
-  --dry-run                Print planned hcloud commands without querying Azure/Hetzner or creating resources.
+  --dry-run                Print planned hcloud commands without querying Azure/VPS provider or creating resources.
   --reconcile-firewall     Replace drifted firewall rules with strict deny-all-inbound outbound-only rules.
                            Without this flag, an existing firewall with any inbound rule fails closed.
-  --types <csv>            Ordered server types to try (default: cx33,cx43; add cpx32,cpx22 if CX is sold out).
-  --locations <csv>        Ordered EU locations to try (default: nbg1,hel1,fsn1).
+  --types <csv>            Ordered server types to try (default: type-a,type-b; add type-c,type-d if the first types are sold out).
+  --locations <csv>        Ordered EU locations to try (default: loc-a,loc-b,loc-c).
 EOF
 }
 
 DRY_RUN=0
 RECONCILE_FW=0
-TYPES_CSV="cx33,cx43"
-LOCATIONS_CSV="nbg1,hel1,fsn1"
+TYPES_CSV="type-a,type-b"
+LOCATIONS_CSV="loc-a,loc-b,loc-c"
 POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
@@ -61,8 +61,8 @@ verify_firewall_json() {
 }
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
-  echo "[dry-run] Would fetch secret 'hetzner-api-token' from Azure Key Vault '${AZURE_KEYVAULT_NAME:-<AZURE_KEYVAULT_NAME>}'"
-  echo "[dry-run] Would create or verify existing Hetzner Firewall '${FW_NAME}' (fail-closed if any direction=='in' rule exists; reconcile=${RECONCILE_FW})"
+  echo "[dry-run] Would fetch secret 'vps-api-token' from Azure Key Vault '${AZURE_KEYVAULT_NAME:-<AZURE_KEYVAULT_NAME>}'"
+  echo "[dry-run] Would create or verify existing VPS provider Firewall '${FW_NAME}' (fail-closed if any direction=='in' rule exists; reconcile=${RECONCILE_FW})"
   echo "[dry-run] Candidate (type, location) order:"
   for st in "${TYPES[@]}"; do
     for loc in "${LOCATIONS[@]}"; do
@@ -83,7 +83,7 @@ for cmd in az hcloud jq; do
 done
 
 export HCLOUD_TOKEN
-HCLOUD_TOKEN="$(az keyvault secret show --vault-name "${VAULT_NAME}" --name "hetzner-api-token" --query value -o tsv)"
+HCLOUD_TOKEN="$(az keyvault secret show --vault-name "${VAULT_NAME}" --name "vps-api-token" --query value -o tsv)"
 trap 'unset HCLOUD_TOKEN' EXIT
 
 DESIRED_FW_RULES_FILE="$(mktemp)"
@@ -96,7 +96,7 @@ cat > "${DESIRED_FW_RULES_FILE}" <<'JSON'
 ]
 JSON
 
-# 1. Create or strictly verify existing Hetzner Cloud Firewall (never silently attach a drifted firewall)
+# 1. Create or strictly verify existing VPS provider firewall (never silently attach a drifted firewall)
 if ! FW_JSON="$(hcloud firewall describe "${FW_NAME}" -o json 2>/dev/null)"; then
   hcloud firewall create --name "${FW_NAME}" --rules-file "${DESIRED_FW_RULES_FILE}"
   FW_JSON="$(hcloud firewall describe "${FW_NAME}" -o json)"
@@ -119,7 +119,7 @@ if ! verify_firewall_json <<< "${FW_JSON}"; then
 fi
 
 # 2. Attempt creation across non-deprecated (type, location) pairs.
-#    Hetzner's server_types.locations[].deprecation == null checks deprecation only, NOT live stock;
+#    the provider's server_types.locations[].deprecation == null checks deprecation only, NOT live stock;
 #    live stockouts surface as resource_unavailable at create time and fall through to the next candidate.
 CREATED=0
 for st in "${TYPES[@]}"; do
@@ -156,14 +156,14 @@ done
 
 if [[ "${CREATED}" -ne 1 ]]; then
   echo "ERROR: Could not provision ${SERVER_NAME} with types [${TYPES_CSV}] in [${LOCATIONS_CSV}]." >&2
-  echo "Tip: Re-run with --types cpx32,cpx22 or inspect live stock in Hetzner Console." >&2
+  echo "Tip: Re-run with --types type-c,type-d or inspect live stock in the provider's console." >&2
   exit 1
 fi
 
-echo "Next steps (one-time bootstrap via Hetzner Web Console, then exclusively over private overlay SSH):"
+echo "Next steps (one-time bootstrap via the provider's web console, then exclusively over private overlay SSH):"
 echo "  0. Console bootstrap prerequisite (osnova-gha-runner-fw blocks all inbound TCP/22):"
-echo "       - Hetzner Ubuntu 24.04 servers created with --ssh-key have a locked root password (VNC console login fails until unlocked)."
-echo "       - Either trigger a one-time 'Reset Root Password' in Hetzner Console (and run 'passwd -l root' right after overlay SSH works),"
+echo "       - VPS provider Ubuntu 24.04 servers created with --ssh-key have a locked root password (VNC console login fails until unlocked)."
+echo "       - Either trigger a one-time 'Reset Root Password' in the provider's console (and run 'passwd -l root' right after overlay SSH works),"
 echo "         OR temporarily add a single-IP /32 inbound SSH rule for enrollment and immediately reconcile back with --reconcile-firewall."
 echo "       - Wait for cloud-init to finish before enrolling: 'cloud-init status --wait' (if using WireGuard, set OVERLAY_MODE=wireguard in cloud-init.yaml before boot)."
 echo "  1. Enroll overlay: 'tailscale up --ssh --advertise-tags=tag:gha-runner' (or configure /etc/wireguard/wg0.conf), then verify overlay SSH and run 'passwd -l root'."

@@ -447,12 +447,16 @@ def run_loop(reg: fleet.Registry, ledger: Ledger, db_path: Path, *, stop: thread
     return out
 
 
-def start_background(data_dir: Path) -> threading.Event:
-    """Run the loop on a daemon thread for a board that wants it; returns the event that stops it. Off by default:
-    until `fleet.autoscale` is true (or `fleet.dry_run`), the thread only wakes up and sleeps."""
+def start_if_enabled(data_dir: Path, raw: dict[str, Any] | None = None) -> threading.Event | None:
+    """At the board's start: run the loop on a daemon thread, but only when `fleet.autoscale` is true (read now; a
+    change takes a restart). Otherwise nothing starts, no table is made and None comes back. Returns the event that
+    stops the loop."""
+    if not settings_from(raw).autoscale:
+        return None
     db = Path(data_dir) / "board.db"
     stop = threading.Event()
     reg = fleet.Registry(db)
     threading.Thread(target=run_loop, args=(reg, Ledger(db), db), kwargs={"stop": stop}, daemon=True,
                      name="fleet-autoscale").start()
+    log.info("fleet autoscale: running (every %g min)", settings_from(raw).interval_minutes)
     return stop

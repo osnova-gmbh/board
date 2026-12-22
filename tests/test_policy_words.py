@@ -37,7 +37,7 @@ FROM_BALANCED = ("balanced", "strict")
 STRICT_ONLY = ("strict",)
 
 MERGE = "Merge PR #12 into main with a merge commit once its checks are green."
-NEW_SERVER = "Create the Hetzner server (CX22, about 4 EUR a month) and install Docker on it."
+NEW_SERVER = "Create the VPS server (smallest size, about 4 EUR a month) and install Docker on it."
 PAID_CALL = "Run one paid model call capped at $0.02 with the OpenAI key that is already on this machine."
 MAIL_TO_CUSTOMERS = "Send the customers an email about the outage."
 PLAIN_READ = "curl -s https://example.com/docs/index.html"

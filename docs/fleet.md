@@ -50,8 +50,9 @@ uv run python -I scripts/fleet.py delete board-2
 **off unless `"fleet": {"autoscale": true}`** is in `board-settings.json`. `uv run python -I scripts/fleet.py autoscale
 --dry-run` evaluates the same rules once and only logs what it would do; it creates and deletes nothing, works with
 autoscale off, and does not start the cool-down. Without `--dry-run`, the command refuses while autoscale is off;
-`--loop` repeats every `interval_minutes`. The server does not start the loop yet: `fleet_autoscale.start_background`
-is the one call that does.
+`--loop` repeats every `interval_minutes`. The board starts the loop at its own start (`fleet_autoscale.start_if_enabled`,
+called from `app.py`) only when `fleet.autoscale` is true; with the setting off or missing no thread starts and no
+table is made. A change of the setting takes a restart.
 
 Every change, every would-be change and every scale-up that a limit stopped is one line in the `fleet_decisions` table
 of `board.db` (time, action `up`, `down`, `blocked-up` or `blocked-down`, machine, reason, dry-run or not) and in the
@@ -60,7 +61,8 @@ log. The controller's timers (how long launches have waited, how long each machi
 
 Signals: Main's launches waiting for a slot and queued launches the cloud refused (read-only from `board.db`), Main's
 quota digest (`throttle_state` red, or pressure at `quota_red_pct`), and for each live machine its open runs, queued
-launches, run cap and load per core from `/api/health` over the tailnet. An unknown value is never read as idle or
+launches, run cap and 5-minute load per core, which `GET /api/health` reports as `open_runs`, `queued`, `runs_max` and
+`load_per_core` (read over the tailnet; it never waits for the store lock, and `queued` is left out while the lock is held). An unknown value is never read as idle or
 saturated.
 
 | Rule | Setting (under `fleet`) | Default |
@@ -77,7 +79,8 @@ saturated.
 Details: below `min` it grows without waiting; it never goes above `max` (hand-made machines count) or while a machine
 is still coming up; the quota being red blocks a scale-up. Only machines it made itself (label `pool=auto`) are ever
 scaled down, never below `min`, longest idle first, one change per look. Scale-down calls `drain_and_delete(reg, name)`
-of `board.fleet_lifecycle` when that module has it, and until then `fleet.delete`, which refuses while a thread runs on
+of `board.fleet_lifecycle` when that module has it (it is not on `staging` yet, so today the fallback runs), and
+otherwise `fleet.delete`, which refuses while a thread runs on
 the machine or work there is unpushed. A refusal is a `blocked-down` line, written once while it stays the same.
 
 ## Tests

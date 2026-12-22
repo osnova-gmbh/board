@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import posixpath
 import re
 import shlex
 import subprocess
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
-from board import config
+from board import config, engines
 
 # A tailnet host name: DNS labels only. Refusing anything else keeps a host from passing as an ssh option ("-o...")
 # or from carrying shell text into the remote command.
@@ -28,7 +29,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,127}$")
 SSH_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 HOME_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
-DEFAULT_NAMES = {"github": "github-token", "claude": "claude-token-{machine}", "codex": "codex-auth-{machine}"}
+DEFAULT_NAMES = {"github": "github-token", engines.CLAUDE: "claude-token-{machine}", engines.CODEX: "codex-auth-{machine}"}
 SECRETS_ENV = "/etc/board/secrets.env"
 DROP_IN = "/etc/systemd/system/board.service.d/fleet-secrets.conf"
 TIMER = "board-github-token"
@@ -125,7 +126,7 @@ class FleetSettings:
     vault: str
     ssh_user: str = "root"
     board_user: str = "board"
-    board_home: str = "/home/board"
+    board_home: str = ""  # "": the board user's home under /home, as setup-server.sh makes it
     refresh_url: str = ""
     names: dict[str, str] = dataclasses.field(default_factory=lambda: dict(DEFAULT_NAMES))
 
@@ -142,9 +143,9 @@ def fleet_settings(raw: dict[str, Any] | None = None) -> FleetSettings:
             "credentials there; there is no default, so nothing was read or pushed.")
     names = dict(DEFAULT_NAMES)
     names.update({k: str(v) for k, v in (fleet.get("secret_names") or {}).items() if k in DEFAULT_NAMES and v})
-    s = FleetSettings(vault=vault, ssh_user=str(fleet.get("ssh_user") or "root"),
-                      board_user=str(fleet.get("board_user") or "board"),
-                      board_home=str(fleet.get("board_home") or "/home/board").rstrip("/"),
+    board_user = str(fleet.get("board_user") or "board")
+    s = FleetSettings(vault=vault, ssh_user=str(fleet.get("ssh_user") or "root"), board_user=board_user,
+                      board_home=str(fleet.get("board_home") or posixpath.join("/home", board_user)).rstrip("/"),
                       refresh_url=str(fleet.get("refresh_url") or "").strip(), names=names)
     for label, v in (("fleet.ssh_user", s.ssh_user), ("fleet.board_user", s.board_user)):
         if not SSH_USER_RE.fullmatch(v):
@@ -212,21 +213,21 @@ def plan(source: VaultSource, s: FleetSettings, host: str) -> tuple[list[RemoteF
     names = {k: v.replace("{machine}", machine) for k, v in s.names.items()}
     notes: list[str] = []
     files = github_files(s, source.get(names["github"]))
-    claude = _one_line(source.get(names["claude"]), names["claude"])
+    claude = _one_line(source.get(names[engines.CLAUDE]), names[engines.CLAUDE])
     files.append(RemoteFile(SECRETS_ENV, "root", "600", f"CLAUDE_CODE_OAUTH_TOKEN={_env_quote(claude)}\n".encode(),
                             keep_others=("CLAUDE_CODE_OAUTH_TOKEN",), what="Claude token (board.service environment)"))
     files.append(RemoteFile(DROP_IN, "root", "644",
                             f"# Written by scripts/fleet_secrets.py: the engine tokens pushed from the vault\n"
                             f"[Service]\nEnvironmentFile=-{SECRETS_ENV}\n".encode(), what="board.service reads secrets.env"))
     try:
-        codex = source.get(names["codex"]).reveal()
+        codex = source.get(names[engines.CODEX]).reveal()
     except SecretNotFound:
-        notes.append(f"{names['codex']} is not in {source.name}: Codex keeps its own device sign-in on {machine}")
+        notes.append(f"{names[engines.CODEX]} is not in {source.name}: Codex keeps its own device sign-in on {machine}")
     else:
         try:
             json.loads(codex)
         except ValueError:
-            raise FleetSecretsError(f"{names['codex']} is not a Codex auth.json (not JSON)") from None
+            raise FleetSecretsError(f"{names[engines.CODEX]} is not a Codex auth.json (not JSON)") from None
         files.append(RemoteFile(f"{s.board_home}/.codex/auth.json", s.board_user, "600", codex.encode(),
                                 what="Codex sign-in (this machine's own copy)"))
     return files, notes
