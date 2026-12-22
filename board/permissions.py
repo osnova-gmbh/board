@@ -55,7 +55,7 @@ def is_secret_path(raw: object) -> bool:
 
 def mentions_secret(text: object) -> bool:
     """A glob, a search pattern or a command that names a secret file anywhere in it."""
-    return bool(SECRET_TEXT.search(policy.without_examples(str(text or ""))))
+    return bool(SECRET_TEXT.search(policy.key_text(str(text or ""))))
 
 
 def inside(cwd: object, raw: object) -> bool:
