@@ -3236,3 +3236,70 @@ def test_working_status(tmp_path):
             expect(page.locator(f'#rows [data-t="{closed}"]')).to_have_count(0)
             page.reload()
         browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("locale", ["en-US", "de-DE"])
+def test_screens_and_snooze_times_are_24h_local_once(tmp_path, width, locale):
+    long_id = "T" + "1234567890" * 4
+    msgs = [dict(id="s1", state="answered", at="2026-12-20T22:58:10Z", answeredAt="2026-12-20T23:00:20Z",
+                 text="Question s1", title="Result s1", subtitle="Export checked", summary="Totals match",
+                 answer="Full answer s1 " + "Detailed report. " * 40),
+            dict(id="s2", state="answered", at="2026-12-21T11:00:10Z", answeredAt="2026-12-21T11:00:50Z",
+                 text="Question s2", title="Result s2", subtitle="Export checked", summary="Totals match",
+                 answer="Full answer s2")]
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    state["permissions"] = []
+    state["threads"] = {long_id: dict(state["threads"]["T1"], id=long_id, status="need", run="idle", needs="",
+                                      engine="claude", driver="board", cwd=str(tmp_path),
+                                      snoozeUntil="2999-01-01T11:30:00Z"),
+                        "ORCH": state["threads"]["ORCH"]}
+    state["messages"] = [dict(thread=long_id, principal="user", **m) for m in msgs]
+    path.write_text(json.dumps(state))
+    with server(tmp_path, settings={"agents": "claude"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(base_url=url, viewport={"width": width, "height": 844}, locale=locale, timezone_id="Europe/Berlin")
+        page = ctx.new_page()
+        page.add_init_script("localStorage.setItem('board.view', 'screens')")
+        page.goto(f"/#{long_id}")
+        page.locator('[data-f="all"]').click()
+        card = page.locator(f'.scr-scroll[data-tid="{long_id}"]')
+        expect(card).to_be_visible()
+        for phase in ("before", "expanded", "reload"):
+            if phase == "expanded":
+                card.locator(".scr-full summary").click()
+                expect(card.locator(".scr-fulltext")).to_be_visible()
+                card.locator(".scr-earlier summary").click()
+                history = card.locator("[data-history-id=s1]")
+                expect(history).to_be_visible()
+                # the overnight pair: the question 23:58 on the 20th, its reply 00:00 on the 21st, once each
+                who = history.locator(".who").all_inner_texts()
+                assert re.search(r"\b23:58\b", who[0]) and re.search(r"\b00:00\b", who[1]), who
+            elif phase == "reload":
+                page.reload()
+                card = page.locator(f'.scr-scroll[data-tid="{long_id}"]')
+                expect(card).to_be_visible()
+            text = page.locator("body").inner_text()
+            assert not re.search(r"\b(AM|PM|am|pm)\b|\b24:\d\d\b|Invalid|NaN", text), (phase, text)
+            for who in card.locator(".who").all_inner_texts():
+                assert len(re.findall(r"\d\d:\d\d", who)) <= 1, who
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), phase
+            # the id button stays inside the card instead of being clipped at its edge
+            ident = page.locator(f'.scr-id[data-scr-open="{long_id}"]')
+            box = ident.bounding_box()
+            card_box = ident.locator("xpath=ancestor::*[contains(@class,'scr-top')][1]/..").bounding_box()
+            assert box and card_box and box["x"] + box["width"] <= card_box["x"] + card_box["width"] + 1, (box, card_box)
+            OUT.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=OUT / f"screens-times-{locale}-{width}-{phase}.png")
+        # the snooze control states its time on the 24-hour clock
+        page.locator('[data-f="all"]').click()
+        snooze = page.locator(f'[data-snooze-open="{long_id}"]').first
+        listed = page.request.get("/api/state").json()["threads"][long_id]
+        assert listed.get("snoozeUntil"), {k: listed.get(k) for k in ("status", "tab", "snoozeUntil")}
+        title = snooze.get_attribute("title", timeout=5000) or ""
+        assert "snoozed until" in title and not re.search(r"\b(AM|PM)\b", title, re.I), title
+        assert re.search(r"\b12:30\b", title), title
+        ctx.close()
+        browser.close()
