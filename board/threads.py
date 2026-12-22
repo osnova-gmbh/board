@@ -518,14 +518,16 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
                admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, effort: str = "",
-               **extra: Any) -> str:
+               own_folder: bool = False, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
     With start_when (conditions checked by startwhen.check) the thread waits to start: its first message is kept and
     nothing runs until the board sees the conditions hold (board/startwhen.py).
     effort: the brief's own reasoning effort ('' by default: the run takes the one its size gives, agents.thread_effort);
-    a brief's ultracode comes in extra (ultracode=True)."""
+    a brief's ultracode comes in extra (ultracode=True).
+    own_folder: the brief named no folder (cwd is ''): the thread gets its own scratch folder under the board's data
+    folder, made here once its id is known, and removed when the thread is closed (board/scratch.py)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
     if draining():
@@ -550,6 +552,10 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
         width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
         tid = f"T{max(nums or [0]) + 1:0{width}d}"
+        if own_folder:
+            from . import scratch
+            cwd = scratch.make(tid)
+            extra["scratch"] = {"path": cwd, "kind": "scratch"}
         where = " ".join(str(where or cwd).split())
         store.state["threads"][tid] = {
             "id": tid, "title": title[:80], "goal": goal, "where": where, "whereShort": pathlib.Path(cwd).name,

@@ -1,7 +1,7 @@
 """The brief of a new thread (POST /api/threads/new, and the relay that posts to it): a typed object, checked before
 anything is made. Required: title, first_message, engine, size, cloud. Optional: model, effort, ultracode, speed, goal,
-cwd, research, repos, start_when, and the board's other dispatch fields (FIELDS). An unknown field or a value of the
-wrong type is refused with an error that names the field.
+cwd or repo (or neither: the thread gets its own scratch folder), research, repos, start_when, and the board's
+other dispatch fields (FIELDS). An unknown field or a value of the wrong type is refused with an error that names the field.
 
 The page's own new-thread form is no brief: it sends the user's message and the board fills in the rest (web.py).
 
@@ -29,6 +29,7 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "goal": (str, False, None, "one sentence: what done looks like"),
     "cwd": (str, False, None, "an existing folder"),
     "research": (bool, False, None, "true or false"),
+    "repo": (str, False, None, "a GitHub repository, owner/name, instead of cwd"),
     "repos": (list, False, None, "a list of GitHub repositories"),
     "start_when": ((list, dict), False, None, "a start condition or a list of them"),
     # the board's other dispatch fields (orchestrator prompt): where it runs, batches, follow-ups, Pi's model

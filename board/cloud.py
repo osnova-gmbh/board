@@ -170,16 +170,19 @@ def _inside(path: str, base: pathlib.Path) -> bool:
     return a == b or a.startswith(b.rstrip("\\/") + os.sep)
 
 
-def needs_this_pc(cwd: str, engine: str) -> str:
+def needs_this_pc(cwd: str, engine: str, repo: str = "") -> str:
     """Why a new thread must stay on this PC, or '' when its native subscription cloud can do it: an unsupported
     remote interface, the board's own data, or a folder with no GitHub remote the
-    cloud can clone (the cloud session gets only that repository, never the PC's files)."""
+    cloud can clone (the cloud session gets only that repository, never the PC's files). repo: the brief names a GitHub
+    repository and no folder, so there is no folder to look at; with neither, the thread has only its scratch folder."""
     actual = engine_of({"engine": engine})
     if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return f"the board has no subscription cloud runner for {engine}"
-    if _inside(cwd, config.DATA):
+    if not cwd and not repo:
+        return "it names no folder or repository: it works in its own scratch folder on this PC"
+    if cwd and _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
-    if not github_url(_git(cwd, "remote", "get-url", "origin")):
+    if cwd and not github_url(_git(cwd, "remote", "get-url", "origin")):
         return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
                 "clone")
     if actual == CODEX:
@@ -214,7 +217,7 @@ def orch_place(t: dict[str, Any]) -> tuple[bool, str]:
     return True, ""
 
 
-def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
+def place(asked: Any, cwd: str, engine: str, why: Any = "", repo: str = "") -> tuple[bool, str]:
     """Where a new thread runs: (True, '') in the cloud, else (False, why it stays on this PC). asked: the request's
     "cloud" (None when it doesn't say: then the setting, and the cloud unless the work needs this PC); why: the
     caller's words for a request that says this PC."""
@@ -224,7 +227,7 @@ def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
         return False, " ".join(str(why).split())[:200]       # a declared PC dependency overrides the default
     if default_where() == "local":
         return False, "the board's setting default_where is local"
-    reason = needs_this_pc(cwd, engine)
+    reason = needs_this_pc(cwd, engine, repo)
     return (False, reason) if reason else (True, "")
 
 

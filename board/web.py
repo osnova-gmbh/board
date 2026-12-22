@@ -24,7 +24,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -1135,6 +1135,7 @@ class H(BaseHTTPRequestHandler):
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
                 t["reopenedAt"] = store.now()
+                scratch.restore(t)
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
             store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
@@ -1165,6 +1166,7 @@ class H(BaseHTTPRequestHandler):
                             orch_reason=f"probe {tid} was closed without a result")
         if to == "done":
             local_worktree.cleanup(tid)
+            scratch.cleanup(tid)
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
         if actor:
@@ -2629,11 +2631,21 @@ class H(BaseHTTPRequestHandler):
             if not first:
                 return (400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
-            if not cwd and self._page_or_supervisor():
+            # a thread names a local folder (cwd), or a GitHub repository (repo), or nothing: then it gets its own scratch
+            # folder under the board's data folder (board/scratch.py). The page's form and a supervisor, naming neither,
+            # get the board's default folder as before
+            repo = str(body.get("repo") or "").strip()
+            repo_url = cloud.github_url(repo) if repo else ""
+            if repo and not repo_url:
+                return (400, {"error": "repo is a GitHub repository: owner/name or its github.com address"})
+            if repo and cwd:
+                return (400, {"error": "give cwd (a folder) or repo (a GitHub repository), not both; further repositories "
+                                       "for a cloud thread go in repos"})
+            if not cwd and not repo and self._page_or_supervisor():
                 cwd = threads.default_folder()
-            if not cwd or not _local_path(cwd):
+            if cwd and (not _local_path(cwd)):
                 return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
-            if not pathlib.Path(cwd).is_dir():
+            if cwd and not pathlib.Path(cwd).is_dir():
                 return (400, {"error": "cwd must be an existing folder"})
             # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
             # model if it takes one ("model", or "pi_model" for Pi)
@@ -2650,7 +2662,7 @@ class H(BaseHTTPRequestHandler):
             in_cloud = None
             # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
             # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
-            to_cloud, local_why = cloud.place(body.get("cloud"), cwd, engine, body.get("local_why"))
+            to_cloud, local_why = cloud.place(body.get("cloud"), cwd, engine, body.get("local_why"), repo_url)
             if to_cloud:
                 # a cloud thread from the start (the form's "runs on", the orchestrator, or the default): set before
                 # its first run, so that run already goes to its cloud session
@@ -2659,7 +2671,12 @@ class H(BaseHTTPRequestHandler):
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
                     return (400, {"error": "repos is a list of GitHub repositories"})
                 if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-                    return (400, {"error": cloud.needs_this_pc(cwd, engine)})
+                    return (400, {"error": cloud.needs_this_pc(cwd, engine, repo_url)})
+                if not (cwd or repo_url or extra):
+                    return (400, {"error": "a cloud thread needs a GitHub repository: give repo (or repos), or cloud false "
+                                           "for a thread with only a scratch folder on this PC"})
+                if repo_url:
+                    extra = [repo_url, *[x for x in extra if cloud.github_url(x) != repo_url]]
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
                              (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
                     return (400, {"error": "cloud_model must name a model of the selected engine"})
@@ -2735,7 +2752,7 @@ class H(BaseHTTPRequestHandler):
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
             fup = body.get("follow_up_of")
-            if fup and isinstance(first, str):
+            if fup and isinstance(first, str) and cwd:
                 # a follow-up's pull request goes to the repository's integration branch (staging, where it has one),
                 # never straight into main (board/openwork.py)
                 base_line = openwork.follow_up_line(cwd)
@@ -2748,13 +2765,27 @@ class H(BaseHTTPRequestHandler):
                     followups.link(new, fup)
                     if cloud_hook is not None:
                         cloud_hook(new)
-            tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=self._message_flags(body, caller), engine=engine, model=model,
-                                     on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     effort=teffort, **({"ultracode": True} if ultracode else {}),
-                                     **({"speed": tspeed} if tspeed == "fast" else {}),
-                                     **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
-                                     **({"research": True} if research else {}))
+            # a repository for a thread that runs on this PC is cloned into the data folder first (network, no lock held)
+            made_clone = None
+            if repo_url and not to_cloud:
+                made_clone, why = scratch.clone(repo_url)
+                if made_clone is None:
+                    return (400, {"error": why})
+                cwd = made_clone["cwd"]
+            try:
+                tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
+                                         own_folder=not cwd,
+                                         **({"scratch": {"path": made_clone["path"], "kind": "clone"}} if made_clone is not None else {}),
+                                         msg_flags=self._message_flags(body, caller), engine=engine, model=model,
+                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                         effort=teffort, **({"ultracode": True} if ultracode else {}),
+                                         **({"speed": tspeed} if tspeed == "fast" else {}),
+                                         **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
+                                         **({"research": True} if research else {}))
+            except BaseException:
+                if made_clone:                   # nothing took the clone: it goes again
+                    scratch.discard(made_clone["path"])
+                raise
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             for field in skipped:

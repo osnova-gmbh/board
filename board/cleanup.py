@@ -599,9 +599,10 @@ def run_once(
         root = root or temp_root()
         with store.lock:
             state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
-        from . import local_worktree
+        from . import local_worktree, scratch
         for tid in state["threads"]:
             local_worktree.cleanup(tid)
+            scratch.cleanup(tid)
         boards = test_boards(state, root)
         stopped, still = [], set()
         for b in boards:

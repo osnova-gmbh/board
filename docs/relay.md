@@ -46,9 +46,27 @@ python scripts/relay.py post /api/threads/new '{"title": "...", "first_message":
 
 A brief is a typed object (board/brief.py): `title`, `first_message`, `engine`, `size` (small, medium, large,
 hierarchical) and `cloud` (true/false) are required; optional are `model`, `effort` (low, medium, high, xhigh, max),
-`ultracode` (true/false), `speed` (normal, fast), `goal`, `cwd`, `research`, `repos`, `start_when` and the board's other
+`ultracode` (true/false), `speed` (normal, fast), `goal`, `cwd`, `repo`, `research`, `repos`, `start_when` and the board's other
 dispatch fields (`local_why`, `cloud_model`, `cloud_env`, `skills`, `pi_model`, `topic`, `follow_up_of`, `otherwise`,
 `where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it.
+
+A thread names a local folder (`cwd`), or a GitHub repository (`repo`: `owner/name` or its github.com address), or
+nothing; `cwd` and `repo` together are refused (more repositories for a cloud thread go in `repos`).
+
+* `cwd`: the existing folder the thread works in; one that does not exist is refused.
+* `repo` with `"cloud": true`: the cloud session starts with that repository and nothing is cloned on this PC; the
+  thread's own folder is an empty scratch folder.
+* `repo` with `"cloud": false`: the board clones the repository into `data/clones/<token>/<name>` (git, with the
+  signed-in GitHub CLI as the credential for a private one) and the thread works there. A clone that fails refuses the
+  brief and leaves nothing behind.
+* neither: the thread gets its own empty folder `data/scratch/<thread>`, made when it is dispatched. A cloud thread with
+  neither needs `repos`: a cloud session without a repository cannot start.
+
+The folder the board made is recorded on the thread (`scratch`: `path`, `kind` scratch or clone). When the thread is
+closed (accepted as done, closed by relay, or discarded) the cleanup removes it: a scratch folder always, a clone only
+when it holds no changed files and every commit is on a remote branch. The hourly cleanup also removes the folder of
+a thread that was closed earlier. Reopening the thread makes the empty folder again. The page's own new-thread form and
+a supervisor that name neither still get the board's default folder.
 
 A Claude thread's model follows its size (`models.<size>`: small and medium Sonnet, large and hierarchical Opus) and
 its effort the model (`effort.<opus|sonnet|haiku>`: Opus medium, Sonnet high, Haiku high). Haiku is never chosen by
