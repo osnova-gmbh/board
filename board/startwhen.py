@@ -547,9 +547,13 @@ def mark(key: str, now_s: float) -> bool:
                     continue
                 if "at" in c and key in ("startWhen", "waitFor") and not _met_now(c, sw.get("set") or "", now_s):
                     if "forPr" not in c:
-                        c["forPr"] = for_pr(_purpose(tid, t, key))
-                        changed = True
-                    if c["forPr"] and c.get("forPrState") != "MERGED" and \
+                        # a wait whose purpose names no PR is looked at again next round: an empty note would change
+                        # the condition the user or the orchestrator set
+                        named = for_pr(_purpose(tid, t, key))
+                        if named:
+                            c["forPr"] = named
+                            changed = True
+                    if c.get("forPr") and c.get("forPrState") != "MERGED" and \
                             now_s - float(c.get("checked") or 0) >= PR_EVERY:
                         c["checked"] = now_s
                         asks.append((tid, c))
