@@ -126,6 +126,22 @@ def _handoff(pr_info: dict | None, notice: str) -> None:
         pr_info["mergeHandoff"] = notice
 
 
+def _native_owner(tid: str, thread: dict, repo: str, pr: int, info: dict, target: str) -> bool:
+    cwd = str(thread.get("cwd") or "")
+    branch = str(info.get("headRefName") or "")
+    if (not branch or PROTECTED.match(branch) or branch == target or info.get("isCrossRepository") is not False
+            or not thread.get("created") or not info.get("createdAt") or not info.get("commits")
+            or policy.repo_identity(cwd) != repo.lower() or ownbranches.claimed_elsewhere(tid, branch)):
+        return False
+    user = VIEW(["api", "user"], cwd)
+    ref = quote("refs/heads/" + branch, safe="")
+    changes = VIEW(["api", f"repos/{repo}/activity?ref={ref}&per_page=1"], cwd)
+    if not isinstance(user, dict) or not isinstance(changes, list) or not changes or not isinstance(changes[0], dict):
+        return False
+    return ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""),
+                                    activity=changes[0], target=target)
+
+
 def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = None) -> tuple[str, str]:
     """('', the landing mode) when the thread's pull request may be merged now, else (the reason, '')."""
     with store.lock:
@@ -171,12 +187,12 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     branch = str(info.get("headRefName") or "")
     unowned = (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one "
                "this thread made and pushed")
-    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not branch:
+    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not branch or branch in (target, default):
         return unowned, ""
     from . import cloud
     native = cloud.provider(t) in ("codex", "antigravity")
     if native:
-        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, "")
+        owned = _native_owner(tid, t, repo, pr, info, target)
     else:
         owned = branch in ownbranches.of(tid)
     if ownbranches.claimed_elsewhere(tid, branch):
@@ -187,8 +203,8 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if native and not owned:
         _handoff(pr_info, "not this thread’s own PR")
         return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
-                f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "
-                "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
+                f"{branch or '(unknown)'} and GitHub update for this head during a native run. PR authorship, dates and names do not prove "
+                "ownership. Use this same thread's assigned fresh feature branch or a command-reporting runner to push a branch "
                 "carrying the task commits (local execution requires the user's choice); do not replay commands or "
                 "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
                 "and matching command completion."), ""
@@ -515,14 +531,12 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
             info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
                          "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits,mergeCommit,mergedAt,url"], cwd)
             meta = VIEW(["api", f"repos/{repo}"], cwd)
-            user = VIEW(["api", "user"], cwd)
             pr_state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
             default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
             target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd) if default else ""
-            allowed_bases = {b for b in (target, default) if b}
-            if (isinstance(info, dict) and isinstance(meta, dict) and isinstance(user, dict)
+            if (isinstance(info, dict) and isinstance(meta, dict)
                     and pr_state in ("OPEN", "MERGED") and target
-                    and info.get("baseRefName") in allowed_bases):
+                    and info.get("baseRefName") == target and info.get("headRefName") not in (default, target)):
                 from . import pr_recovery
                 branch = str(info.get("headRefName") or "")
                 head = str(info.get("headRefOid") or "")
@@ -531,7 +545,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                 merged_at = str(info.get("mergedAt") or "").strip()
                 pr_url = str(info.get("url") or "").strip()
                 if cloud.provider(thread) in ("codex", "antigravity"):
-                    owned = ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
+                    owned = _native_owner(tid, thread, repo, pr, info, target)
                 else:
                     owned = (info.get("isCrossRepository") is False and not PROTECTED.match(branch)
                              and branch in ownbranches.of(tid) and not ownbranches.claimed_elsewhere(tid, branch))

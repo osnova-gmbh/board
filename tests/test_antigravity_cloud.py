@@ -444,7 +444,11 @@ for line in sys.stdin:
         tool_updates: list[dict[str, object]] = [
             {"sessionUpdate": "tool_call", "toolCallId": "call-ok", "status": "in_progress",
              "rawInput": {"CommandLine": "git push -u origin feat-agy-ok"}},
-            {"sessionUpdate": "tool_call_update", "toolCallId": "call-ok", "status": "completed"},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "call-ok", "status": "completed",
+             "rawOutput": {"exitCode": 0}},
+            {"sessionUpdate": "tool_call", "toolCallId": "call-unknown", "status": "in_progress",
+             "rawInput": {"CommandLine": "git push -u origin feat-agy-unknown"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "call-unknown", "status": "completed"},
             {"sessionUpdate": "tool_call", "toolCallId": "call-fail", "status": "in_progress",
              "rawInput": {"CommandLine": "git push -u origin feat-agy-fail"}},
             {"sessionUpdate": "tool_call_update", "toolCallId": "call-fail", "status": "failed"},
@@ -465,6 +469,7 @@ for line in sys.stdin:
         self.assertIn("call-ok", results)
         self.assertIn("call-fail", results)
         self.assertIs(results["call-ok"].get("is_error"), False)
+        self.assertIs(results["call-unknown"].get("is_error"), True)
         self.assertIs(results["call-fail"].get("is_error"), True)
 
         # Persist the exact runner log and launch binding, then run ownbranches.py unmodified.
@@ -483,9 +488,11 @@ for line in sys.stdin:
         self.assertEqual(proof_ok.get("basis"), "successful-origin-push")
         self.assertEqual(proof_ok.get("tool_id"), "call-ok")
         self.assertEqual(ownbranches.saved_push_evidence(tid, "osnova-gmbh/board", "feat-agy-fail"), {})
+        self.assertEqual(ownbranches.saved_push_evidence(tid, "osnova-gmbh/board", "feat-agy-unknown"), {})
 
         thread = {"cloud": True, "cloudProvider": "antigravity", "cwd": str(repo_dir)}
-        self.assertTrue(ownbranches.verify_cloud(
+        # A command alone lacks the GitHub push and time binding required for a PR.
+        self.assertFalse(ownbranches.verify_cloud(
             tid, thread, "osnova-gmbh/board", 888,
             {"headRefName": "feat-agy-ok", "headRefOid": "a" * 40, "isCrossRepository": False}, "",
         ))

@@ -1,4 +1,5 @@
 """Merge authorization with real Git, ownership, policy, persistence and processes; only the GitHub service is a fake `gh` executable."""
+import datetime
 import json
 import os
 import subprocess
@@ -83,7 +84,8 @@ class CloudMerge(BoardCase):
             "behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main")),
             "remote_error": self.remote_error, "hold": self.hold,
             "branch_failures": getattr(self, "branch_failures", []),
-            "branch_sleep": getattr(self, "branch_sleep", 0)}), encoding="utf-8")
+            "branch_sleep": getattr(self, "branch_sleep", 0),
+            "responses": getattr(self, "responses", [])}), encoding="utf-8")
 
     def gh_calls(self):
         return [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
@@ -660,8 +662,20 @@ class CloudMerge(BoardCase):
     def persist_native_push_evidence(self, tid="T9", run="run1"):
         """Saved launch row + the same run's log of the real commands, as the board keeps them for a native cloud run."""
         import shlex
-        launch = {"ev": "start", "thread": tid, "run": run, "repo": "osnova-gmbh/board", "cwd": str(self.repo)}
-        (self.config.DATA / "usage.jsonl").write_text(json.dumps(launch) + "\n", encoding="utf-8")
+        import time
+        started = time.time()
+        launch = {"ev": "start", "thread": tid, "run": run, "repo": "osnova-gmbh/board", "cwd": str(self.repo),
+                  "where": "cloud", "engine": "codex", "at": started - 60}
+        ended = {"ev": "end", "run": run, "end": started + 60, "outcome": "answered"}
+        (self.config.DATA / "usage.jsonl").write_text(json.dumps(launch) + "\n" + json.dumps(ended) + "\n", encoding="utf-8")
+        # GitHub's own record of that push: the signed-in account updated the branch to the PR head during the run.
+        pushed = datetime.datetime.fromtimestamp(started, datetime.UTC).isoformat()
+        self.store.state["threads"][tid]["created"] = datetime.datetime.fromtimestamp(started - 3600, datetime.UTC).isoformat()
+        self.pr.update(createdAt=pushed, author={"login": "test-user"}, commits=[{"oid": self.sha, "committedDate": pushed}])
+        self.responses = [{"match": "repos/osnova-gmbh/board/activity?ref=refs%2Fheads%2Ffeat%2Fmine", "data": [
+            {"activity_type": "push", "actor": {"login": "test-user"}, "ref": "refs/heads/feat/mine",
+             "after": self.sha, "timestamp": pushed}]}]
+        self.publish_github_state()
         events = []
         for n, args in enumerate((["switch", "-c", "feat/mine"], ["push", "-u", "origin", "feat/mine"])):
             command = shlex.join(["git", *self.config.GIT_SAFE, *args])

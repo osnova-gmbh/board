@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 @pytest.fixture
 def board(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOARD_DATA", str(tmp_path))
+    for name in list(sys.modules):
+        if name == "board" or name.startswith("board."):
+            monkeypatch.delitem(sys.modules, name)
     from board import cloudmerge
     # Other legacy suites reload board; use the modules currently attached to cloudmerge.
     ownbranches, store = cloudmerge.ownbranches, cloudmerge.store
@@ -94,6 +98,7 @@ def test_live_success_not_reopened(board):
 def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
     """Use a real git checkout and HTTP transport, retaining ownership/CI/queue logic."""
     import http.server
+    import shlex
     import subprocess
     import threading
     import urllib.request
@@ -106,43 +111,83 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
     subprocess.run(["git", *own.config.GIT_SAFE, "init", str(repo)], check=True, capture_output=True)
     subprocess.run(["git", *own.config.GIT_SAFE, "-C", str(repo), "remote", "add", "origin", "https://github.com/org/repo.git"],
                    check=True, capture_output=True)
-    # Record real successful Git commands, using a local bare transport mirror.
+    # Both real relays receive a remote client that omits command telemetry.
+    # The client reads the branch assignment from the actual delivered prompt.
+    import datetime
     import os
-    import shlex
+    import time
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fixtures.continuity.stand_in import make_python_cli
     bare = data / "origin.git"
     global_config = data / "gitconfig"
     global_config.write_text(f'[url "{bare.as_posix()}"]\n\tinsteadOf = https://github.com/org/repo.git\n')
     environment = {**os.environ, "GIT_CONFIG_GLOBAL": str(global_config), "GIT_CONFIG_NOSYSTEM": "1"}
-    events = []
-
+    subprocess.run(["git", *own.config.GIT_SAFE, "init", "--bare", str(bare)], env=environment,
+                   check=True, capture_output=True)
+    folder = data / "runs" / "T667-proof"
+    folder.mkdir(parents=True)
+    script = folder / "provider.py"
+    script.write_text(f'''import json, re, subprocess, sys
+def send(obj):
+    print(json.dumps(obj), flush=True)
+def push(prompt):
+    branch = re.search(r"feature/[0-9a-f]{{32}}", prompt)[0]
     def git(*args):
-        command = ["git", *own.config.GIT_SAFE, *args]
-        iid = str(len(events))
-        item = {"type": "command_execution", "id": iid, "command": shlex.join(command)}
-        if provider == "codex":
-            events.append({"type": "item.started", "item": item})
-        else:
-            events.append({"type": "assistant", "message": {"content": [{
-                "type": "tool_use", "name": "Bash", "id": iid, "input": {"command": item["command"]}}]}})
-        result = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, check=True)
-        if provider == "codex":
-            events.append({"type": "item.completed", "item": {
-                **item, "exit_code": result.returncode, "status": "completed"}})
-        else:
-            events.append({"type": "user", "message": {"content": [{
-                "type": "tool_result", "tool_use_id": iid, "is_error": result.returncode != 0}]}})
-        return result.stdout.strip()
-
-    git("init", "--bare", str(bare))
-    git("config", "user.name", "Evidence test")
-    git("config", "user.email", "evidence@example.test")
-    git("commit", "--allow-empty", "-m", "base")
-    git("switch", "-c", "fix/t667-cloud")
-    git("push", "origin", "fix/t667-cloud")
+        return subprocess.check_output(["git", *{own.config.GIT_SAFE!r}, "-C", {str(repo)!r}, *args], text=True).strip()
+    git("switch", "-c", branch)
+    git("-c", "user.name=Evidence", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "work")
     head = git("rev-parse", "HEAD")
-    assert git("--git-dir", str(bare), "rev-parse", "refs/heads/fix/t667-cloud") == head
+    git("push", "origin", head + ":refs/heads/" + branch)
+    return "MERGE REQUEST: org/repo#12 " + head
+if sys.argv[1] == "acp":
+    for line in sys.stdin:
+        r = json.loads(line)
+        result = {{}}
+        if r["method"] == "session/prompt":
+            params = r["params"]
+            answer = push(params["prompt"][0]["text"])
+            send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":params["sessionId"],
+                  "update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":answer}}}}}}}})
+            result = {{"stopReason":"end_turn"}}
+        send({{"jsonrpc":"2.0","id":r["id"],"result":result}})
+else:
+    send({{"type":"thread.started","thread_id":"019f0000-0000-7000-8000-0000000000aa"}})
+    send({{"type":"turn.started"}})
+    send({{"type":"item.completed","item":{{"type":"agent_message","id":"reply","text":push(sys.stdin.read())}}}})
+    send({{"type":"turn.completed","usage":{{}}}})
+''', encoding="utf-8")
+    cli = "codex" if provider == "codex" else "agy"
+    cfg = {cli: make_python_cli(folder / "bin", script, name=cli), "text": "Push the task change.",
+           "session": "019f0000-0000-7000-8000-0000000000aa" if cli == "agy" else "",
+           "stop_file": str(folder / "stop"), "cwd": str(repo)}
+    own.assign_branch(cfg, "T667", "proof")
+    branch = cfg["branch_assignment"]["branch"]
+    plan = folder / "run.json"
+    plan.write_text(json.dumps(cfg), encoding="utf-8")
+    runner = Path(__file__).resolve().parents[1] / f"{provider}_cloud_runner.py"
+    started = time.time()
+    out = subprocess.run([sys.executable, "-I", str(runner), str(plan)], env=environment, timeout=120,
+                         text=True, capture_output=True)
+    assert out.returncode == 0, (out.stdout, out.stderr)
+    events = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
+    head = subprocess.check_output(["git", *own.config.GIT_SAFE, "--git-dir", str(bare), "rev-parse",
+                                    "refs/heads/" + branch], text=True).strip()
+    # The controlling checkout can move independently of the remote runner.
+    local_git = ["git", *own.config.GIT_SAFE, "-C", str(repo)]
+    subprocess.run([*local_git, "switch", "-c", "local/unrelated"], check=True, capture_output=True)
+    subprocess.run([*local_git, "-c", "user.name=Local", "-c", "user.email=local@example.test",
+                    "commit", "--allow-empty", "-m", "Unrelated local work"], check=True, capture_output=True)
+    local_head = subprocess.check_output([*local_git, "rev-parse", "HEAD"], text=True).strip()
+    assert local_head != head
+    assert policy.head_branch(str(repo)) == "local/unrelated"
+    answers = [e.get("result") or e.get("item", {}).get("text", "") for e in events]
+    assert cloudmerge.parse("\n".join(answers)) == [("org/repo", 12, head)]
+    stamp = datetime.datetime.now(datetime.UTC).isoformat()
     (data / "usage.jsonl").write_text(json.dumps({"ev": "start", "thread": "T667", "run": "proof",
-        "cwd": str(repo), "repo": "org/repo"}))
+        "where": "cloud", "engine": provider, "at": started, "cwd": str(repo), "repo": "org/repo"}) + "\n"
+        + json.dumps({"ev": "end", "run": "proof", "end": time.time(), "outcome": "answered"}))
+    activity = {"timestamp": stamp, "actor": {"login": "owner"}, "ref": "refs/heads/" + branch,
+                "after": head, "activity_type": "branch_creation"}
     policy_file = data / "policy.json"
     policy_file.write_text(json.dumps({"repo_rules": [{"repo": "org/repo", "allow": ["admin-merge"]}]}))
     monkeypatch.setattr(policy, "POLICY_FILE", policy_file)
@@ -152,7 +197,8 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
     monkeypatch.setenv("BOARD_MERGE_QUEUE", "trunk")
     monkeypatch.setattr(policy, "PR_STATE", None)
     monkeypatch.setattr(policy, "PR_GREEN", None)
-    info = {**facts(), "headRefOid": head, "commits": [{**facts()["commits"][0], "oid": head}],
+    info = {**facts(), "headRefName": branch, "headRefOid": head, "createdAt": stamp,
+            "commits": [{"oid": head, "committedDate": stamp}],
             "state": "OPEN", "baseRefName": "develop", "comments": [],
             "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}
     received = []
@@ -166,6 +212,8 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
                 result = {}
             elif args[0] == "pr":
                 result = info
+            elif args[1].startswith("repos/org/repo/activity?"):
+                result = [activity]
             elif args[1] == "user":
                 result = {"login": "owner"}
             elif "/compare/" in args[1]:
@@ -205,29 +253,52 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
         assert not missing["ok"] and "no matching saved successful origin-push" in missing["reason"]
         assert not info["comments"] and not own.of("T667")
         (data / "T667-proof.jsonl").write_text("\n".join(json.dumps(e) for e in events))
-        assert own.saved_push_evidence("T667", "org/repo", "fix/t667-cloud")["basis"] == "successful-origin-push"
+        assert not own.saved_push_evidence("T667", "org/repo", branch)
+        for key, wrong in (("actor", {"login": "stranger"}), ("after", "a" * 40), ("ref", "refs/heads/another"),
+                           ("timestamp", "2026-01-01T00:00:00Z"), ("activity_type", "force_push")):
+            original = activity[key]
+            activity[key] = wrong
+            assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
+            activity[key] = original
+        assert not info["comments"]
         result = cloudmerge.request("T667", "org/repo", 12, head)
         assert result["ok"] and result["queued"]
+        assert own.of("T667") == {branch}
+        assert policy.head_branch(str(repo)) == "local/unrelated"
+        assert subprocess.check_output([*local_git, "rev-parse", "HEAD"], text=True).strip() == local_head
+        # Pi's initial command check has no thread context. Board evaluates the
+        # same request with the saved branch set before making its decision.
+        monkeypatch.delenv("GH_REPO", raising=False)
+        monkeypatch.delenv("GH_HOST", raising=False)
+        comment, = [args for args in received if args[:2] == ["pr", "comment"]]
+        command = shlex.join(["gh", *comment])
+        assert policy.command_verdict(command, str(repo)).action == "refuse"
+        verified = policy.command_verdict(command, str(repo), own_branches=own.of("T667"))
+        assert verified.action != "refuse", verified
+        assert policy.command_verdict(command, str(repo)).action == "refuse"
         assert info["comments"][0]["body"] == "/trunk merge"
         assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, head, result)
         assert cloudmerge.request("T667", "org/repo", 12, head)["already"]
         info["createdAt"] = "2026-01-01T00:00:00Z"
-        assert cloudmerge.request("T667", "org/repo", 12, head)["ok"]
-        info["createdAt"] = facts()["createdAt"]
+        assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
+        info["createdAt"] = stamp
+        info["commits"][0]["committedDate"] = "2026-01-01T00:00:00Z"
+        assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
+        info["commits"][0]["committedDate"] = stamp
         assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
         (data / "own-branches/T667.json").unlink()
         cloudmerge._attribute_references("T667", [("org/repo", 12)])
-        assert own.of("T667") == {"fix/t667-cloud"}
+        assert own.of("T667") == {branch}
         assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
         for unsafe in ("main", "master", "staging", "production", "prod", "release2026"):
             info["headRefName"] = unsafe
             assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
-        info["headRefName"] = "fix/t667-cloud"
+        info["headRefName"] = branch
         (data / "own-branches/T667.json").unlink()
         info["createdAt"] = "2026-01-01T00:00:00Z"
-        assert cloudmerge.request("T667", "org/repo", 12, head)["ok"]
-        info["createdAt"] = facts()["createdAt"]
-        (data / "own-branches/T9.json").write_text(json.dumps(["fix/t667-cloud"]))
+        assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
+        info["createdAt"] = stamp
+        (data / "own-branches/T9.json").write_text(json.dumps([branch]))
         assert not cloudmerge.request("T667", "org/repo", 12, head)["ok"]
         (data / "own-branches/T9.json").unlink()
         info["baseRefName"] = "staging"
