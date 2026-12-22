@@ -43,9 +43,10 @@ uv run python -I scripts/fleet.py delete board-2
   pinned commit.
 - **delete** asks the machine over SSH which threads have a live run (`scripts/running_threads.py`) and which git
   folders in the board user's home hold uncommitted changes or commits on no remote. It refuses while there is any,
-  and when it can't ask. Otherwise it only marks the machine's registry entry as deleted: the deployment folder has
-  no delete script yet, so the server itself keeps running until you remove it by hand with the hosting provider's
-  console or CLI.
+  and when it can't ask. Otherwise plain `delete` only marks the machine's registry entry as deleted: it runs no
+  delete script, so the server itself keeps running (and billing). To remove the server too, use `delete --server`
+  after a drain and a snapshot ([below](#drain-snapshot-delete-recreate)), which runs
+  `deploy/vps/server_lifecycle.py delete`.
 
 ## Drain, snapshot, delete, recreate
 
