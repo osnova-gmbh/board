@@ -2618,8 +2618,9 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
-        if t.get("status") == "done":        # a closed thread is reopened by its owner, never by an old automatic notice
-            queued = [m for m in queued if m.get("principal") == "user"]
+        if t.get("status") == "done":        # a closed thread is reopened by its owner or by a relayed supervisor order,
+                                             # never by an old automatic notice
+            queued = [m for m in queued if _orders_a_closed_thread(m)]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
         if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
@@ -2629,6 +2630,12 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
                 and float(nxt.get("sweepNext") or 0) <= now_s:
             out.append((tid, nxt))
     return out
+
+
+def _orders_a_closed_thread(m: dict) -> bool:
+    """Only an order may start queued work in a Done thread: the user's own message or a relayed supervisor order."""
+    p = str(m.get("principal") or "")
+    return p == "user" or p.startswith("supervisor:")
 
 
 SWEEP_TRIES = 3                              # starts the sweep tries for one queued message before it asks the user
