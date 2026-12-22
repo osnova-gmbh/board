@@ -680,7 +680,7 @@
   let stopConfirmOpen=false;
   const needAcceptable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
   const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!snoozed(t));
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!t.holdHard&&!snoozed(t));
   const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
   function primaryActionSpec(tab){
     if(tab==="need"){
@@ -696,7 +696,7 @@
     if(tab==="paused"){
       const list=resumableHeld();
       return {show:true,kind:"resume",targets:list,label:list.length?`resume (${list.length})`:"resume",disabled:!list.length,
-              title:list.length?`Lift user holds and resume ${list.length} paused thread${list.length>1?"s":""}`:"No user-held threads to resume"};
+              title:list.length?`Lift board holds and resume ${list.length} paused thread${list.length>1?"s":""}`:"No held threads the board may resume"};
     }
     if(tab==="waiting"){
       const list=waitingStartable();
