@@ -221,7 +221,7 @@ class Queue(unittest.TestCase):
         unit_job = doc["jobs"]["tests-unit"]
         self.assertEqual(unit_job.get("needs"), "lint")
         unit_cmd = "\n".join(str(step.get("run", "")) for step in unit_job["steps"])
-        self.assertIn("scripts/pre_pr_check.py --base HEAD^1 --list --json", unit_cmd)
+        self.assertIn("scripts/pre_pr_check.py --base HEAD^1 --light --list --json", unit_cmd)
         self.assertIn("selected_tests", unit_cmd)
         self.assertNotIn("tests/browser", unit_cmd)
 

@@ -1566,6 +1566,15 @@ def _is_high_priority_test(reasons: list[str]) -> bool:
     return _reason_priority(reasons)[0] <= 1
 
 
+LIGHT_TIER = 2   # the tests of the touched files: changed or new tests, symbol/route matches, direct imports or names
+
+
+def light_tests(test_files: list[str], reasons: dict[str, list[str]]) -> list[str]:
+    """The light selection (--light): the tests a change touches or that cover a touched file directly. Transitive
+    callers and importers (tier 3) are left to the wide run of the promotion to main."""
+    return [t for t in test_files if _reason_priority(reasons.get(t, []))[0] <= LIGHT_TIER]
+
+
 def discover_affected_tests(
     root: Path,
     merge_base: str,
@@ -2739,6 +2748,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true", help="Include tests/browser/ checks.")
     parser.add_argument("--full", action="store_true", help="Run all non-browser tests instead of only affected ones.")
     parser.add_argument(
+        "--light",
+        action="store_true",
+        help="Run lint, types and only the tests of the touched files (changed or new tests, symbol and route "
+        "matches, direct imports): no transitive callers, domain tests or browser tests. The pre-push hook uses it "
+        "for feature branches and CI for pull requests into staging; the wide run stays for main.",
+    )
+    parser.add_argument(
         "--max-tests",
         type=int,
         default=DEFAULT_MAX_TESTS,
@@ -2805,7 +2821,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if discovery.ui_changed else 1
 
     discovery = discover_affected_tests(root, merge_base)
-    require_browser = bool(args.browser or discovery.browser_tests)
+    light = bool(args.light and not args.full)
+    require_browser = bool(args.browser or (discovery.browser_tests and not light))
 
     # Resolve the coverage this run asks for BEFORE any cache lookup: a receipt is judged against it, never the reverse.
     reasons = {t: list(r) for t, r in discovery.reasons.items()}
@@ -2813,6 +2830,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.full:
         tests_to_run = all_unit_test_files(root)
         truncated = 0
+    elif light:
+        tests_to_run, truncated = light_tests(list(discovery.test_files), reasons), 0
+        print(f"[pre-pr-check] light run: {len(tests_to_run)} of {len(discovery.test_files)} affected test file(s), "
+              "the tests of the touched files; the wide run is for main.", flush=True)
     else:
         domain_added, domain_gaps = bounded_domain_tests(discovery, all_unit_test_files(root))
         for t, domain_why in domain_added.items():

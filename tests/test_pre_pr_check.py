@@ -215,6 +215,43 @@ def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: p
     assert _git(custom_hooks_repo, "config", "--local", "--get", "core.hooksPath", check=False).stdout.strip() == ""
 
 
+def test_light_selection_keeps_the_tests_of_touched_files_and_drops_transitive_ones() -> None:
+    reasons = {
+        "tests/test_new.py": ["changed test file"],
+        "tests/test_symbol.py": ["symbol compute_total"],
+        "tests/test_route.py": ["route /api/widget-ping"],
+        "tests/test_imports.py": ["imports app"],
+        "tests/test_caller.py": ["caller of app.compute_total via billing"],
+        "tests/test_text.py": ["references app.py"],
+    }
+    kept = pre_pr_check.light_tests(list(reasons), reasons)
+    assert kept == ["tests/test_new.py", "tests/test_symbol.py", "tests/test_route.py", "tests/test_imports.py"]
+    assert pre_pr_check.light_tests(["tests/test_unknown.py"], {}) == []
+
+
+def test_pre_push_hook_is_light_for_feature_branches_and_wide_for_main(tmp_path: pathlib.Path) -> None:
+    origin, local = _setup_mini_repo(tmp_path)
+    assert cloud.ensure_hooks(str(local)) is True
+    _git(local, "checkout", "-b", "feat/light-push")
+    (local / "app.py").write_text(
+        'def compute_total(value: int) -> int:\n    return value + 1\n\n\n'
+        'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong-light"\n    return "miss"\n',
+        encoding="utf-8",
+    )
+    _git(local, "commit", "-am", "light change")
+    feature = _git(local, "push", "-u", "origin", "feat/light-push", check=False, safe=False)
+    out = feature.stdout + feature.stderr
+    assert feature.returncode == 0, out
+    assert "light run" in out
+    assert _git(origin, "rev-parse", "refs/heads/feat/light-push").stdout.strip() == _git(local, "rev-parse", "HEAD").stdout.strip()
+
+    # The same tree pushed to main is judged by the wide selection: the light receipt does not cover it.
+    to_main = _git(local, "push", "origin", "HEAD:refs/heads/main", check=False, safe=False)
+    out_main = to_main.stdout + to_main.stderr
+    assert to_main.returncode == 0, out_main
+    assert "light run" not in out_main
+
+
 def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_deletes(tmp_path: pathlib.Path) -> None:
     origin, local = _setup_mini_repo(tmp_path)
     assert cloud.ensure_hooks(str(local)) is True
