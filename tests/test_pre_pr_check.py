@@ -244,8 +244,11 @@ def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_de
     )
     _git(local, "commit", "-am", "fix compute_total")
 
+    # The hook of a repository without a .venv runs the checker with the python3 on PATH; the receipt is keyed by
+    # the interpreter, so the run it should reuse is one made by that same interpreter.
+    hook_python = shutil.which("python3") or shutil.which("python") or sys.executable
     direct = subprocess.run(
-        [sys.executable, "-I", "scripts/pre_pr_check.py"],
+        [hook_python, "-I", "scripts/pre_pr_check.py"],
         cwd=local,
         capture_output=True,
         text=True,
@@ -265,6 +268,7 @@ def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_de
     allowed = _git(local, "push", "-u", "origin", "feat/pre-push-e2e", check=False, safe=False)
     assert allowed.returncode == 0, allowed.stdout + allowed.stderr
     assert "Pass cache hit" in (allowed.stdout + allowed.stderr)
+    assert "covers every requested test" in (allowed.stdout + allowed.stderr)
     head_sha = _git(local, "rev-parse", "HEAD").stdout.strip()
     assert _git(origin, "rev-parse", "refs/heads/feat/pre-push-e2e").stdout.strip() == head_sha
 
