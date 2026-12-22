@@ -2951,6 +2951,7 @@ class H(BaseHTTPRequestHandler):
                 if not req:
                     return self._json(409, {"error": "already answered"})
                 req["state"] = "allowed" if allow else "denied"
+                req["decidedAt"] = store.now()              # the stats read how long the card waited for the owner
                 if body.get("message"):
                     req["message"] = str(body.get("message"))[:2000]
                 legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file
