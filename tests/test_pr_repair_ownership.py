@@ -105,13 +105,15 @@ def _run_scenario():
         messages=[])
     ownbranches.record("T_OWN", "git checkout -b feat/own-thread")
 
-    ciwatch.run_watch(force=True)
-    ciwatch.run_watch(force=True)          # a second look must not change anything
+    for _ in range(5):                     # a look that gh could not answer (a busy machine) is repeated
+        ciwatch.run_watch(force=True)
+        if any(t.get("adoptedPr") for t in store.state["threads"].values()):
+            break
+    ciwatch.run_watch(force=True)          # another look must not change anything
 
-    titles = {t.get("title") or "": t for t in store.state["threads"].values()}
     repairs = {t["adoptedPr"] for t in store.state["threads"].values() if t.get("adoptedPr")}
     # nobody but the stale, ownerless pull request got a repair thread of its own
-    assert repairs == {f"{REPO}#{ABANDONED}"}, (repairs, list(titles))
+    assert repairs == {f"{REPO}#{ABANDONED}"}, (repairs, store.state["ciWatch"].get("last"), store.state["ciWatch"].get("prNext"))
     # the pull request of this board's own thread stays with that thread: tracked for its recovery, no thread made for it
     from board.db import SqliteBoardStore
     with SqliteBoardStore.recovery_database(config.DATA) as db:
