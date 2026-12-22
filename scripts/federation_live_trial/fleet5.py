@@ -370,4 +370,5 @@ finally:
                 p.kill()
 shutil.rmtree(D, ignore_errors=True)
 print(f"\nFLEET-5 TRIAL: {sum(R)}/{len(R)} checks passed")
-sys.exit(0 if all(R) else 1)
+# A run in which no check ran is a failure, not a pass.
+sys.exit(0 if R and all(R) else 1)
