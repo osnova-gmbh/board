@@ -572,7 +572,15 @@ def helper_call(c):
 
 def cloud_send(c):
     sid, text = arg("--cloud"), arg("-p") or ""
-    record(c, "cloud-send", text[:4000], session=sid)
+    # as `claude -p` does: without a prompt argument the prompt is read from stdin (as bytes: Windows never turns
+    # its line breaks into CRLF). "in_argv" says whether any of the text was on the command line
+    if not text or text.startswith("--"):
+        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        in_argv = False
+    else:
+        in_argv = True
+    record(c, "cloud-send", text[:4000], session=sid, in_argv=in_argv, chars=len(text),
+           argv_chars=len(" ".join(sys.argv[1:])))
     if limited(c):
         print(json.dumps({"ok": False, "error": c.get("notice") or "limit"}))
         return

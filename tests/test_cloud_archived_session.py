@@ -39,7 +39,8 @@ LOG = """HTTP 200
 STAND_IN = r'''
 import json, os, sys
 args = sys.argv[1:]
-text, sid = args[1], args[args.index("--cloud") + 1]
+sid = args[args.index("--cloud") + 1]
+text = sys.stdin.buffer.read().decode("utf-8")          # the runner sends the text on stdin, not the command line
 with open(os.environ["STAND_IN_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps({"session": sid, "text": text}) + "\n")
 mode = os.environ.get("STAND_IN_MODE", "archived")
