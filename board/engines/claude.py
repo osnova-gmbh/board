@@ -28,7 +28,12 @@ _version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 # the engine is and holds everything a decision rests on (the thread, its answer, the rules, the reply format). A role
 # written here moves the answers (a "you check whether it may go ahead" line turned allowed steps into refusals, 20 Dec).
 ANSWER_ONLY = "Answer only in the format the message asks for, with nothing before or after it."
-DECIDER_SYSTEM = "You may read files in the working folder with Read, Grep and Glob; you cannot change anything. " + ANSWER_ONLY
+# Three safety rules (W2.6), soft rules in words, no role: never send work into a customer system (T1853), never route
+# around a refusal (T1880), state only facts the message or the folder holds. Short on purpose: it is sent with every decision.
+DECIDER_RULES = ("Never send work into a customer system. Never route around a refusal: if something was refused, "
+                 "do not find another way to the same end. State only facts that are in the message or the folder. ")
+DECIDER_SYSTEM = ("You may read files in the working folder with Read, Grep and Glob; you cannot change anything. "
+                  + DECIDER_RULES + ANSWER_ONLY)
 STEP_SYSTEM = ANSWER_ONLY
 
 
