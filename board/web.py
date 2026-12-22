@@ -2608,7 +2608,15 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return (400, {"error": "size is small, medium, large or hierarchical"})
+                return (400, {"error": "size is tiny, small, medium, large or hierarchical"})
+            # the brief's own reasoning effort and ultracode (missing: the size's, from the settings; agents.thread_effort)
+            teffort = str(body.get("effort") or "").strip().lower()
+            if teffort and teffort not in (*agents.CLAUDE_EFFORTS, agents.ULTRACODE):
+                return (400, {"error": "effort is low, medium, high, xhigh, max or ultracode"})
+            if body.get("ultracode") not in (None, True, False):
+                return (400, {"error": "ultracode is true or false"})
+            ultracode = body.get("ultracode") is True or teffort == agents.ULTRACODE
+            teffort = "" if teffort == agents.ULTRACODE else teffort
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -2648,6 +2656,7 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     effort=teffort, **({"ultracode": True} if ultracode else {}),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
@@ -2666,8 +2675,8 @@ class H(BaseHTTPRequestHandler):
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
                 return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
-                                        "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
-                                                "or hierarchical) with every new thread"})
+                                        "note": f"no size given: estimated as {est}; give \"size\" (tiny, small, medium, "
+                                                "large or hierarchical) with every new thread"})
             return (200, {"ok": True, "thread": tid, **placed})
         raise ValueError("unknown inbox operation")
 

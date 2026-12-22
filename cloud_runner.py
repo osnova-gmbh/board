@@ -897,6 +897,15 @@ def start(cfg):
     if check:
         opener = SKILL_OPENER.format(skill=check["skill"])
         tools.append("Skill")
+    context = {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
+               "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}
+    if cfg.get("ultracode"):
+        # a brief's ultracode: xhigh and the Workflow tool; the "ultracode" key only where the board's setting says the
+        # cloud takes it (not documented for cloud sessions), else the session runs at xhigh
+        tools.append("Workflow")
+        context["effort"] = "max" if context["effort"] == "max" else "xhigh"
+        if cfg.get("ultracode_context"):
+            context["ultracode"] = True
     at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90)
     body = {"name": cfg["name"][:90], "enabled": True, "clear_mcp_connections": True,
             "run_once_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -904,8 +913,7 @@ def start(cfg):
                                    "events": [{"data": {"message": {"content": opener, "role": "user"},
                                                         "parent_tool_use_id": None, "session_id": "", "type": "user",
                                                         "uuid": str(uuid.uuid4())}}],
-                                   "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
-                                                       "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
+                                   "session_context": context}}}
     launch = cfg.get("launch_file")
     first = clock()                              # this launch's place in the board's queue: when it was first asked for
     busy = resumed_attempts(cfg, "session-refused")
