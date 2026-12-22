@@ -34,6 +34,8 @@ def _run(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, st
     try:
         p = subprocess.run([gh_bin, *args], cwd=cwd or None, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return -1, "", "timed out"
     except (OSError, subprocess.SubprocessError):
         return -1, "", ""
     return p.returncode, p.stdout or "", p.stderr or ""
@@ -133,18 +135,23 @@ def _limited(err: str, kind: str) -> None:
             _note_rate("graphql" if kind == "graphql" else "core", 0, r["limit"], r["reset"])
 
 
-def call(caller: str, args: list[str], *, cwd: str | None = None, timeout: float = 30) -> str | None:
-    """gh's output, or None when gh could not tell, or the caller waits for the limit (then nothing is asked)."""
+def call_with_error(caller: str, args: list[str], *, cwd: str | None = None, timeout: float = 30) -> tuple[str | None, str]:
+    """(gh's output, "") or (None, what gh said went wrong); a caller that waits for the limit gets "rate limit wait"."""
     kind = kind_of(args)
     if waits(caller, kind):
         _count(caller, "skipped")
-        return None
+        return None, "rate limit wait"
     rc, out, err = RUNNER(list(args), cwd, timeout)
     _count(caller, kind)
     if rc != 0:
         _limited(err, kind)
-        return None
-    return out
+        return None, (err or out or "").strip()
+    return out, ""
+
+
+def call(caller: str, args: list[str], *, cwd: str | None = None, timeout: float = 30) -> str | None:
+    """gh's output, or None when gh could not tell, or the caller waits for the limit (then nothing is asked)."""
+    return call_with_error(caller, args, cwd=cwd, timeout=timeout)[0]
 
 
 def json_call(caller: str, args: list[str], *, cwd: str | None = None, timeout: float = 30, ttl: float = 0,

@@ -338,6 +338,7 @@ def main() -> None:
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
     from . import delivery
+    cloudturns.resume_abandons()                  # abandonments saved before a failed save or a restart finish now
     delivery.backfill()                           # reads guard/request.json outside store.lock
     with store.lock:
         cloud_checks = [(_tid, dict(_t)) for _tid, _t in store.state["threads"].items()

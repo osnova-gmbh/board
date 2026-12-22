@@ -39,6 +39,7 @@ MISSING = re.compile(r"(?i)\b(?:missing|undelivered|unwritten|unfinished|unsuppo
 MISSING_EVIDENCE = re.compile(r"(?i)\b(?:missing|unsupported)\s+(?:evidence|citations?)\b"
                               r"|\b(?:evidence|citations?|claims?)\s+(?:is\s+|are\s+)?(?:missing|unsupported)\b")
 DELIVERY_WORDS = re.compile(r"(?i)\b(?:reports?|deliverables?|artifacts?|citations?|required|LEFT|DONE|NEEDS YOU|GOAL REACHED)\b")
+REPORT_FILE = re.compile(r"[\w][\w./-]*\.md\b")
 COUNTS = {word: i for i, word in enumerate(('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'))}
 REPORT_COUNT = re.compile(r"(?i)\b(?:deliver(?:ed)?|provid(?:e|ed)|produc(?:e|ed)|writ(?:e|ten))\s*:?\s+(?:all\s+)?"
                           r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+reports?\b")
@@ -50,14 +51,32 @@ CONTEXT = ("ASSESSMENT CONTRACT: The recorded user assignment explicitly request
 
 
 def _plain(text: str) -> str:
-    # Outside-text fences, markdown examples and quotations cannot confer scope.
-    text = re.sub(r"(?s)<<UNTRUSTED\b[^\n]*>>.*?<<END\b[^\n]*>>", "", text)
+    # Markdown examples and quotations cannot confer scope.
     return textrules._unquoted_text(text).replace("**", "").replace("__", "")
+
+
+def _assignment_text(text: str) -> str:
+    # Fenced outside text is dropped only from the user's assignment: in a report a forged fence would hide a change,
+    # a missing report or a readiness claim from every check.
+    return _plain(re.sub(r"(?s)<<UNTRUSTED\b[^\n]*>>.*?<<END\b[^\n]*>>", "", text))
+
+
+def _raw(text: str) -> str:
+    # A report's own fences, quotations and code blocks cannot confer scope, but they cannot hide a change, a
+    # missing report or a readiness claim from a veto either: the vetoes read the report as written.
+    return text.replace("**", "").replace("__", "")
 
 
 def _positive_clauses(text: str) -> str:
     return "\n".join(c for c in re.split(r"[.!?;,\n]|\b(?:but|then|also)\b", text, flags=re.I)
                      if not re.match(r"(?i)^\s*(?:do not|don't|never|no|without)\b", c))
+
+
+def _assignment_messages(tid: str) -> list[dict]:
+    """The thread's own messages in order, without review, compacted or deleted ones: the assignment is the first."""
+    with store.lock:
+        return [dict(m) for m in store.state["messages"] if m.get("thread") == tid and not m.get("review")
+                and not m.get("compact") and m.get("state") != "deleted"]
 
 
 def permitted(tid: str, answer: str = "", note: str = "") -> bool:
@@ -67,15 +86,13 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
     unless it repeats that contract. This is intentionally conservative; automatic
     retry messages and agents cannot grant or revoke user scope.
     """
-    with store.lock:
-        messages = [dict(m) for m in store.state["messages"] if m.get("thread") == tid and not m.get("review")
-                    and not m.get("compact") and m.get("state") != "deleted"]
-        if not messages or not grants._mine(messages[0]):
-            return False
+    messages = _assignment_messages(tid)
+    if not messages or not grants._mine(messages[0]):
+        return False
     for m in messages:
         if not grants._mine(m):
             continue
-        task = _plain(str(m.get("text") or ""))
+        task = _assignment_text(str(m.get("text") or ""))
         if m is not messages[0] and re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", task):
             continue
         if not READ_ONLY.search(task) or not ADVERSE_ALLOWED.search(task):
@@ -84,7 +101,7 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
         positive = _positive_clauses(str(m.get("text") or ""))
         if ACTION.search(positive) or REQUIRED_TRIAL.search(positive):
             return False
-    report = _positive_clauses(_plain(answer + "\n" + note))
+    report = _positive_clauses(_raw(answer + "\n" + note))
     return not bool(CHANGED.search(report) or READY.search(report))
 
 
@@ -135,18 +152,25 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
         return textrules.not_finished(answer, note)
     if not evidence(answer):
         return "assessment report lacks concrete performed evidence"
-    if MISSING.search(_plain(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
+    if MISSING.search(_raw(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
         return "assessment still names missing deliverables or unsupported evidence"
-    with store.lock:
-        original = next(str(m.get("text") or "") for m in store.state["messages"] if m.get("thread") == tid)
-    requested = REPORT_COUNT.search(_plain(original))
+    original = str(_assignment_messages(tid)[0].get("text") or "")
+    assignment = _assignment_text(original)
+    requested = REPORT_COUNT.search(assignment)
     if requested:
-        reported = REPORT_COUNT.search(_plain(answer))
         def count(match: re.Match[str]) -> int:
             value = match[1].lower()
             return int(value) if value.isdigit() else COUNTS[value]
-        if not reported or count(reported) < count(requested):
+        # Any claim in the report may state the delivered count; the largest one counts.
+        reported = max((count(m) for m in REPORT_COUNT.finditer(_plain(answer))), default=0)
+        if reported < count(requested):
             return "assessment has not delivered the requested report count"
+        # A count is a claim: when the assignment lists the report files, each one must appear in the report.
+        listed = re.split(r"\n\s*\n", assignment[requested.end():], maxsplit=1)[0]
+        written = _plain(answer).lower()
+        missing = [n for n in dict.fromkeys(REPORT_FILE.findall(listed)) if n.lower() not in written]
+        if missing:
+            return "assessment has not delivered the requested reports: " + ", ".join(missing)
     # Closing fields and unlabelled unfinished obligations still veto completion.
     # The original contract forbids operational work and requires no live trial.
     return textrules._open_items(_delivery_text(answer), _delivery_text(note))

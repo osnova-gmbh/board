@@ -206,9 +206,7 @@ def run(cfg: dict[str, Any]) -> int:
                 request = cloudturns.claim(cfg)
                 break
             except OSError as exc:
-                cause = exc.__cause__
-                if (attempt == 3 or not isinstance(cause, sqlite3.OperationalError)
-                        or getattr(cause, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                if attempt == 3 or not _busy(exc):
                     raise
                 emit({"type": "board.claim-wait", "attempt": attempt + 1})
                 time.sleep(0.25 * (attempt + 1))
@@ -262,8 +260,26 @@ def run(cfg: dict[str, Any]) -> int:
         emit({"type": "result", "is_error": True,
               "result": "the run ended with an error: " + (reason or f"Codex cloud exited {result} without completing")})
         return result or 1
-    cloudturns.completed(request)
+    # The remote turn completed and its answer is relayed: only the local record is left. A board.db write lock
+    # (Board saving) must not turn paid, finished work into a failed run; the record is retried as the claim is,
+    # never the cloud command. If it still cannot be written the guard stays active and blocks any replay.
+    for attempt in range(4):
+        try:
+            cloudturns.completed(request)
+            return 0
+        except OSError as exc:
+            if attempt == 3 or not _busy(exc):
+                raise
+            emit({"type": "board.complete-wait", "attempt": attempt + 1})
+            time.sleep(0.25 * (attempt + 1))
     return 0
+
+
+def _busy(exc: OSError) -> bool:
+    """board.db was busy or locked by another writer (board/db.py wraps SQLite's error in an OSError)."""
+    cause = exc.__cause__
+    return (isinstance(cause, sqlite3.OperationalError)
+            and getattr(cause, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 
 
 def main() -> int:
