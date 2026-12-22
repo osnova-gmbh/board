@@ -159,7 +159,11 @@ def card_class(t: dict[str, Any], card: dict[str, Any], *, may_orch: bool | None
         command = inp["command"]
         if PROTECTED_IN_COMMAND.search(command) or DELETES.search(command):
             return "permission-owner"
-        if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(command, cwd) and own_pushes(t, command):
+        # A feature-push policy class does not establish ownership of its destination.
+        owns_targets = own_pushes(t, command)
+        if not owns_targets and policy.branches_pushed(command):
+            return "permission-owner"
+        if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(command, cwd) and owns_targets:
             return "permission-own-folder"
     if may_orch or (may_orch is None and classes == ["change-credentials"] and reads
                     and all(policy.inside_folder(p, cwd) for p in reads)):
@@ -178,7 +182,8 @@ def own_pushes(t: dict[str, Any], command: str) -> bool:
     from . import ownbranches
     tid = str(t.get("id") or "")
     mine = set(ownbranches.of(tid)) | {str(t.get("branch") or "")} - {""}
-    return all(b in mine and b.lower() not in SHARED_BRANCHES for b in pushed)
+    return all(b in mine and b.lower() not in SHARED_BRANCHES
+               and not ownbranches.claimed_elsewhere(tid, b) for b in pushed)
 
 
 def _last_msg(tid: str, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -259,6 +264,10 @@ def _routine_class(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], 
         return "continue-parked"
     last = _last_msg(tid, messages)
     if last and last.get("state") == "stopped" and not holds.hold_of(t) and not last.get("remoteAbandoned"):
+        if t.get("cutOff") == last.get("id") and last.get("answer") == store.CUT_OFF_ANSWER:
+            # the start cut this run off: its cloud answer may still be collected (cloudobserve) and the board's own
+            # restart path continues it otherwise (app.continue_cut_off); a second continue here ran a spent turn again
+            return ""
         return "continue-stopped"
     if textrules.is_none(needs):
         return "verify-empty"
@@ -324,6 +333,11 @@ def _send(tid: str, cls: str, text: str, by: str, did: str, *, revalidate: bool 
         _note(tid, t, cls, did, by, now)
         mine = str(t.get("updated") or "")
     flags: dict[str, Any] = {"by_orch": True, "orch_kind": "continue", "settled": cls}
+    if cls == "continue-stopped":
+        with store.lock:
+            last = _last_msg(tid, store.state["messages"])
+        if last and last.get("state") == "stopped":
+            flags["continues"] = last.get("id")       # runs.stale_continue drops it if an answer came in meanwhile
     if by == ORCHESTRATOR:
         flags["decider"] = "orchestrator"
     else:

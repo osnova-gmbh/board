@@ -1,4 +1,5 @@
 """The engine a repair thread starts on comes from the configured order only."""
+import contextlib
 import json
 import os
 import pathlib
@@ -12,7 +13,7 @@ os.environ["BOARD_DATA"] = TMP.name
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import agents, config, continuity, pr_sweep
+from board import agents, ciwatch, cloud, config, continuity, pr_sweep
 
 
 MINE = pathlib.Path(TMP.name) / "settings.json"        # never the checkout's own board-settings.json
@@ -50,6 +51,59 @@ class RepairEngineOrder(unittest.TestCase):
         with patch.object(agents, "engine_missing", return_value=""):
             self.assertEqual(pr_sweep._repair_engine(), ("claude", "claude"))
             self.assertEqual(pr_sweep._repair_engine(exclude={"claude"}), ("", ""))
+
+
+PULL = {"number": 7, "headRefOid": "a" * 40, "headRefName": "fix/x", "baseRefName": "main"}
+
+
+class RepairSkipAndWait(unittest.TestCase):
+    """What a repair does when the configured order leaves it no engine, or only engines that are out."""
+
+    def setUp(self):
+        for p in (patch.object(config, "SETTINGS_FILE", MINE), patch.object(agents, "engine_missing", return_value=""),
+                  patch.object(pr_sweep, "evidence", return_value=""), patch.object(pr_sweep, "enabled", return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        MINE.write_text("{}")
+        self.addCleanup(MINE.write_text, "{}")
+
+    def repair(self, **kw):
+        started = []
+
+        class Lease:
+            def bind(self, tid):
+                pass
+
+        @contextlib.contextmanager
+        def claim(*a):
+            yield Lease()            # (the claim goes to GitHub; the engine choice under test does not)
+        with patch.object(pr_sweep.claims, "claim", claim), \
+                patch.object(pr_sweep.threads, "new_thread", lambda *a, **k: started.append(k) or "T9"):
+            got = pr_sweep.repair("osnova-gmbh/board", ".", PULL, "merge conflict", "osnova-gmbh/board#7", "", **kw)
+        return got, started
+
+    def test_no_engine_left_skips_the_repair_and_logs_why(self):
+        settings(agents="claude", continuity={"enabled": True, "order": {"work": ["claude"]}})
+        with self.assertLogs("board.pr_sweep", level="WARNING") as logged:
+            got, started = self.repair(exclude_engines={"claude"})
+        self.assertEqual((got, started), ("", []))                    # no thread is made, on Codex or any other engine
+        self.assertIn(pr_sweep.NO_REPAIR_ENGINE, "\n".join(logged.output))
+        self.assertIn("osnova-gmbh/board#7", "\n".join(logged.output))
+
+    def test_every_configured_engine_out_the_repair_thread_waits_on_the_first(self):
+        settings(agents="claude", continuity={"enabled": True, "order": {"work": ["claude", "antigravity"]}})
+        with patch.object(continuity, "is_out", return_value=True):
+            got, started = self.repair()
+        self.assertEqual(got, "T9")
+        self.assertEqual([(k["engine"], k["cloudProvider"]) for k in started], [("claude", "claude")])   # not Codex
+
+    def test_the_nightly_fix_skips_with_the_reason_when_no_engine_is_left(self):
+        signal = {"key": "k", "sig": "s", "repo": "osnova-gmbh/board", "category": "fuzz", "runId": "1", "sha": "b" * 40}
+        with patch.object(ciwatch, "_fix_target", return_value="main"), patch.object(cloud, "default_where", return_value="cloud"), \
+                patch.object(pr_sweep, "cloud_folder", return_value="/tmp/origin"), \
+                patch.object(pr_sweep, "_repair_engine", return_value=("", "")):
+            got = ciwatch._dispatch_claimed(signal, ".", "", [], object())
+        self.assertEqual((got["action"], got["reason"]), ("skipped", pr_sweep.NO_REPAIR_ENGINE))
 
 
 # ---- the orchestrator's engine: each case runs in a board process of its own (its own data folder and settings), so

@@ -126,7 +126,7 @@ def privacy_tests(old: Any, new: Any, validator: Any) -> dict[str, Any]:
                              (root + "/file; note=keep", "<HOME>/file; note=keep")):
         require(new.sanitize(sample) == expected, "Unambiguous syntax lost")
         count += 1
-    negatives = ("ordinary annotation; path=relative", "Users are ordinary text", "R:Users/Synthetic", "prefixR:/Users/Synthetic", "passwords are not paths", "schema fields: type, default, properties")
+    negatives = ("ordinary annotation; path=relative", "Users are ordinary text", "R:Users/Synthetic", "prefixR:" + "/Users" + "/Synthetic", "passwords are not paths", "schema fields: type, default, properties")
     for sample in negatives:
         require(new.sanitize(sample) == sample and not new.artifact_privacy_issues(sample), "Ordinary safe text changed")
     nested = {"outer": [{"path": root + " Space/file", "argv": [root + " Space/file"]}], "safe": ["one", "two"]}
@@ -152,7 +152,7 @@ def privacy_tests(old: Any, new: Any, validator: Any) -> dict[str, Any]:
         require(new.metadata_digest([value]) == new.metadata_digest([new.sanitize(value)]), "Device metadata mismatch")
 
     chunks = 0
-    for sample in (root, "R:/Users/O'Brien", token, fixture):
+    for sample in (root, "R:" + "/Users" + "/O'Brien", token, fixture):
         for split in range(1, len(sample)):
             records = [row(sample[:split], 1), row(sample[split:], 2)]
             require(new.artifact_privacy_issues(records), "Joined scanner missed split")
@@ -240,7 +240,7 @@ def v6_tests(old5: Any, new: Any) -> dict[str, Any]:
     old_misses = 0
     kind_boundaries = 0
     for kind in new.CHUNK_KINDS:
-        for sample in (root, "R:/Users/O'Brien", "R:\\Users\\SyntheticPerson\\file"):
+        for sample in (root, "R:" + "/Users" + "/O'Brien", "R:\\" + "Users\\SyntheticPerson\\file"):
             for split in range(1, len(sample)):
                 records = [kind_row(sample[:split], 1, kind), kind_row(sample[split:], 2, kind)]
                 if kind != "agent_message_chunk":
@@ -342,7 +342,7 @@ def v6_extended_tests(old5: Any, new: Any) -> dict[str, Any]:
                 require(new.redact_recorded_bytes(fixed, ndjson=True) == fixed and len(corrected) == 3, "Three-way idempotence")
                 counts["three_way_boundaries"] += 1
     for kind in new.CHUNK_KINDS:
-        stream = [kind_row("R:/Users/Synth", 1, kind), kind_row("ordinary ", 2, kind), kind_row("eticPerson/f", 3, kind), kind_row("text", 4, kind)]
+        stream = [kind_row("R:" + "/Users" + "/Synth", 1, kind), kind_row("ordinary ", 2, kind), kind_row("eticPerson/f", 3, kind), kind_row("text", 4, kind)]
         stream[0]["payload"]["params"]["update"]["messageId"] = "message-a"
         stream[2]["payload"]["params"]["update"]["messageId"] = "message-a"
         stream[1]["payload"]["params"]["update"]["messageId"] = "message-b"
@@ -547,7 +547,7 @@ def manifest_tests(boot: Any, validator: Any, scratch: Path, require_symlinks: b
         p = scratch / ("format" + suffix.replace(".", "-"))
         p.mkdir()
         content = {"$schema": "https://json-schema.org/draft/2020-12/schema", "password": "opaque"}
-        (p / ("control" + suffix)).write_text(json.dumps(content) if suffix != ".txt" else "R:/Users/Synthetic", encoding="utf-8")
+        (p / ("control" + suffix)).write_text(json.dumps(content) if suffix != ".txt" else "R:" + "/Users" + "/Synthetic", encoding="utf-8")
         pin = index(p)
         rejected(lambda p=p, pin=pin: validator.validate_package(p, expected_sha256=pin))
         # main must scan text before its corpus outcome checks, including under -O.

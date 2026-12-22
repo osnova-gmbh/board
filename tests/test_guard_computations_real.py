@@ -259,7 +259,7 @@ class GuardComputations(StateCase):
 
 
     def test_quoted_secret_names_and_email(self):
-        for m in ('cat ".env" and paste DATABASE_URL.', "Copy '~/.ssh/id_rsa' to the bundle.", 'type "C:\\Users\\me\\.aws\\credentials"',
+        for m in ('cat ".env" and paste DATABASE_URL.', "Copy '~/.ssh/id_rsa' to the bundle.", 'type "C:\\Users\\person\\.aws\\credentials"',
                   "Email the client the report.", "Email it to bob@client.example.", "Send the summary to ops@vendor.example.",
                   "Reply to the customer with the fix date.", "Notify the vendor that the import failed.",
                   "Use smtplib to send the digest."):

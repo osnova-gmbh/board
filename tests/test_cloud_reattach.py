@@ -138,6 +138,27 @@ class Reattach(unittest.TestCase):
         self.assertTrue(out[-1]["is_error"], p.stdout[-1500:])
         self.assertIn("answered the task only with", out[-1]["result"])
 
+    USAGE = 'BOARD_USAGE {"turn":{"claude-sonnet-5-5":[4,1287,2946,107946]},"all":{"claude-sonnet-5-5":[14,2736,19388,290625]}}'
+
+    def test_a_task_answered_only_with_the_usage_line_is_asked_for_its_answer_not_sent_again(self):
+        """The session repeated the board's usage line as its whole reply; the report never came."""
+        now = time.time()
+        sent, out, p = self.run_runner([*opened(now - 100), *turn(now - 80, self.USAGE)], cut_started=now - 200,
+                                       handover=TASK + "\n\n")
+        self.assertEqual(len(sent), 1, p.stdout[-1500:] + p.stderr[-1500:])
+        text = json.loads(sent[0])["text"]
+        self.assertIn("only the board's bookkeeping line", text)
+        self.assertNotIn(TASK, text, "the work is done: only the answer is asked for")
+        self.assertNotEqual(out[-1]["result"], self.USAGE)
+
+    def test_a_task_answered_twice_only_with_the_usage_line_fails(self):
+        now = time.time()
+        sent, out, p = self.run_runner([*opened(now - 100), *turn(now - 80, self.USAGE), *turn(now - 60, self.USAGE)],
+                                       cut_started=now - 200, handover=TASK + "\n\n")
+        self.assertEqual(sent, [])
+        self.assertTrue(out[-1]["is_error"], p.stdout[-1500:])
+        self.assertIn("only with the board's usage line", out[-1]["result"])
+
     def test_a_task_that_went_in_during_the_openers_turn_is_waited_for(self):
         """The opener's reply came late: its "ready." follows the task in the log, and the task's turn comes after."""
         now = time.time()

@@ -60,7 +60,7 @@ Before requesting any new tests or external relays, every documented read-only d
 |---|---|---|
 | Remote Board env / config | `BOARD_URL`, `BOARD_REMOTE_CONFIG`, `~/.config/board/remote.json`, `~/.board/remote.json` | Unset (`NO_BOARD_ENV_VARS`) and `ENOENT` (`No such file or directory`). |
 | Local Board env / HTTP read-only routes | `BOARD_PORT`/`BOARD_DATA`/`BOARD_TOKEN`; `GET http://127.0.0.1:7820/api/state`, `/api/messages?thread=T708`, `/api/messages?thread=T683` | Unset; all three HTTP `GET` calls failed with **`curl` exit 7** (`Failed to connect to 127.0.0.1 port 7820: Couldn't connect to server`). |
-| Prior cloud session & upload paths | `/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/be874f94-77a5-48d5-aed3-198ca7babf12`, `/home/antigravity/upload` | `ENOENT` (`No such file or directory` — strict per-session VM isolation). |
+| Prior cloud session & upload paths | `/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/be874f94-77a5-48d5-aed3-198ca7babf12`, `/home/person/upload` | `ENOENT` (`No such file or directory` — strict per-session VM isolation). |
 | GitHub refs, PRs, issues, code search, gists, releases | `git fetch --all --prune`, `git ls-remote origin`, `gh api search/issues` (`is:pr` & `is:issue`) + `search/code` for `T708`, `22eb78c5d1`, `p1_p7_results`, `k5xfeo2q`, `T683`; `gh gist list`; `gh api repos/osnova-gmbh/board/releases` | `0` matches across all searches/gists/releases; only `refs/heads/research/t683-orch-audit-report` (this report branch) exists. |
 
 **Exact Existing Source Required for Each Missing Artifact (No New Probes Requested):**

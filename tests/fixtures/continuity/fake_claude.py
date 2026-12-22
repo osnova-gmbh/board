@@ -24,7 +24,7 @@ The simulated session's log reads like the real get_run_log: each event on one l
 cut with "… [+N chars]" after as many characters as the real one keeps for its kind (LOG_CUTS: assistant text 2,000,
 a user message 1,000, a tool output 400, a tool call 300; counted in a real session's log on 19 Dec 2026). A message
 with FAKE-LONG N gets an answer of about N characters, in lines, that ends with a MERGE REQUEST line; the session
-keeps its answers in a Claude Code transcript of its own (<dir>/home/.claude/projects), and a message holding
+keeps its answers in a Claude Code transcript of its own (<dir>/home/person/projects), and a message holding
 cloud_runner's BOARD_PART command is worked on as a model would: the command runs (this interpreter, that home) once
 per part, or once per k a follow-up names. Control "fetch": "ignore" makes the session answer without running it,
 "drop" leaves the last part out every time, "drop-once" only the first time, "garble" changes a character of the

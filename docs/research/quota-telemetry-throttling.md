@@ -29,7 +29,7 @@ Every technical fact in this report is classified into one of four provenance ti
 1. **`[Repo-verified]`** — Read directly from `osnova-gmbh/board` commit `768541c` (exact file paths and line ranges cited).
 2. **`[Primary-verified]`** — Fetched and verified directly in this session (16 Dec 2026) from official provider docs, generated protocol schemas, official SDK source, or bundled Antigravity reference docs (all cited in [Section 8](#8-source-citations)).
 3. **`[Secondary / unverified on this PC]`** — Derived from upstream GitHub issue discussions, community captures, or architectural hypotheses (such as cloud-to-local bucket parity or `cloud_runner.py` helper `rate_limit_event` emission) where official docs do not confirm the behavior or exact JSON key hierarchy. Must be confirmed on the user's PC via Appendix A before writing parsers.
-4. **`[Blocked on PC access]`** — Live CLI invocation and local log inspection on the user's Windows PC (`which agy codex claude pi` all empty in this cloud Linux VM; `/home/antigravity/.{codex,claude,pi}` absent; `C:\...` unreachable from the cloud sandbox).
+4. **`[Blocked on PC access]`** — Live CLI invocation and local log inspection on the user's Windows PC (`which agy codex claude pi` all empty in this cloud Linux VM; `/home/person/.{codex,claude,pi}` absent; `C:\...` unreachable from the cloud sandbox).
 
 ---
 
@@ -433,7 +433,7 @@ All external sources retrieved / verified on **16 Dec 2026**:
 
 ## Appendix A: PC Telemetry Evidence Record (Read-Only, 0 Tokens, Credential-Safe)
 
-**Cloud environment status (`2026-12-16`):** Re-verified in `/home/antigravity/osnova-gmbh/board` (`data/logs` absent, `agy`/`codex`/`claude`/`pi` absent, `~/.{codex,claude,pi}` absent, `OPENROUTER_API_KEY` unset, `C:\ai\_experiments\board` and Board's PC HTTP server `127.0.0.1` unreachable -> `[Blocked on PC access]`). No live PC telemetry was fabricated or simulated.
+**Cloud environment status (`2026-12-16`):** Re-verified in `/home/person/osnova-gmbh/board` (`data/logs` absent, `agy`/`codex`/`claude`/`pi` absent, `~/.{codex,claude,pi}` absent, `OPENROUTER_API_KEY` unset, `C:\ai\_experiments\board` and Board's PC HTTP server `127.0.0.1` unreachable -> `[Blocked on PC access]`). No live PC telemetry was fabricated or simulated.
 
 **Scope:** This research is complete without live PC captures; the commands below are an optional follow-up that verifies field layouts marked "pending PC capture" before Phase 1 implementation.
 

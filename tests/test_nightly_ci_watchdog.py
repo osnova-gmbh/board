@@ -74,6 +74,8 @@ def _run_paths_filter(tmp_path: pathlib.Path, changed_path: str) -> str:
         ("board/winverify.py", False, True, False),
         ("board/cloudmerge.py", False, True, False),
         ("tests/test_cloud_merge.py", False, True, False),
+        ("tests/test_cloud_merge_repeated_requests.py", False, True, False),
+        ("tests/test_cloud_merge_repeated_refusals.py", False, True, False),
         ("board/cloudmerge_notes.py", False, False, False),
         ("tests/test_cloud_merge_notes.py", False, False, False),
         ("static/board.js", True, False, False),

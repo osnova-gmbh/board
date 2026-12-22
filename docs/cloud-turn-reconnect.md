@@ -144,7 +144,9 @@ messages, and persists a user stop hold before releasing the guard. If saving fa
 The audit and tombstones are saved first, in their own board.db transaction; a failed save of the hold or the
 board ending before the release leaves that audit in `abandoning` with the guard still active. Board finishes such
 an abandonment at its next start (the hold is put and saved again first), and repeating the page's request on it
-completes it while keeping the first request's audit (who, why, the hold before it). Only the abandoned run's own
+completes it while keeping the first request's audit (who, why, the hold before it). An abandonment staged by a
+party that may not retire a request (the decision engine, before that was taken back) is not finished at start; the
+page's or a supervisor's repeat finishes it in that party's name and keeps the first party as `staged_by`. Only the abandoned run's own
 guard is ever released: a guard of a newer run stays active.
 Existing user holds and provider/model/environment/session settings are preserved; an orchestrator hold is
 superseded by the user stop hold, with the previous hold retained in the audit. No remote request is submitted,

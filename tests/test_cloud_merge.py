@@ -1,4 +1,5 @@
 """Merge authorization with real Git, ownership, policy, persistence and processes; only the GitHub service is a fake `gh` executable."""
+import datetime
 import json
 import os
 import subprocess
@@ -16,9 +17,15 @@ from test_real_http_lifecycle import BoardCase
 FAKE_GH = Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
 
 
-class CloudMerge(BoardCase):
+class CloudMergeCase(BoardCase):
+    """The real repositories, policy and fake `gh` of the merge tests, without tests of its own: the files
+    test_cloud_merge_repeated_*.py use it too, so their long runs go to workers of their own."""
+
     def setUp(self):
         super().setUp()
+        # Runs before the data folder is removed (cleanups run last-registered first).
+        self._threads_before = set(threading.enumerate())
+        self.addCleanup(self.join_board_threads)
         from board import cloudmerge, config, ghcalls, measurements, ownbranches
         # Merge telemetry writes to the disposable ledger on a worker thread.
         self.addCleanup(measurements._pending.join)
@@ -64,6 +71,38 @@ class CloudMerge(BoardCase):
         self.addCleanup(lambda: self.assertEqual([c for c in self.gh_calls() if isinstance(c, dict)], []))
         self.store.flush()
 
+    # A merge worker's reads and its landing each run under their own 30 s gh deadline (cloudmerge.request and
+    # land_verified): it ends by then, however slowly its gh processes start.
+    MERGE_WORKER_BOUND_S = 2 * 30.0 + 5
+
+    def join_merge_workers(self, before):
+        """Wait until every merge worker started since `before` has ended, within the worker's own deadline."""
+        for worker in threading.enumerate():
+            if worker not in before and getattr(worker, "_target", None) is self.cm._work:
+                worker.join(timeout=self.MERGE_WORKER_BOUND_S)
+                self.assertFalse(worker.is_alive(), f"Merge worker still running: {worker.name}")
+
+    def settle_merge_threads(self):
+        """Wait until the merge threads this test started have all ended: a worker, and the timer of the board's own
+        look again, which starts a worker that may set the next timer. Each ends within the worker's own deadline."""
+        while True:
+            alive = [t for t in threading.enumerate() if t not in self._threads_before and t.is_alive()
+                     and getattr(getattr(t, "function", None) or getattr(t, "_target", None), "__module__", "")
+                     == "board.cloudmerge"]
+            if not alive:
+                return
+            for worker in alive:
+                worker.join(timeout=self.MERGE_WORKER_BOUND_S)
+                self.assertFalse(worker.is_alive(), f"Merge thread still running: {worker.name}")
+
+    def join_board_threads(self):
+        """Every merge thread this test started ends before its data goes: a merge worker or the timer of the board's
+        own look again keeps saving to board.db after the outcome is in memory, and Windows refuses to remove the open
+        file (22 Dec 2026: WinError 32 on board.db in two of these tests)."""
+        self.settle_merge_threads()
+        # what they left to save is written now, as the board's own writer does (a conflict a test keeps is isolated)
+        self.store.flush(isolate_conflicts=True)
+
     def install_gh(self):
         """Put a real `gh` executable first on PATH; production runs it through its normal subprocess path."""
         bin_dir = self.data / "bin"
@@ -83,7 +122,8 @@ class CloudMerge(BoardCase):
             "behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main")),
             "remote_error": self.remote_error, "hold": self.hold,
             "branch_failures": getattr(self, "branch_failures", []),
-            "branch_sleep": getattr(self, "branch_sleep", 0)}), encoding="utf-8")
+            "branch_sleep": getattr(self, "branch_sleep", 0),
+            "responses": getattr(self, "responses", [])}), encoding="utf-8")
 
     def gh_calls(self):
         return [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
@@ -105,6 +145,15 @@ class CloudMerge(BoardCase):
         self.publish_github_state()
         return self.cm.request(kwargs.get("tid", "T9"), kwargs.get("repo", "osnova-gmbh/board"), 12, kwargs.get("sha", self.sha))
 
+    def branch_reads(self):
+        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]]
+
+    def pending_handoffs(self):
+        from board import events
+        return [e for e in events.events_box()["pending"] if e["decision"] == "handoff"]
+
+
+class CloudMerge(CloudMergeCase):
     def test_green_head_needs_its_own_approval_and_resolutions(self):
         t = self.store.state["threads"]["T9"]
         quality = t["reviewOk"]["quality"]
@@ -307,16 +356,15 @@ class CloudMerge(BoardCase):
         msg = {"id": "finished", "thread": "T9", "state": "answered", "text": "work", "at": self.store.now(),
                "answer": f"DONE: work\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"}
         self.store.state["messages"].append(msg)
+        before = set(threading.enumerate())
         self.assertTrue(self.cm.handle("T9", msg))
         self.assertFalse(self.cm.handle("T9", msg))
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            saved = self.store.load()
-            outcomes = [m for m in saved["messages"] if m["id"] != "finished"]
-            if outcomes:
-                break
-            time.sleep(0.02)
-        else:
+        # The outcome is saved when the worker ends: wait for that, not for a fixed time. Its gh processes took over
+        # 5 s on a loaded Windows runner (22 Dec 2026) and the outcome came after the test had given up.
+        self.join_merge_workers(before)
+        saved = self.store.load()
+        outcomes = [m for m in saved["messages"] if m["id"] != "finished"]
+        if not outcomes:
             self.fail("merge outcome was not durably enqueued")
         self.assertEqual(len(outcomes), 1)
         self.assertIn(self.sha, outcomes[0]["text"])
@@ -341,46 +389,6 @@ class CloudMerge(BoardCase):
                 release.touch()
             self.assertTrue(future.result(timeout=10)["ok"])
 
-
-    def branch_reads(self):
-        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]]
-
-    def pending_handoffs(self):
-        from board import events
-        return [e for e in events.events_box()["pending"] if e["decision"] == "handoff"]
-
-    def test_177_identical_requests_give_one_handoff_one_review_and_no_agent_start(self):
-        from board import quiet
-        quiet.RESTARTING.set()           # admitted messages stay queued: no model starts
-        self.addCleanup(quiet.RESTARTING.clear)
-        self.store.state["threads"]["T9"].pop("reviewOk")
-        repo = "osnova-gmbh/board"
-        for _ in range(177):
-            self.cm._work("T9", [(repo, 12, self.sha)])
-        reviews = [m for m in self.store.state["messages"] if m.get("review")]
-        self.assertEqual(len(self.store.state["messages"]), 1)
-        self.assertEqual([m["recoveryHead"] for m in reviews], [self.sha])
-        self.assertFalse(self.mutations)
-        # A new head is evaluated once, with its own single review.
-        other = "c" * 40
-        self.pr["headRefOid"] = other
-        self.publish_github_state()
-        for _ in range(177):
-            self.cm._work("T9", [(repo, 12, other)])
-        self.assertEqual([m["recoveryHead"] for m in self.store.state["messages"]], [self.sha, other])
-        self.assertFalse(self.mutations)
-
-    def test_177_identical_refusals_with_a_handoff_notice_hand_off_once_per_head(self):
-        self.pr["statusCheckRollup"] = []                 # checks pending: a handoff notice, no agent message
-        repo = "osnova-gmbh/board"
-        for head in (self.sha, "d" * 40):
-            self.pr["headRefOid"] = head
-            self.publish_github_state()
-            for _ in range(177):
-                self.cm._work("T9", [(repo, 12, head)])
-        self.assertEqual(len(self.pending_handoffs()), 2)
-        self.assertEqual(self.store.state["messages"], [])
-        self.assertFalse(self.mutations)
 
     def test_a_failed_branch_read_is_retried_and_named_and_never_merges(self):
         for failures, named in ((["HTTP 403: Resource not accessible by integration"] * 3, "no permission (HTTP 403)"),
@@ -484,9 +492,7 @@ class CloudMerge(BoardCase):
             self.cm._work("T9", reqs)
             self.assertEqual(self.store.state["messages"], [])      # nothing for an agent while the board looks again
             self.assertFalse(self.mutations)
-            deadline = time.monotonic() + 15
-            while not self.store.state["messages"] and time.monotonic() < deadline:
-                time.sleep(0.05)
+            self.settle_merge_threads()          # the board's look again and its landing, however slow gh starts
         self.assertEqual(len(self.mutations), 1)
         self.assertEqual(len(self.branch_reads()), 4)             # 3 failed reads, then the board's own look
         self.assertEqual(len(self.store.state["messages"]), 1)
@@ -502,9 +508,7 @@ class CloudMerge(BoardCase):
         self.publish_github_state()
         with patch.object(self.cm, "PROTECTION_WAITS", (0, 0)), patch.object(limits, "RETRY_SECS_RUN", (0.05, 0.05, 0.05)):
             self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
-            deadline = time.monotonic() + 15
-            while not self.pending_handoffs() and time.monotonic() < deadline:
-                time.sleep(0.05)
+            self.settle_merge_threads()          # every look again, then the one handoff
         self.assertEqual(len(self.pending_handoffs()), 1)
         self.assertIn("no permission (HTTP 403)", str(self.pending_handoffs()[0]))
         self.assertEqual(len(self.branch_reads()), 12)            # the first look and three more, three reads each
@@ -660,8 +664,20 @@ class CloudMerge(BoardCase):
     def persist_native_push_evidence(self, tid="T9", run="run1"):
         """Saved launch row + the same run's log of the real commands, as the board keeps them for a native cloud run."""
         import shlex
-        launch = {"ev": "start", "thread": tid, "run": run, "repo": "osnova-gmbh/board", "cwd": str(self.repo)}
-        (self.config.DATA / "usage.jsonl").write_text(json.dumps(launch) + "\n", encoding="utf-8")
+        import time
+        started = time.time()
+        launch = {"ev": "start", "thread": tid, "run": run, "repo": "osnova-gmbh/board", "cwd": str(self.repo),
+                  "where": "cloud", "engine": "codex", "at": started - 60}
+        ended = {"ev": "end", "run": run, "end": started + 60, "outcome": "answered"}
+        (self.config.DATA / "usage.jsonl").write_text(json.dumps(launch) + "\n" + json.dumps(ended) + "\n", encoding="utf-8")
+        # GitHub's own record of that push: the signed-in account updated the branch to the PR head during the run.
+        pushed = datetime.datetime.fromtimestamp(started, datetime.UTC).isoformat()
+        self.store.state["threads"][tid]["created"] = datetime.datetime.fromtimestamp(started - 3600, datetime.UTC).isoformat()
+        self.pr.update(createdAt=pushed, author={"login": "test-user"}, commits=[{"oid": self.sha, "committedDate": pushed}])
+        self.responses = [{"match": "repos/osnova-gmbh/board/activity -f ref=refs/heads/feat/mine ", "data": [
+            {"activity_type": "push", "actor": {"login": "test-user"}, "ref": "refs/heads/feat/mine",
+             "after": self.sha, "timestamp": pushed}]}]
+        self.publish_github_state()
         events = []
         for n, args in enumerate((["switch", "-c", "feat/mine"], ["push", "-u", "origin", "feat/mine"])):
             command = shlex.join(["git", *self.config.GIT_SAFE, *args])
@@ -701,10 +717,7 @@ class CloudMerge(BoardCase):
         before = set(threading.enumerate())
         with patch.object(self.store, "background", True):
             cloudobserve._apply_history("T9", cloudturns.request_info("T9"), cloudturns.get_guard("T9"), history)
-            for worker in threading.enumerate():
-                if worker not in before and getattr(worker, "_target", None) is self.cm._work:
-                    worker.join(timeout=10)
-                    self.assertFalse(worker.is_alive(), f"Merge worker still running: {worker.name}")
+            self.join_merge_workers(before)
         self.assertFalse(cloudturns.has_guard("T9"))
         outcomes = [m for m in self.store.state["messages"] if m["thread"] == "T9" and m["state"] == "queued"]
         self.assertEqual(len(outcomes), 1)

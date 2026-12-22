@@ -83,12 +83,15 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / 'settings.json'),
                         BOARD_AUTHORITY=str(self.data / 'authority.md'), BOARD_PORT=str(self.port),
                         BOARD_POLICY='strict', BOARD_PAGE_FROM_DISK='1', BOARD_NO_BROWSER='1', BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0',
-                        BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control), BOARD_MOBILE_BEARER_TOKEN=self.bearer)
+                        BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control), BOARD_MOBILE_BEARER_TOKEN=self.bearer,
+                        **getattr(self, 'extra_env', {}))
         (self.data / 'settings.json').write_text(json.dumps({'ci_watch': False, 'agents': 'claude'}), encoding='utf-8')
-        (self.data / 'state.json').write_text(json.dumps({
+        seed = {
             'threads': {tid: {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data),
                              'status': 'need', 'run': 'idle', 'hold': {'by': 'user', 'why': 'test hold'}}
-                        for tid in ('ORCH', 'T5')}, 'messages': [], 'permissions': []}), encoding='utf-8')
+                        for tid in ('ORCH', 'T5')}, 'messages': [], 'permissions': []}
+        self.prepare_seed(seed)
+        (self.data / 'state.json').write_text(json.dumps(seed), encoding='utf-8')
         self.control = self.data / 'fixture-control'
         self.control.mkdir()
         self.log = self.enterContext((self.data / 'server.log').open('w+', encoding='utf-8'))
@@ -133,7 +136,8 @@ class ServerRestart(FullBoard):
     def test_real_restart_preserves_cookie_and_canonical_state_and_releases_old_port_lock(self):
         before_pid = self.until(self.server_pid, lambda pid: isinstance(pid, int))
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'durable before restart'})
-        before = self.snapshot()['threads']['T5']
+        # the server saves on a background writer thread: the answer comes before the commit
+        before = self.until(self.snapshot, lambda state: state['threads']['T5']['title'] == 'durable before restart')['threads']['T5']
         self.request('/api/restart', {})
         self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != before_pid)
         _, raw = self.until(lambda: self.request('/api/state'))
@@ -141,7 +145,7 @@ class ServerRestart(FullBoard):
         self.assertEqual(self.snapshot()['threads']['T5']['title'], before['title'])
         # The old cookie remains valid, and the replacement can perform and persist writes.
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'durable after restart'})
-        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'durable after restart')
+        self.until(self.snapshot, lambda state: state['threads']['T5']['title'] == 'durable after restart')
         self.assertFalse(list((self.data / 'runtime').glob('session-*')), 'session handoff was not consumed')
         self.assertFalse(self.evaluate('from board import peers; '
                                       'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid))

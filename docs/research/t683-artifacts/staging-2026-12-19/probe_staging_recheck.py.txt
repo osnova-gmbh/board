@@ -1,6 +1,6 @@
 """Live T683 staging re-check: slow non-steerable Codex ORCH (codex exec), queue, intake, Send now, Screen mode."""
 import json, sys, time, pathlib, shutil, textwrap
-sys.path.insert(0, "/home/user/board/tests/browser"); sys.path.insert(0, "/home/user/board")
+sys.path.insert(0, "/home/person/board/tests/browser"); sys.path.insert(0, "/home/person/board")
 import test_concurrency_steering_ui as T
 from playwright.sync_api import sync_playwright
 OUT = pathlib.Path(sys.argv[1]); shutil.rmtree(OUT, ignore_errors=True); OUT.mkdir(parents=True)

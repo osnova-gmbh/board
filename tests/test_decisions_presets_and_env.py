@@ -406,11 +406,11 @@ def test_dotenv_parser_and_real_server_startup_precedence(tmp_path):
 
     # 4. Windows-style paths (unquoted and single-quoted) survive parse_dotenv without mangling backslashes.
     win_parsed = config.parse_dotenv(
-        "BOARD_DATA=C:\\Users\\nina\\temp\\board-data\n"
+        "BOARD_DATA=C:\\Users\\person\\temp\\board-data\n"
         "BOARD_SETTINGS='C:\\Program Files\\Board\\board-settings.json'\n"
     )
     assert win_parsed == {
-        "BOARD_DATA": "C:\\Users\\nina\\temp\\board-data",
+        "BOARD_DATA": "C:\\Users\\person\\temp\\board-data",
         "BOARD_SETTINGS": "C:\\Program Files\\Board\\board-settings.json",
     }
 
