@@ -168,7 +168,7 @@ jobs:
         run: |
           python3 -I scripts/pre_pr_check.py --base HEAD^1 --light --list --json > "$RUNNER_TEMP/evidence.json"
           python3 -I -c 'import json, sys; print("\n".join(t["path"] for t in json.load(open(sys.argv[1]))["selected_tests"]))' "$RUNNER_TEMP/evidence.json" > "$RUNNER_TEMP/tests.txt"
-          if [ ! -s "$RUNNER_TEMP/tests.txt" ]; then echo "the light run selects no unit test file for this change; deferred risks:"; python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["deferred_risks"]) or "none")' "$RUNNER_TEMP/evidence.json"; exit 0; fi
+          if ! grep -q . "$RUNNER_TEMP/tests.txt"; then echo "the light run selects no unit test file for this change; deferred risks:"; python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["deferred_risks"]) or "none")' "$RUNNER_TEMP/evidence.json"; exit 0; fi
           cat "$RUNNER_TEMP/tests.txt"
           uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest $(cat "$RUNNER_TEMP/tests.txt") -n auto --dist loadfile -q -p no:cacheprovider
 
