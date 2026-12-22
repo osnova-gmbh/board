@@ -576,6 +576,20 @@ def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> b
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
 
 
+def _busy_since(parent: str, pt: Thread, revision: int) -> bool:
+    """The reviewed thread only went on working since the review started: more of its own turns came or are queued,
+    and nothing else changed (the same decision revision; no stop, question, wait, hold or close). Its findings then
+    go to it after that work instead of being dropped: every finding goes back to the building thread by itself."""
+    return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+                     or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
+            and pt.get("status") != "done")
+
+
+LATE_NOTE = ("These findings are from a review of this thread's earlier work: it went on working while the review ran. "
+             "Check each against your latest work and fix what still applies.")
+
+
 VERDICTS = re.compile(r"^(approve|changes-needed|blocked|ok|concerns|stop)$")
 CUT_REPLY = re.compile(r"(?:…|\.\.\.)\s*\[\+(\d+) chars\]\s*$")      # how the cloud session's log ends a reply it cut short
 
@@ -691,6 +705,9 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
     def eligible():
         return _can_return(parent, pt, pm, revision)
 
+    def busy():
+        return _busy_since(parent, pt, revision)
+
     user_only = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
     if user_only and not parts:
         with store.lock:
@@ -705,7 +722,7 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
         return
     if parts:
-        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask, eligible=eligible)
+        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask, eligible=eligible, busy=busy)
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
@@ -790,8 +807,9 @@ def without_user_steps(text, t):
     return fix, held
 
 
-def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
-    """Every finding goes to the still-eligible reviewed thread. A standalone review can reopen a done thread
+def send_findings(parent, rtid, kind, parts, ask="", eligible=None, busy=None):
+    """Every finding goes to the still-eligible reviewed thread, or, when it only went on working since (busy), to it
+    after that work, marked as findings on earlier work. A standalone review can reopen a done thread
     for fixes. A thread the board must not run (discarded, on
     hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
     A step in them that only the user may take is split off and named as theirs, so the rest is never held back with
@@ -813,8 +831,12 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
         pt = store.state["threads"].get(parent) or {}
         closed = bool(pt.get("discarded") or holds.hold_of(pt) or startwhen.waiting(pt))
         done = pt.get("status") == "done"
+        late = False
         if not closed and eligible and not eligible():
-            return False
+            if not (busy and busy()):
+                return False
+            late = True
+            text = LATE_NOTE + "\n" + text
 
     def admitted():
         reopens = not closed and done and pt.get("status") == "done"
@@ -831,7 +853,8 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              principal=f"thread:{rtid}", reviewFix=rtid, eligible=eligible, on_admit=admitted)
+                              principal=f"thread:{rtid}", reviewFix=rtid, eligible=busy if late else eligible,
+                              on_admit=admitted)
     if closed:
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
         threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "

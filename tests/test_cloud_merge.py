@@ -16,7 +16,10 @@ from test_real_http_lifecycle import BoardCase
 FAKE_GH = Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
 
 
-class CloudMerge(BoardCase):
+class CloudMergeCase(BoardCase):
+    """The real repositories, policy and fake `gh` of the merge tests, without tests of its own: the files
+    test_cloud_merge_repeated_*.py use it too, so their long runs go to workers of their own."""
+
     def setUp(self):
         super().setUp()
         from board import cloudmerge, config, ghcalls, measurements, ownbranches
@@ -105,6 +108,15 @@ class CloudMerge(BoardCase):
         self.publish_github_state()
         return self.cm.request(kwargs.get("tid", "T9"), kwargs.get("repo", "osnova-gmbh/board"), 12, kwargs.get("sha", self.sha))
 
+    def branch_reads(self):
+        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]]
+
+    def pending_handoffs(self):
+        from board import events
+        return [e for e in events.events_box()["pending"] if e["decision"] == "handoff"]
+
+
+class CloudMerge(CloudMergeCase):
     def test_green_head_needs_its_own_approval_and_resolutions(self):
         t = self.store.state["threads"]["T9"]
         quality = t["reviewOk"]["quality"]
@@ -341,46 +353,6 @@ class CloudMerge(BoardCase):
                 release.touch()
             self.assertTrue(future.result(timeout=10)["ok"])
 
-
-    def branch_reads(self):
-        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]]
-
-    def pending_handoffs(self):
-        from board import events
-        return [e for e in events.events_box()["pending"] if e["decision"] == "handoff"]
-
-    def test_177_identical_requests_give_one_handoff_one_review_and_no_agent_start(self):
-        from board import quiet
-        quiet.RESTARTING.set()           # admitted messages stay queued: no model starts
-        self.addCleanup(quiet.RESTARTING.clear)
-        self.store.state["threads"]["T9"].pop("reviewOk")
-        repo = "osnova-gmbh/board"
-        for _ in range(177):
-            self.cm._work("T9", [(repo, 12, self.sha)])
-        reviews = [m for m in self.store.state["messages"] if m.get("review")]
-        self.assertEqual(len(self.store.state["messages"]), 1)
-        self.assertEqual([m["recoveryHead"] for m in reviews], [self.sha])
-        self.assertFalse(self.mutations)
-        # A new head is evaluated once, with its own single review.
-        other = "c" * 40
-        self.pr["headRefOid"] = other
-        self.publish_github_state()
-        for _ in range(177):
-            self.cm._work("T9", [(repo, 12, other)])
-        self.assertEqual([m["recoveryHead"] for m in self.store.state["messages"]], [self.sha, other])
-        self.assertFalse(self.mutations)
-
-    def test_177_identical_refusals_with_a_handoff_notice_hand_off_once_per_head(self):
-        self.pr["statusCheckRollup"] = []                 # checks pending: a handoff notice, no agent message
-        repo = "osnova-gmbh/board"
-        for head in (self.sha, "d" * 40):
-            self.pr["headRefOid"] = head
-            self.publish_github_state()
-            for _ in range(177):
-                self.cm._work("T9", [(repo, 12, head)])
-        self.assertEqual(len(self.pending_handoffs()), 2)
-        self.assertEqual(self.store.state["messages"], [])
-        self.assertFalse(self.mutations)
 
     def test_a_failed_branch_read_is_retried_and_named_and_never_merges(self):
         for failures, named in ((["HTTP 403: Resource not accessible by integration"] * 3, "no permission (HTTP 403)"),

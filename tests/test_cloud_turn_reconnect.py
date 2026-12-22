@@ -277,6 +277,35 @@ class Reconnect(unittest.TestCase):
         self.assertIsNone(audit["previous_hold"])                    # the hold before the abandonment, not its own
         self.assertEqual(self._run_record("r1")["state"], "abandoned")
 
+    def _staged_by(self, by):
+        """The saved audit of the half-finished abandonment names another party (on 20 Dec the decision engine had
+        staged eleven of them)."""
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
+            rows = con.execute("SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='run' AND state='abandoning'",
+                               (th,)).fetchall()
+            self.assertEqual(len(rows), 1)
+            for rid, payload in rows:
+                con.execute("UPDATE runs SET payload_json=? WHERE id=?", (json.dumps(dict(json.loads(payload), by=by)), rid))
+
+    def test_an_abandonment_staged_by_a_party_that_may_not_abandon_finishes_on_a_persons_repeat(self):
+        self.dead_claim()
+        self.half_abandoned()
+        self._staged_by("decision engine")
+        self.assertEqual(self.restart(), [])                         # the start does not finish it on that party's word
+        self.assertTrue(cloudturns.has_guard(self.tid))
+        self.assertEqual(self._run_record("r1")["state"], "abandoning")
+        code, result = self.abandon_request(reason="second: a person retires it")
+        self.assertEqual(code, 200, result)
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        self.assertEqual(self._run_record("r1")["state"], "abandoned")
+        audit = self._run_audit("r1")
+        self.assertEqual(audit["by"], "user")                        # the party whose word retired it
+        self.assertEqual(audit["staged_by"], "decision engine")
+        self.assertEqual(audit["reason"], "first: abandon locally; remote state is unknown")
+        self.assertTrue(self.thread["hold"]["stop"])
+        self.assertEqual(self.restart(), [])
+
     def test_a_newer_runs_guard_is_never_released_for_an_older_abandonment(self):
         self.dead_claim()
         self.half_abandoned()
