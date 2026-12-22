@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import skills   # the slash syntax's skill list (board/skills.py, standard library only)
+from . import skills  # noqa: F401 -- config.skills: the slash syntax's skill list (board/skills.py, standard library only)
 
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
 # a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
