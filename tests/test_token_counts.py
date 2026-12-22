@@ -134,7 +134,9 @@ class Ledger(unittest.TestCase):
         usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
         usage._tokens_filled = usage._spend_filled = usage._use_filled = False
 
-    def test_session_snapshots_book_only_growth_across_days(self):
+    def test_synthetic_session_snapshots_book_only_growth_across_days(self):
+        """Synthetic edge: made-up totals (28.74M) and made-up run times. The same behavior on the captured 16 and 19
+        December streams, with independently worked-out run and day totals, is in tests/test_usage_real_streams.py."""
         for engine, model, header in (
             ("antigravity", "gemini-3-pro", {"type": "board.session", "engine": "antigravity", "id": "agy"}),
             ("codex", "gpt-5", {"type": "board.cloud", "provider": "codex", "session": "cx"}),
@@ -181,7 +183,10 @@ class Ledger(unittest.TestCase):
         self.assertEqual(sum(r["tokens"] for r in ledger.values() if r["engine"] == "antigravity"), 28_740_000)
         self.assertEqual(ledger["codex1"]["tokens"], 16_000_000)
 
-    def test_codex_cloud_token_count_survives_empty_completion(self):
+    def test_synthetic_token_count_survives_an_empty_completion(self):
+        """Synthetic edge: this token_count event is made up. No retained Codex Cloud stream carries one: a real, finished
+        Codex Cloud stream ends in a turn.completed whose usage is all zeros, and books no figures
+        (tests/test_usage_real_streams.py, CodexCloud). The guard is kept for a stream that does send a count."""
         log = TMP / "cloud-stream.jsonl"
         events = [{"type": "board.cloud", "provider": "codex", "session": "cx", "model": "gpt-6.1-sol"},
                   {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 456_000_000,
