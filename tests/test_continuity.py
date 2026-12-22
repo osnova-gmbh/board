@@ -2004,6 +2004,20 @@ class FailingWithAnUnknownEnding(Base):
         self.assertEqual(self.t["engine"], "codex")
         self.assertEqual(self.started, [("T1", msg)])
 
+    def test_two_unknown_endings_of_one_thread_leave_the_account_in_for_the_others(self):
+        other = self.thread("T2")
+        self.two_failures("T1", self.t)
+        self.assertEqual(self.t["engine"], "codex")                    # this thread goes on by its order
+        self.assertFalse(continuity.is_out("claude"))                  # no other thread is moved or held for it
+        self.assertEqual(other["engine"], "claude")
+        self.assertNotIn("claude", store.state.get("accounts") or {})
+
+    def test_a_real_usage_limit_still_marks_the_account_out_for_every_thread(self):
+        other = self.thread("T2")
+        self.run_ends(self.message("T1", "Go on."), NOTICE, tid="T1")
+        self.assertTrue(continuity.is_out("claude"))
+        self.assertEqual(other["engine"], "claude")
+
     def test_an_answered_run_in_between_starts_the_count_again(self):
         first = self.message()
         self.run_ends(first, UNKNOWN)
