@@ -355,6 +355,7 @@ class CloudMerge(CloudMergeCase):
         for _ in range(3):                                   # three looks at a pull request into the wrong branch
             self.sweep_one(20, "feat/x", "main")
         steps = pr_sweep.next_steps()
+        self.assertIn(f"{self.REPO}#20", steps, ciwatch.box())
         self.assertEqual(steps[f"{self.REPO}#20"]["owner"], "T9")
         self.assertIn("retarget", steps[f"{self.REPO}#20"]["next"])
         self.assertTrue(steps[f"{self.REPO}#20"]["stuck"])
