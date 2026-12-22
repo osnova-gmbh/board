@@ -102,6 +102,19 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
     return not bool(CHANGED.search(report) or READY.search(report))
 
 
+def report_only(t: dict | None) -> bool:
+    """A thread the board itself keeps read-only (plan mode): it can deliver a report or research, never an operational
+    change. Its mode is the board's enforcement, not a label: a research flag, a title or the report's own scope
+    assertion grants nothing here. The board's own review and probe threads have their own paths."""
+    from . import agents
+    return bool(t) and t.get("kind") not in ("review", "probe") and agents.read_only(t)
+
+
+def report_thread(tid: str) -> bool:
+    with store.lock:
+        return report_only(store.state["threads"].get(tid))
+
+
 def evidence(answer: str) -> bool:
     """Concrete performed assessment work, including adverse measured outcomes.
 
@@ -137,16 +150,22 @@ def verification_gap(tid: str, answer: str, note: str = "") -> str:
     # Scope decides whether an operational trial is due. Delivery/closing fields
     # independently decide completion; an unfinished report still owes a report,
     # not an operational change the original assignment did not request.
+    # A thread that changes nothing owes no operational trial: that demand is for code and config changes only.
+    if report_thread(tid):
+        return ""
     return "" if permitted(tid, answer, note) and evidence(answer) else textrules.verification_gap(answer, note)
 
 
 def unrun_check(tid: str, answer: str, note: str = "") -> str:
-    return "" if permitted(tid, answer, note) and evidence(answer) else textrules.unrun_check(answer, note)
+    found = "" if permitted(tid, answer, note) and evidence(answer) else textrules.unrun_check(answer, note)
+    # a live run a read-only report thread did not make is a scope note of its report; any other unrun check stays
+    return "" if found and report_thread(tid) and textrules.LIVE_WORDS.search(found) else found
 
 
 def not_finished(tid: str, answer: str, note: str = "") -> str:
+    report = report_thread(tid)
     if not permitted(tid, answer, note):
-        return textrules.not_finished(answer, note)
+        return textrules.report_not_finished(answer, note) if report else textrules.not_finished(answer, note)
     if not evidence(answer):
         return "assessment report lacks concrete performed evidence"
     if MISSING.search(_raw(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
@@ -170,4 +189,6 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
             return "assessment has not delivered the requested reports: " + ", ".join(missing)
     # Closing fields and unlabelled unfinished obligations still veto completion.
     # The original contract forbids operational work and requires no live trial.
+    if report:
+        return textrules._report_items(_delivery_text(answer), _delivery_text(note))
     return textrules._open_items(_delivery_text(answer), _delivery_text(note))
