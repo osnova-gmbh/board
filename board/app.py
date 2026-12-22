@@ -424,6 +424,8 @@ def main() -> None:
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
+    from . import threadcontrol
+    orch.WATCHES.append(threadcontrol.tick)         # a re-dispatched brief goes in once its old run has ended
     from . import settle
     orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
