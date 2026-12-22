@@ -23,7 +23,7 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "size": (str, True, SIZES, "the triage size"),
     "cloud": (bool, True, None, "true or false"),
     "model": (str, False, None, "that engine's model"),
-    "effort": (str, False, EFFORTS + ("ultracode",), "the reasoning effort"),
+    "effort": (str, False, (*EFFORTS, "ultracode"), "the reasoning effort"),
     "ultracode": (bool, False, None, "true or false"),
     "speed": (str, False, SPEEDS, "normal or fast"),
     "goal": (str, False, None, "one sentence: what done looks like"),
