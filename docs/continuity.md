@@ -14,7 +14,7 @@ it. This document is the design. `board/continuity.py` holds the first slice, wh
 | Codex limit in a log | `runs.usage_limit()`, `textrules.usage_limit_at()` | Codex's `error` event ("try again at Dec 10th, 2026 10:40 AM") |
 | engine change | `threads.change_engine`, `agents.*_handover` | the user's "run on …": the next run starts a fresh conversation and gets a hand-over (task, where it stands, last answer, the path of the earlier engine's JSONL) |
 | decision fallback | `decider.ask_engine` | Codex at its limit means the decision is asked once more on Claude |
-| cloud | `cloud_runner.py`, `cloud.handover` | cloud sessions' replies are read into `data/logs/<thread>-<run>.jsonl`; cloud threads push their branch |
+| cloud | `board/runners/cloud_runner.py`, `cloud.handover` | cloud sessions' replies are read into `data/logs/<thread>-<run>.jsonl`; cloud threads push their branch |
 | left out | `limits.retry_run`, `runs.read_run` | ORCH, reviews and probes end as a failed run with the notice as their text |
 
 ## 1. Detection
@@ -212,7 +212,7 @@ A cloud session's history lives on claude.ai. The board can't give it to another
 - **Push at every checkpoint.** A rule in the cloud hand-over and the cloud prompt: at every report (every
   DONE/LEFT block), commit and push the work in progress to the thread's branch. A cut-off session then loses at most
   its last step.
-- **The board's log is the history.** `cloud_runner.py` already writes the session's replies into
+- **The board's log is the history.** `board/runners/cloud_runner.py` already writes the session's replies into
   `data/logs/<thread>-<run>.jsonl` as Claude stream-json. The portable transcript is built from it like any other
   run's.
 - **Detection.** The cloud runner reads Claude's notice in the session log. These are Claude's signatures, read as

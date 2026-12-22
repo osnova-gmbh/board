@@ -140,7 +140,7 @@ class TheGate(unittest.TestCase):
         self.assertEqual(run_gate({"tool": "write", "input": {"path": "notes.md"}, "cwd": str(HERE)}), {"block": False})
 
     def test_the_boards_live_data_is_never_edited(self):
-        for p in (config.STATE_FILE, config.DATA / "runtime" / "x" / "policy_hook.py", config.DATA / "mcp-T1.json",
+        for p in (config.STATE_FILE, config.DATA / "runtime" / "x" / "board" / "gates" / "policy_hook.py", config.DATA / "mcp-T1.json",
                   config.PENDING / "a.json"):
             out = run_gate({"tool": "edit", "input": {"path": str(p)}, "cwd": str(TMP)})
             self.assertTrue(out["block"], p)

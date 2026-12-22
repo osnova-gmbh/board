@@ -18,9 +18,9 @@ The orchestrator must declare PC dependencies before dispatch. The board cannot 
 
 ## Claude
 
-A Claude cloud thread runs in a Claude Code session on claude.ai. Its run on this PC (`cloud_runner.py`) puts the message in with `claude --cloud` and reads the session's log about every 45 seconds through Claude Code's `RemoteTrigger` tool.
+A Claude cloud thread runs in a Claude Code session on claude.ai. Its run on this PC (`board/runners/cloud_runner.py`) puts the message in with `claude --cloud` and reads the session's log about every 45 seconds through Claude Code's `RemoteTrigger` tool.
 
-One process per board makes those reads for all its cloud runs (`cloud_helper.py`, kept by `board/cloudhelper.py`). It holds one `claude mcp serve` and calls the tool there directly: no Claude Code start, no model call and no start-up hooks per read. The board starts it with its first Claude cloud run, starts it again when it ends, and it ends with the board. Only a run that was given the same Claude Code as the helper asks it.
+One process per board makes those reads for all its cloud runs (`board/runners/cloud_helper.py`, kept by `board/cloudhelper.py`). It holds one `claude mcp serve` and calls the tool there directly: no Claude Code start, no model call and no start-up hooks per read. The board starts it with its first Claude cloud run, starts it again when it ends, and it ends with the board. Only a run that was given the same Claude Code as the helper asks it.
 
 Anthropic documents [running Claude Code as an MCP server](https://code.claude.com/docs/en/mcp#use-claude-code-as-an-mcp-server). Board discovers `RemoteTrigger` through `tools/list` and uses `tools/call` with `get_run_log`. The server command is documented. We have no published guarantee that every version or account exposes this tool or that manually archiving a session produces a particular HTTP status or event. Each runner requests its own log through the shared server.
 

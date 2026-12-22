@@ -68,7 +68,7 @@ does not make a question the user's.
 
 - From: 146 of 178 questions were about something the user never wanted to decide, and the
   user said so more than once: the orchestrator is to answer such questions itself.
-- Enforced in: `policy_hook.py` (every shell command of an agent, before it runs),
+- Enforced in: `board/gates/policy_hook.py` (every shell command of an agent, before it runs),
   `permissions.route` (allow, refuse, orchestrator, or the user's card), `steps.decide` (the
   orchestrator's answer while the command waits), `decisions.ask_not_users` (a question that
   names no class of the user's goes back to the engine), `grants.missing` (an instruction the

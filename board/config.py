@@ -1,4 +1,5 @@
 """Paths, the port and the tunable limits. Other modules read them as config.NAME, so a test patches one place."""
+import importlib.util as _ilu
 import json
 import os
 import pathlib
@@ -12,8 +13,6 @@ import sys
 import time
 from collections.abc import Mapping
 from typing import Any
-
-from . import skills  # noqa: F401 -- config.skills: the slash syntax's skill list (board/skills.py, standard library only)
 
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
 # a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
@@ -374,6 +373,12 @@ DEFAULT_EVENTS = {
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
 RUNNERS = HERE / "board" / "runners"   # the scripts a run starts by path (python -I board/runners/<name>.py)
+# skills.py by path, as before it moved into board/ (standard library only, no board imports)
+_spec = _ilu.spec_from_file_location("board_skills", HERE / "board" / "skills.py")
+if _spec is None or _spec.loader is None:
+    raise ImportError(f"can't load {HERE / 'board' / 'skills.py'}")
+skills = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(skills)
 DATA = pathlib.Path(os.environ.get("BOARD_DATA") or HERE / "data")   # tests point this at a throwaway folder
 PENDING, DECISIONS, LOGS = DATA / "pending", DATA / "decisions", DATA / "logs"
 for d in (DATA, PENDING, DECISIONS, LOGS):
