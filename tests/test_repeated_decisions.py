@@ -77,3 +77,18 @@ d = store.log_decision_once(e(), "k2", quiet_s=3600.0)
 print(json.dumps({"a": a, "b": b, "c": c, "d": d, "n": len(store.recent_decisions("BOARD", n=400))}))
 """)
     assert got == {"a": [True, False, False, False, False], "b": True, "c": False, "d": True, "n": 3}
+
+
+def test_a_pr_recovery_sweep_that_did_the_same_again_is_logged_once(tmp_path: Path) -> None:
+    got = _run(tmp_path, """
+from board import watchdog
+def report(queued): return {"checked": 3, "seeded": 0, "reconciled": 0, "pruned": 0, "trunkReconciled": 0,
+                            "prReconciled": 0, "prQueued": queued}
+same = [watchdog.log_pr_recovery(report(1), [], [], ["queued osnova-gmbh/x#7@aaaaaaaaaaaa"]) for _ in range(50)]
+newhead = watchdog.log_pr_recovery(report(1), [], [], ["queued osnova-gmbh/x#7@bbbbbbbbbbbb"])
+other = watchdog.log_pr_recovery(report(1), [], [], ["queued osnova-gmbh/x#8@aaaaaaaaaaaa"])
+idle = watchdog.log_pr_recovery(report(0), [], [], [])
+n = sum(1 for ln in store.DECISIONS_LOG.read_text().splitlines() if '"watchdog-pr-recovery"' in ln)
+print(json.dumps({"same": same.count(True), "newhead": newhead, "other": other, "idle": idle, "logged": n}))
+""")
+    assert got == {"same": 1, "newhead": True, "other": True, "idle": False, "logged": 3}
