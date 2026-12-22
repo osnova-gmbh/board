@@ -69,3 +69,11 @@ tailnet node the token is for. Without `refresh_url` no timer is installed, and 
 `VaultSource` is one method, `get(name) -> Secret` (and a `name` for messages); it raises `SecretNotFound` for a name
 it doesn't hold. `KeyVaultSource` (`az keyvault secret show`) is the first implementation. An OpenBao issuer is a
 second class with the same method; `push()` and the command line stay as they are.
+
+### Not yet verified
+
+Tested against stand-ins for `az` and `ssh`, and once over real SSH to a throwaway sshd container with the vault
+stand-in (files at mode 600 with the right owner, no value in any output). Not yet verified:
+
+- `systemctl daemon-reload` and the refresh timer on a machine with real systemd (the container had none);
+- a real `az keyvault secret show` read: its output and error texts are assumed to match the stand-in's.
