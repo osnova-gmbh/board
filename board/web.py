@@ -350,6 +350,17 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def handle_one_request(self):
+        self._cpu0 = time.thread_time()
+        super().handle_one_request()
+
+    def end_headers(self):
+        # the request's own work so far: CPU time of the thread that answers it (no wait for a lock, a process or a
+        # busy machine), as a standard Server-Timing entry for probes and the request-path benchmark
+        if (cpu0 := getattr(self, "_cpu0", None)) is not None:
+            self.send_header("Server-Timing", f"cpu;dur={(time.thread_time() - cpu0) * 1e3:.1f}")
+        super().end_headers()
+
     def _refuse(self, code, why):
         """Refused before the body was read. A small body (up to AGENT_BODY_MAX) is drained unread, in chunks and
         thrown away, so the caller gets this answer: on Windows, closing a connection with unread data resets it and
@@ -921,15 +932,16 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/events":
             self.request.settimeout(30)
             # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
-            # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
+            # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server).
+            # The first frame is made before the headers go, so their Server-Timing counts the work of the first paint.
             with store.lock:
                 store.clear_expired_snoozes()
                 q = payload.feed.subscribe(store.state)
             try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
                 while True:
                     if not payload.feed.has(q):
                         self.close_connection = True
