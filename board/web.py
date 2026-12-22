@@ -2151,7 +2151,10 @@ class H(BaseHTTPRequestHandler):
         if isinstance(admission, dict):
             return self._json(409 if admission.get("error") else 200, admission)
         try:
-            code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
+            try:
+                code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
+            except threads.Draining as exc:      # the fleet tool drained this board: no new thread (docs/fleet.md)
+                code, result = 409, {"error": str(exc)}
             repository.finish(admission, result if code == 200 else None)
         except OSError:
             return self._json(503, {"error": "capacity_unavailable"})

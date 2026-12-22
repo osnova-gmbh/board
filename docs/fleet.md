@@ -59,9 +59,10 @@ uv run python -I scripts/fleet.py undrain board-2
 
 - **drain** writes a `drain` marker (`~/board-data/drain` of the board user) over SSH, then looks every `--interval`
   seconds (default 15), for at most `--wait` seconds, for threads with a live run (`scripts/running_threads.py`). It
-  exits 0 once none runs and 1 while some still do (run it again). The marker is the contract with the machine's board:
-  a board that finds it takes no new threads. **The board's own intake does not read the marker yet**; until it does,
-  snapshot and delete look for running threads themselves and refuse.
+  exits 0 once none runs and 1 while some still do (run it again). The board reads the marker: while it exists in the board's data folder, `threads.new_thread` refuses
+  (`POST /api/threads/new` answers 409 "this board is draining"), threads that already exist keep running, and the
+  background watches that would make a thread (CI watch, PR sweep) report a failure until `undrain`. Snapshot and delete
+  still look for running threads themselves and refuse.
 - **snapshot** needs a settled drain and no running thread, then asks `deploy/vps/server_lifecycle.py snapshot` (the
   provider adapter in `deploy/vps/`, chosen by `BOARD_VPS_PROVIDER`) for an image, and records its id and the pinned
   commit in the `fleet_snapshots` table.
