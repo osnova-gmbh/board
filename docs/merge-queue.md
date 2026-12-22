@@ -66,9 +66,10 @@ repository during the thread's native run. The PR and all returned commits must
 postdate thread creation. Both attribution and landing require the configured
 integration branch, or the default branch when no integration branch is configured.
 
-Use a standalone `git push origin <full-sha>:refs/heads/<branch>` with the actual
-commit and branch. When command events are absent, Board can instead match the
-branch assigned before launch to the native session and GitHub update. A missing
+Together with that GitHub update, Board needs either a saved successful
+standalone `git push` of the branch from the same run, or, when command events
+are absent, the branch assigned before launch matched to the native session that
+completed and reported the head. A missing
 or failed command completion cannot stand in for a successful push. Board records evidence in
 `data/own-branches/<thread>.json` and `decisions.jsonl`. A PR link, author,
 date or branch name alone cannot establish ownership.
