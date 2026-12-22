@@ -1341,8 +1341,17 @@ def test_light_selection_keeps_users_of_a_changed_helper_and_names_what_it_leave
 
 def test_light_list_json_prints_only_json_on_stdout() -> None:
     """The affected-tests job parses `--light --list --json` output: the light-run note goes to stderr."""
-    out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "pre_pr_check.py"), "--light", "--list", "--json",
-                          "--base", "HEAD^1"],
-                         cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+    import time as _t
+    t0 = _t.monotonic()
+    code = ("import faulthandler,sys,runpy; faulthandler.dump_traceback_later(90, repeat=True); "
+            f"sys.argv=[{str(ROOT / 'scripts' / 'pre_pr_check.py')!r},'--light','--list','--json','--base','HEAD^1']; "
+            f"runpy.run_path({str(ROOT / 'scripts' / 'pre_pr_check.py')!r}, run_name='__main__')")
+    try:
+        out = subprocess.run([sys.executable, "-I", "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=200)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(f"DIAG timeout; stderr:\n{exc.stderr}") from None
+    print(f"DIAG light list took {_t.monotonic() - t0:.1f} s; stderr:\n{out.stderr[-3000:]}")
+    if _t.monotonic() - t0 > 60:
+        raise AssertionError(f"DIAG slow {_t.monotonic() - t0:.1f} s; stderr:\n{out.stderr}")
     assert out.returncode == 0, out.stderr
     json.loads(out.stdout)
