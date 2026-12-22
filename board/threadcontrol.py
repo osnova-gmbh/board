@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from . import batches, cloud, holds, runs, store, threads, usage
+from .engines.caps import CLAUDE
 
 STATES = ("running", "queued", "held")          # the three control states; "idle" and "done" are outside them
 DEFAULT_START = "Continue where you stopped, check that it works, and report."
@@ -68,7 +69,7 @@ def _launch_queue(now: float) -> dict[str, Any]:
 
 
 def _where(t: dict[str, Any]) -> str:
-    return f"cloud:{cloud.provider(t)}" if t.get("cloud") else f"local:{usage.engine_of(t) or 'claude'}"
+    return f"cloud:{cloud.provider(t)}" if t.get("cloud") else f"local:{usage.engine_of(t) or CLAUDE}"
 
 
 def _live(tid: str, t: dict[str, Any]) -> bool:
