@@ -43,6 +43,9 @@ uv run python -I scripts/fleet.py delete board-2
 
 ## Drain, snapshot, delete, recreate
 
+The deployment scripts name no default provider: set `BOARD_VPS_PROVIDER` to the adapter's file name (without `.py`) in
+`deploy/vps/` before `create`, `snapshot`, `delete --server` or `recreate`; unset, they stop with an error.
+
 A stopped VPS still bills at this provider, so "shut down" means a snapshot and then deleting the server. The steps are in
 `board/fleet_lifecycle.py` and enforce their own order:
 

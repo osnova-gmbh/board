@@ -1,5 +1,5 @@
 """Snapshot or delete a board's VPS (docs/fleet.md). Standard library only; the provider's own calls are in the adapter
-file next to this script (deploy/vps/hetzner.py, chosen by BOARD_VPS_PROVIDER), like create_board_server.py.
+file next to this script (named by BOARD_VPS_PROVIDER), like create_board_server.py.
 
   python -I deploy/vps/server_lifecycle.py snapshot --name board-2 --description "board-2 fleet snapshot"
   python -I deploy/vps/server_lifecycle.py delete --name board-2
@@ -15,12 +15,15 @@ import pathlib
 import re
 import sys
 
-PROVIDER = os.environ.get("BOARD_VPS_PROVIDER", "hetzner")
+PROVIDER = os.environ.get("BOARD_VPS_PROVIDER", "")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 def load_provider():
-    """The adapter file next to this script (python -I leaves the script's folder off sys.path)."""
+    """The adapter file next to this script, named by BOARD_VPS_PROVIDER (no default: python -I leaves the script's
+    folder off sys.path, so it is loaded by path)."""
+    if not PROVIDER:
+        raise SystemExit("BOARD_VPS_PROVIDER is not set: name the adapter file next to this script, without .py (docs/vps.md)")
     path = pathlib.Path(__file__).with_name(f"{PROVIDER}.py")
     spec = importlib.util.spec_from_file_location(f"vps_{PROVIDER}", path) if re.fullmatch(r"[a-z0-9_]+", PROVIDER) else None
     if spec is None or spec.loader is None or not path.is_file():

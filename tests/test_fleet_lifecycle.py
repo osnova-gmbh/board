@@ -339,10 +339,10 @@ def test_the_real_deployment_scripts_pass_the_snapshot_through_the_adapter(tmp_p
     assert ["create", "board-4", "4711"] in logged and ["delete", "board-2"] in logged
 
 
-FAKE_HCLOUD = f"#!{sys.executable}\n" + r'''
+FAKE_PROVIDER_CLI = f"#!{sys.executable}\n" + r'''
 import json, os, sys
 args = sys.argv[1:]
-path = os.environ["FAKE_HCLOUD_STATE"]
+path = os.environ["FAKE_PROVIDER_STATE"]
 state = json.load(open(path)) if os.path.exists(path) else {"servers": [], "images": [], "next": 100, "log": []}
 state["log"].append(args)
 want_json = args[-2:] == ["-o", "json"]
@@ -395,23 +395,23 @@ else:
 
 
 @pytest.mark.parametrize("image_text", ["normal", "quiet"])
-def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_stand_in_hcloud(fleetbox, monkeypatch, image_text):
-    """scripts/fleet.py -> the real server_lifecycle.py and create_board_server.py -> the real hetzner.py -> an
-    executable standing in for the hcloud CLI (BOARD's HCLOUD variable), which keeps a server list and images in a file."""
+def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_fake_provider_cli(fleetbox, monkeypatch, image_text):
+    """scripts/fleet.py -> the real server_lifecycle.py and create_board_server.py -> the real adapter file -> a fake
+    provider CLI (the executable the adapter is pointed at), which keeps a server list and images in a file."""
     root = fleetbox["root"]
     for script in ("server_lifecycle.py", "create_board_server.py", "hetzner.py"):
         (root / "deploy/vps" / script).write_text((ROOT / "deploy/vps" / script).read_text())
-    hcloud = fleetbox["tmp"] / "hcloud"
-    hcloud.write_text(FAKE_HCLOUD)
-    hcloud.chmod(0o755)
-    state = fleetbox["tmp"] / "hcloud-state.json"
+    cli = fleetbox["tmp"] / "provider-cli"
+    cli.write_text(FAKE_PROVIDER_CLI)
+    cli.chmod(0o755)
+    state = fleetbox["tmp"] / "provider-state.json"
     pub = fleetbox["tmp"] / "id.pub"
     pub.write_text("ssh-ed25519 AAAA test\n")
     state.write_text(json.dumps({"servers": [], "images": [], "next": 100, "log": []}))
-    for key, value in {"HCLOUD": hcloud, "FAKE_HCLOUD_STATE": state, "HCLOUD_TOKEN": "not-a-real-token",
+    for key, value in {"HCLOUD": cli, "FAKE_PROVIDER_STATE": state, "HCLOUD_TOKEN": "not-a-real-token",
                        "FAKE_IMAGE_TEXT": image_text}.items():
         monkeypatch.setenv(key, str(value))
-    monkeypatch.delenv("BOARD_VPS_PROVIDER", raising=False)
+    monkeypatch.setenv("BOARD_VPS_PROVIDER", "hetzner")
     env = dict(os.environ, BOARD_DATA=str(fleetbox["tmp"] / "data"))
     fleet.create(fleetbox["reg"], "board-2", ssh_key=str(pub), admin_ip="8.8.8.8", labels={"role": "worker"}, root=root)
     assert [s["name"] for s in json.loads(state.read_text())["servers"]] == ["board-2"]
@@ -458,3 +458,11 @@ def test_drain_and_delete_is_what_the_scaling_rules_call_and_refuses_a_busy_mach
     shutil.rmtree(fleetbox["home"] / "work")
     assert lc.drain_and_delete(reg, "board-2", root=root)["state"] == "deleted"
     assert [c[0] for c in calls(fleetbox)] == ["delete"]
+
+
+@pytest.mark.parametrize("script", ["server_lifecycle.py", "create_board_server.py"])
+def test_the_deployment_scripts_name_no_default_provider(script, tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "BOARD_VPS_PROVIDER"}
+    done = subprocess.run([sys.executable, "-I", str(ROOT / "deploy/vps" / script), *(["delete", "--name", "x"] if script.startswith("server") else ["--ssh-key", "k"])],
+                          env=env, capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode != 0 and "BOARD_VPS_PROVIDER is not set" in done.stderr
