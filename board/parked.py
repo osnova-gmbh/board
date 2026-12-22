@@ -20,7 +20,7 @@ continuity.RESUMES_MAX). Every handled thread gets "parkedRecovered" and a decis
 second start changes nothing. Cloud availability is probed outside store.lock."""
 import re
 from typing import Any
-from . import cloud, cloudturns, comeback, continuity, engines, holds, store
+from . import cloud, cloudturns, continuity, engines, holds, store
 from .shapes import Message, Thread
 
 MARK = "parkedRecovered"
@@ -93,8 +93,6 @@ def _recover_one(tid: str, t: Thread, ending: str, kind: str, ready: frozenset[s
     eng = continuity.engine_of(t)
     if t.get("cloud") and ready is None:
         return ""                                    # no probe: never probe under the lock
-    if kind in continuity.KINDS and comeback.awaited(eng):
-        return ""                                    # an old mark from before this start: the probe answers first
     if ending == "cloud" and cloudturns.reason(tid, t, str(msg.get("id") or "")):
         return ""                                    # the guard still holds: the remote turn may still be running
     if ending == "exhausted" or (ending == "outage" and msg.get("state") == "failed"

@@ -437,10 +437,7 @@ def main() -> None:
     orch.WATCHES.append(watchdog.tick)
     orch.WATCHES.append(cleanup.disk_pressure_tick)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
-    def recover_after_probes() -> None:
-        comeback.wait_probed()                      # a thread on an engine with an old mark moves only once its probe has answered
-        parked.recover()
-    threading.Thread(target=recover_after_probes, daemon=True, name="parked-recover").start()
+    threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()

@@ -489,16 +489,18 @@ class StaleMarkAtStart(Board):
         self.assertEqual(continuity.rehome_due(), ["T1"])
         self.assertEqual(self.t["engine"], "codex")
 
-    def test_a_thread_an_older_board_left_waiting_stays_until_the_probe_answers(self):
-        from board import parked
-        self.t.update(status="need", needs="Claude is at its limit")
-        self.msg.update(state="failed", account="limit", limit="You've hit your limit")
-        comeback.begin()
-        self.assertEqual(parked.recover(probe=False, start=False), [])
-        self.assertEqual(self.t["engine"], "claude")
-        self.assertNotIn("parkedRecovered", self.t)
-        comeback._awaited.clear()                    # the probe found it still out: the thread is handled as ever
-        self.assertEqual(parked.recover(probe=False, start=False), ["T1"])
+    def test_a_waiting_cloud_thread_stays_on_claude_until_the_probe_answers(self):
+        self.t.update(cloud=True, cloudProvider="claude")
+        ready = frozenset({"claude", "codex"})
+        with mock.patch.object(cloud, "available_providers", return_value=ready):
+            comeback.begin()
+            self.assertEqual(continuity.rehome_due(), [])
+            self.assertEqual(runs.engine_known_out("T1", self.msg), (True, None))
+            self.assertEqual((cloud.provider(self.t), self.msg["state"]), ("claude", "queued"))
+            self.assertEqual(self.started, [])
+            comeback._awaited.clear()                    # the probe found it still out: it moves by its order
+            self.assertEqual(continuity.rehome_due(), ["T1"])
+        self.assertEqual(cloud.provider(self.t), "codex")
 
     def test_the_orchestrator_starts_where_it_is_instead_of_moving_on_the_old_mark(self):
         self.thread("ORCH")
