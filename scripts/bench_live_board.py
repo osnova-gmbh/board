@@ -199,8 +199,9 @@ class Board:
         finally:
             c.close()
 
-    def first_event_ms(self) -> tuple[float, int]:
-        """Time to the first /api/events frame (the whole page state: what the page paints first) and its size."""
+    def first_event_ms(self) -> tuple[float, int, float | None]:
+        """Time to the first /api/events frame (the whole page state: what the page paints first), its size, and the
+        server's own CPU ms for it (its headers go once the frame is made)."""
         s = socket.create_connection(("127.0.0.1", self.port), timeout=60)
         try:
             t = time.perf_counter()
@@ -211,12 +212,30 @@ class Board:
                 if not chunk:
                     break
                 buf += chunk
-                _head, sep, rest = buf.partition(b"\r\n\r\n")
+                head, sep, rest = buf.partition(b"\r\n\r\n")
                 if sep and b"\n\n" in rest:
-                    return (time.perf_counter() - t) * 1e3, len(rest)
+                    timing = next((line.split(b":", 1)[1].decode() for line in head.split(b"\r\n")
+                                   if line.lower().startswith(b"server-timing:")), None)
+                    return (time.perf_counter() - t) * 1e3, len(rest), server_cpu_ms(timing)
             raise RuntimeError("events stream closed before its first frame")
         finally:
             s.close()
+
+    def baseline_ms(self) -> float:
+        """A round trip through the same server that does no board work: a request for a host the board does not
+        serve is refused at its first check, before any lock, file or git. What the machine adds at that moment."""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        try:
+            t = time.perf_counter()
+            c.request("GET", "/api/health", headers={"Host": "baseline.invalid"})
+            with c.getresponse() as r:
+                r.read()
+                ms = (time.perf_counter() - t) * 1e3
+                if r.status != 403:
+                    raise RuntimeError(f"the baseline request was not refused at once: {r.status}")
+                return ms
+        finally:
+            c.close()
 
     def stop(self) -> None:
         self.proc.terminate()
@@ -228,6 +247,19 @@ class Board:
         self.log.close()
 
 
+def server_cpu_ms(timing: str | None) -> float | None:
+    """The request's own work as the server reports it (Server-Timing: cpu;dur=<ms>, the CPU time of the thread that
+    answered): what a busy machine stretches in wall-clock time but not in CPU time."""
+    for entry in (timing or "").split(","):
+        name, *params = (part.strip() for part in entry.split(";"))
+        if name == "cpu":
+            for param in params:
+                key, _, value = param.partition("=")
+                if key == "dur":
+                    return float(value)
+    return None
+
+
 def stats(samples: list[float]) -> dict[str, float]:
     s = sorted(samples)
     return {"n": len(s), "median": round(statistics.median(s), 1),
@@ -235,28 +267,45 @@ def stats(samples: list[float]) -> dict[str, float]:
 
 
 def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
+    """Wall-clock ms of every request kind; the server's own CPU ms for each ("<kind>_cpu", from its Server-Timing); and,
+    three before each health probe, the same moment's round trip of a request that does no board work
+    ("baseline_<when>"): what the machine itself adds."""
     out: dict[str, Any] = {"ready_s": round(board.ready_s, 2)}
-    out["login"] = stats([board.get("/login", auth=False)[2] for _ in range(rounds)])
-    out["page"] = stats([board.get("/")[2] for _ in range(rounds)])
+    wall: dict[str, list[float]] = {}
+    cpu: dict[str, list[float]] = {}
+
+    def timed(key: str, got: tuple[Any, bytes, float]) -> bytes:
+        wall.setdefault(key, []).append(got[2])
+        if (own := server_cpu_ms(got[0].get("Server-Timing"))) is not None:
+            cpu.setdefault(key, []).append(own)
+        return got[1]
+
+    def baseline(key: str) -> None:
+        wall.setdefault(key, []).extend(board.baseline_ms() for _ in range(3))
+
+    for _ in range(rounds):
+        timed("login", board.get("/login", auth=False))
+    for _ in range(rounds):
+        timed("page", board.get("/"))
     for name in ("board.js", "board.css"):
-        out[name] = stats([board.get("/static/" + name)[2] for _ in range(3)])
-    out["health_idle"] = stats([board.get("/api/health", auth=False)[2] for _ in range(max(rounds * 3, 30))])
-    cold = []
+        for _ in range(3):
+            timed(name, board.get("/static/" + name))
+    for _ in range(max(rounds * 3, 30)):
+        baseline("baseline_idle")
+        timed("health_idle", board.get("/api/health", auth=False))
     for _ in range(3):                    # a probe every few seconds: past any short cache
         time.sleep(5.5)
-        cold.append(board.get("/api/health", auth=False)[2])
-    out["health_spaced"] = stats(cold)
+        baseline("baseline_spaced")
+        timed("health_spaced", board.get("/api/health", auth=False))
     sizes = {}
     for key, path in (("state", "/api/state"), ("state_lazy", "/api/state?lazy=1")):
-        runs = []
         for _ in range(rounds):
-            _, raw, ms = board.get(path)
-            runs.append(ms)
-            sizes[key + "_kb"] = round(len(raw) / 1024, 1)
-        out[key] = stats(runs)
+            sizes[key + "_kb"] = round(len(timed(key, board.get(path))) / 1024, 1)
     out.update(sizes)
     firsts = [board.first_event_ms() for _ in range(min(rounds, 5))]
-    out["first_event"] = stats([f[0] for f in firsts])
+    wall["first_event"] = [f[0] for f in firsts]
+    if all(f[2] is not None for f in firsts):
+        cpu["first_event"] = [float(f[2] or 0) for f in firsts]
     out["first_event_kb"] = round(firsts[-1][1] / 1024, 1)
     # health while the page's heavy reads run in parallel (a second tab, the live stream, a probe)
     stop = threading.Event()
@@ -269,16 +318,20 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
         workers = [pool.submit(load) for _ in range(2)]
         try:
             time.sleep(0.2)
-            out["health_under_load"] = stats([board.get("/api/health", auth=False)[2] for _ in range(30)])
+            for _ in range(30):
+                baseline("baseline_under_load")
+                timed("health_under_load", board.get("/api/health", auth=False))
         finally:
             stop.set()
         for worker in workers:
             worker.result()
-    sends = []
     for k in range(min(rounds, 5)):
         tid = f"T{1000 + k:04d}"
-        sends.append(board.request("POST", "/api/send", {"thread": tid, "text": f"benchmark send {k} at {time.time():.3f}"})[2])
-    out["send"] = stats(sends)
+        timed("send", board.request("POST", "/api/send", {"thread": tid, "text": f"benchmark send {k} at {time.time():.3f}"}))
+    for key, samples in wall.items():
+        out[key] = stats(samples)
+    for key, samples in cpu.items():
+        out[key + "_cpu"] = stats(samples)
     return out
 
 
