@@ -12,7 +12,7 @@ import tempfile
 
 CLI = "hcloud"  # the provider CLI that scripts outside this file take from VPS_CLI
 CLI_PATH_ENV = "HCLOUD"  # names a CLI file to use instead of the one on PATH
-TOKEN_ENV = "HCLOUD_TOKEN"  # the CLI reads its API token from this variable
+TOKEN_ENV = "HCLOUD_TOKEN"  # noqa: S105 (a variable name, not a secret); the CLI reads its API token from this variable
 DEFAULT_SIZE = "cx23"  # the smallest that runs a board and an agent
 DEFAULT_LOCATIONS = "fsn1,nbg1,hel1"  # tried in order
 
