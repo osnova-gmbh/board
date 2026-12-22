@@ -499,6 +499,17 @@ def estimate_size(first: str) -> str:
     return "medium" if len(text) < 4000 else "large"
 
 
+DRAIN_FILE = "drain"      # in the data folder: the fleet tool puts it there, and this board takes no new threads (docs/fleet.md)
+
+
+class Draining(ValueError):
+    """The board has a drain marker: threads that run go on, no new thread starts."""
+
+
+def draining() -> bool:
+    return (config.DATA / DRAIN_FILE).exists()
+
+
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
@@ -511,6 +522,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     nothing runs until the board sees the conditions hold (board/startwhen.py)."""
     if config.is_unc(cwd):
         raise ValueError("a thread's folder can't be a network path")
+    if draining():
+        raise Draining("this board is draining: it takes no new threads until the drain marker is removed")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
     if not cloud_launch:
