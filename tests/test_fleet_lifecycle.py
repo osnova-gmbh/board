@@ -404,7 +404,12 @@ def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_fake_pro
     """scripts/fleet.py -> the real server_lifecycle.py and create_board_server.py -> the real adapter file -> a fake
     provider CLI (the executable the adapter is pointed at), which keeps a server list and images in a file."""
     root = fleetbox["root"]
-    for script in ("server_lifecycle.py", "create_board_server.py", "hetzner.py"):
+    import importlib.util
+    adapter_file = next(f for f in sorted((ROOT / "deploy/vps").glob("*.py")) if "\nCLI = " in f.read_text())
+    spec = importlib.util.spec_from_file_location("adapter_constants", adapter_file)
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    for script in ("server_lifecycle.py", "create_board_server.py", adapter_file.name):
         (root / "deploy/vps" / script).write_text((ROOT / "deploy/vps" / script).read_text())
     cli = fleetbox["tmp"] / "provider-cli"
     cli.write_text(FAKE_PROVIDER_CLI)
@@ -413,10 +418,10 @@ def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_fake_pro
     pub = fleetbox["tmp"] / "id.pub"
     pub.write_text("ssh-ed25519 AAAA test\n")
     state.write_text(json.dumps({"servers": [], "images": [], "next": 100, "log": []}))
-    for key, value in {"HCLOUD": cli, "FAKE_PROVIDER_STATE": state, "HCLOUD_TOKEN": "not-a-real-token",
+    for key, value in {adapter.CLI_PATH_ENV: cli, "FAKE_PROVIDER_STATE": state, adapter.TOKEN_ENV: "not-a-real-token",
                        "FAKE_IMAGE_TEXT": image_text}.items():
         monkeypatch.setenv(key, str(value))
-    monkeypatch.setenv("BOARD_VPS_PROVIDER", "hetzner")
+    monkeypatch.setenv("BOARD_VPS_PROVIDER", adapter_file.stem)
     env = dict(os.environ, BOARD_DATA=str(fleetbox["tmp"] / "data"))
     fleet.create(fleetbox["reg"], "board-2", ssh_key=str(pub), admin_ip="8.8.8.8", labels={"role": "worker"}, root=root)
     assert [s["name"] for s in json.loads(state.read_text())["servers"]] == ["board-2"]
@@ -446,7 +451,8 @@ def test_the_adapter_never_snapshots_or_deletes_a_server_without_the_board_label
     """A server of the same name that the board's deployment did not make (missing managed-by=board-deploy or role=board)
     is refused by the real adapter file before any snapshot or delete reaches the provider CLI."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("adapter_under_test", ROOT / "deploy/vps/hetzner.py")
+    adapter_file = next(f for f in sorted((ROOT / "deploy/vps").glob("*.py")) if "\nCLI = " in f.read_text())
+    spec = importlib.util.spec_from_file_location("adapter_under_test", adapter_file)
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
     cli = tmp_path / "provider-cli"
