@@ -55,8 +55,16 @@ class RefusedSandbox(unittest.TestCase):
         # The attempts are this test's subject: the overflow to Codex cloud (cloudoverflow.allowed) would end the run at
         # the first busy refusal wherever a Codex CLI is installed, so the result depended on the machine, not the code.
         settings.write_text(json.dumps({"cloud_helper": False, "cloud_overflow": False}), encoding="utf-8")
+        # A Codex cloud client stands ready on every machine here, as on a PC that has one installed: without the
+        # setting above the first busy refusal ends the run as an overflow, wherever the test runs.
+        help_text = run / "codex_help.py"
+        help_text.write_text("print('Usage: codex-exec [--cloud] [--json]')\n", encoding="utf-8")
+        codex = stand_in.make_python_cli(run / "bin", help_text, name="codex-exec")
         env = dict(os.environ, BOARD_CLAUDE=str(claude), BOARD_SETTINGS=str(settings), BOARD_DATA=str(run / "data"),
-                   FAKE_CLAUDE_CTL=str(ctl), **FAST)
+                   FAKE_CLAUDE_CTL=str(ctl), BOARD_CODEX_CLOUD=codex, **FAST)
+        seen = subprocess.check_output([sys.executable, "-c", "from board import cloud; print(cloud.available('codex'))"],
+                                       cwd=HERE, env=env, text=True)
+        self.assertEqual(seen.split()[-1], "True")
         # Use the actual launcher with the message fields from continue_cut_off.
         # A first launch has no session to attach to, even after a restart.
         plan = """
