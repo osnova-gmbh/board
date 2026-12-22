@@ -1,0 +1,147 @@
+"""A message that arrives through federation never starts a run on this board's machine without a click here.
+
+Real SQLite store, real signed HTTP federation server, the board's real live-state hook, the real queue sweep and
+runs.start_run (nothing patches the guard); only the process spawn behind start_run is recorded, so no agent runs.
+The owner's click is a real POST to the page's route.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+import pytest
+
+_TMP_BOARD_DATA = Path(tempfile.mkdtemp(prefix="board-federation-runs-test-"))
+os.environ["BOARD_DATA"] = str(_TMP_BOARD_DATA)
+for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
+    del sys.modules[_mod]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from board import config, federation, federation_http, runs, store, web
+from board.db import SqliteBoardStore
+from board.federation import OutboxWorker
+from board.federation_crypto import FederationKeyStore, generate_keypair
+from board.federation_transport import PeerTarget
+import real_post
+
+
+@pytest.fixture()
+def node(tmp_path, monkeypatch):
+    data_dir = tmp_path / "node"
+    data_dir.mkdir()
+    monkeypatch.setattr(config, "DATA", data_dir)
+    monkeypatch.setattr(config, "STATE_FILE", data_dir / "state.json")
+    monkeypatch.setattr(store, "state", {"threads": {}, "messages": [], "permissions": []})
+    monkeypatch.setattr(store, "background", False)
+    store.procs.clear()
+    started: list[tuple[str, str]] = []
+    # the process spawn only: the guard in start_run runs for real
+    monkeypatch.setattr(runs, "_start_run", lambda tid, msg: started.append((tid, str(msg.get("text")))))
+    kid, priv, pub = generate_keypair(issuer="master")
+    repo = store.board_store()
+    assert isinstance(repo, SqliteBoardStore)
+    repo.write_state(store.state)
+    ks = FederationKeyStore(repo)
+    ks.register(kid, "master", pub, role="manager")
+    srv = federation_http.start_server("127.0.0.1", 0, board_id="vps-run", repository=repo, key_store=ks,
+                                       enforce_start_time=False, mutation_hook=federation.reconcile_live_mutation)
+    peer = PeerTarget(board_id="vps-run", carrier="direct", url=f"http://127.0.0.1:{srv.server_address[1]}",
+                      key_id=kid, private_key_b64=priv)
+    worker = OutboxWorker(SqliteBoardStore(tmp_path / "master.db"), {"vps-run": peer})
+    try:
+        yield worker, started
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _send(worker, tid, op, payload, rev, rid):
+    worker.enqueue("vps-run", tid, op, payload, expected_rev=rev, request_id=rid)
+    return worker.drain_target("vps-run")[0]
+
+
+def _decisions(name):
+    import json
+    if not store.DECISIONS_LOG.exists():
+        return []
+    rows = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [r for r in rows if r.get("decision") == name]
+
+
+def test_federated_create_runs_in_the_cloud_unless_it_says_otherwise(node):
+    worker, started = node
+    assert _send(worker, "T-cloud", "thread.create", {"title": "default"}, 0, "c1")["outcome"] == "acked"
+    assert _send(worker, "T-here", "thread.create", {"title": "local", "cloud": False}, 0, "c2")["outcome"] == "acked"
+    assert store.state["threads"]["T-cloud"]["cloud"] is True
+    assert store.state["threads"]["T-here"]["cloud"] is False
+    assert started == []
+
+
+def test_federated_send_queues_but_starts_nothing_until_the_owner_clicks(node):
+    worker, started = node
+    _send(worker, "T-here", "thread.create", {"title": "local", "cloud": False}, 0, "s1")
+    store.state["threads"]["T-here"]["driver"] = "board"
+    assert _send(worker, "T-here", "thread.send", {"text": "build it"}, 1, "s2")["outcome"] == "acked"
+    msg = next(m for m in store.state["messages"] if m["thread"] == "T-here")
+    assert msg["state"] == "queued" and msg["untrusted_remote"] is True
+
+    runs.start_run("T-here", msg)                        # the real entry every local start goes through
+    store.state["threads"]["T-here"]["updated"] = "2000-01-01T00:00:00Z"
+    msg["at"] = "2000-01-01T00:00:00Z"
+    assert runs.sweep_queue() == []                      # the queue sweep leaves it too, and does not fail it
+    assert runs._next_queued("T-here") is None
+    assert started == []
+    assert msg["state"] == "queued" and not msg.get("sweepTries")
+    assert len(_decisions("federation-run-held")) == 1   # logged once, not on every sweep
+
+    from board import status
+    assert store.state["threads"]["T-here"]["federationHeld"] is True     # the page shows "run it here" from this
+    assert status.board_tab(store.state["threads"]["T-here"], store.state["messages"], []) == "need"   # not "working"
+
+    post = real_post.poster(web)
+    code, body = post("/api/threads/federation-run", {"thread": "T-here"})
+    assert code == 200 and body["released"] == 1
+    assert started == [("T-here", "build it")]
+    assert len(_decisions("federation-run-released")) == 1
+    assert not store.state["threads"]["T-here"].get("federationHeld")
+    code, _ = post("/api/threads/federation-run", {"thread": "T-here"})
+    assert code == 409                                   # nothing left to release
+
+
+def test_federated_send_to_a_cloud_thread_is_not_held(node):
+    worker, started = node
+    _send(worker, "T-cl", "thread.create", {"title": "cloud"}, 0, "k1")
+    store.state["threads"]["T-cl"]["driver"] = "board"
+    _send(worker, "T-cl", "thread.send", {"text": "go"}, 1, "k2")
+    msg = next(m for m in store.state["messages"] if m["thread"] == "T-cl")
+    runs.start_run("T-cl", msg)
+    assert started == [("T-cl", "go")]                   # a cloud run is not a run on this machine
+
+
+def test_federated_send_to_orch_is_refused_and_logged(node):
+    worker, started = node
+    with store.lock:
+        store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator", "driver": "board", "status": "need"}
+    store.board_store().write_state(store.state)
+    res = _send(worker, "ORCH", "thread.send", {"text": "do this now"}, None, "o1")
+    assert res["outcome"] == "rejected" and res["http_status"] == 403
+    assert not [m for m in store.state["messages"] if m["thread"] == "ORCH"]
+    assert started == []
+    assert len(_decisions("federation-send-refused")) == 1
+
+
+def test_local_messages_are_not_held(node):
+    _, started = node
+    with store.lock:
+        store.state["threads"]["T-own"] = {"id": "T-own", "driver": "board", "status": "need"}
+    msg = {"id": "m-own", "thread": "T-own", "text": "mine", "state": "queued", "principal": "user", "at": store.now()}
+    store.state["messages"].append(msg)
+    runs.start_run("T-own", msg)
+    assert started == [("T-own", "mine")]
+
+
+def test_federation_stays_off_by_default():
+    assert federation.load_config({}).enabled is False
