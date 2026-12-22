@@ -1,0 +1,63 @@
+{
+  "schema": "pre-pr-evidence/1",
+  "version": 1,
+  "results": {
+    "passed": "A run (or an accepted receipt) proved every requested test; deferred risks are still listed.",
+    "failed": "A step failed; the failure is recorded and a later passing rerun of the same tree still reports it.",
+    "rejected": "A proof was offered and refused: stale key, partial coverage, legacy/incomplete/cancelled/skipped-required receipt, or a local pass offered to a remote gate."
+  },
+  "examples": [
+    {
+      "file": "passed-narrow-edit.json",
+      "result": "passed",
+      "receipt": "receipt-narrow-edit.json",
+      "receipt_accepted": true,
+      "rejection_contains": ""
+    },
+    {
+      "file": "failed-first-run.json",
+      "result": "failed"
+    },
+    {
+      "file": "rejected-zero-file.json",
+      "result": "rejected",
+      "receipt": "receipt-zero-file.json",
+      "receipt_accepted": false,
+      "rejection_contains": "covers 0 of 5"
+    },
+    {
+      "file": "rejected-stale-base.json",
+      "result": "rejected",
+      "receipt": "receipt-stale-base.json",
+      "receipt_accepted": false,
+      "rejection_contains": "stale proof: base changed"
+    }
+  ],
+  "legacy_check_mapping": [
+    {
+      "legacy": "lint",
+      "job": "lint",
+      "evidence": "static checks of the run (ruff, mypy native and win32, eslint, encoding, test quality); deferred_risks never replaces them"
+    },
+    {
+      "legacy": "ui-gate",
+      "job": "ui-gate",
+      "evidence": "browser_tests, each with the reason the UI contract is affected"
+    },
+    {
+      "legacy": "pydantic-compat",
+      "job": "pydantic-compat",
+      "evidence": "selected_tests containing tests/test_start_when.py or tests/test_waits.py; the legacy job stays the remote proof"
+    },
+    {
+      "legacy": "tests (ubuntu-latest)",
+      "job": "tests-ubuntu",
+      "evidence": "full unit coverage (full=true); only the remote shards prove it"
+    },
+    {
+      "legacy": "tests (windows-latest)",
+      "job": "tests-windows",
+      "evidence": "deferred_risks 'Windows-specific files changed'; only the Windows job or the board's Windows verification proves it"
+    }
+  ]
+}

@@ -36,6 +36,22 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _restart_port() -> int:
+    """A free port outside the system's dynamic range (Windows 49152-65535, Linux 32768-60999), from which every other
+    test's bind(0) port comes. A restarted board binds its port again some seconds after the old one let it go; in that
+    gap another worker's bind(0) got the same port, and its board answered this test's state requests (22 Dec: under
+    the full suite on Windows, "Surviving run did not finish" with no m1 in the state, three times out of four)."""
+    import random
+    for port in random.sample(range(20000, 32000), 200):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("no free port between 20000 and 32000")
+
+
 def _find_linux_board_pids(data: pathlib.Path) -> list[int]:
     if not sys.platform.startswith("linux"):
         return []
@@ -436,7 +452,7 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
     data.mkdir()
     work.mkdir()
     settings.write_text(json.dumps({"default_where": "local", "orch_where": "local"}), encoding="utf-8")
-    port = _free_port()
+    port = _restart_port()             # the restarted board binds it again: see _restart_port
 
     # Create a real detached process that stays live across the restart, then finishes once released.
     marker = tmp_path / "survivor_done.json"
@@ -532,6 +548,8 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         # Verify surviving T01 re-attached and finished cleanly after restart.
         deadline = time.time() + 120   # a loaded machine (the full suite on six workers) took longer than 45 s
         finished = False
+        m1 = None
+        foreign = False
         while time.time() < deadline:
             try:
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
@@ -543,6 +561,7 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
                 time.sleep(0.5)
                 continue
             m1 = next((m for m in st.get("messages") or [] if m.get("id") == "m1"), None)
+            foreign = "T01" not in (st.get("threads") or {})      # another board on this port: noted for the failure
             if m1 is None:
                 time.sleep(0.5)
                 continue
@@ -551,7 +570,15 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
                 assert "survived" in m1["answer"]
                 break
             time.sleep(0.5)
-        assert finished, "Surviving run did not finish after restart"
+        if not finished:                 # what the board last showed and logged: the cause, not only the symptom
+            said = boot_log.read_text(encoding="utf-8", errors="replace")[-3000:] if boot_log.exists() else ""
+            run_log = log_file.read_text(encoding="utf-8", errors="replace")[-1000:] if log_file.exists() else ""
+            fresh = data / "logs" / "board-server.log"          # the restarted board's own output (runs.server_log)
+            said += "\nrestarted board log: " + (fresh.read_text(encoding="utf-8", errors="replace")[-3000:]
+                                                  if fresh.exists() else "(none)")
+            assert finished, (f"Surviving run did not finish after restart. m1: {m1}\nanother board answered: {foreign}"
+                              f"\nsurvivor done: {marker.exists()}"
+                              f"\nrun log: {run_log}\nboard log: {said}")
     finally:
         if proc.poll() is None:
             proc.kill()

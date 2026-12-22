@@ -1,0 +1,74 @@
+{
+  "schema": "pre-pr-evidence/1",
+  "result": "rejected",
+  "reason": "full unit coverage requested; the receipt covers 0 of 5 test file(s)",
+  "base": {
+    "ref": "origin/staging",
+    "merge_base": "45fa97631b63439dbf52f303261e4d1a6b6b3824"
+  },
+  "head": "1a954628a960aaef81d7b2d4521929579f3541e6",
+  "key": {
+    "tree": "f8c31c685e17be44d517f776566104c8a3d1506d",
+    "base": "45fa97631b63439dbf52f303261e4d1a6b6b3824",
+    "os": "Linux-x86_64",
+    "python": "3.11",
+    "dependencies": "9f2696583122964a7d696a2d47ac4a3db6ad1bcb",
+    "selector": "focused-2",
+    "workflow": "78991a547c4f0765c224e8cdc0b7b67b21fe21da",
+    "mypy": "2.5.0"
+  },
+  "changed_files": [
+    "board/runs.py"
+  ],
+  "docs_only": false,
+  "docs_problems": [],
+  "full": true,
+  "selected_tests": [
+    {
+      "path": "tests/test_app.py",
+      "blob": "5d67b839567bfb64797a0f0a7e916f379a636b5c",
+      "why": [
+        "full suite"
+      ]
+    },
+    {
+      "path": "tests/test_cloud_silence.py",
+      "blob": "233388f54d0f79b9782de8ccb451d75e39a2ebdf",
+      "why": [
+        "full suite"
+      ]
+    },
+    {
+      "path": "tests/test_queue_delivery.py",
+      "blob": "305bc29914eb431a5a2f4fa60e12435ea64f25f9",
+      "why": [
+        "full suite"
+      ]
+    },
+    {
+      "path": "tests/test_runs.py",
+      "blob": "6ded25d7c1010e3372677babb6be4e73de4fba29",
+      "why": [
+        "full suite"
+      ]
+    },
+    {
+      "path": "tests/test_settings.py",
+      "blob": "7c5d6f92ccc203299a53a71a73da8c3852a9cd4a",
+      "why": [
+        "full suite"
+      ]
+    }
+  ],
+  "browser_tests": [],
+  "signals": {
+    "modules": [
+      "board.runs"
+    ],
+    "routes": [],
+    "symbols": []
+  },
+  "manifest_digest": "4e122e6d28632daa556bdc977217d9736d2a927a4d7a21c4495b06fa0afa49ad",
+  "deferred_risks": [],
+  "observations": {}
+}

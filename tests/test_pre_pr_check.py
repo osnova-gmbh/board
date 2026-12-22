@@ -244,8 +244,11 @@ def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_de
     )
     _git(local, "commit", "-am", "fix compute_total")
 
+    # The hook of a repository without a .venv runs the checker with the python3 on PATH; the receipt is keyed by
+    # the interpreter, so the run it should reuse is one made by that same interpreter.
+    hook_python = shutil.which("python3") or shutil.which("python") or sys.executable
     direct = subprocess.run(
-        [sys.executable, "-I", "scripts/pre_pr_check.py"],
+        [hook_python, "-I", "scripts/pre_pr_check.py"],
         cwd=local,
         capture_output=True,
         text=True,
@@ -258,12 +261,14 @@ def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_de
     assert cache_file.is_file()
     cache = json.loads(cache_file.read_text(encoding="utf-8"))
     expected_tree = _git(local, "rev-parse", "HEAD^{tree}").stdout.strip()
-    assert cache["tree_sha"] == expected_tree
+    assert cache["key"]["tree"] == expected_tree
+    assert cache["scope"] == "local"
 
     # 3. Real git push hits the tree-SHA pass cache and succeeds cleanly.
     allowed = _git(local, "push", "-u", "origin", "feat/pre-push-e2e", check=False, safe=False)
     assert allowed.returncode == 0, allowed.stdout + allowed.stderr
     assert "Pass cache hit" in (allowed.stdout + allowed.stderr)
+    assert "covers every requested test" in (allowed.stdout + allowed.stderr)
     head_sha = _git(local, "rev-parse", "HEAD").stdout.strip()
     assert _git(origin, "rev-parse", "refs/heads/feat/pre-push-e2e").stdout.strip() == head_sha
 
@@ -903,3 +908,330 @@ def test_resolve_base_without_base_picks_the_branch_it_was_cut_from(tmp_path):
     ref, mb = pre_pr_check.resolve_base(repo)
     assert ref == "origin/staging" and mb == git("rev-parse", "origin/staging")
     assert pre_pr_check.resolve_base(repo, "origin/main")[0] == "origin/main"   # an explicit --base wins
+
+
+# --- Focused checks: requested coverage is resolved before any receipt is trusted -----------------------------
+
+
+def _run_check(local: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", "scripts/pre_pr_check.py", *args],
+        cwd=local,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def _evidence(local: pathlib.Path, *extra: str) -> dict:
+    proc = _run_check(local, "--list", "--json", *extra)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    doc = json.loads(proc.stdout)
+    assert pre_pr_check.validate_evidence(doc) == []
+    return doc
+
+
+def _paths(items: list[dict]) -> list[str]:
+    return [i["path"] for i in items]
+
+
+def _commit_change(local: pathlib.Path, rel: str, text: str, message: str) -> None:
+    target = local / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    _git(local, "add", rel)
+    _git(local, "commit", "-m", message)
+
+
+def _requested(local: pathlib.Path, tests: list[str], *, full: bool = False):
+    return pre_pr_check.build_requested(local, unit_tests=tests, browser_tests=[], full=full, full_browser=False)
+
+
+def _key(local: pathlib.Path) -> dict[str, str]:
+    _head, tree = pre_pr_check.head_shas(local)
+    base = _git(local, "merge-base", "HEAD", "origin/main").stdout.strip()
+    return pre_pr_check.coverage_key(local, tree_sha=tree, base_sha=base, mypy_version=pre_pr_check.pinned_mypy_version(local))
+
+
+def _receipt(local: pathlib.Path, covered_tests: list[str], *, full: bool = False) -> dict:
+    head, _tree = pre_pr_check.head_shas(local)
+    pre_pr_check.write_pass_cache(
+        local,
+        key=_key(local),
+        head_sha=head,
+        covered=_requested(local, covered_tests, full=full),
+        observations={},
+        prior_failed_attempts=[],
+    )
+    return json.loads(pre_pr_check.pass_cache_path(local).read_text(encoding="utf-8"))
+
+
+def test_cache_zero_file_receipt_never_covers_the_full_suite(tmp_path: pathlib.Path) -> None:
+    """A receipt that covered none of the unit files used to print "Pass cache hit" before --full was looked at."""
+    _origin, local = _setup_mini_repo(tmp_path)
+    _git(local, "checkout", "-b", "feat/zero-file")
+    _commit_change(local, "app.py", "def compute_total(value: int) -> int:\n    return value + 1\n", "edit")
+    head, tree = pre_pr_check.head_shas(local)
+    base = _git(local, "merge-base", "HEAD", "origin/main").stdout.strip()
+    cache = pre_pr_check.pass_cache_path(local)
+
+    # The legacy receipt shape the old gate trusted: right tree, base and mypy, zero tests.
+    cache.write_text(json.dumps({
+        "tree_sha": tree, "head_sha": head, "base_sha": base,
+        "mypy_version": pre_pr_check.pinned_mypy_version(local), "tests": [], "browser": False, "browser_tests": [],
+    }), encoding="utf-8")
+    legacy = _run_check(local, "--full", "--cached")
+    assert "Pass cache hit" not in legacy.stdout, legacy.stdout
+    assert "legacy receipts prove no coverage" in legacy.stdout
+    assert "tests/test_unrelated.py" in legacy.stdout, "the full suite must actually run"
+
+    # The current shape with an honest zero-file receipt for the same tree.
+    _receipt(local, [])
+    zero = _run_check(local, "--full", "--cached")
+    assert "Pass cache hit" not in zero.stdout, zero.stdout
+    assert zero.returncode == 0, zero.stdout + zero.stderr
+    assert "full unit coverage requested; the receipt covers 0 of 3 test file(s)" in zero.stdout
+    assert json.loads(cache.read_text(encoding="utf-8"))["covered"]["full_unit"] is True
+
+
+def test_cache_reuses_identical_focused_run_and_partial_never_authorizes_full(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _git(local, "checkout", "-b", "feat/focused")
+    _commit_change(local, "app.py", "def compute_total(value: int) -> int:\n    return value + 1\n\n\ndef extra() -> int:\n    return 3\n", "edit")
+
+    first = _run_check(local)
+    assert first.returncode == 0, first.stdout + first.stderr
+    receipt = json.loads(pre_pr_check.pass_cache_path(local).read_text(encoding="utf-8"))
+    assert receipt["covered"]["full_unit"] is False
+    assert "tests/test_app.py" in receipt["covered"]["unit"]
+    assert "tests/test_unrelated.py" not in receipt["covered"]["unit"]
+
+    again = _run_check(local, "--cached")
+    assert "Pass cache hit" in again.stdout and "covers every requested test" in again.stdout, again.stdout
+    assert "==>" not in again.stdout, "an identical focused run must not run anything again"
+
+    full = _run_check(local, "--full", "--cached")
+    assert "Pass cache hit" not in full.stdout, full.stdout
+    assert "full unit coverage requested" in full.stdout
+    assert "tests/test_unrelated.py" in full.stdout
+    # Only the run that really was full may now vouch for full coverage, and it vouches for the focused one too.
+    assert json.loads(pre_pr_check.pass_cache_path(local).read_text(encoding="utf-8"))["covered"]["full_unit"] is True
+    assert "Pass cache hit" in _run_check(local, "--cached").stdout
+
+
+def test_cache_goes_stale_when_base_dependencies_selector_workflow_or_a_selected_test_changes(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _git(local, "checkout", "-b", "feat/stale")
+    _commit_change(local, "app.py", "def compute_total(value: int) -> int:\n    return value + 1\n", "edit")
+    receipt = _receipt(local, ["tests/test_app.py"])
+    key = _key(local)
+    want = _requested(local, ["tests/test_app.py"])
+    assert pre_pr_check.evaluate_receipt(receipt, key=key, requested=want) == (True, "receipt covers every requested test")
+
+    for field in pre_pr_check.KEY_FIELDS:
+        ok, why = pre_pr_check.evaluate_receipt(receipt, key={**key, field: key[field] + "-changed"}, requested=want)
+        assert not ok and f"stale proof: {field} changed" in why, (field, why)
+
+    # A selected test whose content changed is not covered, even when everything else matches.
+    edited = pre_pr_check.Requested(unit={"tests/test_app.py": "0" * 40}, browser={}, full=False, full_browser=False)
+    ok, why = pre_pr_check.evaluate_receipt(receipt, key=key, requested=edited)
+    assert not ok and "missing or changed: tests/test_app.py" in why
+
+    # A newly selected test is not covered either.
+    wider = _requested(local, ["tests/test_app.py", "tests/test_unrelated.py"])
+    ok, why = pre_pr_check.evaluate_receipt(receipt, key=key, requested=wider)
+    assert not ok and "covers 1 of 2 requested unit test file(s)" in why
+
+    # Real base change: main moves, the branch is rebased, and the old proof is refused by the CLI.
+    _run_check(local)
+    _git(local, "checkout", "main")
+    _commit_change(local, "NOTES.md", "main moved\n", "main moves on")
+    _git(local, "push", "origin", "main")
+    _git(local, "checkout", "feat/stale")
+    _git(local, "rebase", "main")
+    after = _run_check(local, "--cached")
+    assert "Pass cache hit" not in after.stdout, after.stdout
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"complete": False}, "incomplete"),
+        ({"cancelled": True}, "cancelled"),
+        ({"skipped_required": ["tests/browser/test_ui.py::test_x"]}, "skipped required"),
+        ({"result": "failed"}, "not passed"),
+        ({"scope": "remote"}, "not a local run"),
+        ({"schema": 1}, "legacy receipts"),
+    ],
+)
+def test_cache_rejects_incomplete_cancelled_skipped_and_foreign_receipts(
+    tmp_path: pathlib.Path, change: dict, expected: str
+) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    receipt = {**_receipt(local, ["tests/test_app.py"]), **change}
+    ok, why = pre_pr_check.evaluate_receipt(receipt, key=_key(local), requested=_requested(local, ["tests/test_app.py"]))
+    assert not ok and expected in why, why
+
+
+def test_cache_local_pass_never_satisfies_a_remote_gate(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    receipt = _receipt(local, ["tests/test_app.py"])
+    ok, why = pre_pr_check.evaluate_receipt(
+        receipt, key=_key(local), requested=_requested(local, ["tests/test_app.py"]), gate="remote"
+    )
+    assert not ok and "cannot satisfy a remote gate" in why
+    _git(local, "checkout", "-b", "feat/remote")
+    _commit_change(local, "app.py", "def compute_total(value: int) -> int:\n    return value + 1\n", "edit")
+    proc = _run_check(local, "--gate", "remote", "--cached")
+    assert proc.returncode == 1 and "cannot satisfy a remote gate" in proc.stderr
+    assert json.loads(pre_pr_check.evidence_path(local).read_text(encoding="utf-8"))["result"] == "rejected"
+
+
+def test_discovery_evidence_explains_narrow_edit_shared_dependency_and_new_test(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "shared.py", "def helper() -> int:\n    return 1\n", "add shared")
+    _commit_change(local, "app.py", "import shared\n\n\ndef compute_total(value: int) -> int:\n    return value + shared.helper()\n\n\ndef handle_route(path: str) -> str:\n    return path\n", "use shared")
+    _commit_change(local, "tests/test_shared_user.py", "import shared\n\n\ndef test_shared() -> None:\n    assert shared.helper() == 1\n", "test shared")
+    _git(local, "push", "origin", "main")
+
+    _git(local, "checkout", "-b", "feat/narrow")
+    _commit_change(local, "app.py", "import shared\n\n\ndef compute_total(value: int) -> int:\n    return value + shared.helper() + 0\n\n\ndef handle_route(path: str) -> str:\n    return path\n", "narrow")
+    narrow = _evidence(local)
+    assert "tests/test_app.py" in _paths(narrow["selected_tests"])
+    assert "tests/test_unrelated.py" not in _paths(narrow["selected_tests"])
+    assert all(item["why"] for item in narrow["selected_tests"])
+
+    _git(local, "checkout", "-b", "feat/shared", "main")
+    _commit_change(local, "shared.py", "def helper() -> int:\n    return 2\n", "shared edit")
+    shared = _evidence(local)
+    assert {"tests/test_app.py", "tests/test_shared_user.py"} <= set(_paths(shared["selected_tests"]))
+    via = {i["path"]: " ".join(i["why"]) for i in shared["selected_tests"]}
+    assert "shared" in via["tests/test_shared_user.py"] and "shared" in via["tests/test_app.py"]
+
+    _git(local, "checkout", "-b", "feat/new-test", "main")
+    _commit_change(local, "tests/test_brand_new.py", "def test_brand_new() -> None:\n    assert True\n", "new test")
+    fresh = _evidence(local)
+    assert _paths(fresh["selected_tests"]) == ["tests/test_brand_new.py"]
+
+
+def test_discovery_evidence_flags_unclear_dependencies_with_a_bounded_domain_check(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "widget_tools.py", "def tool() -> int:\n    return 1\n", "add widget tool")
+    _git(local, "push", "origin", "main")
+    _git(local, "checkout", "-b", "feat/domain")
+    _commit_change(local, "widget_tools.py", "def tool() -> int:\n    return 2\n", "edit widget tool")
+    doc = _evidence(local)
+    assert "tests/test_widget_caller.py" in _paths(doc["selected_tests"])
+    why = next(i["why"] for i in doc["selected_tests"] if i["path"] == "tests/test_widget_caller.py")
+    assert any("bounded domain check" in w for w in why)
+    assert any("unclear dependencies for widget_tools.py" in r for r in doc["deferred_risks"])
+
+    _git(local, "checkout", "-b", "feat/windows", "main")
+    _commit_change(local, "cloud_runner.py", "X = 1\n", "runner")
+    windows = _evidence(local)
+    flagged = any("Windows-specific files changed" in r for r in windows["deferred_risks"])
+    assert flagged is (os.name != "nt")
+
+
+def test_discovery_docs_only_edit_validates_links_and_runs_no_tests(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "docs/existing.md", "# Existing\n", "doc")
+    _git(local, "push", "origin", "main")
+    _git(local, "checkout", "-b", "feat/docs")
+    _commit_change(local, "docs/new.md", "[ok](existing.md) [web](https://example.invalid/x) [anchor](#top)\n```\n[code](nowhere.md)\n```\n", "good doc")
+    good = _evidence(local)
+    assert good["docs_only"] is True and good["selected_tests"] == [] and good["docs_problems"] == []
+    run = _run_check(local)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+    _commit_change(local, "docs/bad.md", "[gone](missing.md)\n", "bad doc")
+    bad = _run_check(local)
+    assert bad.returncode == 1
+    assert "docs/bad.md: broken link missing.md" in bad.stderr
+    assert "==>" not in bad.stdout, "nothing may run once the docs fail"
+
+
+def test_browser_selection_names_the_reason_for_every_browser_test(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "tests/browser/test_ui.py", "def test_ui() -> None:\n    assert True\n", "browser test")
+    _commit_change(local, "static/app.js", "const x = 1;\n", "asset")
+    _git(local, "push", "origin", "main")
+    _git(local, "checkout", "-b", "feat/ui")
+    _commit_change(local, "static/app.js", "const x = 2;\n", "asset edit")
+    doc = _evidence(local)
+    assert _paths(doc["browser_tests"]) == ["tests/browser/test_ui.py"]
+    assert "static/ assets changed: static/app.js" in doc["browser_tests"][0]["why"][0]
+    human = _run_check(local, "--list")
+    assert "Browser tests (1): UI/browser contract changed: static/ assets changed" in human.stdout
+
+
+def test_cache_first_run_failure_and_warning_survive_a_passing_rerun(tmp_path: pathlib.Path) -> None:
+    """A rerun that passes explains neither a first-run failure nor a warning: both stay in the evidence."""
+    _origin, local = _setup_mini_repo(tmp_path)
+    _git(local, "checkout", "-b", "feat/flaky")
+    _commit_change(local, "app.py", "def compute_total(value: int) -> int:\n    return value + 1\n", "edit")
+    _commit_change(
+        local,
+        "tests/test_flaky_first_run.py",
+        "import pathlib\nimport warnings\n\nimport app\n\n\n"
+        "def test_first_run_only() -> None:\n"
+        "    assert app.compute_total(1) == 2\n"
+        "    marker = pathlib.Path(__file__).resolve().parents[1] / '.git' / 'flake-marker'\n"
+        "    warnings.warn('save raced a second writer', UserWarning)\n"
+        "    if not marker.exists():\n        marker.write_text('seen')\n        raise AssertionError('first run only')\n",
+        "flaky test",
+    )
+    first = _run_check(local)
+    assert first.returncode != 0
+    assert not pre_pr_check.pass_cache_path(local).exists()
+    failures = json.loads(pre_pr_check.failure_record_path(local).read_text(encoding="utf-8"))
+    assert failures["attempts"][0]["failed"] == ["tests/test_flaky_first_run.py::test_first_run_only"]
+    assert json.loads(pre_pr_check.evidence_path(local).read_text(encoding="utf-8"))["result"] == "failed"
+
+    second = _run_check(local)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "DEFERRED RISK: an earlier run of this same tree failed in" in second.stdout
+    assert "tests/test_flaky_first_run.py::test_first_run_only" in second.stdout
+    assert "DEFERRED RISK: 1 pytest warning(s) were raised" in second.stdout
+    receipt = json.loads(pre_pr_check.pass_cache_path(local).read_text(encoding="utf-8"))
+    assert receipt["prior_failed_attempts"][0]["failed"] == ["tests/test_flaky_first_run.py::test_first_run_only"]
+    assert receipt["observations"]["warnings"] == 1
+
+
+def test_pre_push_hook_and_workflow_publish_the_evidence_without_rerunning_jobs() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
+    assert "scripts/pre_pr_check.py --base HEAD^1 --list" in workflow
+    assert "scripts/pre_pr_check.py --base HEAD^1 --check-ui" in workflow
+    for job in ("lint:", "ui-gate:", "pydantic-compat:", "tests-ubuntu-shard:", "tests-ubuntu:", "tests-windows:"):
+        assert f"\n  {job}" in workflow, f"required job {job} must stay"
+    hook = (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    assert "--from-hook" in hook and "pre-pr-evidence.json" in hook
+
+
+EXAMPLES = ROOT / "docs" / "evidence" / "pre-pr-focused-checks"
+
+
+def test_discovery_published_examples_follow_the_evidence_format_and_decide_as_stated() -> None:
+    index = json.loads((EXAMPLES / "examples.json").read_text(encoding="utf-8"))
+    assert index["schema"] == pre_pr_check.EVIDENCE_SCHEMA and index["version"] == 1
+    assert {e["result"] for e in index["examples"]} == set(pre_pr_check.EVIDENCE_RESULTS)
+    checks = {m["legacy"] for m in index["legacy_check_mapping"]}
+    assert {"lint", "ui-gate", "pydantic-compat", "tests (ubuntu-latest)", "tests (windows-latest)"} <= checks
+    for entry in index["examples"]:
+        doc = json.loads((EXAMPLES / entry["file"]).read_text(encoding="utf-8"))
+        assert pre_pr_check.validate_evidence(doc) == [], entry["file"]
+        assert doc["result"] == entry["result"]
+        if "receipt" in entry:
+            receipt = json.loads((EXAMPLES / entry["receipt"]).read_text(encoding="utf-8"))
+            requested = pre_pr_check.Requested(
+                unit={t["path"]: t["blob"] for t in doc["selected_tests"]},
+                browser={t["path"]: t["blob"] for t in doc["browser_tests"]},
+                full=doc["full"],
+                full_browser=False,
+            )
+            ok, why = pre_pr_check.evaluate_receipt(receipt, key=doc["key"], requested=requested)
+            assert ok is entry["receipt_accepted"], (entry["file"], why)
+            if not ok:
+                assert entry["rejection_contains"] in why
