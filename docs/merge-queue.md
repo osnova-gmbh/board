@@ -11,9 +11,13 @@ Before Board merges or enqueues a pull request into a public repository, it read
 (`GET /repos/{owner}/{repo}/pulls/{n}/commits`). A commit message with a `Co-Authored-By:` or `Claude-Session:`
 trailer, or a "Generated with/by Claude Code" footer, refuses the merge: history is never rewritten, so the thread
 rebuilds the same change as clean commits on a new branch from the target branch, opens a new pull request and closes
-the old one, without a force-push. Private and internal repositories are not checked. When the repository's visibility
-or the commit list cannot be read, or the list does not end at the requested head, nothing merges and Board looks again
-by itself. Each refused head is logged once as `cloud-merge-attribution-refused`.
+the old one, without a force-push. A squash merge (Trunk's queue, GitHub's auto-merge) makes the pull request's title
+and description the commit message, so Board also refuses while either carries such a line; the thread removes it from
+the description and asks again. The same check covers an agent's own `/trunk merge` comment and `gh pr merge --admin`.
+Private and internal repositories are not checked. When the repository's visibility, the commit list or the
+description cannot be read, or the list does not end at the requested head, nothing merges and Board looks again by
+itself. Each refused head is logged once as `cloud-merge-attribution-refused`, with `where` naming the commits or the
+description.
 
 ## Connect Trunk
 

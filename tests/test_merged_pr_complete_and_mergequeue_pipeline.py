@@ -11,6 +11,7 @@ import os
 import pathlib
 import stat
 import subprocess
+import re
 import sys
 import textwrap
 import threading
@@ -600,6 +601,8 @@ def test_watchdog_and_sweep_enqueue_green_pr_requeue_stale_receipt_and_wake_conf
                 data = url
             elif f"repos/{REPO}/branches/main" in args:
                 data = {"protected": True}
+            elif re.fullmatch(r"repos/[\w.-]+/[\w.-]+/pulls/\d+", str(args[1]) if len(args) > 1 else ""):
+                data = {"title": "work", "body": ""}
             elif "/commits?" in str(args):
                 num = int(str(args).split("/pulls/")[1].split("/")[0])
                 data = [{"sha": make_pr(num)["headRefOid"], "commit": {"message": "work"}}]

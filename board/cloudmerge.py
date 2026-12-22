@@ -14,7 +14,8 @@ the configured merge or queue request here with this PC's gh login:
   - policy.pr_check says "green" for that exact head: every check passed, and the head contains the current base
     or is apart from it (no file it changes changed on the base since it branched), the check the board applies to
     agents' own admin merges;
-  - in a public repository, no commit of the pull request carries an attribution line (attribution_refusal).
+  - in a public repository, no commit, title or description of the pull request carries an attribution line
+    (policy.attribution_check).
 The thread gets the merge commit and instructions to watch the target branch, or a fixable refusal.
 External blockers go to the orchestrator once per PR, head and reason."""
 from urllib.parse import quote
@@ -44,12 +45,7 @@ PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", r
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
 PROTECTION_WAITS = (0.5, 1.5)     # s before the 2nd and 3rd read of the branch's protection; then the refusal is temporary
-# Attribution a public repository never receives (Claude Code adds these by default): a trailer at a line start, or a
-# generated-by footer anywhere in a commit message. History is never rewritten, so the only remedy is before merging.
-ATTRIBUTION = re.compile(r"(?im)^[ \t>]*(co-authored-by|claude-session)[ \t]*:|generated[ \t]+(?:with|by)[ \t]+\[?claude[ \t]+code")
-COMMIT_PAGE = 100                 # GitHub lists at most 250 commits of a pull request, 100 per page
-COMMIT_LIMIT = 250
-_ATTRIBUTION_LOGGED: set[tuple[str, int, str]] = set()   # (repo, pull request, head) whose refusal is in the decision log
+_ATTRIBUTION_LOGGED: set[tuple[str, int, str, str]] = set()   # (repo, pull request, head, where) refusals in the decision log
 _LOOKING: set[tuple[str, int, str]] = set()   # (repo, pull request, head) with a board re-look already waiting
 
 
@@ -127,66 +123,21 @@ def _read_protection(repo: str, branch: str, cwd: str) -> tuple[bool | None, str
     return None, why
 
 
-def _public(repo: str, cwd: str) -> bool | None:
-    """True for a public repository, False for a private or internal one, None when GitHub's answer does not say."""
-    meta = VIEW(["api", f"repos/{repo}"], cwd)
-    if not isinstance(meta, dict):
-        return None
-    visibility = meta.get("visibility")
-    if isinstance(visibility, str) and visibility.lower() in ("public", "private", "internal"):
-        return visibility.lower() == "public"
-    return (not meta["private"]) if isinstance(meta.get("private"), bool) else None
-
-
-def _pr_commits(repo: str, pr: int, sha: str, cwd: str) -> tuple[list[dict] | None, str]:
-    """(every commit of the pull request, "") or (None, what failed). The list must end at the pinned head."""
-    commits: list[dict] = []
-    for page in range(1, COMMIT_LIMIT // COMMIT_PAGE + 2):
-        got = VIEW(["api", f"repos/{repo}/pulls/{pr}/commits?per_page={COMMIT_PAGE}&page={page}"], cwd)
-        if not isinstance(got, list) or not all(isinstance(c, dict) and isinstance((c.get("commit") or {}).get("message"), str)
-                                                 for c in got):
-            return None, "GitHub did not list its commits"
-        commits += got
-        if len(got) < COMMIT_PAGE:
-            break
-    if len(commits) >= COMMIT_LIMIT:
-        return None, f"it has more commits than GitHub lists ({COMMIT_LIMIT})"
-    if not commits or str(commits[-1].get("sha") or "").lower() != sha:
-        return None, "its listed commits do not end at the requested head"
-    return commits, ""
-
-
 def attribution_refusal(repo: str, pr: int, sha: str, cwd: str, target: str,
                         pr_info: dict | None = None, tid: str = "") -> str:
-    """'' when the pull request may land as far as attribution goes, else the reason. A public repository never gets a
-    commit with a Co-Authored-By:/Claude-Session: trailer or a generated-by footer; private repositories are not
-    checked. An unreadable visibility or commit list is temporary: nothing merges and the board looks again itself."""
-    public = _public(repo, cwd)
-    if public is False:
-        return ""
-    commits, failed = _pr_commits(repo, pr, sha, cwd) if public else (None, "")
-    if commits is None:
-        if pr_info is not None:
-            pr_info["mergeTemporary"] = True
-        what = "whether the repository is public" if public is None else f"the commits of pull request #{pr} ({failed})"
-        return f"the board could not read {what}; it looks again by itself"
-    found = []
-    for c in commits:
-        m = ATTRIBUTION.search(str(c["commit"]["message"]))
-        if m:
-            found.append((str(c.get("sha") or "")[:10], f"{m.group(1)}:" if m.group(1) else "a generated-by footer"))
-    if not found:
-        return ""
-    key = (repo.lower(), int(pr), sha)
-    if key not in _ATTRIBUTION_LOGGED:
-        _ATTRIBUTION_LOGGED.add(key)
-        store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-attribution-refused", "source": "rule",
-                            "repo": repo, "pr": pr, "head": sha, "commits": [c for c, _ in found]})
-    listed = ", ".join(f"{c} ({what})" for c, what in found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
-    return (f"{repo} is public and commits of pull request #{pr} carry attribution lines: {listed}. Such lines never "
-            "land in a public repository, and its history is never rewritten. Rebuild the same change as clean commits "
-            f"(no Co-Authored-By:, Claude-Session: or generated-by lines) on a new branch from the current {target}, "
-            f"open a new pull request into {target} and close #{pr}; never force-push this branch.")
+    """'' when the pull request may land as far as attribution goes, else the reason (policy.attribution_check). An
+    unreadable visibility, commit list or description is temporary: nothing merges and the board looks again itself."""
+    got = policy.attribution_check(repo, pr, sha, cwd, target, VIEW)
+    if got["temporary"] and pr_info is not None:
+        pr_info["mergeTemporary"] = True
+    if got["kind"]:
+        key = (repo.lower(), int(pr), sha, got["kind"])
+        if key not in _ATTRIBUTION_LOGGED:
+            _ATTRIBUTION_LOGGED.add(key)
+            store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-attribution-refused", "source": "rule",
+                                "repo": repo, "pr": pr, "head": sha, "where": got["kind"], "commits":
+                                got["found"] if got["kind"] == "commits" else []})
+    return str(got["reason"])
 
 
 def _handoff(pr_info: dict | None, notice: str) -> None:

@@ -435,6 +435,7 @@ class TrunkWebhooksTest(unittest.TestCase):
         with (
             patch.object(cloudmerge, "VIEW", side_effect=lambda args, cwd: pr_info if args[0] == "pr" else (
                 [{"sha": HEAD1, "commit": {"message": "cloud work"}}] if "/commits?" in args[1] else
+                {"title": "work", "body": None} if args[1].endswith("/pulls/730") else
                 {"default_branch": "main", "visibility": "public"} if args[1].startswith("repos/") else {"login": "dhosno"})),
             patch.object(cloudmerge, "RUN", return_value=(0, "")),
             patch("board.policy.load", return_value={"repo_rules": []}),

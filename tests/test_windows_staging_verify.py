@@ -632,6 +632,8 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
                 return 0, json.dumps(pr_info), ""
             if args[:2] == ["api", "repos/osnova-gmbh/board"]:
                 return 0, json.dumps({"default_branch": "main", "visibility": "public"}), ""
+            if args[:2] == ["api", "repos/osnova-gmbh/board/pulls/77"]:
+                return 0, json.dumps({"title": "fix", "body": ""}), ""
             if args[0] == "api" and args[1].startswith("repos/osnova-gmbh/board/pulls/77/commits?"):
                 return 0, json.dumps([{"sha": pr_info["headRefOid"], "commit": {"message": "fix"}}]), ""
             if args[:2] == ["api", "repos/osnova-gmbh/board/branches/main"]:

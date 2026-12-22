@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from clean_pr_github import pr_text_answer
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
@@ -218,6 +220,8 @@ else:
                 result = {"login": "owner"}
             elif "/compare/" in args[1]:
                 result = {"behind_by": 0}
+            elif pr_text_answer(args) is not None:
+                result = pr_text_answer(args)
             elif "/commits?" in args[1]:
                 result = [{"sha": info["headRefOid"], "commit": {"message": "cloud work"}}]
             else:

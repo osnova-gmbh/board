@@ -68,6 +68,13 @@ if args[:2] == ["api", "-i"] and len(args) > 2 and args[2] == "repos/osnova-gmbh
     # `gh api -i`: the HTTP status line and headers, a blank line, then the body (no ETag: nothing is cached).
     print("HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n" + json.dumps(REPOSITORY))
     raise SystemExit(0)
+if len(args) == 2 and args[0] == "api" and args[1] == "repos/osnova-gmbh/board/pulls/12":
+    # GitHub's REST view of the pull request: its title and description (what a squash merge makes the commit message)
+    if state.get("pr_text_error"):
+        print(state["pr_text_error"], file=sys.stderr)
+        raise SystemExit(1)
+    pr = state.get("pr") or {}
+    reply({"number": 12, "title": pr.get("title", "work"), "body": pr.get("body")})
 if len(args) == 2 and args[0] == "api" and args[1].startswith("repos/osnova-gmbh/board/pulls/12/commits?"):
     # GitHub's REST list of the pull request's commits, oldest first, 100 per page; state["commits"] = [[sha, message]]; unset: the head's one plain commit
     if state.get("commits_error"):

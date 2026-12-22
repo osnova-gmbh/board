@@ -19,6 +19,8 @@ from unittest.mock import patch
 
 import yaml
 
+from clean_pr_github import pr_text_answer
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -354,6 +356,8 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
                 return 0, json.dumps(pr_state), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}"]:
                 return 0, json.dumps({"default_branch": "main", "visibility": "public"}), ""
+            if pr_text_answer(args) is not None:
+                return 0, json.dumps(pr_text_answer(args)), ""
             if args[0] == "api" and args[1].startswith(f"repos/{BOARD_REPO}/pulls/") and "/commits?" in args[1]:
                 return 0, json.dumps([{"sha": pr_state["headRefOid"], "commit": {"message": "staging change"}}]), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}/branches/staging"]:
@@ -463,6 +467,8 @@ class StagingMergeQueueAndCloudMergeTests(unittest.TestCase):
                 return 0, "HTTP/2.0 200 OK\n\n" + json.dumps({"default_branch": "main"}), ""
             if args[:2] == ["api", f"repos/{BOARD_REPO}"]:
                 return 0, json.dumps({"default_branch": "main", "visibility": "public"}), ""
+            if pr_text_answer(args) is not None:
+                return 0, json.dumps(pr_text_answer(args)), ""
             if args[0] == "api" and args[1].startswith(f"repos/{BOARD_REPO}/pulls/") and "/commits?" in args[1]:
                 listed = staging_pr if "/pulls/50/" in args[1] else promo_pr
                 return 0, json.dumps([{"sha": listed["headRefOid"], "commit": {"message": "staging change"}}]), ""

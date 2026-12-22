@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -121,6 +122,8 @@ def test_standing_sweep(tmp_path):
                 data = "FAILED tests/test_lint.py" if "--log-failed" in args else {"jobs": [{"name": "lint", "conclusion": "failure"}]}
             elif f"repos/{OTHER}/branches/main" in args:
                 data = {"protected": False}
+            elif any(re.fullmatch(r"repos/[\w.-]+/[\w.-]+/pulls/\d+", a) for a in args):
+                data = {"title": "work", "body": "A clean description."}
             elif "/commits?" in str(args):
                 listed = direct if other else pulls[int(str(args).split("/pulls/")[1].split("/")[0]) - 1]
                 data = [{"sha": listed["headRefOid"], "commit": {"message": "work"}}]
@@ -218,6 +221,8 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
                 data = {"protected": True}
             elif f"repos/{REPO}/branches/main" in args:
                 data = {"protected": True}
+            elif any(re.fullmatch(r"repos/[\w.-]+/[\w.-]+/pulls/\d+", a) for a in args):
+                data = {"title": "work", "body": "A clean description."}
             elif "/commits?" in str(args):
                 path = next(a for a in args if "/commits?" in a).split("/")
                 listed = next(p for p in pulls_by_repo["/".join(path[1:3])] if p["number"] == int(path[4]))
