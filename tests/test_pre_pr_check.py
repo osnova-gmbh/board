@@ -1272,3 +1272,12 @@ def test_discovery_published_examples_follow_the_evidence_format_and_decide_as_s
             assert ok is entry["receipt_accepted"], (entry["file"], why)
             if not ok:
                 assert entry["rejection_contains"] in why
+
+
+def test_light_list_json_prints_only_json_on_stdout() -> None:
+    """The affected-tests job parses `--light --list --json` output: the light-run note goes to stderr."""
+    out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "pre_pr_check.py"), "--light", "--list", "--json",
+                          "--base", "HEAD^1"],
+                         cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    json.loads(out.stdout)

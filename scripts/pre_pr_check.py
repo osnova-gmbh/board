@@ -2835,7 +2835,7 @@ def main(argv: list[str] | None = None) -> int:
     elif light:
         tests_to_run, truncated = light_tests(list(discovery.test_files), reasons), 0
         print(f"[pre-pr-check] light run: {len(tests_to_run)} of {len(discovery.test_files)} affected test file(s), "
-              "the tests of the touched files; the wide run is for main.", flush=True)
+              "the tests of the touched files; the wide run is for main.", file=sys.stderr, flush=True)
     else:
         domain_added, domain_gaps = bounded_domain_tests(discovery, all_unit_test_files(root))
         for t, domain_why in domain_added.items():
