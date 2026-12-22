@@ -67,7 +67,7 @@ uv run python -I scripts/fleet.py undrain board-2
   provider adapter in `deploy/vps/`, chosen by `BOARD_VPS_PROVIDER`) for an image, and records its id and the pinned
   commit in the `fleet_snapshots` table.
 - **delete --server** needs a settled drain, a snapshot taken after that drain (`--without-snapshot` waives this, and
-  the disk is gone for good), no running thread and no unpushed work in any git folder of the board user's home (up to 8 levels down). Only
+  the disk is gone for good), no running thread and no unpushed work in any git folder of the board user's home (up to 8 levels down; a clone nested deeper is not looked at, a deliberate limit that keeps the look short). Only
   then does it run `server_lifecycle.py delete` and retire the registry row. Without `--server`, `delete` is what it
   was: it retires the registry row only, and the server keeps billing.
 - **recreate** works on a retired machine that has a snapshot: it runs the create script with `--image <latest snapshot>`
@@ -125,7 +125,7 @@ machine or work there is unpushed (and then taking the drain marker off again). 
 `deploy/vps`, an `ssh` (`BOARD_FLEET_SSH`) that runs the remote script in a local fake machine home, and a local HTTP
 server for `/api/health`. The lifecycle tests add a stand-in for `server_lifecycle.py`, and run the real
 `server_lifecycle.py`, `create_board_server.py` and provider adapter against an executable that stands in for the
-provider's CLI. No provider API is called and no server is created, snapshotted or deleted.
+provider's CLI. No provider API is called and no server is created, snapshotted or deleted. That is by design: the lifecycle is verified against stand-ins and a real local board process, never against a real provider account or a real server over SSH.
 
 `uv run pytest -q tests/test_fleet_autoscale.py` covers the scaling rules with stand-in signals, a real registry and
 ledger in a throwaway `board.db`, and `create` and `retire` stand-ins that only record: scale up under a queue, none

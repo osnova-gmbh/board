@@ -42,7 +42,16 @@ python scripts/relay.py send <thread> "fix the findings, then report"
 python scripts/relay.py send <thread> "stop" --stop-order --why "the user asked"
 python scripts/relay.py --via codex reopen <thread>
 python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "size": "small"}'
+python scripts/relay.py post /api/threads/new '{"first_message": "...", "cwd": "C:/work/x", "size": "tiny", "effort": "low"}'
 ```
+
+A brief's `size` (tiny, small, medium, large, hierarchical) picks a Claude thread's model and reasoning effort from
+board-settings.json `models.<size>` and `effort.<size>` (defaults: tiny Haiku low, small Sonnet medium, medium Sonnet
+high, large Opus high, hierarchical Opus xhigh). `effort` (low, medium, high, xhigh, max) and `ultracode` (true/false)
+override them for that thread, locally and in the cloud; ultracode runs at xhigh with the Workflow tool allowed. A
+cloud session gets the `ultracode` key in its session context only with the setting `cloud_ultracode`: true, since
+cloud sessions do not document it; without it the session runs at xhigh. The thread's row shows the model and effort of
+its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a
 second board.)

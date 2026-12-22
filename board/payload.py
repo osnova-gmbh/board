@@ -39,6 +39,7 @@ _WAITING_STUB_KEYS = frozenset({
     "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
+    "runModel", "runEffort", "cloudModel", "cloudEffort", "effort", "ultracode", "size",
     "driver", "olderCount", "autoAllowed", "localWorktreePending",
 })
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates

@@ -4,8 +4,10 @@ and cloud threads don't count. No agent is started. Run:  python -I tests\\test_
 """
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -42,7 +44,12 @@ class Slots(unittest.TestCase):
         store.procs.clear()
         self.addCleanup(store.procs.clear)
         self.started = []
-        for patch in (mock.patch.object(store, "save_and_push"), mock.patch.object(store, "log_decision"),
+        runs._dead_seen.clear()
+        runs._reserved.clear()
+        self.addCleanup(runs._reserved.clear)
+        self.decisions = []
+        for patch in (mock.patch.object(store, "save_and_push"),
+                      mock.patch.object(store, "log_decision", side_effect=self.decisions.append),
                       mock.patch.object(runs, "start_compact", side_effect=AssertionError("no run starts here"))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -185,6 +192,90 @@ class Slots(unittest.TestCase):
                 if value == 0:
                     self.assertEqual(runs.local_cap(), 16)
                 self.assertEqual(runs.waits_for_slot("T7", queued("T7", f"m{value}")), waits, value)
+
+    # a slot whose holder died: the wait has a deadline (the run's own silence bound), then the holders are checked
+
+    def real_holder(self, tid, ends):
+        """A real process held in procs: one that has ended (never released by its reader) or one that still runs."""
+        code = "pass" if ends else "import time; time.sleep(120)"
+        p = subprocess.Popen([sys.executable, "-c", code])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        if ends:
+            p.wait()
+        thread(tid, run="running", pid=p.pid)
+        store.procs[tid] = p
+        return p
+
+    def waiter(self, ago_s):
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
+        t = thread("T7")
+        with mock.patch.object(store, "now", return_value=since):
+            self.assertTrue(runs.waits_for_slot("T7", queued("T7", "m7")))
+        return t
+
+    def full_with(self, dead_ids, live=0):
+        self.busy(16 - len(dead_ids) - live)
+        for tid in dead_ids:
+            self.real_holder(tid, ends=True)
+        for i in range(live):
+            self.real_holder(f"L{i}", ends=False)
+
+    def test_a_dead_holder_is_let_go_after_the_deadline_and_the_waiter_starts(self):
+        self.full_with(["D1"])
+        t = self.waiter(runs.slot_wait_deadline() + 60)
+        self.decisions.clear()
+        runs._dead_seen["D1"] = time.time() - runs.GIVE_UP - 1     # found gone on an earlier pass
+        with mock.patch.object(runs, "start_run", self.fake_start):
+            self.assertEqual(runs.free_slots(), ["T7"])
+        self.assertNotIn("D1", store.procs)
+        self.assertNotIn("slotWait", t)
+        line = next(d for d in self.decisions if d["decision"] == "slot-wait-checked")
+        self.assertEqual(line["thread"], "T7")
+        self.assertIn("D1", line["reason"])
+
+    def test_a_holder_just_found_gone_is_given_a_pass_before_its_slot_is_taken(self):
+        self.full_with(["D1"])
+        self.waiter(runs.slot_wait_deadline() + 60)
+        with mock.patch.object(runs, "start_run", self.fake_start):
+            self.assertEqual(runs.free_slots(), [])                # first sight: its reader may still be closing it
+            self.assertIn("D1", store.procs)
+            self.assertIn("D1", runs._dead_seen)
+            runs._dead_seen["D1"] -= runs.GIVE_UP + 1
+            self.assertEqual(runs.free_slots(), ["T7"])
+        self.assertNotIn("D1", store.procs)
+
+    def test_a_wait_inside_its_deadline_checks_no_holder(self):
+        self.full_with(["D1"])
+        t = self.waiter(runs.slot_wait_deadline() - 600)
+        with mock.patch.object(runs, "start_run", self.fake_start):
+            self.assertEqual(runs.free_slots(), [])
+        self.assertIn("D1", store.procs)
+        self.assertEqual(runs._dead_seen, {})
+        self.assertNotIn("checked", t["slotWait"])
+        self.assertEqual(self.decisions[-1]["decision"], "slot-wait")
+
+    def test_live_holders_keep_their_slots_and_the_wait_says_it_was_checked_once_per_deadline(self):
+        self.full_with([], live=2)
+        t = self.waiter(runs.slot_wait_deadline() + 60)
+        self.decisions.clear()
+        with mock.patch.object(runs, "start_run", self.fake_start):
+            self.assertEqual(runs.free_slots(), [])
+            self.assertEqual(runs.free_slots(), [])
+        self.assertTrue({"L0", "L1"} <= set(store.procs))
+        self.assertIn("every holder still runs", t["slotWait"]["text"])
+        checks = [d for d in self.decisions if d["decision"] == "slot-wait-checked"]
+        self.assertEqual(len(checks), 1, "one line per deadline, not one per pass")
+        self.assertIn("waiting goes on", checks[0]["reason"])
+
+    def test_a_reservation_nobody_is_starting_is_dropped(self):
+        self.busy(15)
+        runs._reserved.add("GHOST")                              # admitted once, its start never ended
+        thread("GHOST")
+        self.waiter(runs.slot_wait_deadline() + 60)
+        self.assertEqual(runs.local_running(), 16)
+        with mock.patch.object(runs, "start_run", self.fake_start):
+            self.assertEqual(runs.free_slots(), ["T7"])
+        self.assertNotIn("GHOST", runs._reserved)
 
 
 if __name__ == "__main__":
