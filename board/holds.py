@@ -6,12 +6,26 @@ before the message is queued, so the thread's reply to it is never answered with
 stop and move to the cloud were sent "resume" right after their reply, and kept running here). No message text is read
 to guess an order: only the explicit call or flag sets a hold. Non-done held threads surface in the dedicated "paused"
 tab unless actively snoozed, so stopped/held incomplete work stays visible without crowding "needs you" or "waiting"."""
+import re
 from typing import Any
 from . import store
 from .shapes import Message, Thread
 
 RELEASE_LABEL = "continue here"
 RELEASE_TEXT = "The hold is lifted: continue where you stopped."
+
+
+# A hold reason that says the work is finished: such a hold is offered or done as "accept as done" when nothing is open.
+FINISHED_WHY = re.compile(r"(?i)\b(?:finished|complete[d]?|done|merged|nothing\s+(?:is\s+)?(?:left|open|remaining|to\s+do)|"
+                          r"left\s*:\s*nothing|no\s+(?:further|more|open)\s+work)\b")
+NOT_FINISHED_WHY = re.compile(r"(?i)\b(?:not\s+(?:yet\s+)?(?:finished|done|merged|complete)|unfinished|unmerged|still\s+(?:open|"
+                              r"running)|until|waiting|before|after)\b")
+
+
+def says_finished(why: str | None) -> bool:
+    """The reason of a hold says in plain words that the work is finished ("finished", "merged", "left: nothing")."""
+    why = " ".join(str(why or "").split())
+    return bool(FINISHED_WHY.search(why)) and not NOT_FINISHED_WHY.search(why)
 
 
 def hold_of(t: Thread | dict[str, Any] | None) -> dict[str, Any] | None:
