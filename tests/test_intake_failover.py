@@ -7,6 +7,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_orch_intake as fixture
 
+# pytest imports test_orch_intake by this same name when its own turn comes: left here, that file would run bound to
+# this board while a test file in between (one that loads a fresh board) has put another in sys.modules
+sys.modules.pop("test_orch_intake", None)
+
 agents = fixture.agents
 continuity = fixture.intake.continuity
 intake = fixture.intake

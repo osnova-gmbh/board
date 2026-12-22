@@ -91,7 +91,6 @@ def catalog() -> list[dict[str, Any]]:
         _s("pr_stale_hours", "Runs", "PR sweep stale threshold (hours)", "int", 24, min=1, max=8760),
     ]
     for key, title, default in [
-        ("models.tiny", "Claude · tiny chores (Haiku)", agents.CLAUDE_HAIKU),
         ("models.small", "Claude · small / normal (Sonnet)", agents.CLAUDE_SONNET),
         ("models.medium", "Claude · medium (Sonnet)", agents.CLAUDE_SONNET),
         ("models.large", "Claude · large, unsized, orchestrator, reviews (Opus)", agents.CLAUDE_OPUS),
@@ -103,9 +102,10 @@ def catalog() -> list[dict[str, Any]]:
         ("pi_model", "Pi · default (DeepSeek, both tiers)", config.PI_MODEL),
     ]:
         out.append(_s(key, "Runs", title, "model", default))
-    # Claude's reasoning effort by the work's size (agents.thread_effort); a brief's own "effort" or "ultracode" wins
-    for size, default in agents.CLAUDE_EFFORT_ROUTES.items():
-        out.append(_s(f"effort.{size}", "Runs", f"Claude effort · {size}", "choice", default,
+    # Claude's reasoning effort by the model a thread runs on (agents.thread_effort); a brief's own "effort" or
+    # "ultracode" wins
+    for family, default in agents.CLAUDE_MODEL_EFFORT.items():
+        out.append(_s(f"effort.{family}", "Runs", f"Claude effort · {family.capitalize()}", "choice", default,
                       options=list(agents.CLAUDE_EFFORTS)))
     out += [
         _s("review_routing.mode", "Reviews", "Reviewer routing", "choice", "auto", options=["auto", "matrix"]),

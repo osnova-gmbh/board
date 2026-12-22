@@ -41,17 +41,23 @@ so the key is not hidden from agents: being named as an agent is the defence.
 python scripts/relay.py send <thread> "fix the findings, then report"
 python scripts/relay.py send <thread> "stop" --stop-order --why "the user asked"
 python scripts/relay.py --via codex reopen <thread>
-python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "size": "small"}'
-python scripts/relay.py post /api/threads/new '{"first_message": "...", "cwd": "C:/work/x", "size": "tiny", "effort": "low"}'
+python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "engine": "claude", "size": "small", "cloud": true}'
 ```
 
-A brief's `size` (tiny, small, medium, large, hierarchical) picks a Claude thread's model and reasoning effort from
-board-settings.json `models.<size>` and `effort.<size>` (defaults: tiny Haiku low, small Sonnet medium, medium Sonnet
-high, large Opus high, hierarchical Opus xhigh). `effort` (low, medium, high, xhigh, max) and `ultracode` (true/false)
-override them for that thread, locally and in the cloud; ultracode runs at xhigh with the Workflow tool allowed. A
-cloud session gets the `ultracode` key in its session context only with the setting `cloud_ultracode`: true, since
-cloud sessions do not document it; without it the session runs at xhigh. The thread's row shows the model and effort of
-its latest run.
+A brief is a typed object (board/brief.py): `title`, `first_message`, `engine`, `size` (small, medium, large,
+hierarchical) and `cloud` (true/false) are required; optional are `model`, `effort` (low, medium, high, xhigh, max),
+`ultracode` (true/false), `speed` (normal, fast), `goal`, `cwd`, `research`, `repos`, `start_when` and the board's other
+dispatch fields (`local_why`, `cloud_model`, `cloud_env`, `skills`, `pi_model`, `topic`, `follow_up_of`, `otherwise`,
+`where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it.
+
+A Claude thread's model follows its size (`models.<size>`: small and medium Sonnet, large and hierarchical Opus) and
+its effort the model (`effort.<opus|sonnet|haiku>`: Opus medium, Sonnet high, Haiku high). Haiku is never chosen by
+size: name `"model": "haiku"` for really small work with nothing to get wrong (a status text, a label, a one-line doc
+fix). `effort`, `ultracode` and `speed` override them for that thread. ultracode runs at xhigh with the Workflow tool;
+a cloud session gets the `ultracode` key only with the setting `cloud_ultracode`: true, else it runs at xhigh. `speed`
+fast is Claude's fast mode on local runs. An engine without ultracode or fast mode (Codex, Antigravity, Pi; a cloud
+session for fast mode) runs the thread without it and the decision log says so. The thread's row shows the model and
+effort of its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a
 second board.)
