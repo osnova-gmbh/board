@@ -494,3 +494,11 @@ Sections 1–6 were written against `2f4a97e`. Since then, SQLite Phase 3 federa
 ### 7.4 Owner Decision Recorded
 
 4. **Federation and local runs (decided 19 Dec 2026):** An `untrusted_remote` message never starts a local agent run without an explicit click on the PC. No trusted-board exception. Implementing this is a prerequisite for enabling federation with a `manager` key (see the G7 rule in §7.2).
+
+### 7.5 Status
+
+- Controls 2, 3 and 4 (the click-only release of a federated message, the refused `thread.send` to ORCH, and
+  `cloud` on `thread.create`) are in `board/federation_guard.py`, `board/db.py` and `board/federation_http.py`.
+- Federation is switched per board in Settings (`federation.mode`: `off`, `master`, `node`). It is off by default,
+  and the switch never turns it on by itself. A master lists its nodes' threads read-only and places a new thread on
+  a node in that node's cloud ([persistence.md](../persistence.md#switching-it-on-per-board)).

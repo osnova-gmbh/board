@@ -830,6 +830,10 @@ class H(BaseHTTPRequestHandler):
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
+        elif self.path == "/api/fleet/threads":
+            # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
+            from . import federation
+            self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary())
         elif url.path == "/api/file":
@@ -1394,6 +1398,25 @@ class H(BaseHTTPRequestHandler):
         store.save_and_push()
         runs.start_run(tid, held[0])
         return self._json(200, {"ok": True, "released": len(held)})
+
+    def _place(self, body):
+        """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
+        one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
+        listed here read-only. The page's only: no agent and no relay calls it."""
+        from . import federation
+        first = str(body.get("first_message") or "").strip()
+        title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
+        engine = str(body.get("engine") or "").strip().lower()
+        if engine and engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+            return self._json(400, {"error": "engine is claude, codex or antigravity: a placed thread runs in the cloud"})
+        try:
+            placed = federation.place_on_node(str(body.get("board") or ""), title, first, engine=engine)
+        except federation.PlacementError as exc:
+            return self._json(409, {"error": str(exc)})
+        store.log_decision({"thread": "BOARD", "decision": "federation-placed", "source": self._creator(),
+                            "message": textrules.short(f"{placed['thread']} on {placed['board']}: {title}", 160),
+                            "outcomes": placed["outcomes"]})
+        return self._json(200, {"ok": True, **placed})
 
     def _hold(self, body, on):
         """POST /api/threads/hold {thread, why, stop}: the thread is held (board/holds.py); with stop, its running agent
@@ -2819,6 +2842,8 @@ class H(BaseHTTPRequestHandler):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/federation-run":
             return self._federation_run(body)
+        if self.path == "/api/threads/place":
+            return self._place(body)
         if self.path == "/api/control":
             return self._control(body)
         if self.path == "/api/threads/start-when":
