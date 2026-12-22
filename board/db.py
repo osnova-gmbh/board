@@ -1318,6 +1318,26 @@ class SqliteBoardStore:
                      provider, stamp, stamp, stamp, tombstone),
                 )
 
+    def staged_cloud_abandons(self, thread_hash: str | None = None, run_hash: str | None = None) -> list[dict[str, Any]]:
+        """Abandonments whose audit and tombstones were saved but whose guard was not released yet (state
+        'abandoning'), optionally of one thread's guard and one run."""
+        query = "SELECT id, thread_id, thread_hash, run_id, payload_json FROM runs WHERE kind='run' AND state='abandoning'"
+        args: tuple[str, ...] = ()
+        if thread_hash is not None and run_hash is not None:
+            query += " AND id=?"
+            args = (f"run:{thread_hash}-{run_hash}",)
+        with self._connection() as con:
+            rows = con.execute(query + " ORDER BY created_at, id", args).fetchall()
+        out = []
+        for row in rows:
+            try:
+                record = json.loads(row[4])
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                out.append({"id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3], "record": record})
+        return out
+
     def finish_abandon_cloud_guard(self, thread_hash: str, expected_run: str, run_hash: str) -> str:
         with self._transaction() as con:
             guard_row = con.execute(
@@ -1394,6 +1414,22 @@ class SqliteBoardStore:
             if require_pre_receipt and (record.get("turn") or record.get("client_message")):
                 return False
             stamp = utc_stamp()
+            if state == "abandoned" and (audit_extra or {}).get("by") == "observer":
+                # Automatic retirement must fence just this submission in the same
+                # transaction as the version-checked release, leaving later turns eligible.
+                mid = record.get("message")
+                if (not expected_version or not mid or record.get("session") or record.get("turn")
+                        or record.get("client_message") or record.get("status") == "refused-active"):
+                    return False
+                tombstone = canonical({"thread": thread_id, "message": mid, "run": run_id,
+                                       "provider": "codex", "status": state, "at": stamp})
+                con.execute(
+                    "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
+                    "rev, created_at, updated_at, released_at, payload_json) "
+                    "VALUES (?, ?, ?, ?, ?, 'message', 'abandoned', 'codex', 1, ?, ?, ?, ?)",
+                    (f"msg:{thread_hash}-{hashlib.sha256(mid.encode()).hexdigest()}", thread_id, thread_hash,
+                     run_id, mid, stamp, stamp, stamp, tombstone),
+                )
             effective_run = guard_run or run_id or ""
             effective_run_hash = run_hash if effective_run == run_id else hashlib.sha256(effective_run.encode()).hexdigest()
             audit = {**record, "thread": record.get("thread") or thread_id, "run": effective_run,
@@ -2010,10 +2046,21 @@ class SqliteBoardStore:
                 raise RevisionConflict(thread_id, expected_rev=expected_rev, actual_rev=actual_rev)
             if not row:
                 return 0
-            con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (row[1],))
-            con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (row[1],))
-            con.execute("DELETE FROM threads WHERE id=?", (row[1],))
+            self._purge_thread_rows(con, row[1])
             return actual_rev
+
+    @staticmethod
+    def _purge_thread_rows(con: sqlite3.Connection, uid: str) -> None:
+        """Delete a thread with its content: its messages (bodies and their @view rows) and its permission cards. Only
+        unlinking them (thread_id NULL) kept every message body, and the next load brought them back into the state."""
+        mids = [str(r[0]) for r in con.execute("SELECT id FROM messages WHERE thread_id=?", (uid,)).fetchall()]
+        for i in range(0, len(mids), 500):
+            chunk = mids[i:i + 500]
+            con.execute(f"DELETE FROM kv WHERE key IN ({','.join('?' * len(chunk))})",  # noqa: S608
+                        ["@view:" + mid for mid in chunk])
+        con.execute("DELETE FROM messages WHERE thread_id=?", (uid,))
+        con.execute("DELETE FROM permissions WHERE thread_id=?", (uid,))
+        con.execute("DELETE FROM threads WHERE id=?", (uid,))
 
     @staticmethod
     def _thread_spend_usd(con: sqlite3.Connection, thread_id: str, body: dict[str, Any]) -> float:
@@ -2275,9 +2322,7 @@ class SqliteBoardStore:
                 if thread_id == "ORCH":
                     raise PermissionError("cannot delete reserved ORCH thread remotely")
                 if row is not None:
-                    con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (uid,))
-                    con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (uid,))
-                    con.execute("DELETE FROM threads WHERE id=?", (uid,))
+                    self._purge_thread_rows(con, uid)
                 new_rev = actual_rev + 1
                 change_seq = self._emit_change_in_tx(
                     con, thread_id, new_rev, "thread.deleted",

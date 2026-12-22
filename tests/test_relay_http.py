@@ -1,4 +1,4 @@
-"""Relay authentication and user authority through real HTTP, keys, callers and SQLite."""
+"""Relay authentication and supervisor authority through real HTTP, keys, callers and SQLite."""
 import http.client
 import json
 import sys
@@ -22,9 +22,11 @@ def has_effective_capability(cap):
 class RelayHTTP(RelayBoard):
     def prepare_seed(self, seed):
         super().prepare_seed(seed)
+        if self._testMethodName == 'test_orchestrator_receives_real_relay_provenance':
+            seed['threads']['ORCH'].pop('hold', None)
         if self._testMethodName == 'test_signed_user_controls_persist_across_all_program_routes':
             seed['threads']['T5']['startWhen'] = {'conds': [], 'text': 'wait for later', 'by': 'user'}
-        if self._testMethodName == 'test_relayed_reply_clears_the_actual_open_card':
+        if self._testMethodName == 'test_relayed_reply_cannot_clear_a_user_card_but_actual_user_input_can':
             seed['threads']['T5'].update(options=[{'label': 'ok', 'text': 'ok'}], needs='which one?')
         if self._testMethodName == 'test_orchestrator_receives_real_relay_provenance':
             seed['threads']['ORCH'].pop('hold', None)
@@ -77,7 +79,7 @@ class RelayHTTP(RelayBoard):
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(any(e['decision'] == 'relay-refused' for e in self.decisions()))
 
-    def test_signature_on_a_browser_request_does_not_change_its_authority(self):
+    def test_verified_relay_takes_precedence_over_a_presented_cookie(self):
         self.relayed('/api/threads/hold', {'thread': 'T5', 'why': 'x'}, cookie=True)
         self.assertEqual(self.snapshot()['threads']['T5']['hold']['by'], 'supervisor:' + VIA)
         self.assertEqual([e['via'] for e in self.decisions() if e['decision'] == 'relayed'], [VIA])
@@ -99,7 +101,7 @@ class RelayHTTP(RelayBoard):
         self.assertEqual(policy_path.read_bytes() if policy_path.exists() else None, original)
         self.assertTrue(any(e['decision'] == 'repo-rule-refused' for e in self.decisions()))
 
-    def test_relayed_words_grant_only_the_named_user_step_and_keep_provenance(self):
+    def test_relayed_words_keep_supervisor_provenance_and_never_grant_user_steps(self):
         self.caller('T5')  # actual busy recipient: admitted words queue without replacing launch
         text = 'Deploy the fix to production and check it is healthy.'
         self.relayed('/api/send', {'thread': 'T5', 'text': text})
@@ -108,15 +110,23 @@ class RelayHTTP(RelayBoard):
         self.assertEqual((msg['text'], msg['relay'], msg['principal']), (text, VIA, 'supervisor:' + VIA))
         self.assertNotIn('from_agent', msg)
         self.assertNotIn('from_thread', msg)
+        self.assertEqual(msg['principal'], 'supervisor:' + VIA)
         self.assertNotIn('classes', msg)
         self.assertNotIn('production', saved['threads']['T5'].get('goAheads', {}).get('user', {}))
         [entry] = [e for e in self.decisions() if e['decision'] == 'relayed']
-        self.assertEqual((entry['thread'], entry['via'], entry['source'], entry['message']),
-                         ('T5', VIA, 'supervisor:' + VIA, '/api/send'))
+        self.assertEqual((entry['thread'], entry['via'], entry['source'], entry['message']), ('T5', VIA, 'supervisor:' + VIA, '/api/send'))
 
-    def test_stop_order_from_relay_is_the_users_hold(self):
+    def test_stop_order_from_relay_names_the_supervisor(self):
         self.relayed('/api/send', {'thread': 'T5', 'text': 'stop now', 'stop_order': True})
         self.assertEqual(self.snapshot()['threads']['T5']['hold']['by'], 'supervisor:' + VIA)
+
+    def test_relay_may_stop_a_run_and_the_hold_names_the_supervisor(self):
+        self.relayed('/api/stop', {'thread': 'T5'})
+        hold = self.snapshot()['threads']['T5']['hold']
+        self.assertEqual(hold['by'], 'supervisor:' + VIA)
+        self.assertTrue(hold.get('stop'))
+        logged = [e for e in self.decisions() if e['decision'] == 'relayed']
+        self.assertEqual((logged[-1]['via'], logged[-1]['message']), (VIA, '/api/stop'))
 
     def test_page_control_words_cannot_be_smuggled_through_relay(self):
         before = self.snapshot()
@@ -171,7 +181,7 @@ class RelayHTTP(RelayBoard):
         saved = self.snapshot()['threads']['T5']['followups']
         self.assertEqual((saved['found'], saved['by']), ('changed', 'supervisor:' + VIA))
 
-    def test_actual_new_thread_from_relay_is_owned_by_the_user(self):
+    def test_actual_new_thread_from_relay_is_owned_by_the_supervisor(self):
         result = self.relayed('/api/threads/new', {'title': 'relay work', 'cwd': str(self.data), 'size': 'small',
                                                   'first_message': 'Implement the parser. FAKE-SLOW 60',
                                                   'cloud': False, 'engine': 'claude'})
@@ -181,7 +191,7 @@ class RelayHTTP(RelayBoard):
         tid = created[0]
         self.addCleanup(self.request, '/api/stop', {'thread': tid})
         [msg] = [m for m in saved['messages'] if m['thread'] == tid]
-        self.assertEqual(msg['relay'], VIA)
+        self.assertEqual((msg['relay'], msg['principal']), (VIA, 'supervisor:' + VIA))
         self.assertFalse(msg.get('from_agent'))
         self.assertFalse([e for e in self.decisions() if e['decision'] == 'thread-proposed'])
         self.assertEqual(saved['threads'][tid]['run'], 'running')
@@ -196,17 +206,21 @@ class RelayHTTP(RelayBoard):
         result = self.evaluate('from board import intake,store; '
                                'msg=next(m for m in store.state["messages"] if m["thread"]=="ORCH"); '
                                'print(json.dumps([intake.run_text(msg),intake.source_of(msg),intake.plan_from_user(msg)]))')
-        self.assertIn(f'Supervisor ({VIA})', result[0])
+        self.assertIn('Supervisor (' + VIA + '), no user consent', result[0])
         self.assertIn('Dispatch it.', result[0])
         self.assertTrue(result[1].startswith('supervisor'))
         self.assertFalse(result[2])
 
-    def test_relayed_reply_clears_the_actual_open_card(self):
+    def test_relayed_reply_cannot_clear_a_user_card_but_actual_user_input_can(self):
         self.caller('T5')
         self.relayed('/api/send', {'thread': 'T5', 'text': 'The second one.'})
         thread = self.snapshot()['threads']['T5']
         self.assertEqual((thread['options'], thread['needs'], thread['status']),
                          ([{'label': 'ok', 'text': 'ok'}], 'which one?', 'need'))
+        self.assertEqual(self.snapshot()['messages'][-1]['principal'], 'supervisor:' + VIA)
+        self.request('/api/send', {'thread': 'T5', 'text': 'I choose the second option.', 'via': 'typed'}, bearer=True)
+        thread = self.snapshot()['threads']['T5']
+        self.assertEqual((thread['options'], thread['needs'], thread['status']), ([], '', 'working'))
 
     def test_orchestrators_own_words_grant_only_orchestrator_authority(self):
         self.caller('T5')
@@ -292,3 +306,11 @@ else:
         _, t = route('/api/send', {'thread': 'T5', 'text': 'stop now', 'stop_order': True})
         self.assertEqual(t['hold']['by'], 'supervisor:' + VIA)
         self.assertFalse(self.calls.exists(), 'changing cloud selection or a stop order must not launch work')
+
+
+    def test_supervisor_message_cannot_lift_a_hold_set_by_the_user(self):
+        self.caller('T5')
+        self.request('/api/threads/hold', {'thread': 'T5', 'why': 'wait for my decision'})
+        before = self.snapshot()
+        self.relayed('/api/send', {'thread': 'T5', 'text': 'Continue now.'}, expected=409)
+        self.assertEqual(self.snapshot(), before)

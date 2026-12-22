@@ -29,6 +29,9 @@ from . import cleanup, config, periods, stats, store, usage, measurements, gener
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
                   '"cost_usd"', '"cloud-merge"', '"trunk-pr-merged"')
+# the lines the decider split and the refusal count read (scorecard.py): the engine's own entries, a supervisor's, a refusal
+SPLIT_MARKS = ('"source": "engine"', '"supervisor:', '-refused"', '"queue-gave-up"', '"verdict": "deny"')
+SPLIT_KEYS = ("_at", "at", "thread", "decision", "source", "by", "verdict", "check")
 WATCH_S = 4.0                # how often the background thread looks for a change
 VIEWED_S = 600.0             # it rebuilds only while the stats were looked at within this time
 PHASES = ("the run ledger", "the decision log", "threads and messages", "the metrics")
@@ -89,8 +92,13 @@ class Inputs:
         self.calls: list[dict] = []
         self.ledger = Tail(lambda: usage.LEDGER)
         self.files: dict[str, tuple[Tail, list[dict[str, Any]]]] = {}      # a decision log file -> its tail and its lines
+        self.split: dict[str, list[dict[str, Any]]] = {}                    # a decision log file -> its lines for the split
         self.runs: dict[str, dict[str, Any]] = {}
         self.changed = 0                  # bumped whenever either got something new
+
+    @property
+    def split_lines(self) -> list[dict[str, Any]]:
+        return [d for ls in self.split.values() for d in ls]
 
     @property
     def lines(self) -> list[dict[str, Any]]:
@@ -144,13 +152,23 @@ class Inputs:
         paths = [str(p) for p in store.log_files(config.DATA)]
         for gone in [p for p in self.files if p not in paths]:        # a file that was renamed (the month turned)
             del self.files[gone]
+            self.split.pop(gone, None)
             moved = True
         for p in paths:
             tail, lines = self.files.setdefault(p, (Tail(lambda p=p: p), []))
             new_d, again_d = tail.read()
+            sp = self.split.setdefault(p, [])
             if again_d:
                 lines.clear()
+                sp.clear()
             for line in new_d:
+                if any(m in line for m in SPLIT_MARKS):
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        d = None
+                    if isinstance(d, dict):
+                        sp.append({k: d[k] for k in SPLIT_KEYS if k in d} | {"_at": store.ts(d.get("at"))})
                 if any(m in line for m in DECISION_MARKS):
                     try:
                         d = json.loads(line)
@@ -229,13 +247,14 @@ def build(force: bool = False) -> dict[str, Any]:
         _set_progress(2)
         runs = {rid: dict(r) for rid, r in _inputs.runs.items()}      # the facts never change after a build
         lines = list(_inputs.lines)
+        split_lines = _inputs.split_lines
         snap = stats.snapshot()
         snap["messages"] = stats._messages(snap)         # the cleared messages too (data/archive): a cleared thread's
         _set_progress(3)                                  # decisions and reviews still count
         data = stats.gather(snap, runs, lines)
         facts: dict[str, Any] = {
             "at": time.time(), "tookMs": 0, "msgSig": sig, "inSig": insig, "baselines": periods.read_baselines(), "version": (cur["version"] + 1) if cur else 1,
-            "runs": runs, "stats": data, "decisions": lines,
+            "runs": runs, "stats": data, "decisions": lines, "splitLines": split_lines,
             "runList": sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"]),
             "idx": {},                   # what the views derive from these (statsview), cleared with them
         }

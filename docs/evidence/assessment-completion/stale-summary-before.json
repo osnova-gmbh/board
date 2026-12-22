@@ -1,0 +1,48 @@
+{
+  "offline": {
+    "result": "complete",
+    "complete": false,
+    "status": "need",
+    "guard": [
+      "unfinished",
+      "report still names open work: Still open: live queue verification was not performed."
+    ],
+    "lastDecision": {
+      "kind": "park",
+      "words": "asks you",
+      "short": "Still open: live queue verification was not performed.",
+      "reason": "assessment evidence and requested reports delivered \u00b7 not done: its own answer still lists something open",
+      "at": "2026-12-20T07:56:39Z",
+      "source": "engine",
+      "run": "report-T1"
+    }
+  },
+  "reports": {
+    "result": "complete",
+    "complete": false,
+    "status": "need",
+    "guard": [
+      "unfinished",
+      "report still names open work: Still open: live queue verification was not performed."
+    ],
+    "lastDecision": {
+      "kind": "park",
+      "words": "asks you",
+      "short": "Still open: live queue verification was not performed.",
+      "reason": "assessment evidence and requested reports delivered \u00b7 not done: its own answer still lists something open",
+      "at": "2026-12-20T07:56:39Z",
+      "source": "engine",
+      "run": "report-T2"
+    }
+  },
+  "http": {
+    "status": 200,
+    "port": 36471
+  },
+  "queue": [],
+  "sqlite": {
+    "file": "board.db",
+    "readback_matches_http": true
+  },
+  "reports_unchanged": true
+}

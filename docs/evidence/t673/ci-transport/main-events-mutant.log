@@ -1,0 +1,13 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ CIWatch.test_transport_newest_workflow_and_events_select_actual_main_failures _
+tests/test_ci_watch_real.py:323: in test_transport_newest_workflow_and_events_select_actual_main_failures
+    self.assertEqual(
+E   AssertionError: {'tests': ('703', 'FAILURE'), 'pages': ('70[36 chars]RE')} != {'pages': ('702', 'SUCCESS'), 'ci': ('700', 'FAILURE')}
+E   + {'ci': ('700', 'FAILURE'), 'pages': ('702', 'SUCCESS')}
+E   - {'ci': ('700', 'FAILURE'),
+E   -  'pages': ('702', 'SUCCESS'),
+E   -  'tests': ('703', 'FAILURE')}
+=========================== short test summary info ============================
+FAILED tests/test_ci_watch_real.py::CIWatch::test_transport_newest_workflow_and_events_select_actual_main_failures
+1 failed, 20 deselected in 1.06s

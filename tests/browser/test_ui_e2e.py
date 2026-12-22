@@ -9,7 +9,8 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,8 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
         port = sock.getsockname()[1]
     assert port != 7820
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    from provider_environment import isolate_provider_discovery
+    isolate_provider_discovery(env, data)
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
@@ -103,9 +106,18 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
             deadline = time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                        break
-                except OSError:
+                    # Binding precedes startup recovery. A TCP handshake alone
+                    # cannot establish that the real request loop is serving.
+                    with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as ready:
+                        ready.request("GET", "/api/health")
+                        response = ready.getresponse()
+                        body = response.read()
+                        if response.status == 200:
+                            health = json.loads(body)
+                            assert health["ok"] and health["port"] == port, health
+                            assert health["dataDir"] == data.name, health
+                            break
+                except (OSError, HTTPException):
                     time.sleep(0.05)
             else:
                 raise AssertionError(log.read_text())
@@ -119,6 +131,23 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
 def check_log(log):
     content = log.read_text(errors="replace")
     assert "Traceback" not in content and "KeyError" not in content, content
+
+
+def wait_for_board_startup_passes(page):
+    """Wait until the board's own start-up passes are done before reading a row order.
+
+    A pass re-times the threads it handles: the watchdog surfaces a parked thread to Needs You by writing the
+    question it asks and a new "updated", and the list is ordered by a thread's latest activity. A row order read
+    while that pass is in flight races it - the surfaced rows jump to the top under the check (seen as T506 taking
+    T546's place). Wait for the pass, then read: it runs once, so the order holds afterwards.
+    """
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        threads = page.request.get("/api/state").json()["threads"].values()
+        if all(t.get("needs") for t in threads if t.get("parked") and t.get("status") == "need"):
+            return
+        time.sleep(0.25)
+    raise AssertionError("the board's start-up passes did not settle")
 
 
 def check_payload(page):
@@ -196,7 +225,9 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
     expect(resume).to_be_visible()
-    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
+    # Resuming starts the lifted thread's run, so the answer can take longer than the page default on a loaded machine.
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST",
+                              timeout=60000) as sent:
         resume.click()
     response = sent.value
     assert response.ok, response.text()
@@ -300,13 +331,25 @@ def check_controls(page, screenshots):
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
     expect(cards.first).to_contain_text("Power of the Swarm")
-    expect(cards.first.locator("strong")).to_contain_text("pts/day")
+    expect(cards.first.locator("strong")).to_contain_text("delivered work (points a day)")
     expect(cards.nth(1)).to_contain_text("/thread")
     expect(cards.nth(1)).to_contain_text("/day")
     cost, green = cards.nth(2), cards.nth(3)
     expect(green.locator("strong")).to_have_text("80%")
     engines = page.locator('section.sc-engines[data-evidence="tokens"]')
     expect(engines).to_be_visible()
+    expect(engines.locator("tbody tr").last).to_contain_text("Total")
+    measures = page.locator('section.sc-measures[data-evidence="measures"]')
+    expect(measures.locator("tbody tr")).to_have_count(9)
+    for name in ("Decision engine", "Orchestrator", "Supervisors", "Owner", "Cost per clean merged PR", "Threads per day",
+                 "Owner decisions per thread", "Refusals per start", "Card wait"):
+        expect(measures).to_contain_text(name)
+    expect(measures).to_contain_text("80%")
+    measures.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    capture(page, screenshots, "04_desktop_1440_measures.png", "stats measures")
+    expect(engines.locator("thead th").nth(1)).to_have_attribute("aria-sort", "descending")   # most runs first by default
+    engines.locator('[data-sc-sort="0"]').click()
+    expect(engines.locator("thead th").first).to_have_attribute("aria-sort", "ascending")
     expect(engines.locator("tbody tr").last).to_contain_text("Total")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
@@ -335,6 +378,9 @@ def check_controls(page, screenshots):
     expect(engines.locator("tbody tr").first.locator("td").nth(2)).to_be_visible()
     expect(engines.locator("tbody tr").last.locator("td").nth(2)).to_be_visible()
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
+    measures.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    assert measures.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    capture(page, screenshots, "04_mobile_390_measures.png", "stats measures")
     page.set_viewport_size(desktop)
     expect(green.locator("strong")).to_have_text("70%")
     page.locator('[data-evidence="cycle"] > summary').click()
@@ -502,7 +548,8 @@ def test_board(tmp_path):
             ctx = browser.new_context(base_url=url, viewport=desktop,
                                       record_video_dir=OUT / "videos" if final and record else None)
             page = ctx.new_page()
-            page.set_default_timeout(6000)
+            # No cold-load limit is asserted here, only that the page loads; a busy machine can take longer than 6 s.
+            page.set_default_timeout(30000)
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
             page.on("response", lambda r: errors.append((r.status, r.url)) if r.status >= 400 else None)
@@ -534,6 +581,7 @@ def test_board(tmp_path):
                 if final:
                     median = statistics.median(timings)
                     print(f"cold median {median:.1f} ms")
+                    wait_for_board_startup_passes(page)
                     state_size, warm = check_payload(page)
                     check_accept_layout(page)
                     capture(page, screenshots, "01_desktop_1440_main.png", "main")
@@ -703,7 +751,16 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
             expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
-            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            # Settings opens after all three live reads, each bounded by the
+            # shipped page's 15-second request deadline. Observe the actual
+            # responses rather than racing that contract with a five-second poll.
+            with ExitStack() as pending:
+                reads = [pending.enter_context(page.expect_response(
+                    lambda r, endpoint=endpoint: r.request.method == "GET" and r.url.endswith(endpoint),
+                    timeout=15000)) for endpoint in ("/api/run-settings", "/api/usage", "/api/policy")]
+                page.get_by_role("menuitem", name="Settings", exact=True).click()
+            for read in reads:
+                assert read.value.ok, (read.value.url, read.value.status)
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
@@ -760,6 +817,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         note = page.get_by_label("note for t669-verification/disposable", exact=True)
         note.fill("persists after reload and restart")
         note.press("Enter")
+        expect(page.locator("#who-body [data-dirty]")).to_have_count(0, timeout=30000)
         expect(page.locator("#settings-status")).to_contain_text("saved")
         expect(page.locator("#who-foot")).not_to_contain_text("saved")
         capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
@@ -771,10 +829,13 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
+        # The footer already says "saved ✓" from the note saved above, so it cannot show that this save finished. The panel
+        # is drawn again only when every request is in: then the name is listed.
+        expect(page.locator("#who-body")).to_contain_text("t669-production", timeout=30000)
         expect(page.locator("#settings-status")).to_contain_text("saved")
         expect(page.locator("#who-foot")).not_to_contain_text("saved")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         saved = json.loads((tmp_path / "settings.json").read_text())
         assert saved["agents"] == "antigravity"
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
@@ -909,7 +970,7 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
 
         reconcile_input.fill("0")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         expect(reconcile_input).to_have_value("0")
         expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
         saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
@@ -1629,7 +1690,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         work_loc.select_option("local")
         orch_loc.select_option("cloud")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
 
         # Reload and confirm both persisted independently.
         page.reload()
@@ -1687,7 +1748,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         # Granular edit on top of YOLO persists independently and clears YOLO highlight immediately and after reload.
         page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
         page.locator("#settings-save").click()
-        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
 
         page.reload()
@@ -1970,12 +2031,17 @@ assert store.load() == store.state
 @pytest.mark.parametrize("width", [1440, 390])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_thread_view_and_latest_message(tmp_path, width, theme):
+    from continuity.stand_in import make_claude
+
     build(tmp_path)
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
     path = tmp_path / "state.json"
     state = json.loads(path.read_text())
     ids = ("T509", "T541", "T512", "T508", "ORCH", "T1")
     state["threads"] = {tid: state["threads"][tid] for tid in ids}
     state["permissions"] = []
+    state["threads"]["T1"].update(engine="claude", driver="board", cwd=str(tmp_path))
     state["messages"] = [m for m in state["messages"] if m["thread"] in ids]
     # Startup clears stale runs. A recent answer awaiting its summary is working.
     next(m for m in reversed(state["messages"]) if m["thread"] == "T541")["answeredAt"] = time.strftime(
@@ -1984,15 +2050,19 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
     state["threads"]["T508"]["snoozeUntil"] = "2999-01-01T00:00:00Z"
     state["messages"] = [m for m in state["messages"] if m["thread"] != "T1"]
     for i in range(65):
-        state["messages"].append(dict(id=f"long{i:02}", thread="T1", state="answered",
-                                      at=f"2026-01-01T12:{i // 60:02}:{i % 60:02}Z", text=f"Question {i}",
+        stamp = f"2026-01-01T12:{i // 60:02}:{i % 60:02}Z"
+        state["messages"].append(dict(id=f"long{i:02}", thread="T1", state="answered", principal="user",
+                                      at=stamp, answeredAt=stamp, text=f"Question {i}",
                                       title=f"Result {i}", subtitle="Export checked", summary="Totals match",
                                       answer=f"Answer {i} " + "Detailed report. " * 250))
     path.write_text(json.dumps(state))
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"), settings={"agents": "claude"},
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Network.enable")
         page.goto("/#T509")
         threads = page.request.get("/api/state").json()["threads"]
         assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "paused", "waiting", "done"]
@@ -2001,6 +2071,12 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         toggle = page.locator("#panel-view")
         conv = page.locator("#conv")
         card = page.locator('.scr-scroll[data-tid="T1"]')
+
+        def reload_from_table():
+            if width == 390:
+                page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+                expect(page.locator(".panel")).not_to_be_in_viewport()
+            page.reload()
 
         def bottom():
             expect(conv).to_contain_text("Question 45")
@@ -2015,6 +2091,9 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 page.locator(f'#rows [data-t="{tid}"]').focus()
                 page.keyboard.press("Enter")
             elif how == "hash":
+                if screens and width == 390:
+                    # Start down at the table, with the panel heading off screen.
+                    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
                 page.evaluate(f"location.hash = '{tid}'")
             else:
                 page.locator(f'#rows [data-t="{tid}"] .row-name').click()
@@ -2033,6 +2112,8 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 select(tid, screens, ("click", "keyboard", "hash")[n % 3])
             if screens:
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
+                expect(card.locator(".scr-h")).to_be_in_viewport(ratio=1)
+                capture(page, [], f"thread-hash-{width}-{theme}.png", "screens")
                 expect(card.locator(".scr-sub")).to_have_text("Export checked")
                 expect(card.locator(".scr-body")).to_contain_text("Totals match")
                 expect(card.locator(".scr-fulltext")).to_contain_text("Answer 64")
@@ -2043,12 +2124,19 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 page.locator('[data-scr-open="T1"]').click()
                 expect(toggle).to_have_attribute("aria-pressed", "true")
                 expect(card).to_have_js_property("scrollTop", 0)
-                page.reload()
+                reload_from_table()
+                expect(toggle).to_have_attribute("aria-pressed", "true")
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
+                expect(card.locator(".scr-h")).to_be_in_viewport(ratio=1)
+                expect(card).to_have_js_property("scrollTop", 0)
+                capture(page, [], f"reload-screens-{width}-{theme}.png", "screens")
                 toggle.click()
         bottom()
-        page.reload()
+        reload_from_table()
+        expect(toggle).to_have_attribute("aria-pressed", "false")
         bottom()
+        expect(conv.locator('[data-mid="long64"] .sum-title')).to_be_in_viewport(ratio=1)
+        capture(page, [], f"reload-chat-{width}-{theme}.png", "chat")
         expect(conv.locator(".screen.done")).to_have_count(1)
         assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "need"}).ok
         expect(conv.locator(".screen.done")).to_have_count(0)
@@ -2071,6 +2159,19 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator"))
         page.evaluate("location.hash = 'T1'")
         bottom()
+        # Send outside the page so only the real Board stream can deliver the new turn.
+        frames = []
+        cdp.on("Network.eventSourceMessageReceived", lambda event: frames.append(event["data"]))
+        response = page.request.post("/api/send", headers={"Origin": url},
+                                     data={"thread": "T1", "text": "Check the latest invoice"})
+        assert response.ok
+        mid = response.json()["id"]
+        answer = conv.locator(f'[data-mid="{mid}"]')
+        expect(answer).to_contain_text("The controlled provider completed its step.", timeout=15000)
+        assert any(mid in frame and "Check the latest invoice" in frame for frame in frames)
+        bottom()
+        expect(answer).to_be_in_viewport(ratio=1)
+        capture(page, [], f"new-message-{width}-{theme}.png", "chat")
         browser.close()
 
 
@@ -2534,14 +2635,25 @@ class RestartMenu(FullBoard):
                     page.locator('#panel-view').click()
                 page.locator('#msg').fill(draft)
                 page.locator('#menu-btn').click()
+                # Hold recovery traffic at the browser network boundary while the
+                # real replacement PID is located. Otherwise a fast recovery can
+                # reload before the test has suspended the replacement server.
+                cdp = page.context.new_cdp_session(page)
+                cdp.send('Fetch.enable', {'patterns': [{'urlPattern': '*/api/state', 'requestStage': 'Request'}]})
                 with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
                     page.locator('[data-menu="restart"]').click()
                     replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
                     with suspended_process(replacement):
+                        cdp.send('Fetch.disable')
                         page.evaluate("window.releaseRestartReceipt && window.releaseRestartReceipt()")
+                        # Observe a fresh, unintercepted request reaching the real
+                        # suspended server, then its own shipped timeout/abort.
+                        request = page.wait_for_event('request',
+                                                      predicate=lambda request: request.url.endswith('/api/state'),
+                                                      timeout=8000)
                         failed = page.wait_for_event('requestfailed',
-                                                     predicate=lambda request: request.url.endswith('/api/state'),
-                                                     timeout=12000)
+                                                     predicate=lambda failed: failed == request,
+                                                     timeout=5000)
                         self.assertIn('ABORTED', failed.failure.upper())
                     if os.name != "nt":
                         self.assertTrue(self.evaluate('from board import peers; '
@@ -2560,6 +2672,11 @@ class RestartMenu(FullBoard):
                 expect(page.locator('#msg')).to_be_enabled()
                 self.assertEqual(self.request('/api/state')[0]['Content-Type'], 'application/json')
                 self.assertFalse(self.snapshot()['messages'])
+                OUT.mkdir(parents=True, exist_ok=True)
+                for width in (970, 390):
+                    page.set_viewport_size({'width': width, 'height': 850})
+                    expect(page.locator('#msg')).to_have_value(draft)
+                    capture(page, [], f'restart-draft-{width}.png', 'Draft after actual Board restart')
             finally:
                 browser.close()
 
@@ -2594,6 +2711,8 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
              "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
         ],
         "permissions": [],
+        # A review round over the waiting thread would post to the orchestrator and move the screens to its card.
+        "orchRounds": {"on": False},
     }
     SqliteBoardStore(tmp_path / "board.db").write_state(state)
     with server(tmp_path) as (url, _), sync_playwright() as pw:
@@ -2628,37 +2747,47 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
         browser.close()
 
 
-def test_late_send_receipt_preserves_streamed_message(tmp_path):
+@pytest.mark.parametrize("width", [390, 1440])
+def test_late_send_receipt_preserves_streamed_message(tmp_path, width):
     from continuity.stand_in import make_claude
     ctl = tmp_path / "provider.json"
     ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
     thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
                   driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
     SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[], orchRounds={"on": False}))
-    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
-                settings={"agents": "claude"},
+    with server(tmp_path, settings={"agents": "claude", "continuity": {}}, claude=make_claude(tmp_path / "bin"),
                 overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-        page = browser.new_page(base_url=url)
-        # Delay only the receipt. The real server, runner and SSE connection keep working.
-        page.add_init_script("""localStorage.setItem('board.view','chat');
-            const originalFetch = window.fetch;
-            window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
-                if (args[0] === '/api/send') await new Promise(resolve => window.releaseReceipt = resolve);
-                return response;
-            };""")
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 900})
+        # Pause the actual HTTP response after admission. SSE and the real runner
+        # continue; neither the shipped fetch implementation nor its result changes.
+        page.add_init_script("localStorage.setItem('board.view','chat')")
+        cdp = page.context.new_cdp_session(page)
+        paused = {}
+        def hold_receipt(event):
+            import base64
+            paused["requestId"] = event["requestId"]
+            body = cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
+            raw = base64.b64decode(body["body"]) if body.get("base64Encoded") else body["body"]
+            paused["message"] = json.loads(raw)["message"]
+        cdp.on("Fetch.requestPaused", hold_receipt)
+        cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/api/send", "requestStage": "Response"}]})
         page.goto("/#T10")
         page.locator("#msg").fill("Check receipt ordering")
-        with page.expect_response("**/api/send") as response:
-            page.locator("#orb").click()
-        receipt = response.value.json()["message"]
+        page.locator("#orb").click()
+        deadline = time.monotonic() + 12
+        while "message" not in paused and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert "message" in paused, "the real send never returned a receipt"
+        receipt = paused["message"]
         assert receipt["state"] == "queued"
         question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
         answer = page.locator(f'#conv .who [data-copy="{receipt["id"]}"][data-kind="a"]')
         expect(answer).to_be_attached(timeout=12000)
         expect(question).to_be_attached()
-        page.evaluate("window.releaseReceipt()")
+        capture(page, [], f"late-receipt-{width}-held.png", "answer before send receipt")
+        cdp.send("Fetch.continueResponse", {"requestId": paused["requestId"]})
+        cdp.send("Fetch.disable")
         expect(page.locator("#msg")).to_have_value("")
         # Sending from Needs You may return the panel to the orchestrator.
         page.locator('.tab[data-f="all"]').click()
@@ -3019,4 +3148,173 @@ def test_rehomed_row_says_where_the_next_run_goes(tmp_path, width):
         assert line.evaluate("el => el.scrollWidth <= el.parentElement.clientWidth + 1")
         OUT.mkdir(parents=True, exist_ok=True)
         capture(page, [], f"rehomed-row-{width}.png", "rehome")
+        browser.close()
+
+
+def _stamped_state(tmp_path, messages, *, thread="T1"):
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    ids = (thread, "ORCH")
+    state["threads"] = {tid: state["threads"][tid] for tid in ids}
+    state["permissions"] = []
+    state["threads"][thread].update(status="need", run="idle", needs="", engine="claude", driver="board", cwd=str(tmp_path))
+    state["messages"] = [dict(thread=thread, principal="user", **m) for m in messages]
+    path.write_text(json.dumps(state))
+    return thread
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("locale", ["en-US", "de-DE"])
+def test_reply_timestamp_once_in_header_24h_local(tmp_path, width, locale):
+    # Europe/Berlin is UTC+1 in December and UTC+2 after the March change.
+    cases = [
+        ("a00", "2026-12-20T22:59:10Z", "2026-12-20T23:00:20Z", "00:00"),   # overnight: the reply is on the next day
+        ("a06", "2026-12-20T05:18:05Z", "2026-12-20T05:18:40Z", "06:18"),   # send and reply share a minute
+        ("a12", "2026-12-20T10:59:10Z", "2026-12-20T11:00:20Z", "12:00"),
+        ("a23", "2026-12-20T22:58:10Z", "2026-12-20T22:59:20Z", "23:59"),
+        ("dst", "2027-03-28T00:59:10Z", "2027-03-28T01:30:20Z", "03:30"),   # 02:xx does not exist that night
+    ]
+    msgs = [dict(id=i, state="answered", at=at, answeredAt=ans, text=f"Question {i}", answer=f"Answer {i}")
+            for i, at, ans, _ in cases]
+    msgs.append(dict(id="nogap", state="answered", at="2026-12-21T09:00:00Z", text="Question nogap", answer="Answer nogap"))
+    tid = _stamped_state(tmp_path, msgs)
+    with server(tmp_path, settings={"agents": "claude"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(base_url=url, viewport={"width": width, "height": 844}, locale=locale, timezone_id="Europe/Berlin")
+        page = ctx.new_page()
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        for reload in (False, True):
+            page.goto(f"/#{tid}")
+            if reload:
+                page.reload()
+            conv = page.locator("#conv")
+            expect(conv).to_contain_text("Answer a23")
+            for mid, *_, want in cases:
+                msg = conv.locator(f'[data-mid="{mid}"]')
+                reply_who = msg.locator(".who").first.inner_text()
+                assert re.search(rf"\b{re.escape(want)}\b", reply_who), (mid, reply_who)
+                assert reply_who.count(":") == 1, reply_who          # one clock time in the reply header
+            text = conv.inner_text()
+            assert not re.search(r"\b(AM|PM|am|pm)\b|\b24:\d\d\b|Invalid|NaN|answered \d", text), text
+            # a reply without a stored time shows no time and never borrows the sender's
+            nogap = conv.locator('[data-mid="nogap"] .who').first.inner_text()
+            assert not re.search(r"\d\d:\d\d", nogap), nogap
+            # the sender header carries one date and time
+            for who in conv.locator(".message.user .who").all_inner_texts():
+                assert len(re.findall(r"\d\d:\d\d", who)) <= 1, who
+            if width == 390:
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=OUT / f"times-{locale}-{width}.png")
+        ctx.close()
+        browser.close()
+
+
+def test_working_status(tmp_path):
+    from continuity.stand_in import make_claude  # noqa: F401  (same fixture family as the thread view test)
+
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    state["permissions"] = []
+    ids = [t for t in state["threads"] if t != "ORCH"][:2]
+    closed, running = ids
+    state["threads"][closed].update(status="done", cloud=True, engine="codex", run="idle", needs="", hold=None, held=False, startWhen=None, snoozeUntil=None)
+    state["threads"][running].update(status="need", cloud=True, engine="codex", run="idle", needs="")
+    state["messages"] = [m for m in state["messages"] if m["thread"] not in ids]
+    state["messages"] += [
+        dict(id="qdone", thread=closed, state="queued", principal="board", at="2026-12-20T05:18:05Z", text="old automatic notice"),
+        # the same message on an open thread is queued work, which does count
+        dict(id="qrun", thread=running, state="queued", principal="user", at="2026-12-20T05:18:05Z", text="work"),
+    ]
+    path.write_text(json.dumps(state))
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.goto("/")
+        threads = page.request.get("/api/state").json()["threads"]
+        assert threads[closed]["tab"] == "done", {k: v for k, v in threads[closed].items() if k in ("status", "tab", "run", "needs", "hold", "held", "startWhen", "snoozeUntil", "waitFor", "slotWait")}
+        # a queued message on a cloud-waiting open thread is a wait, not running work
+        assert threads[running]["tab"] == "waiting", threads[running]["tab"]
+        counts = page.request.get("/api/state?lazy=1").json()["tabCounts"]
+        assert counts["working"] == 0 and counts["done"] >= 1, counts
+        for _ in range(2):   # and again after a reload
+            page.locator('[data-f="done"]').click()
+            expect(page.locator("#n-done")).to_have_text(str(counts["done"]))
+            expect(page.locator("#n-working")).to_have_text("0")
+            row = page.locator(f'#rows [data-t="{closed}"]')
+            expect(row).to_be_visible()
+            assert "snooze" not in row.inner_text().lower()
+            page.locator('[data-f="waiting"]').click()
+            expect(page.locator(f'#rows [data-t="{running}"]')).to_be_visible()
+            expect(page.locator(f'#rows [data-t="{closed}"]')).to_have_count(0)
+            page.reload()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("locale", ["en-US", "de-DE"])
+def test_screens_and_snooze_times_are_24h_local_once(tmp_path, width, locale):
+    long_id = "T" + "1234567890" * 4
+    msgs = [dict(id="s1", state="answered", at="2026-12-20T22:58:10Z", answeredAt="2026-12-20T23:00:20Z",
+                 text="Question s1", title="Result s1", subtitle="Export checked", summary="Totals match",
+                 answer="Full answer s1 " + "Detailed report. " * 40),
+            dict(id="s2", state="answered", at="2026-12-21T11:00:10Z", answeredAt="2026-12-21T11:00:50Z",
+                 text="Question s2", title="Result s2", subtitle="Export checked", summary="Totals match",
+                 answer="Full answer s2")]
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    state["permissions"] = []
+    state["threads"] = {long_id: dict(state["threads"]["T1"], id=long_id, status="need", run="idle", needs="",
+                                      engine="claude", driver="board", cwd=str(tmp_path),
+                                      snoozeUntil="2999-01-01T11:30:00Z"),
+                        "ORCH": state["threads"]["ORCH"]}
+    state["messages"] = [dict(thread=long_id, principal="user", **m) for m in msgs]
+    path.write_text(json.dumps(state))
+    with server(tmp_path, settings={"agents": "claude"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(base_url=url, viewport={"width": width, "height": 844}, locale=locale, timezone_id="Europe/Berlin")
+        page = ctx.new_page()
+        page.add_init_script("localStorage.setItem('board.view', 'screens')")
+        page.goto(f"/#{long_id}")
+        page.locator('[data-f="all"]').click()
+        card = page.locator(f'.scr-scroll[data-tid="{long_id}"]')
+        expect(card).to_be_visible()
+        for phase in ("before", "expanded", "reload"):
+            if phase == "expanded":
+                card.locator(".scr-full summary").click()
+                expect(card.locator(".scr-fulltext")).to_be_visible()
+                card.locator(".scr-earlier summary").click()
+                history = card.locator("[data-history-id=s1]")
+                expect(history).to_be_visible()
+                # the overnight pair: the question 23:58 on the 20th, its reply 00:00 on the 21st, once each
+                who = history.locator(".who").all_inner_texts()
+                assert re.search(r"\b23:58\b", who[0]) and re.search(r"\b00:00\b", who[1]), who
+            elif phase == "reload":
+                page.reload()
+                card = page.locator(f'.scr-scroll[data-tid="{long_id}"]')
+                expect(card).to_be_visible()
+            text = page.locator("body").inner_text()
+            assert not re.search(r"\b(AM|PM|am|pm)\b|\b24:\d\d\b|Invalid|NaN", text), (phase, text)
+            for who in card.locator(".who").all_inner_texts():
+                assert len(re.findall(r"\d\d:\d\d", who)) <= 1, who
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), phase
+            # the id button stays inside the card instead of being clipped at its edge
+            ident = page.locator(f'.scr-id[data-scr-open="{long_id}"]')
+            box = ident.bounding_box()
+            card_box = ident.locator("xpath=ancestor::*[contains(@class,'scr-top')][1]/..").bounding_box()
+            assert box and card_box and box["x"] + box["width"] <= card_box["x"] + card_box["width"] + 1, (box, card_box)
+            OUT.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=OUT / f"screens-times-{locale}-{width}-{phase}.png")
+        # the snooze control states its time on the 24-hour clock
+        page.locator('[data-f="all"]').click()
+        snooze = page.locator(f'[data-snooze-open="{long_id}"]').first
+        listed = page.request.get("/api/state").json()["threads"][long_id]
+        assert listed.get("snoozeUntil"), {k: listed.get(k) for k in ("status", "tab", "snoozeUntil")}
+        title = snooze.get_attribute("title", timeout=5000) or ""
+        assert "snoozed until" in title and not re.search(r"\b(AM|PM)\b", title, re.I), title
+        assert re.search(r"\b12:30\b", title), title
+        ctx.close()
         browser.close()

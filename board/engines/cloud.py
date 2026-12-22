@@ -46,7 +46,7 @@ class Cloud:
         """The user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new one, told
         where the thread stands, on its first cloud run) and writes its replies out as Claude's lines. Raises RuntimeError
         when the thread's folder has no GitHub repository to clone into the session."""
-        from .. import cloud
+        from .. import cloud, store
         tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
         if cloud.provider(t) == "codex":
             from . import codex_cloud
@@ -55,10 +55,18 @@ class Cloud:
             from . import antigravity_cloud
             return antigravity_cloud.plan_run(ctx)
         known = cloud.session(t)
+        if not known and cloud.off_refused(t):         # (t is this run's copy: the thread keeps the model too)
+            with store.lock:
+                cloud.off_refused(store.state["threads"][tid])
+            known = cloud.session(t)
         start = self.handover(t, tid) + MESSAGE_MARK
         if not known:
             text = start + text
         cfg = cloud.run_config(tid, t, text)
+        # Creation can be interrupted before there is a session to attach to.
+        # Only the replacement runner inherits the interrupted operation's budget.
+        if ctx.message.get("resumed") or ctx.message.get("attachSince"):
+            cfg["relay_retry"] = dict(t.get("retry", {}).get("relay", {}))
         if known and ctx.message.get("attachSince"):
             cfg["attach_since"] = ctx.message["attachSince"]          # after a restart: look before sending
         if known:
@@ -79,7 +87,7 @@ class Cloud:
         message, said in its live text and handed to the orchestrator as an open item. Under no lock."""
         from .. import events, grants, ownbranches, policy, store, textrules
         with store.lock:
-            granted = grants.current(t)
+            granted = grants.current(t, command=command)
         try:
             v = policy.command_verdict(command, cwd or str(t.get("cwd") or ""), granted, ownbranches.of(tid))
         except Exception:

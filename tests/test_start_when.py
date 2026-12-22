@@ -4,7 +4,6 @@ goal reached, a pull request merged, a time passed, the user's message in a name
 starts or discards it; the user's row buttons start or discard it; a thread on hold is not started.
 Run:  python -I tests\\test_start_when.py
 """
-import io
 import json
 import os
 import pathlib
@@ -30,34 +29,22 @@ def stamp(ago_s=0):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def __init__(self, path, body, cookie=True, agent=""):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
-
-    def _agent(self):
-        return self._who
-
-    def _agent_refused(self, who, what):
-        pass
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def call(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, cookie=True, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def call(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = body
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 def orch_call(path, body):
@@ -131,6 +118,22 @@ class Create(Base):
         self.assertEqual(orch_call("/api/send", {"thread": tid, "text": "go on"})[0], 409)
         self.assertEqual(call("/api/send", {"thread": tid, "text": "go on"})[0], 409)
         self.assertEqual(self.started, [])
+
+    def test_a_queued_message_does_not_start_a_waiting_thread(self):
+        tid, _ = self.new([{"pr": "acme/app#411"}])
+        t = store.state["threads"][tid]
+        msg = next(m for m in store.state["messages"] if m["thread"] == tid)
+        # The first message starts as "pending", so the sweep never saw this case: a turn already queued when the
+        # thread waits. The sweep must leave it too, until every condition holds. Its own age must not exempt it, so
+        # it is old enough for the sweep to pick a queued message up.
+        msg["state"] = "queued"
+        msg["at"] = stamp(3600)
+        t["updated"] = stamp(3600)
+        runs.sweep_queue()
+        self.assertEqual(self.started, [])
+        self.assertEqual(msg["state"], "queued")
+        self.assertNotIn("limit", t)
+        self.assertEqual(t["status"], "need")
 
     def test_bad_conditions_are_refused(self):
         for bad in ([], [{}], [{"pr": "nope"}], [{"thread": "T99"}], [{"at": "tomorrow"}],
@@ -447,10 +450,9 @@ class ReviewFindings(Base):
         self.assertEqual(lifted[-1]["source"], "orchestrator")
 
     def test_a_sender_the_board_cant_name_cannot_release_a_hold_on_a_waiting_thread(self):
-        # None: the system can't tell who sent it; "": a process no agent run started. Neither is the orchestrator
-        self.addCleanup(setattr, FakeRequest, "_agent_refused", FakeRequest._agent_refused)
-        FakeRequest._agent_refused = web.H._agent_refused      # the board's own refusal log, not this file's stub
-        for who in (None, ""):
+        # "": a process no agent run started (the real peer lookup says so for this test process). The case where the
+        # system cannot tell who sent it (None) only arises on an operating system without the lookup: not testable here.
+        for who in ("",):
             with self.subTest(who=who):
                 tid, _ = self.new([{"thread": "T02"}])
                 self.assertEqual(orch_call("/api/threads/hold", {"thread": tid, "why": "paused"})[0], 200)

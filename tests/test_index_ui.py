@@ -60,7 +60,7 @@ PRELUDE = "\n".join([
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
-    const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("clip"),
+    const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("dt"), const("whenSuffix"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("cloudBlocked"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
     const("orchAsked"), const("canRedecide"), const("againBtn"),
@@ -510,8 +510,8 @@ class BareLinks(unittest.TestCase):
         self.assertIn(">the PR</a>", html)
 
     def test_bare_windows_path_uses_the_open_action(self):
-        html = self.md(r"written to C:\Users\me\board\index.html.")
-        self.assertIn(r'<a href="#" class="loc" data-open="C:\Users\me\board\index.html"', html)
+        html = self.md(r"written to C:\Users\person\board\index.html.")
+        self.assertIn(r'<a href="#" class="loc" data-open="C:\Users\person\board\index.html"', html)
         self.assertIn("</a>.", html)
 
     def inl(self, s):
@@ -701,7 +701,7 @@ class BoardSentMessages(unittest.TestCase):
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
         self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
+        self.assertIn('<summary><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))}</span> ${esc(fromBoard)}', PAGE)
         # checked before the orchestrator's and the user's own boxes, so neither label reaches it
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")

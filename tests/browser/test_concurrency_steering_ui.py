@@ -5,15 +5,18 @@ import io
 import json
 import os
 import socket
-import subprocess
 import sys
 import textwrap
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+from http_board import HTTPBoard
+from test_server_restart_http import SUPERVISOR
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = Path(os.getenv("BOARD_UAT_OUT", str(ROOT / "uat-artifacts"))) / "concurrency-ui"
@@ -39,7 +42,19 @@ def _make_stub_exe(folder: Path, name: str, script: Path) -> str:
     return str(exe)
 
 
-FAKE_CLAUDE = textwrap.dedent("""
+RELEASE_CONTROL = textwrap.dedent("""
+    import os, pathlib, time
+    def released(name):
+        return (pathlib.Path(os.environ["FAKE_RELEASE_DIR"]) / name).exists()
+    def wait_for_release(name):
+        deadline = time.monotonic() + 45
+        while not released(name):
+            if time.monotonic() > deadline:
+                raise RuntimeError("external provider release not received: " + name)
+            time.sleep(0.05)
+""")
+
+FAKE_CLAUDE = RELEASE_CONTROL + textwrap.dedent("""
     import json, queue, sys, threading, time
     if "--version" in sys.argv:
         print("2.1.300", flush=True)
@@ -52,7 +67,7 @@ FAKE_CLAUDE = textwrap.dedent("""
         txt = sys.stdin.read()
         print(json.dumps({"type": "system", "subtype": "init", "session_id": "22222222-2222-4222-8222-222222222222"}), flush=True)
         print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Intake checking board..."}]}}), flush=True)
-        time.sleep(4.2)
+        wait_for_release("intake-release")
         ans = "Handled in parallel intake.\\nDONE: triaged in intake\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"
         print(json.dumps({"type": "result", "subtype": "success", "result": ans,
                           "session_id": "22222222-2222-4222-8222-222222222222", "total_cost_usd": 0.01}), flush=True)
@@ -73,14 +88,14 @@ FAKE_CLAUDE = textwrap.dedent("""
         txt = m["message"]["content"][0]["text"]
         if "INTAKE run" in txt:
             print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Intake checking board..."}]}}), flush=True)
-            time.sleep(4.5)
+            wait_for_release("intake-release")
             ans = "Handled in parallel intake.\\nDONE: triaged in intake\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"
             print(json.dumps({"type": "result", "subtype": "success", "result": ans,
                               "session_id": "22222222-2222-4222-8222-222222222222",
                               "user_message_uuids": [m["uuid"]], "total_cost_usd": 0.01}), flush=True)
         else:
             print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "echo main"}}]}}), flush=True)
-            time.sleep(2.2)
+            wait_for_release("main-release")
             print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}), flush=True)
             ans = "Main turn finished.\\nDONE: main work complete\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"
             print(json.dumps({"type": "result", "subtype": "success", "result": ans,
@@ -88,7 +103,7 @@ FAKE_CLAUDE = textwrap.dedent("""
                               "user_message_uuids": [m["uuid"]], "total_cost_usd": 0.02}), flush=True)
 """)
 
-FAKE_CODEX = textwrap.dedent("""
+FAKE_CODEX = RELEASE_CONTROL + textwrap.dedent("""
     import json, re, sys, threading, time
     if "--version" in sys.argv:
         print("codex-cli 99.0.0", flush=True)
@@ -103,20 +118,29 @@ FAKE_CODEX = textwrap.dedent("""
     def out(o):
         with lock:
             print(json.dumps(o), flush=True)
+    def drain_steers():
+        while steers:
+            s = steers.pop(0)
+            m = re.search(r"To your message \\[([^\\]]+)\\]", s)
+            mark = f"To your message [{m.group(1)}]:" if m else "To your message:"
+            out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "phase": "commentary", "text": f"{mark} Codex steered live reply for {s[-30:]}"}}})
     def run_turn():
         interrupted.clear()
         out({"method": "turn/started", "params": {"turn": {"id": "turn1"}}})
-        ticks = 120 if "HOLD_OPEN" in turn_text[0] else 28
-        for _ in range(ticks):
+        deadline = time.monotonic() + 45
+        quick = "Idle ORCH" in turn_text[0] or "Immediate recovery" in turn_text[0]
+        hold_open = "HOLD_OPEN" in turn_text[0]
+        while not quick:
             if interrupted.is_set():
                 out({"method": "turn/completed", "params": {"turn": {"id": "turn1", "status": "interrupted"}}})
                 return
-            time.sleep(0.12)
-            while steers:
-                s = steers.pop(0)
-                m = re.search(r"To your message \\[([^\\]]+)\\]", s)
-                mark = f"To your message [{m.group(1)}]:" if m else "To your message:"
-                out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "phase": "commentary", "text": f"{mark} Codex steered live reply for {s[-30:]}"}}})
+            if not hold_open and released("work-release"):
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("external Codex release not received")
+            time.sleep(0.05)
+            drain_steers()
+        drain_steers()
         last_line = [ln.strip() for ln in turn_text[0].splitlines() if ln.strip()][-1] if turn_text[0].strip() else "turn"
         out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "phase": "final_answer",
              "text": f"Codex main complete ({last_line[-50:]}).\\nDONE: codex turn done\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"}}})
@@ -144,7 +168,7 @@ FAKE_CODEX = textwrap.dedent("""
             out({"id": rid, "result": {}})
 """)
 
-FAKE_AGY = textwrap.dedent("""
+FAKE_AGY = RELEASE_CONTROL + textwrap.dedent("""
     import json, re, sys, time
     if "--version" in sys.argv:
         print("1.5.31", flush=True)
@@ -158,7 +182,7 @@ FAKE_AGY = textwrap.dedent("""
         content = (m.get("message") or {}).get("content") or ""
         if idx == 0:
             print(json.dumps({"event": "step_update", "step_update": {"conversation_id": SID, "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "echo agy"}}}}), flush=True)
-            time.sleep(2.4)
+            wait_for_release("work-release")
             resp = "Agy work finished.\\nDONE: agy built feature\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"
             print(json.dumps({"event": "result", "result": {"conversation_id": SID, "status": "SUCCESS", "response": resp, "usage": {"input_tokens": 50, "output_tokens": 20}}}), flush=True)
         else:
@@ -168,7 +192,7 @@ FAKE_AGY = textwrap.dedent("""
             print(json.dumps({"event": "result", "result": {"conversation_id": SID, "status": "SUCCESS", "response": resp, "usage": {"input_tokens": 20, "output_tokens": 10}}}), flush=True)
 """)
 
-FAKE_PI = textwrap.dedent("""
+FAKE_PI = RELEASE_CONTROL + textwrap.dedent("""
     import json, os, queue, re, sys, threading, time
     q, steers = queue.Queue(), []
     def out(o):
@@ -193,7 +217,7 @@ FAKE_PI = textwrap.dedent("""
     out({"id": m["id"], "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
     out({"type": "agent_start", "pid": os.getpid()})
     out({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "echo pi"}})
-    time.sleep(2.4)
+    wait_for_release("work-release")
     replies = []
     for s in list(steers):
         steers.remove(s)
@@ -223,6 +247,7 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
     claude_exe = _make_stub_exe(bin_dir, "claude", claude_py)
     _make_stub_exe(bin_dir, "codex", codex_py)
     agy_exe = _make_stub_exe(bin_dir, "agy", agy_py)
+    pi_exe = _make_stub_exe(bin_dir, "pi", pi_py)
 
     data = tmp_path / "data"
     data.mkdir(parents=True, exist_ok=True)
@@ -249,7 +274,8 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
         BOARD_AUTO_PROVISION_CODEX_CLOUD="0",
         BOARD_CLAUDE=claude_exe,
         BOARD_AGY=agy_exe,
-        BOARD_PI=str(pi_py),
+        BOARD_PI=pi_exe,
+        FAKE_RELEASE_DIR=str(data),
         PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
     )
     if os.name == "nt":
@@ -262,21 +288,37 @@ def live_board(tmp_path: Path, engine_settings: dict[str, object]):
         env["LOCALAPPDATA"] = str(tmp_path / "localapp")
 
     log = data / "server.stderr.log"
-    with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
+    control = data / "fixture-control"
+    control.mkdir()
+    with log.open("w+", encoding="utf-8") as err, ExitStack() as resources:
+        # The real server.py runs below an owned Linux subreaper / Windows Job.
+        # Cleanup is bounded and reaps this fixture's descendants even on assertion failure.
+        owner = HTTPBoard()
+        owner.env, owner.log = env, err
+        proc = owner.process(SUPERVISOR, str(ROOT), str(control), control=control, cleanup=resources.callback)
+        owner.line(proc)  # real server interpreter PID from the supervisor
         try:
             deadline = time.monotonic() + 20
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                        break
-                except OSError:
+                    with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as ready:
+                        ready.request("GET", "/api/health")
+                        response = ready.getresponse()
+                        body = response.read()
+                        if response.status == 200:
+                            health = json.loads(body)
+                            assert health["ok"] and health["port"] == port, health
+                            assert health["dataDir"] == data.name, health
+                            break
+                except (OSError, HTTPException):
                     time.sleep(0.05)
             else:
                 raise AssertionError(log.read_text(encoding="utf-8", errors="replace"))
             yield f"http://127.0.0.1:{port}", data, log
         finally:
-            proc.terminate()
-            proc.wait(timeout=10)
+            for name in ("work-release", "main-release", "intake-release"):
+                (data / name).touch()
+            # ExitStack invokes actual contained-process cleanup before the log closes.
     err_txt = log.read_text(encoding="utf-8", errors="replace")
     assert "Traceback" not in err_txt, err_txt
 
@@ -290,7 +332,7 @@ def _snap(page, name: str) -> Path:
 
 def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> None:
     # 1) Codex ORCH auto-steer + concurrent Antigravity & Pi work threads
-    with live_board(tmp_path / "codex-multi", {"agents": "codex", "orch_intake": True}) as (url, _data, _log):
+    with live_board(tmp_path / "codex-multi", {"agents": "codex", "orch_intake": True}) as (url, data, _log):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -326,6 +368,7 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
             # Launch two concurrent work threads (Antigravity + Pi) via API and steer both via UI.
             work_dir = tmp_path / "work"
             work_dir.mkdir(parents=True, exist_ok=True)
+            workers = []
             for eng, msg_txt in (("antigravity", "Run Agy concurrent task"), ("pi", "Run Pi concurrent task")):
                 resp = page.request.post(
                     f"{url}/api/threads/new",
@@ -340,7 +383,26 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
                 # Click Send Now (➤) to steer live into the running Agy/Pi thread.
                 qnow = page.locator("#conv [data-qnow]").first
                 expect(qnow).to_be_visible(timeout=5000)
-                qnow.click()
+                with page.expect_response("**/api/send-now") as steered:
+                    qnow.click()
+                assert steered.value.ok
+                assert steered.value.json()["steered"] is True
+                workers.append((tid, eng))
+
+            # Real runner acknowledgments must reach canonical SQLite while both
+            # provider processes remain busy. No save/flush is called for the test.
+            from board.db import SqliteBoardStore
+            deadline = time.monotonic() + 8
+            while True:
+                saved = SqliteBoardStore(data / "board.db").read_state()
+                if saved and all(any(m.get("thread") == tid and m.get("text") == f"Follow-up for {eng}"
+                                     and m.get("state") == "steered" for m in saved["messages"])
+                                 for tid, eng in workers):
+                    break
+                assert time.monotonic() < deadline, "real runner steering acknowledgments were not persisted"
+                time.sleep(0.05)
+            assert all(saved["threads"][tid]["run"] == "running" for tid, _ in workers)
+            assert saved["threads"]["ORCH"]["run"] == "running"
 
             page.locator("[data-f='working']").click()
             expect(page.locator("#n-working")).not_to_have_text("0", timeout=5000)
@@ -353,18 +415,24 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
             _snap(page, "03_mobile_working_steering.png")
             page.set_viewport_size({"width": 1440, "height": 900})
 
+            # Only the external paid providers are released; Board handles actual
+            # result ingestion, completion and preservation of each steered reply.
+            (data / "work-release").touch()
             # Wait for Agy and Pi threads to finish and verify closing report + steered reply both survived.
             page.locator("[data-f='all']").click()
             page.locator("#rows [data-t='T01'] .row-name").click()
             expect(page.locator("#conv")).to_contain_text("Antigravity handled steered follow-up.", timeout=15000)
             expect(page.locator("#conv")).to_contain_text("agy built feature", timeout=15000)
             _snap(page, "04_desktop_agy_steered_and_report_preserved.png")
+            page.locator("#rows [data-t='T02'] .row-name").click()
+            expect(page.locator("#conv")).to_contain_text("Pi steered live reply.", timeout=15000)
+            expect(page.locator("#conv")).to_contain_text("pi work finished")
 
             assert not console_errors, console_errors
             browser.close()
 
     # 2) Claude ORCH parallel intake: main finishes BEFORE intake finishes -> intake stays "taken now", NOT "stopped"
-    with live_board(tmp_path / "claude-intake", {"agents": "claude"}) as (url, _data, _log):
+    with live_board(tmp_path / "claude-intake", {"agents": "claude", "orch_intake": True}) as (url, data, _log):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -383,12 +451,15 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
             expect(page.locator("#p-sub")).to_contain_text("taken by parallel intake.", timeout=5000)
             expect(page.locator("#conv")).to_contain_text("taken now by the intake run, next to the main run", timeout=8000)
 
-            # Main finishes at ~2.2s while intake runs until ~4.5s: verify intake row never flips to "stopped".
+            # Complete the actual main process first while intake is still held
+            # at the external provider boundary, independent of browser timing.
+            (data / "main-release").touch()
             expect(page.locator("#conv")).to_contain_text("Main turn finished.", timeout=10000)
             intake_row = page.locator("#conv .message.user").filter(has_text="Parallel intake question during main")
             expect(intake_row).not_to_contain_text("stopped")
             _snap(page, "05_desktop_claude_intake_after_main_finishes.png")
 
+            (data / "intake-release").touch()
             expect(page.locator("#conv")).to_contain_text("Handled in parallel intake.", timeout=12000)
             browser.close()
 

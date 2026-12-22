@@ -13,9 +13,11 @@ import argparse
 import ast
 import dataclasses
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import urllib.parse
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -111,6 +114,7 @@ class DiscoveryResult:
     routes: list[str]
     symbols: list[str]
     functional_files: list[str] = dataclasses.field(default_factory=list)
+    ui_reason: str = ""
 
 
 @dataclasses.dataclass
@@ -265,12 +269,58 @@ def tracked_working_tree_clean(root: Path) -> bool:
     return not any(p for p in diff.stdout.split("\0") if p and not _is_cache_path(p))
 
 
+RECEIPT_SCHEMA = 2
+EVIDENCE_SCHEMA = "pre-pr-evidence/1"
+# Bump when test selection changes, so a receipt earned under the old selector never proves the new one.
+SELECTOR_VERSION = "focused-2"
+KEY_FIELDS = ("tree", "base", "os", "python", "dependencies", "selector", "workflow", "mypy")
+DEPENDENCY_FILES = ("pyproject.toml", "uv.lock", "package.json", "package-lock.json")
+WORKFLOW_FILES = (".github/workflows/checks.yml", ".githooks/pre-push")
+GATES = ("local", "remote")
+EVIDENCE_RESULTS = ("passed", "failed", "rejected")
+DOMAIN_CHECK_LIMIT = 8
+WINDOWS_PATH_RE = re.compile(
+    r"^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py"
+    r"|tests/test_cloud_merge\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)"
+)
+
+
+@dataclasses.dataclass
+class RunLog:
+    """What the pytest steps of one run observed: counts, failed ids, warnings. A pass must not erase them."""
+
+    steps: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+
+    def total(self, key: str) -> int:
+        return sum(int(s.get(key, 0)) for s in self.steps)
+
+    def failed_ids(self) -> list[str]:
+        return [fid for s in self.steps for fid in s.get("failed_ids", [])]
+
+
+@dataclasses.dataclass
+class Requested:
+    """The coverage one run asks for, resolved before any cache lookup."""
+
+    unit: dict[str, str]
+    browser: dict[str, str]
+    full: bool
+    full_browser: bool
+
+
 def pass_cache_path(root: Path) -> Path:
     return git_dir_path(root) / "pre-pr-pass.json"
 
 
-def read_pass_cache(root: Path) -> dict[str, Any] | None:
-    path = pass_cache_path(root)
+def failure_record_path(root: Path) -> Path:
+    return git_dir_path(root) / "pre-pr-failures.json"
+
+
+def evidence_path(root: Path) -> Path:
+    return git_dir_path(root) / "pre-pr-evidence.json"
+
+
+def _read_json_object(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
@@ -280,26 +330,101 @@ def read_pass_cache(root: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def read_pass_cache(root: Path) -> dict[str, Any] | None:
+    return _read_json_object(pass_cache_path(root))
+
+
+def _sha256_files(root: Path, rels: tuple[str, ...]) -> str:
+    digest = hashlib.sha256()
+    for rel in rels:
+        path = root / rel
+        digest.update(rel.encode() + b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"<absent>")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def test_blobs(root: Path) -> dict[str, str]:
+    """Git blob id of every test file at HEAD: the manifest entry a receipt is bound to."""
+    proc = _run_git(root, "ls-tree", "-r", "HEAD", "--", "tests", check=False)
+    blobs: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        meta, _, rel = line.partition("\t")
+        parts = meta.split()
+        if len(parts) == 3 and rel.endswith(".py"):
+            blobs[rel] = parts[2]
+    return blobs
+
+
+def test_manifest(root: Path, tests: list[str]) -> dict[str, str]:
+    blobs = test_blobs(root)
+    return {t: blobs.get(t, "") for t in sorted(set(tests))}
+
+
+def manifest_digest(manifest: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(sorted(manifest.items())).encode()).hexdigest()
+
+
+def coverage_key(root: Path, *, tree_sha: str, base_sha: str, mypy_version: str) -> dict[str, str]:
+    """Everything a pass depends on besides the tests themselves."""
+    return {
+        "tree": tree_sha,
+        "base": base_sha,
+        "os": f"{platform.system()}-{platform.machine()}",
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "dependencies": _sha256_files(root, DEPENDENCY_FILES),
+        "selector": SELECTOR_VERSION,
+        "workflow": _sha256_files(root, WORKFLOW_FILES),
+        "mypy": mypy_version,
+    }
+
+
+def build_requested(
+    root: Path,
+    *,
+    unit_tests: list[str],
+    browser_tests: list[str],
+    full: bool,
+    full_browser: bool,
+) -> Requested:
+    return Requested(
+        unit=test_manifest(root, unit_tests),
+        browser=test_manifest(root, browser_tests),
+        full=full,
+        full_browser=full_browser,
+    )
+
+
 def write_pass_cache(
     root: Path,
     *,
-    tree_sha: str,
+    key: dict[str, str],
     head_sha: str,
-    base_sha: str,
-    mypy_version: str,
-    tests: list[str],
-    browser: bool,
-    browser_tests: list[str] | None = None,
+    covered: Requested,
+    observations: dict[str, Any],
+    prior_failed_attempts: list[dict[str, Any]],
 ) -> Path:
     path = pass_cache_path(root)
     payload = {
-        "tree_sha": tree_sha,
+        "schema": RECEIPT_SCHEMA,
+        "scope": "local",
+        "result": "passed",
+        "complete": True,
+        "cancelled": False,
+        "skipped_required": [],
+        "key": key,
         "head_sha": head_sha,
-        "base_sha": base_sha,
-        "mypy_version": mypy_version,
-        "tests": tests,
-        "browser": browser,
-        "browser_tests": sorted(browser_tests) if browser_tests else [],
+        "covered": {
+            "unit": covered.unit,
+            "browser": covered.browser,
+            "full_unit": covered.full,
+            "full_browser": covered.full_browser,
+        },
+        "observations": observations,
+        "prior_failed_attempts": prior_failed_attempts,
         "passed_at": datetime.datetime.now(datetime.UTC).isoformat(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -307,35 +432,87 @@ def write_pass_cache(
     return path
 
 
-def cache_is_valid(
-    root: Path,
+def evaluate_receipt(
+    receipt: dict[str, Any] | None,
     *,
-    tree_sha: str,
-    base_sha: str,
-    mypy_version: str,
-    require_browser: bool = False,
-    required_browser_tests: list[str] | None = None,
-) -> bool:
+    key: dict[str, str],
+    requested: Requested,
+    gate: str = "local",
+) -> tuple[bool, str]:
+    """Decide whether a stored receipt proves the requested coverage. Returns (accepted, reason)."""
+    if gate == "remote":
+        return False, "a local pass cannot satisfy a remote gate; only the remote run of that gate can"
+    if not receipt:
+        return False, "no receipt"
+    if receipt.get("schema") != RECEIPT_SCHEMA:
+        return False, f"receipt schema {receipt.get('schema')!r} is not {RECEIPT_SCHEMA} (legacy receipts prove no coverage)"
+    if receipt.get("scope") != "local":
+        return False, f"receipt scope {receipt.get('scope')!r} is not a local run"
+    if receipt.get("result") != "passed":
+        return False, f"receipt result is {receipt.get('result')!r}, not passed"
+    if receipt.get("cancelled"):
+        return False, "receipt records a cancelled run"
+    if receipt.get("complete") is not True:
+        return False, "receipt records an incomplete run"
+    if receipt.get("skipped_required"):
+        return False, f"receipt skipped required tests: {', '.join(map(str, receipt['skipped_required'][:5]))}"
+    stored_key = receipt.get("key")
+    if not isinstance(stored_key, dict):
+        return False, "receipt has no coverage key"
+    stale = [f for f in KEY_FIELDS if stored_key.get(f) != key.get(f)]
+    if stale:
+        return False, f"stale proof: {', '.join(stale)} changed since the run"
+    covered = receipt.get("covered")
+    if not isinstance(covered, dict):
+        return False, "receipt has no coverage"
+    for kind, want, flag in (
+        ("unit", requested.unit, requested.full),
+        ("browser", requested.browser, requested.full_browser),
+    ):
+        have = covered.get(kind)
+        if not isinstance(have, dict):
+            return False, f"receipt has no {kind} coverage"
+        if flag and not covered.get(f"full_{kind}"):
+            return False, f"full {kind} coverage requested; the receipt covers {len(have)} of {len(want)} test file(s)"
+        missing = sorted(t for t, blob in want.items() if have.get(t) != blob)
+        if missing:
+            shown = ", ".join(missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
+            return False, f"receipt covers {len(want) - len(missing)} of {len(want)} requested {kind} test file(s); missing or changed: {shown}"
+    return True, "receipt covers every requested test"
+
+
+def cache_is_valid(root: Path, *, key: dict[str, str], requested: Requested, gate: str = "local") -> tuple[bool, str]:
     if not working_tree_clean(root):
-        return False
-    cached = read_pass_cache(root)
-    if not cached:
-        return False
-    if cached.get("tree_sha") != tree_sha:
-        return False
-    if cached.get("base_sha") != base_sha:
-        return False
-    if cached.get("mypy_version") != mypy_version:
-        return False
-    if require_browser and not cached.get("browser"):
-        cached_browser_tests = cached.get("browser_tests")
-        if (
-            not required_browser_tests
-            or not isinstance(cached_browser_tests, list)
-            or not set(required_browser_tests).issubset(set(cached_browser_tests))
-        ):
-            return False
-    return True
+        return False, "working tree has uncommitted changes"
+    return evaluate_receipt(read_pass_cache(root), key=key, requested=requested, gate=gate)
+
+
+def record_failure(root: Path, *, key: dict[str, str], label: str, log: RunLog) -> None:
+    """Remember a failed attempt for this tree so a later passing rerun cannot erase it."""
+    record = _read_json_object(failure_record_path(root)) or {}
+    stored = record.get("attempts")
+    attempts: list[Any] = stored if isinstance(stored, list) else []
+    if record.get("tree") != key["tree"] or record.get("base") != key["base"]:
+        attempts = []
+    attempts.append({
+        "step": label,
+        "failed": log.failed_ids()[:20],
+        "warnings": log.total("warnings"),
+        "at": datetime.datetime.now(datetime.UTC).isoformat(),
+    })
+    payload = {"tree": key["tree"], "base": key["base"], "attempts": attempts[-10:]}
+    try:
+        failure_record_path(root).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def prior_failed_attempts(root: Path, key: dict[str, str]) -> list[dict[str, Any]]:
+    record = _read_json_object(failure_record_path(root))
+    if not record or record.get("tree") != key["tree"] or record.get("base") != key["base"]:
+        return []
+    attempts = record.get("attempts")
+    return [a for a in attempts if isinstance(a, dict)] if isinstance(attempts, list) else []
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -1389,6 +1566,33 @@ def _is_high_priority_test(reasons: list[str]) -> bool:
     return _reason_priority(reasons)[0] <= 1
 
 
+LIGHT_TIER = 1   # changed or new tests, and tests that call a changed symbol or route; imports and text mentions are left to the wide run
+TOUCHED_TIER = 0  # --touched (the pre-push hook): only the test files the change itself edits or creates
+
+
+def light_tests(test_files: list[str], reasons: dict[str, list[str]], tier: int = LIGHT_TIER) -> list[str]:
+    """The light selection (--light): the tests a change touches or creates, the tests that call a changed symbol or
+    route (also through a caller, "symbol X (calls Y)"), and the tests that use a changed test helper or conftest.
+    Module imports, path and name mentions, and import-only or text-reference chains are left to the wide run of the
+    promotion to main, and the evidence names them as a deferred risk: on 22 Dec a three-file change selected about
+    300 files through imports alone, and a test that only mentions a workflow's file name was pulled into a change of
+    that workflow. A changed helper is code those tests run, so its users stay in: a broken fixture must fail here.
+    With tier TOUCHED_TIER (--touched, the pre-push hook) only the changed or new test files and the users of a changed
+    test helper run: the callers of a changed symbol or route are left to CI of the pull request."""
+    return [t for t in test_files
+            if _reason_priority(reasons.get(t, []))[0] <= tier
+            or any(r.startswith("helper ") for r in reasons.get(t, []))]
+
+
+def light_left_risk(affected: list[str], selected: list[str]) -> str:
+    """The deferred risk of a light run: the affected test files it leaves to the wide run of main, never silently."""
+    left = [t for t in affected if t not in set(selected)]
+    if not left:
+        return ""
+    return (f"light run: {len(left)} of {len(affected)} affected test file(s) are left to the wide run of the "
+            f"promotion to main ({', '.join(left[:4])}{', ...' if len(left) > 4 else ''})")
+
+
 def discover_affected_tests(
     root: Path,
     merge_base: str,
@@ -1688,12 +1892,22 @@ def discover_affected_tests(
         ui_direct_deps.update(fwd_imports.get(ui_root, ()))
 
     ui_changed = browser_shared_changed or any(p.startswith("static/") for p in functional_files)
+    ui_reason = ""
+    if browser_shared_changed:
+        ui_reason = "a shared browser-test helper changed"
+    elif ui_changed:
+        ui_reason = "static/ assets changed: " + ", ".join(p for p in functional_files if p.startswith("static/"))
     if not ui_changed and (
         bool(target_modules & ui_direct_deps)
         or bool(set(symbol_caller_mods) & ui_direct_deps)
         or bool(set(reverse_importer_mods) & ui_direct_deps)
     ):
         ui_changed = True
+        bridge = (target_modules & ui_direct_deps) | (set(symbol_caller_mods) & ui_direct_deps) | (set(reverse_importer_mods) & ui_direct_deps)
+        ui_reason = (
+            "changed code reaches the UI modules (" + ", ".join(sorted(UI_ROOT_MODULES)) + ") through "
+            + ", ".join(sorted(bridge)[:6])
+        )
 
     if ui_only and (ui_changed or bool(browser_selected)):
         return DiscoveryResult(
@@ -1706,6 +1920,7 @@ def discover_affected_tests(
             routes=sorted(routes),
             symbols=sorted(diff_signals.symbols | isolated_public_symbols),
             functional_files=functional_files,
+            ui_reason=ui_reason or "browser tests reference the changed modules, routes or symbols",
         )
 
     # 6. Analyze test files (lazy) and propagate test-helper dependencies.
@@ -1716,6 +1931,7 @@ def discover_affected_tests(
             add_reason(test_rel, "helper tests/conftest.py")
     if "tests/browser/conftest.py" in changed_test_helpers:
         ui_changed = True
+        ui_reason = ui_reason or "tests/browser/conftest.py changed"
         browser_selected.update(browser_candidates)
 
     helper_seeds = changed_test_helpers | {p for p in functional_files if p in unit_candidate_set or p in browser_candidate_set}
@@ -1868,6 +2084,7 @@ def discover_affected_tests(
                 or any(pat.search(b_text) for pat in route_patterns.values())
             ):
                 ui_changed = True
+                ui_reason = ui_reason or f"browser test {b_rel} references the changed modules, routes or symbols"
                 browser_selected.add(b_rel)
 
     if ui_changed:
@@ -1888,6 +2105,7 @@ def discover_affected_tests(
         routes=sorted(routes),
         symbols=all_symbols,
         functional_files=functional_files,
+        ui_reason=ui_reason if ui_changed else "",
     )
 
 
@@ -2041,6 +2259,48 @@ def _run_step(label: str, cmd: list[str], cwd: Path, env: dict[str, str] | None 
     if proc.returncode != 0:
         print(f"[pre-pr-check] FAILED ({proc.returncode}): {label}", file=sys.stderr, flush=True)
     return proc.returncode
+
+
+_PYTEST_COUNT_RE = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|warnings?|errors?|deselected)")
+_PYTEST_FAILED_RE = re.compile(r"^(?:FAILED|ERROR) (\S+)")
+
+
+def parse_pytest_output(text: str) -> dict[str, Any]:
+    """Counts and failed ids from pytest's own summary: a passing rerun must still show what the first run saw."""
+    counts = {"passed": 0, "failed": 0, "skipped": 0, "warnings": 0, "errors": 0}
+    failed_ids: list[str] = []
+    for line in text.splitlines():
+        m = _PYTEST_FAILED_RE.match(line)
+        if m:
+            failed_ids.append(m.group(1))
+    for line in reversed(text.splitlines()):
+        if re.search(r"\bin \d+(?:\.\d+)?s\b", line) and _PYTEST_COUNT_RE.search(line):
+            for num, word in _PYTEST_COUNT_RE.findall(line):
+                key = "warnings" if word.startswith("warning") else "errors" if word.startswith("error") else word
+                if key in counts:
+                    counts[key] += int(num)
+            break
+    return {**counts, "failed_ids": failed_ids[:50]}
+
+
+def _run_pytest_step(label: str, cmd: list[str], cwd: Path, env: dict[str, str], log: RunLog | None) -> int:
+    """Like _run_step, but echoes the output live while keeping it to record failures, skips and warnings."""
+    print(f"[pre-pr-check] ==> {label}: {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+    )
+    kept: deque[str] = deque(maxlen=4000)
+    for line in proc.stdout or ():
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        kept.append(line)
+    rc = proc.wait()
+    if log is not None:
+        log.steps.append({"label": label, "returncode": rc, **parse_pytest_output("".join(kept))})
+    if rc != 0:
+        print(f"[pre-pr-check] FAILED ({rc}): {label}", file=sys.stderr, flush=True)
+    return rc
 
 
 @dataclasses.dataclass
@@ -2245,6 +2505,7 @@ def run_pytest_batches(
     batch_size: int = 60,
     *,
     active_token: str | None = None,
+    log: RunLog | None = None,
 ) -> int:
     if not test_files:
         print("[pre-pr-check] No affected pytest files discovered.", flush=True)
@@ -2258,7 +2519,7 @@ def run_pytest_batches(
         label = f"pytest batch {idx + 1}/{total_batches} ({len(batch)} files)"
         extra = ["-n", str(test_workers()), "--dist", "loadfile", "--no-loadscope-reorder"] if (has_xdist and len(batch) >= 2) else []
         cmd = [*base_cmd, *batch, *extra, "-q", "-p", "no:cacheprovider"]
-        rc = _run_step(label, cmd, root, env=env)
+        rc = _run_pytest_step(label, cmd, root, env, log)
         if rc != 0:
             return rc
     return 0
@@ -2270,6 +2531,7 @@ def run_browser_tests(
     explicit: bool,
     *,
     active_token: str | None = None,
+    log: RunLog | None = None,
 ) -> int:
     if not browser_files:
         return 0
@@ -2286,7 +2548,199 @@ def run_browser_tests(
     base_cmd, has_xdist = _pytest_command(include_playwright=True, parallel=want_parallel)
     extra = ["-n", str(test_workers()), "--dist", "worksteal"] if (has_xdist and len(browser_files) >= 2) else []
     cmd = [*base_cmd, *browser_files, *extra, "-q", "-p", "no:cacheprovider"]
-    return _run_step(f"browser tests ({len(browser_files)} files)", cmd, root, env=_child_env(root, active_token=active_token))
+    return _run_pytest_step(
+        f"browser tests ({len(browser_files)} files)", cmd, root, _child_env(root, active_token=active_token), log
+    )
+
+
+DOC_SUFFIXES = (".md", ".mdx", ".rst", ".txt")
+_MD_FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.DOTALL | re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+
+
+def is_docs_only(changed: list[str]) -> bool:
+    return bool(changed) and all(p.startswith("docs/") or p.endswith(DOC_SUFFIXES) for p in changed)
+
+
+def check_docs_links(root: Path, changed: list[str]) -> list[str]:
+    """Relative links in changed Markdown files that point at nothing. Web links are not fetched."""
+    problems: list[str] = []
+    for rel in changed:
+        path = root / rel
+        if not rel.endswith(".md") or not path.is_file():
+            continue
+        try:
+            text = _MD_FENCE_RE.sub("", path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            problems.append(f"{rel}: unreadable ({exc})")
+            continue
+        for target in _MD_LINK_RE.findall(text):
+            if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target) or target.startswith("#"):
+                continue
+            clean = urllib.parse.unquote(target.split("#", 1)[0].split("?", 1)[0])
+            if not clean:
+                continue
+            resolved = root / clean.lstrip("/") if clean.startswith("/") else path.parent / clean
+            if not resolved.exists():
+                problems.append(f"{rel}: broken link {target}")
+    return problems
+
+
+def bounded_domain_tests(
+    discovery: DiscoveryResult, unit_candidates: list[str]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """For production files no selected test reaches, run a bounded set of tests of the same domain and flag the gap."""
+    added: dict[str, list[str]] = {}
+    gaps: list[str] = []
+    for rel in discovery.functional_files:
+        if not rel.endswith(".py") or rel.startswith("tests/"):
+            continue
+        needles = {rel}
+        mod = module_name_for_path(rel)
+        if mod:
+            needles.add(mod)
+        pats = [re.compile(rf"(?<![\w.]){re.escape(n)}(?![\w])") for n in needles]
+        if any(pat.search(r) for rs in discovery.reasons.values() for r in rs for pat in pats):
+            continue
+        stem = Path(rel).stem
+        domains = {stem, stem.split("_", 1)[0]} - {""}
+        found = sorted({t for t in unit_candidates for d in domains if Path(t).name.startswith(f"test_{d}") and len(d) >= 3})
+        for t in found[:DOMAIN_CHECK_LIMIT]:
+            added.setdefault(t, []).append(f"bounded domain check: no direct dependency found for {rel}")
+        gaps.append(
+            f"unclear dependencies for {rel}: no test reaches it directly; "
+            + (f"ran {min(len(found), DOMAIN_CHECK_LIMIT)} of {len(found)} same-domain test file(s)" if found else "no same-domain test exists")
+        )
+    return added, gaps
+
+
+def deferred_risks(
+    discovery: DiscoveryResult,
+    *,
+    truncated: int,
+    domain_gaps: list[str],
+    prior_failures: list[dict[str, Any]],
+    host_is_windows: bool,
+) -> list[str]:
+    risks = list(domain_gaps)
+    if truncated:
+        risks.append(f"{truncated} lower-priority test file(s) were capped by --max-tests and are not covered")
+    windows = [p for p in discovery.changed_files if WINDOWS_PATH_RE.match(p)]
+    if windows and not host_is_windows:
+        risks.append(
+            "Windows-specific files changed (" + ", ".join(windows[:4]) + "): this run cannot verify them; "
+            "request the board's Windows verification"
+        )
+    if discovery.changed_files and not discovery.functional_files and not is_docs_only(discovery.changed_files):
+        risks.append("no functional change found (comments or whitespace only): only static checks apply")
+    for attempt in prior_failures:
+        failed = ", ".join(attempt.get("failed") or []) or "no test id recorded"
+        risks.append(
+            f"an earlier run of this same tree failed in {attempt.get('step')} ({failed}); a passing rerun does not "
+            "explain it: find the cause before trusting the pass"
+        )
+    return risks
+
+
+def build_evidence(
+    *,
+    base_ref: str,
+    merge_base: str,
+    head_sha: str,
+    key: dict[str, str],
+    discovery: DiscoveryResult,
+    unit_tests: list[str],
+    browser_tests: list[str],
+    reasons: dict[str, list[str]],
+    requested: Requested,
+    explicit_browser: bool,
+    risks: list[str],
+    docs_problems: list[str],
+    result: str,
+    reason: str,
+    observations: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    browser_why = (
+        "requested with --browser" if explicit_browser
+        else f"UI/browser contract changed: {discovery.ui_reason or 'see changed files'}"
+    )
+    return {
+        "schema": EVIDENCE_SCHEMA,
+        "result": result,
+        "reason": reason,
+        "base": {"ref": base_ref, "merge_base": merge_base},
+        "head": head_sha,
+        "key": key,
+        "changed_files": discovery.changed_files,
+        "docs_only": is_docs_only(discovery.changed_files),
+        "docs_problems": docs_problems,
+        "full": requested.full,
+        "selected_tests": [
+            {"path": t, "blob": requested.unit.get(t, ""), "why": reasons.get(t) or (["full suite"] if requested.full else ["selected"])}
+            for t in unit_tests
+        ],
+        "browser_tests": [
+            {"path": t, "blob": requested.browser.get(t, ""), "why": reasons.get(t) or [browser_why]}
+            for t in browser_tests
+        ],
+        "signals": {
+            "modules": discovery.modules[:50],
+            "routes": discovery.routes[:50],
+            "symbols": discovery.symbols[:50],
+        },
+        "manifest_digest": manifest_digest({**requested.unit, **{f"browser:{k}": v for k, v in requested.browser.items()}}),
+        "deferred_risks": risks,
+        "observations": observations or {},
+    }
+
+
+def validate_evidence(evidence: Any) -> list[str]:
+    """Problems with a document claiming to be pre-pr-evidence/1; empty means well formed."""
+    if not isinstance(evidence, dict):
+        return ["evidence is not an object"]
+    problems: list[str] = []
+    if evidence.get("schema") != EVIDENCE_SCHEMA:
+        problems.append(f"schema is not {EVIDENCE_SCHEMA}")
+    if evidence.get("result") not in EVIDENCE_RESULTS:
+        problems.append(f"result must be one of {', '.join(EVIDENCE_RESULTS)}")
+    if not isinstance(evidence.get("reason"), str) or not evidence.get("reason"):
+        problems.append("reason is missing")
+    key = evidence.get("key")
+    if not isinstance(key, dict) or any(f not in key for f in KEY_FIELDS):
+        problems.append("key must name " + ", ".join(KEY_FIELDS))
+    for field in ("changed_files", "selected_tests", "browser_tests", "deferred_risks"):
+        if not isinstance(evidence.get(field), list):
+            problems.append(f"{field} must be a list")
+    for field in ("selected_tests", "browser_tests"):
+        for item in evidence.get(field) or []:
+            if not isinstance(item, dict) or not item.get("path") or not item.get("why"):
+                problems.append(f"every entry of {field} needs a path and why")
+                break
+    if evidence.get("result") == "passed" and evidence.get("full") is not True and not isinstance(evidence.get("selected_tests"), list):
+        problems.append("a passed run must list its selected tests")
+    return problems
+
+
+def format_evidence(evidence: dict[str, Any]) -> str:
+    out = [
+        f"Evidence {evidence['schema']}: {evidence['result']} ({evidence['reason']})",
+        f"Base: {evidence['base']['ref']} (merge-base {evidence['base']['merge_base'][:12]})",
+        f"Changed files ({len(evidence['changed_files'])}): {', '.join(evidence['changed_files'])}",
+    ]
+    if evidence["docs_only"]:
+        out.append("Docs-only change: Markdown links validated" + (f"; {len(evidence['docs_problems'])} broken" if evidence["docs_problems"] else "; none broken"))
+    out.append(f"Selected tests ({len(evidence['selected_tests'])}{', full suite' if evidence['full'] else ''}):")
+    for item in evidence["selected_tests"]:
+        out.append(f"  - {item['path']} ({'; '.join(item['why'][:3])})")
+    if evidence["browser_tests"]:
+        out.append(f"Browser tests ({len(evidence['browser_tests'])}): {evidence['browser_tests'][0]['why'][0]}")
+        for item in evidence["browser_tests"]:
+            out.append(f"  - {item['path']}")
+    out.append(f"Deferred risks ({len(evidence['deferred_risks'])}):" if evidence["deferred_risks"] else "Deferred risks: none")
+    out.extend(f"  - {r}" for r in evidence["deferred_risks"])
+    for problem in evidence["docs_problems"]:
+        out.append(f"  ! {problem}")
+    return "\n".join(out)
 
 
 def _apply_max_tests_cap(
@@ -2312,6 +2766,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true", help="Include tests/browser/ checks.")
     parser.add_argument("--full", action="store_true", help="Run all non-browser tests instead of only affected ones.")
     parser.add_argument(
+        "--light",
+        action="store_true",
+        help="Run lint, types and only the tests of the change (changed or new tests, tests that call a changed "
+        "symbol or route, and tests that use a changed test helper): no plain imports, name mentions, import-only "
+        "chains, domain tests or browser tests; the evidence names what is left. The pre-push hook uses it "
+        "for feature branches and CI for pull requests into staging; the wide run stays for main.",
+    )
+    parser.add_argument(
+        "--touched",
+        action="store_true",
+        help="With --light: only the test files the change edits or creates (and the users of a changed test helper), "
+        "no callers of a changed symbol or route; those run in CI of the pull request. The pre-push hook uses it.",
+    )
+    parser.add_argument(
         "--max-tests",
         type=int,
         default=DEFAULT_MAX_TESTS,
@@ -2332,7 +2800,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Invoked by .githooks/pre-push: enables pass cache, disables recursion skipping, and requires clean tracked files.",
     )
     parser.add_argument("--force", action="store_true", help="Ignore pass cache even with --cached/--from-hook.")
-    parser.add_argument("--list", action="store_true", help="List discovered affected tests and exit 0.")
+    parser.add_argument("--list", action="store_true", help="List the evidence (changed files, selected tests and why, deferred risks) and exit 0.")
+    parser.add_argument("--json", action="store_true", help="With --list: print the pre-pr-evidence/1 document as JSON.")
+    parser.add_argument(
+        "--gate",
+        choices=GATES,
+        default="local",
+        help="'remote' states that the caller needs a remote gate: a local pass never satisfies it, so nothing is reused.",
+    )
     parser.add_argument(
         "--check-ui",
         action="store_true",
@@ -2371,53 +2846,104 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if discovery.ui_changed else 1
 
     discovery = discover_affected_tests(root, merge_base)
-    require_browser = bool(args.browser or discovery.browser_tests)
-    required_browser_tests = None if args.browser else (discovery.browser_tests or None)
+    light = bool(args.light and not args.full)
+    require_browser = bool(args.browser or (discovery.browser_tests and not light))
 
-    if (
-        use_cache
-        and not args.force
-        and not args.list
-        and cache_is_valid(
-            root,
-            tree_sha=current_tree,
-            base_sha=merge_base,
-            mypy_version=mypy_ver,
-            require_browser=require_browser,
-            required_browser_tests=required_browser_tests,
-        )
-    ):
-        print(f"[pre-pr-check] Pass cache hit for tree {current_tree[:12]} (skipping re-run).", flush=True)
-        return 0
-
+    # Resolve the coverage this run asks for BEFORE any cache lookup: a receipt is judged against it, never the reverse.
+    reasons = {t: list(r) for t, r in discovery.reasons.items()}
+    domain_gaps: list[str] = []
     if args.full:
         tests_to_run = all_unit_test_files(root)
         truncated = 0
+    elif light:
+        tier = TOUCHED_TIER if args.touched else LIGHT_TIER
+        tests_to_run, truncated = light_tests(list(discovery.test_files), reasons, tier), 0
+        what = "the changed and new test files" if args.touched else "the tests of the touched files"
+        print(f"[pre-pr-check] light run: {len(tests_to_run)} of {len(discovery.test_files)} affected test file(s), "
+              f"{what}; the wide run is for main.", file=sys.stderr, flush=True)
     else:
-        tests_to_run, truncated = _apply_max_tests_cap(discovery.test_files, discovery.reasons, args.max_tests)
+        domain_added, domain_gaps = bounded_domain_tests(discovery, all_unit_test_files(root))
+        for t, domain_why in domain_added.items():
+            reasons.setdefault(t, []).extend(domain_why)
+        merged = list(dict.fromkeys([*discovery.test_files, *sorted(domain_added)]))
+        tests_to_run, truncated = _apply_max_tests_cap(merged, reasons, args.max_tests)
+    all_browser = all_browser_test_files(root)
+    browser_targets = (all_browser if args.browser else list(discovery.browser_tests)) if require_browser else []
+    requested = build_requested(
+        root,
+        unit_tests=tests_to_run,
+        browser_tests=browser_targets,
+        full=bool(args.full),
+        full_browser=bool(browser_targets) and set(browser_targets) >= set(all_browser),
+    )
+    key = coverage_key(root, tree_sha=current_tree, base_sha=merge_base, mypy_version=mypy_ver)
+    docs_problems = check_docs_links(root, discovery.changed_files) if is_docs_only(discovery.changed_files) else []
+    prior_failures = prior_failed_attempts(root, key)
+    risks = deferred_risks(
+        discovery,
+        truncated=truncated,
+        domain_gaps=domain_gaps,
+        prior_failures=prior_failures,
+        host_is_windows=os.name == "nt",
+    )
+    if light:
+        left = light_left_risk(list(discovery.test_files), tests_to_run)
+        if left:
+            risks.append(left)
+
+    def evidence(result: str, reason: str, observations: dict[str, Any] | None = None) -> dict[str, Any]:
+        return build_evidence(
+            base_ref=base_ref, merge_base=merge_base, head_sha=head_sha, key=key, discovery=discovery,
+            unit_tests=tests_to_run, browser_tests=browser_targets, reasons=reasons, requested=requested,
+            explicit_browser=bool(args.browser), risks=risks, docs_problems=docs_problems,
+            result=result, reason=reason, observations=observations,
+        )
+
+    def save_evidence(doc: dict[str, Any]) -> None:
+        try:
+            evidence_path(root).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     if args.list:
-        print(f"Base: {base_ref} (merge-base {merge_base[:12]})")
-        print(f"Changed files ({len(discovery.changed_files)}): {', '.join(discovery.changed_files)}")
-        print(f"UI changed: {discovery.ui_changed}")
-        print(f"Discovered tests ({len(tests_to_run)}):")
-        for tf in tests_to_run:
-            why = "; ".join(discovery.reasons.get(tf, ["full suite"])[:4])
-            print(f"  - {tf} ({why})")
+        doc = evidence("passed", "listing only: nothing was run")
+        doc["result"] = "passed"
+        if args.json:
+            print(json.dumps(doc, indent=2), flush=True)
+            return 0
+        print(format_evidence(doc).replace("Evidence pre-pr-evidence/1: passed (listing only: nothing was run)", "Evidence pre-pr-evidence/1 (listing only: nothing was run)"))
         if truncated > 0:
             print(f"  ... ({truncated} lower-priority test file(s) capped by --max-tests={args.max_tests}; pass --max-tests 0 for all)")
-        if discovery.browser_tests:
-            print(f"Browser tests ({len(discovery.browser_tests)}): {', '.join(discovery.browser_tests)}")
         return 0
+
+    rejection = ""
+    if use_cache and not args.force:
+        if truncated > 0:
+            ok, why = False, "run is capped by --max-tests; a capped run never reuses or earns a pass"
+        else:
+            ok, why = cache_is_valid(root, key=key, requested=requested, gate=args.gate)
+        if ok:
+            print(f"[pre-pr-check] Pass cache hit for tree {current_tree[:12]} (skipping re-run): {why}.", flush=True)
+            return 0
+        if why != "no receipt":
+            rejection = why
+            print(f"[pre-pr-check] Pass cache rejected: {why}.", flush=True)
+    if args.gate == "remote":
+        print("[pre-pr-check] FAILED: a local run cannot satisfy a remote gate; use the remote check for it.", file=sys.stderr, flush=True)
+        save_evidence(evidence("rejected", "a local pass cannot satisfy a remote gate"))
+        return 1
+
+    if docs_problems:
+        print(format_evidence(evidence("failed", "broken documentation links")), file=sys.stderr, flush=True)
+        save_evidence(evidence("failed", "broken documentation links"))
+        return 1
 
     print(
         f"[pre-pr-check] Comparing HEAD ({head_sha[:12]}) vs {base_ref} (merge-base {merge_base[:12]}): "
         f"{len(discovery.changed_files)} changed file(s), {len(tests_to_run)} affected test file(s).",
         flush=True,
     )
-    for tf in tests_to_run:
-        why = "; ".join(discovery.reasons.get(tf, ["full suite"])[:3])
-        print(f"[pre-pr-check]   * {tf} ({why})", flush=True)
+    print(format_evidence(evidence("passed", "selection before running")).split("\n", 1)[1], flush=True)
     if truncated > 0:
         print(
             f"[pre-pr-check] WARNING: capped {truncated} lower-priority test file(s) via --max-tests={args.max_tests}; "
@@ -2430,8 +2956,8 @@ def main(argv: list[str] | None = None) -> int:
         print(note, flush=True)
 
     active_token, marker_path = _register_active_run(root)
-    ran_browser = False
-    ran_browser_tests: list[str] = []
+    log = RunLog()
+    failed_label = ""
     try:
         static_steps = _static_check_steps(
             root,
@@ -2451,6 +2977,7 @@ def main(argv: list[str] | None = None) -> int:
             full=args.full,
         )
         if rc != 0:
+            failed_label = "static checks"
             return rc
 
         pytest_targets = (
@@ -2458,37 +2985,54 @@ def main(argv: list[str] | None = None) -> int:
             if ran_strict_telemetry and not args.full
             else tests_to_run
         )
-        rc = run_pytest_batches(root, pytest_targets, batch_size=args.batch_size, active_token=active_token)
+        rc = run_pytest_batches(root, pytest_targets, batch_size=args.batch_size, active_token=active_token, log=log)
         if rc != 0:
+            failed_label = str(log.steps[-1]["label"]) if log.steps else "pytest"
             return rc
 
-        if require_browser:
-            all_browser = all_browser_test_files(root)
-            browser_targets = all_browser if args.browser else (discovery.browser_tests or all_browser)
-            rc = run_browser_tests(root, browser_targets, explicit=args.browser, active_token=active_token)
+        if browser_targets:
+            rc = run_browser_tests(root, browser_targets, explicit=args.browser, active_token=active_token, log=log)
             if rc != 0:
+                failed_label = str(log.steps[-1]["label"]) if log.steps else "browser tests"
                 return rc
-            ran_browser_tests = list(browser_targets)
-            ran_browser = bool(browser_targets) and set(browser_targets) >= set(all_browser)
     finally:
         marker_path.unlink(missing_ok=True)
+        if failed_label:
+            record_failure(root, key=key, label=failed_label, log=log)
+            save_evidence(evidence("failed", f"{failed_label} failed", {"steps": log.steps}))
+
+    observations = {
+        "steps": log.steps,
+        "skipped": log.total("skipped"),
+        "warnings": log.total("warnings"),
+    }
+    if log.total("warnings"):
+        risks.append(f"{log.total('warnings')} pytest warning(s) were raised: a pass does not explain them; read them above")
+    # A required browser test that was skipped proved nothing: record no browser coverage for it.
+    browser_skipped = sum(int(s.get("skipped", 0)) for s in log.steps if str(s.get("label", "")).startswith("browser tests"))
+    if browser_skipped:
+        requested.browser = {}
+        requested.full_browser = False
+        risks.append(f"{browser_skipped} required browser test(s) were skipped: no browser coverage is recorded")
 
     if truncated > 0:
         print("[pre-pr-check] ALL RUN CHECKS PASSED (truncated via --max-tests; pass cache not written).", flush=True)
     elif working_tree_clean(root):
         cache_file = write_pass_cache(
             root,
-            tree_sha=current_tree,
+            key=key,
             head_sha=head_sha,
-            base_sha=merge_base,
-            mypy_version=mypy_ver,
-            tests=tests_to_run,
-            browser=ran_browser,
-            browser_tests=ran_browser_tests,
+            covered=requested,
+            observations=observations,
+            prior_failed_attempts=prior_failures,
         )
+        failure_record_path(root).unlink(missing_ok=True)
         print(f"[pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at {cache_file} for tree {current_tree[:12]}.", flush=True)
     else:
         print("[pre-pr-check] ALL CHECKS PASSED (working tree has uncommitted changes; pass cache not written).", flush=True)
+    for risk in risks:
+        print(f"[pre-pr-check] DEFERRED RISK: {risk}", flush=True)
+    save_evidence(evidence("passed", f"fresh run after rejecting a receipt: {rejection}" if rejection else "fresh run passed", observations))
     return 0
 
 

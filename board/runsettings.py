@@ -79,6 +79,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("test_workers", "Runs", "Test workers (pytest -n for local checks)", "int", config.TEST_WORKERS, min=1, max=64),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
+        _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
         _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
         _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
@@ -92,7 +93,7 @@ def catalog() -> list[dict[str, Any]]:
     for key, title, default in [
         ("models.small", "Claude · small / normal (Sonnet)", agents.CLAUDE_SONNET),
         ("models.medium", "Claude · medium (Sonnet)", agents.CLAUDE_SONNET),
-        ("models.large", "Claude · large (Opus)", agents.CLAUDE_OPUS),
+        ("models.large", "Claude · large, unsized, orchestrator, reviews (Opus)", agents.CLAUDE_OPUS),
         ("models.hierarchical", "Claude · complex (Opus)", agents.CLAUDE_OPUS),
         ("codex_model_small", "Codex · small / normal (Sol)", "gpt-6.1-sol"),
         ("codex_model_large", "Codex · large / complex (Astra)", "gpt-6.3-astra"),
@@ -105,6 +106,11 @@ def catalog() -> list[dict[str, Any]]:
         _s("review_routing.mode", "Reviews", "Reviewer routing", "choice", "auto", options=["auto", "matrix"]),
         _s("review_routing.matrix", "Reviews", "From → to", "routes", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX}),
         _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
+        _s("continuity.quota", "Limits & Safety", "Route by quota when continuity is enabled", "bool", True),
+        _s("continuity.yellow", "Limits & Safety", "Yellow · route new work at (%)", "number", 80, min=1, max=99),
+        _s("continuity.red", "Limits & Safety", "Red · hand over at (%)", "number", 95, min=1, max=100),
+        _s("continuity.quota_probes", "Limits & Safety", "Refresh idle quota readings", "bool", True),
+        _s("continuity.probe_minutes", "Limits & Safety", "Retry out engines (30–60 minutes, 0 = off)", "int", 45, max=60),
         _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
         _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
         _s("continuity.cost_caps_usd.codex.per_thread", "Limits & Safety", "Codex per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
@@ -163,6 +169,8 @@ def current(raw: dict[str, Any], s: dict[str, Any]) -> tuple[Any, bool]:
         v = _state_value(s["key"])
         return v, v != s["default"]
     v = _get(raw, s["key"].split("."))
+    if s["key"] == "board_name":
+        return config.repair_name(v), bool(isinstance(v, str) and v.strip())
     if s["key"].startswith("events.levels.") and v is None and isinstance(_get(raw, ["events", "levels"]), dict) \
             and _get(raw, ["events", "levels"]):
         return s["default"], False                   # the file names its own levels without this one
@@ -269,6 +277,8 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
             if v != int(v):
                 return None, f"{title}: a whole number"
             v = int(v)
+        if s["key"] == "continuity.probe_minutes" and 0 < v < 30:
+            return None, "Use 0 to disable retries or 30–60 minutes"
         if v < s.get("min", 0) or ("max" in s and v > s["max"]):
             return None, f"{title}: from {s.get('min', 0)}" + (f" to {s['max']}" if "max" in s else " up")
         return v, ""
@@ -304,6 +314,8 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
         return v, ""
     if t == "text":
         v = " ".join(str(v or "").split())
+        if s["key"] == "board_name" and v and v != config.repair_name(v):
+            return None, "Use up to 48 letters, digits, dots, underscores or hyphens"
         if len(v) > 300:
             return None, f"{title}: at most 300 characters"
         return v, ""
@@ -407,6 +419,14 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if why:
             return why
         _apply_key(raw, s, value, reset=reset)
+        if s["key"] in ("continuity.yellow", "continuity.red"):
+            limits = {item["key"]: current(raw, item)[0] for item in catalog()
+                      if item["key"] in ("continuity.yellow", "continuity.red")}
+            try:
+                if not float(limits["continuity.yellow"]) < float(limits["continuity.red"]):
+                    return "Yellow must be below Red"
+            except (TypeError, ValueError):
+                return "Quota thresholds must be numbers"
         if s["key"] in ("storage.warn_free_gb", "storage.critical_free_gb"):
             warn_item = by_key("storage.warn_free_gb")
             crit_item = by_key("storage.critical_free_gb")

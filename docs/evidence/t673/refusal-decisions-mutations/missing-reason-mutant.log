@@ -1,0 +1,18 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ DecisionReasons.test_corrected_reason_dispatches_one_real_worker_and_records_both_replies _
+
+self = <test_decision_reasons_http.DecisionReasons testMethod=test_corrected_reason_dispatches_one_real_worker_and_records_both_replies>
+
+    def test_corrected_reason_dispatches_one_real_worker_and_records_both_replies(self):
+        reason = 'local work inside the goal; nothing leaves the folder'
+        thread, _ = self.decide(['DECISION: continue\n' + STEP,
+                                 'DECISION: continue\nREASON: ' + reason + '\n' + STEP])
+        prompts = self.records(self.prompts)
+>       self.assertEqual(len(prompts), 2)
+E       AssertionError: 1 != 2
+
+tests/test_decision_reasons_http.py:24: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_decision_reasons_http.py::DecisionReasons::test_corrected_reason_dispatches_one_real_worker_and_records_both_replies
+1 failed in 1.57s

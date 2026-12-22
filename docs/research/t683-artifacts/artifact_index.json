@@ -235,7 +235,7 @@
     "png": [
       {
         "file": "01_desktop_1440_screen_idle_initial.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/01_desktop_1440_screen_idle_initial.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/01_desktop_1440_screen_idle_initial.png",
         "scenario": "S1",
         "viewport": {
           "width": 1440,
@@ -247,7 +247,7 @@
       },
       {
         "file": "02_desktop_1440_screen_idle_send_false_busy.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/02_desktop_1440_screen_idle_send_false_busy.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/02_desktop_1440_screen_idle_send_false_busy.png",
         "scenario": "S1",
         "viewport": {
           "width": 1440,
@@ -260,7 +260,7 @@
       },
       {
         "file": "03_desktop_1440_chat_idle_answered.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/03_desktop_1440_chat_idle_answered.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/03_desktop_1440_chat_idle_answered.png",
         "scenario": "S1",
         "viewport": {
           "width": 1440,
@@ -272,7 +272,7 @@
       },
       {
         "file": "04_desktop_1440_chat_rapid_queued.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/04_desktop_1440_chat_rapid_queued.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/04_desktop_1440_chat_rapid_queued.png",
         "scenario": "S2",
         "viewport": {
           "width": 1440,
@@ -285,7 +285,7 @@
       },
       {
         "file": "05_desktop_1440_screen_midturn_queued.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/05_desktop_1440_screen_midturn_queued.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/05_desktop_1440_screen_midturn_queued.png",
         "scenario": "S2",
         "viewport": {
           "width": 1440,
@@ -298,7 +298,7 @@
       },
       {
         "file": "06_desktop_1440_screen_merged_vanished.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/06_desktop_1440_screen_merged_vanished.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/06_desktop_1440_screen_merged_vanished.png",
         "scenario": "S2",
         "viewport": {
           "width": 1440,
@@ -311,7 +311,7 @@
       },
       {
         "file": "07_desktop_1440_chat_merged_answered.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/07_desktop_1440_chat_merged_answered.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/07_desktop_1440_chat_merged_answered.png",
         "scenario": "S2",
         "viewport": {
           "width": 1440,
@@ -323,7 +323,7 @@
       },
       {
         "file": "08_desktop_1440_chat_queue_edit_delete.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/08_desktop_1440_chat_queue_edit_delete.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/08_desktop_1440_chat_queue_edit_delete.png",
         "scenario": "S3A",
         "viewport": {
           "width": 1440,
@@ -336,7 +336,7 @@
       },
       {
         "file": "09_desktop_1440_chat_send_now_steerable_live.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/09_desktop_1440_chat_send_now_steerable_live.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/09_desktop_1440_chat_send_now_steerable_live.png",
         "scenario": "S3B",
         "viewport": {
           "width": 1440,
@@ -348,7 +348,7 @@
       },
       {
         "file": "10_desktop_1440_chat_steered_replied.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/10_desktop_1440_chat_steered_replied.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/10_desktop_1440_chat_steered_replied.png",
         "scenario": "S3B",
         "viewport": {
           "width": 1440,
@@ -361,7 +361,7 @@
       },
       {
         "file": "11_desktop_1440_chat_codex_send_now_kills_turn.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/11_desktop_1440_chat_codex_send_now_kills_turn.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/11_desktop_1440_chat_codex_send_now_kills_turn.png",
         "scenario": "S3C",
         "viewport": {
           "width": 1440,
@@ -373,7 +373,7 @@
       },
       {
         "file": "12_desktop_1440_chat_codex_autosteer.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/12_desktop_1440_chat_codex_autosteer.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/12_desktop_1440_chat_codex_autosteer.png",
         "scenario": "S3D",
         "viewport": {
           "width": 1440,
@@ -385,7 +385,7 @@
       },
       {
         "file": "13_desktop_1440_chat_intake_fork_running.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/13_desktop_1440_chat_intake_fork_running.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/13_desktop_1440_chat_intake_fork_running.png",
         "scenario": "S4",
         "viewport": {
           "width": 1440,
@@ -398,7 +398,7 @@
       },
       {
         "file": "14_desktop_1440_chat_intake_falsely_stopped_bug.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/14_desktop_1440_chat_intake_falsely_stopped_bug.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/14_desktop_1440_chat_intake_falsely_stopped_bug.png",
         "scenario": "S4",
         "viewport": {
           "width": 1440,
@@ -411,7 +411,7 @@
       },
       {
         "file": "15_desktop_1440_chat_intake_fork_completed.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/15_desktop_1440_chat_intake_fork_completed.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/15_desktop_1440_chat_intake_fork_completed.png",
         "scenario": "S4",
         "viewport": {
           "width": 1440,
@@ -424,7 +424,7 @@
       },
       {
         "file": "16_desktop_1440_chat_stop_held_frozen_queue.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/16_desktop_1440_chat_stop_held_frozen_queue.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/16_desktop_1440_chat_stop_held_frozen_queue.png",
         "scenario": "S5A",
         "viewport": {
           "width": 1440,
@@ -437,7 +437,7 @@
       },
       {
         "file": "17_desktop_1440_chat_fail_start_stranded.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/17_desktop_1440_chat_fail_start_stranded.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/17_desktop_1440_chat_fail_start_stranded.png",
         "scenario": "S5B",
         "viewport": {
           "width": 1440,
@@ -449,7 +449,7 @@
       },
       {
         "file": "18_mobile_390_screen_initial.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/18_mobile_390_screen_initial.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/18_mobile_390_screen_initial.png",
         "scenario": "S6_Mobile",
         "viewport": {
           "width": 390,
@@ -461,7 +461,7 @@
       },
       {
         "file": "19_mobile_390_screen_midturn_queued.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/19_mobile_390_screen_midturn_queued.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/19_mobile_390_screen_midturn_queued.png",
         "scenario": "S6_Mobile",
         "viewport": {
           "width": 390,
@@ -474,7 +474,7 @@
       },
       {
         "file": "20_mobile_390_chat_midturn_queued.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/20_mobile_390_chat_midturn_queued.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/20_mobile_390_chat_midturn_queued.png",
         "scenario": "S6_Mobile",
         "viewport": {
           "width": 390,
@@ -487,7 +487,7 @@
       },
       {
         "file": "21_mobile_390_chat_answered.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/21_mobile_390_chat_answered.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/21_mobile_390_chat_answered.png",
         "scenario": "S6_Mobile",
         "viewport": {
           "width": 390,
@@ -499,7 +499,7 @@
       },
       {
         "file": "22_desktop_1440_chat_codex_exec_send_now_kills.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/22_desktop_1440_chat_codex_exec_send_now_kills.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/22_desktop_1440_chat_codex_exec_send_now_kills.png",
         "scenario": "S3C_CodexExec",
         "viewport": {
           "width": 1440,
@@ -512,7 +512,7 @@
       },
       {
         "file": "23_desktop_1440_chat_codex_appserver_autosteer.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/23_desktop_1440_chat_codex_appserver_autosteer.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/23_desktop_1440_chat_codex_appserver_autosteer.png",
         "scenario": "S3D_CodexAppServer",
         "viewport": {
           "width": 1440,
@@ -525,7 +525,7 @@
       },
       {
         "file": "24_desktop_1440_chat_cloud_fail_start_stranded.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/24_desktop_1440_chat_cloud_fail_start_stranded.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/24_desktop_1440_chat_cloud_fail_start_stranded.png",
         "scenario": "S5B_CloudFailStart",
         "viewport": {
           "width": 1440,
@@ -540,7 +540,7 @@
     "video": [
       {
         "file": "desktop_1440_orch_queue_steer.webm",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_orch_queue_steer.webm",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_orch_queue_steer.webm",
         "scenario": "S1-S3D",
         "viewport": {
           "width": 1440,
@@ -551,7 +551,7 @@
       },
       {
         "file": "desktop_1440_intake_and_stop_held.webm",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_intake_and_stop_held.webm",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_intake_and_stop_held.webm",
         "scenario": "S4-S5A",
         "viewport": {
           "width": 1440,
@@ -562,7 +562,7 @@
       },
       {
         "file": "mobile_390_orch_screen_chat.webm",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/mobile_390_orch_screen_chat.webm",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/mobile_390_orch_screen_chat.webm",
         "scenario": "S6_Mobile",
         "viewport": {
           "width": 390,
@@ -573,7 +573,7 @@
       },
       {
         "file": "desktop_1440_codex_exec_and_appserver.webm",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_codex_exec_and_appserver.webm",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_codex_exec_and_appserver.webm",
         "scenario": "S3C-S3D",
         "viewport": {
           "width": 1440,
@@ -586,91 +586,91 @@
     "video_frames": [
       {
         "file": "desktop_main_f1_1.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f1_1.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f1_1.0s.png",
         "bytes": 176895,
         "sha256": "15f2853d780f0a3b2dc5a04e4ab47549a78de2c5d92aacf861f9c1f2f2d63289"
       },
       {
         "file": "desktop_main_f2_6.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f2_6.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f2_6.0s.png",
         "bytes": 254785,
         "sha256": "b1b27658abd62d437091f28ba86e09472300d87ffc55ad7852e2d9a339aeeaf0"
       },
       {
         "file": "desktop_main_f3_12.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f3_12.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f3_12.0s.png",
         "bytes": 277697,
         "sha256": "f6134d0f2e1ff7889790fdd22f1eaee60b54a66b425fa12658455dcb63dc1765"
       },
       {
         "file": "desktop_main_f4_22.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f4_22.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f4_22.0s.png",
         "bytes": 300906,
         "sha256": "474f4a7076888e9ece66ef55c711b8500e178bff003d5eede9357045723e79f8"
       },
       {
         "file": "desktop_main_f5_32.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f5_32.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f5_32.0s.png",
         "bytes": 295332,
         "sha256": "6b32623f4598c1bf8d92a42656b7a77a1a74ad2fc05e85dbdf80e093b012a69c"
       },
       {
         "file": "desktop_intake_f1_2.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f1_2.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f1_2.0s.png",
         "bytes": 252353,
         "sha256": "af7d32ce9f32d9a93b3bbb7d326ff4775487ca9fb51ff0d738fe58aa261322f2"
       },
       {
         "file": "desktop_intake_f2_5.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f2_5.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f2_5.0s.png",
         "bytes": 282954,
         "sha256": "2aa7b23c5f96d95eecee653b61d6862709c15c7b728a699a04e42aa15142b451"
       },
       {
         "file": "desktop_intake_f3_8.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f3_8.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f3_8.0s.png",
         "bytes": 327022,
         "sha256": "688465bbe71c5eec8cd0bc945689feb074991f81c92244d9dbcdd3f0f0bdd18a"
       },
       {
         "file": "desktop_intake_f4_11.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f4_11.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f4_11.0s.png",
         "bytes": 301517,
         "sha256": "3cd504988893f7ad1e7f847ab38ea37e85e074245710ea33a503b06fa41797fb"
       },
       {
         "file": "mobile_390_f1_1.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f1_1.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f1_1.0s.png",
         "bytes": 69918,
         "sha256": "15848d64eff6180228960faf81e75a87ec6ea8fe2beceb3768a84124c47884af"
       },
       {
         "file": "mobile_390_f2_4.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f2_4.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f2_4.0s.png",
         "bytes": 186807,
         "sha256": "0a9d7fbcc003baa37a12b1ef5410a3eeec544c3bb308a0bb5fcc908997b6a160"
       },
       {
         "file": "mobile_390_f3_8.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f3_8.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f3_8.0s.png",
         "bytes": 205056,
         "sha256": "86bda1aef60e3818223cd5b5c12b036857a8f166c9672ce3f6281df102e79b25"
       },
       {
         "file": "desktop_codex_f1_2.0s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f1_2.0s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f1_2.0s.png",
         "bytes": 255053,
         "sha256": "56e1921c569b025812baece9ac8c9a2bfc266fb7599cc659ef23c0f8a129ffe3"
       },
       {
         "file": "desktop_codex_f2_5.5s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f2_5.5s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f2_5.5s.png",
         "bytes": 321765,
         "sha256": "81dfda0dd1192a07c97b96cca4af08e4cd3c08ce0bd378cefdb041dac0fcd10c"
       },
       {
         "file": "desktop_codex_f3_10.5s.png",
-        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f3_10.5s.png",
+        "path": "/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f3_10.5s.png",
         "bytes": 289269,
         "sha256": "d30548327956dfc99deee6dad1c48d494d579e3a0c8d66139645beb01542cca7"
       }

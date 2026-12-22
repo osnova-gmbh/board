@@ -1,0 +1,8 @@
+{
+  "revision": "812e21c2",
+  "isolation": "detached worktree; production source restored and clean before removal",
+  "review_baseline": "1 passed",
+  "session_baseline": "4 passed",
+  "mutation_outcomes": "all three selected mutants exited 1; baseline exit 0",
+  "qualification": "review fixture subsequently strengthened to accept both CLI forms and exercise rules exceeding the Windows argv budget; new-head receipts follow separately"
+}

@@ -1,4 +1,5 @@
 """Starting the board: the clean-ups at start, the background loops, re-attaching running agents, then serving."""
+import signal
 import os
 import pathlib
 from functools import partial
@@ -10,7 +11,8 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
+from . import retries
+from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, pagefiles, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -97,6 +99,12 @@ RELAUNCH_GAP = float(os.environ.get("BOARD_RELAUNCH_GAP_S") or 20)    # seconds 
 _relaunched_at = 0.0
 
 
+def _admit_restart(t, cut):
+    t.pop("cutOff", None)
+    if t.get("cloud"):
+        retries.record(t, "run", "cloud-restart", retries.run_count(t, cut) + 1, store.now())
+
+
 def continue_cut_off() -> list[str]:
     """Retry temporary refusals each round. Consume the marker with the queued continuation. At most
     RELAUNCH_PER_ROUND threads go on per round, RELAUNCH_GAP seconds apart; the rest keep their marker for later."""
@@ -119,11 +127,32 @@ def continue_cut_off() -> list[str]:
         # watches it when it still works or finished meanwhile (cloud_runner attach_since); the message goes in only
         # when the session stands still
         cut_msg = next((m for m in store.state["messages"] if m.get("id") == cut), None) or {}
-        attach = ({"attachSince": cut_msg.get("startedAt") or cut_msg.get("at")}
-                  if t.get("cloud") and (cut_msg.get("startedAt") or cut_msg.get("at")) else {})
+        with store.lock:
+            retry = t.get("retry") or {}
+            if retry.get("scope") == "relay" and store.ts(retry.get("nextTry")) > time.time():
+                continue
+            if not _resume_ready(tid, t, cut, check_cloud=False):
+                continue
+            n = retries.run_count(t, cut_msg)
+            if t.get("cloud") and tid != "ORCH" and n >= len(limits.RETRY_SECS_RUN):
+                t.pop("cutOff", None)
+                retries.exhaust(tid, t, cut_msg, "run", "cloud-restart", n + 1,
+                                "The cloud runner keeps stopping. Check its session before continuing.",
+                                "cloud restart retries exhausted")
+                exhausted = True
+            else:
+                exhausted = False
+        if exhausted:
+            store.save_and_push()
+            limits.flush_rest_events()
+            continue
+        # the time of the first run of this task: a second restart in a row must not move it to the start of the run that
+        # only looked at the session, or an answer that came in between lies before it and is missed
+        began = cut_msg.get("attachSince") or cut_msg.get("startedAt") or cut_msg.get("at")
+        attach = {"attachSince": began} if t.get("cloud") and began else {}
         msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True, **attach,
                               eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
-                              on_admit=partial(t.pop, "cutOff", None))
+                              on_admit=partial(_admit_restart, t, cut_msg))
         if msg is not None:
             continued.append(tid)
             store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
@@ -208,13 +237,17 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                         and thread.get("driver") in ("board", None)):
                     thread["cutOff"] = msg["id"]
     for tid, thread in threads_map.items():
+        if (isinstance(thread, dict) and tid not in reattached and thread.get("run") != "running"
+                and thread.get("cloud") and thread.get("cutOff") and not thread.get("hold")
+                and thread.get("status") != "done" and cloudturns.reason(tid, thread) == cloudturns.NO_SESSION):
+            thread["needs"] = cloudturns.NO_SESSION
         if isinstance(thread, dict) and thread.pop("waitingWinVerify", None):
             if thread.get("status") == "working" and tid not in reattached and thread.get("run") != "running":
                 thread["status"] = "need"
                 if str(thread.get("needs") or "").startswith(("running Windows staging verification", "checking Windows staging verification")):
                     thread["needs"] = "the board restarted during Windows staging verification; request again"
         if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
-                or thread.get("cutOff") or not thread.get("cwd") or thread.get("status") == "done"
+                or thread.get("cutOff") or thread.get("handoff") or not thread.get("cwd") or thread.get("status") == "done"
                 or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
                 or thread.get("held") or holds.hold_of(thread)):
             continue
@@ -225,6 +258,12 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
 
 
 _active_claim: list[tuple[Server, IO[str]]] = []
+
+
+def _terminate(_signum, _frame) -> None:
+    """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
+    (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    sys.exit(0)
 
 
 def release_for_restart() -> None:
@@ -255,7 +294,28 @@ def _run_startup_deferred() -> None:
             print(f"startup deferred {fn.__name__}: {type(exc).__name__}: {exc}", flush=True)
 
 
+def warm_request_paths() -> None:
+    """Started while the rest of the startup runs: the git processes GET /api/health and the page's first load would
+    otherwise start inside those requests (0.5-1 s each on a busy Windows PC) are run now, in the background."""
+    selfupdate.warm_health()
+
+    def _page() -> None:
+        for rel in pagefiles.FILES:
+            try:
+                pagefiles.read(rel)
+            except OSError as exc:
+                print(f"page warm-up {rel}: {exc}", flush=True)
+
+    threading.Thread(target=_page, daemon=True, name="page-warm").start()
+
+
+SWITCH_INTERVAL_S = 0.001   # how long a busy Python thread keeps the GIL while another waits for it (Python: 5 ms)
+
+
 def main() -> None:
+    # A quick request (GET /api/health, a click, the cookie handoff) hands the GIL over at each socket read and write;
+    # behind ~100 ms of pure-Python page-state building each hand-over waited a full interval.
+    sys.setswitchinterval(SWITCH_INTERVAL_S)
     selfupdate.mark_start()
     if os.environ.get("BOARD_CANARY") == "1":
         store.state = store.load()
@@ -264,6 +324,7 @@ def main() -> None:
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     _active_claim[:] = [(srv, _lock)]
+    warm_request_paths()
     store.board_store().recover_reservations()
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     from .engines import codex_cloud
@@ -277,6 +338,7 @@ def main() -> None:
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
     from . import delivery
+    cloudturns.resume_abandons()                  # abandonments saved before a failed save or a restart finish now
     delivery.backfill()                           # reads guard/request.json outside store.lock
     with store.lock:
         cloud_checks = [(_tid, dict(_t)) for _tid, _t in store.state["threads"].items()
@@ -334,7 +396,8 @@ def main() -> None:
             store.log_decision({"thread": _tid, "decision": "go-ahead-taken-back", "source": "rule", "classes": _gone,
                                 "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
                                           "it out or ask about it"})
-    from . import parked
+    from . import comeback, parked
+    comeback.begin()                             # an engine marked out before this start keeps its threads until it is probed
     parked.recover(probe=False, start=False)     # before the watches: the parked threads' old endings, today's handling
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
     for _tid, _m, _pid, _log in store.REATTACH:  # runs an older board started: their bridge still writes request files
@@ -351,7 +414,8 @@ def main() -> None:
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
-    from . import comeback
+    from . import quota
+    orch.WATCHES.append(quota.tick)
     orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
@@ -366,7 +430,8 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
+    from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
+    orch.WATCHES.append(claims.tick)
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
     orch.WATCHES.append(cloudobserve.tick)
@@ -392,6 +457,8 @@ def main() -> None:
         from . import federation
         federation.start_if_enabled()
     quiet.STARTED.set()
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _terminate)
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()

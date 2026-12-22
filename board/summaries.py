@@ -6,7 +6,7 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import agents, buttons, continuity, engines, events, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, config, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -32,6 +32,20 @@ def summarize_then_settle(msg: Message) -> None:
         summary_landed(msg)
 
 
+def summary_engines(thread_eng: Any = "") -> list[str]:
+    """The engines a summary may use: the configured order for work (continuity.order). Without an order only Claude: it
+    is the engine a thread of the settings' "agents" runs on when that is Claude, and the one engine every board has
+    when the settings name none. Codex and Pi never write a summary unless the order lists them. [] when the thread's
+    own engine is another one."""
+    configured = continuity.order("work") if continuity.enabled() else []
+    if configured:
+        return list(dict.fromkeys(configured))
+    if not isinstance(config.settings().get("agents"), str):
+        return [engines.CLAUDE]                      # the settings name no engine at all
+    own = str(thread_eng or "") or agents.agents_engine()
+    return [engines.CLAUDE] if own == engines.CLAUDE else []
+
+
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
     with store.lock:
@@ -39,26 +53,36 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     if agents.fixture_enabled() and (agents.own_engine("summary") == engines.FIXTURE or thread_eng == engines.FIXTURE):
         chain: list[str] = [engines.FIXTURE]
     else:
-        preferred = continuity.order("work") if continuity.enabled() else []
-        fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
-        chain = list(dict.fromkeys([*preferred, *fallback]))
+        chain = summary_engines(thread_eng)
+    skipped: list[str] = []
+    if not chain:
+        own = str(thread_eng or "") or agents.agents_engine()
+        skipped.append(f"{own}: the settings give no order for summaries, and without one only Claude writes them")
     for engine in chain:
         try:
-            if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
+            why = ("out of the account" if continuity.is_out(engine) else continuity.over_cap(engine, tid)
+                   or agents.engine_missing(engine))
+            if why:
+                skipped.append(f"{engine}: {why}")
                 continue
             driver = engines.get(engine)
             # A report needs no access to the board's live data or the worktree.
             with tempfile.TemporaryDirectory(prefix="board-summary-", ignore_cleanup_errors=True) as cwd:
                 reply, info = driver.ask(prompt, cwd, summary_thread=tid)
             if info.get("usage_limit") or info.get("error"):
+                skipped.append(f"{engine}: {'usage limit' if info.get('usage_limit') else 'failed'}")
                 continue
             note = note_from_reply(reply)
             if note["summary"]:
                 return note
+            skipped.append(f"{engine}: empty note")
         except Exception as error:
             logging.getLogger(__name__).warning("summary_note failed (%s)", type(error).__name__)
+            skipped.append(f"{engine}: {type(error).__name__}")
             continue
-    raise RuntimeError("no summary engine returned a usable note")
+    reason = "; ".join(skipped) or "no engine is configured for it"
+    logging.getLogger(__name__).info("no summary written: %s", reason)
+    raise RuntimeError("no summary engine of the configured order returned a usable note (" + reason + ")")
 
 
 def summarize(msg):
@@ -71,11 +95,19 @@ def summarize(msg):
     if asked.lower().startswith(("keep going toward the goal", "continue")):
         asked = ""                                   # an automatic nudge: there's no question to answer
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
-    task = textrules.short(" ".join(status.first_task(str(msg.get("thread") or "")).split()), 600)
+    tid = str(msg.get("thread") or "")
+    assessment_scope = assessments.permitted(tid, msg.get("answer") or "")
+    task = status.first_task(tid, whole=assessment_scope)
+    if not assessment_scope:
+        task = textrules.short(" ".join(task.split()), 600)
+    marker = fence.new_marker()
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
-              + (f"The thread's task (its first message; the first line of the summary says it in plain words):\n{task}\n\n"
+              + (assessments.CONTEXT + "\nKeep adverse results visible as Finding: lines in summary; open is for missing delivery.\n"
+                 if assessment_scope else "")
+              + (fence.block("The thread's task (first message)", task, marker) + "\n\n"
                  if task and task != asked else "")
-              + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
+              + (fence.block("The owner's message", asked, marker) + "\n\n" if asked else "")
+              + fence.block("Report", text if assessment_scope else text[:14000], marker))
     try:
         note = summary_note(prompt, str(msg.get("thread") or ""))
         with store.lock:
@@ -180,7 +212,7 @@ def uncomplete_if_open(msg, at_start=False):
             # the same check as the decision's: the agent's own lines (goal reached, nothing left, nothing asked), then
             # open work in its text and in its note. Nothing the engine wrote switches it off. Only what the agent
             # itself asks becomes a question; a note that says "your call" by itself never does.
-            found = textrules.not_finished(answer, note)
+            found = assessments.not_finished(tid, answer, note)
             ask = textrules.asks_user(answer) if found else ""
         if not found:
             return
@@ -191,7 +223,10 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+        # a live trial is ordered for operational changes only: never to a research or read-only report thread from its
+        # note (the decision path orders it where a research thread measurably changed code: decisions.changed_code)
+        gap = assessments.verification_gap(tid, answer, note) \
+            if t.get("kind") not in ("probe", "review") and not followups.is_research(t) else ""
         if gap:
             t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
                                  "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
@@ -266,7 +301,7 @@ def recheck_made_up_questions() -> None:
                            and m.get("state") in status.LATER_TURN for m in msgs[msgs.index(last) + 1:]):
                 continue                              # a newer turn is waiting or has run: its own result decides
             answer = last.get("answer") or ""
-            found = textrules.not_finished(answer, textrules.note_of(last))
+            found = assessments.not_finished(tid, answer, textrules.note_of(last))
             if not found:
                 continue
             t["options"] = [o for o in (t.get("options") or []) if (o.get("label") or "").strip().lower() != "move to done"]

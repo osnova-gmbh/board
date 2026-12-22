@@ -37,6 +37,7 @@ GIT_SAFE = [
     "-c", "core.sshCommand=false",
     "-c", "credential.helper=",
     "--no-pager",
+    "--no-optional-locks",   # a killed "git status" leaves no index.lock behind (board/config.py)
 ]
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}

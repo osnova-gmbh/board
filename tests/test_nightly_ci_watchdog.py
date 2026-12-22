@@ -72,6 +72,12 @@ def _run_paths_filter(tmp_path: pathlib.Path, changed_path: str) -> str:
         ("tests/test_waits.py", False, False, True),
         ("scripts/board_env.py", False, True, False),
         ("board/winverify.py", False, True, False),
+        ("board/cloudmerge.py", False, True, False),
+        ("tests/test_cloud_merge.py", False, True, False),
+        ("tests/test_cloud_merge_repeated_requests.py", False, True, False),
+        ("tests/test_cloud_merge_repeated_refusals.py", False, True, False),
+        ("board/cloudmerge_notes.py", False, False, False),
+        ("tests/test_cloud_merge_notes.py", False, False, False),
         ("static/board.js", True, False, False),
     ],
 )
@@ -412,6 +418,9 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
     code = f"""
 import json, os, pathlib, sys, threading, time
 sys.path.insert(0, {str(ROOT)!r})
+from tests.claim_github import install
+install()
+
 from board import ciwatch, ghcalls, runs, store, watchdog
 
 repo = "osnova-gmbh/nightly-demo"
@@ -756,6 +765,8 @@ def test_nightly_fix_thread_runs_in_the_cloud_on_the_target_branch_with_proof_an
     code = f"""
 import json, os, pathlib, sys, time
 sys.path.insert(0, {str(ROOT)!r})
+from tests.claim_github import install
+install()
 from board import config, ghcalls, pr_sweep, runs, store, watchdog
 
 repo = "osnova-gmbh/nightly-demo"

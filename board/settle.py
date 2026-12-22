@@ -12,7 +12,7 @@ Settled by the decider:
 - verify when the thread asks nothing (empty needs text) or only asks a routine question (allow / continue / verify);
 - permission cards that only read, or that write inside the thread's own folder or push its own branch;
 - the review limit (accept when verified, else one more fix round: reviewgate.decide_limit);
-- stale Codex cloud requests are retired (cloudturns.abandon in the decision engine's name).
+- the cloud observer alone handles interrupted Codex launches.
 
 Kept for the owner, with one question: merges to main or production, deploys, spending, new credentials or
 permission grants outside the policy, deleting data, anything outward-facing (OWNER_CLASSES on cards, OWNER_WORDS
@@ -37,7 +37,6 @@ USER = "user"
 
 MAX_SETTLES = 3                    # automatic settles per thread within the window
 SETTLE_WINDOW_S = 24 * 3600
-STALE_CLOUD_S = 2 * 3600           # a cloud request unresolved this long (watcher gone) is retired
 CHAIN_COOLDOWN_S = 30 * 60         # every engine failed: the engine switch waits this long after the last failure
 GRACE_S = 10 * 60                  # a rest or outage wait that ran out: the board's own resume goes first
 MARK = "settled"
@@ -160,7 +159,11 @@ def card_class(t: dict[str, Any], card: dict[str, Any], *, may_orch: bool | None
         command = inp["command"]
         if PROTECTED_IN_COMMAND.search(command) or DELETES.search(command):
             return "permission-owner"
-        if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(command, cwd) and own_pushes(t, command):
+        # A feature-push policy class does not establish ownership of its destination.
+        owns_targets = own_pushes(t, command)
+        if not owns_targets and policy.branches_pushed(command):
+            return "permission-owner"
+        if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(command, cwd) and owns_targets:
             return "permission-own-folder"
     if may_orch or (may_orch is None and classes == ["change-credentials"] and reads
                     and all(policy.inside_folder(p, cwd) for p in reads)):
@@ -179,7 +182,8 @@ def own_pushes(t: dict[str, Any], command: str) -> bool:
     from . import ownbranches
     tid = str(t.get("id") or "")
     mine = set(ownbranches.of(tid)) | {str(t.get("branch") or "")} - {""}
-    return all(b in mine and b.lower() not in SHARED_BRANCHES for b in pushed)
+    return all(b in mine and b.lower() not in SHARED_BRANCHES
+               and not ownbranches.claimed_elsewhere(tid, b) for b in pushed)
 
 
 def _last_msg(tid: str, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -238,7 +242,7 @@ def owner_ask(t: dict[str, Any], last: dict[str, Any] | None) -> str:
 def _routine_class(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], now_s: float) -> str:
     needs = str(t.get("needs") or "")
     if status.cloud_blocked(t):
-        return "cloud-request"                        # (retired once stale: due)
+        return "cloud-request"
     if (t.get("startWhen") or {}).get("blocked"):
         return ""
     if owner_ask(t, _last_msg(tid, messages)) and not t.get("complete"):
@@ -260,6 +264,10 @@ def _routine_class(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], 
         return "continue-parked"
     last = _last_msg(tid, messages)
     if last and last.get("state") == "stopped" and not holds.hold_of(t) and not last.get("remoteAbandoned"):
+        if t.get("cutOff") == last.get("id") and last.get("answer") == store.CUT_OFF_ANSWER:
+            # the start cut this run off: its cloud answer may still be collected (cloudobserve) and the board's own
+            # restart path continues it otherwise (app.continue_cut_off); a second continue here ran a spent turn again
+            return ""
         return "continue-stopped"
     if textrules.is_none(needs):
         return "verify-empty"
@@ -325,6 +333,11 @@ def _send(tid: str, cls: str, text: str, by: str, did: str, *, revalidate: bool 
         _note(tid, t, cls, did, by, now)
         mine = str(t.get("updated") or "")
     flags: dict[str, Any] = {"by_orch": True, "orch_kind": "continue", "settled": cls}
+    if cls == "continue-stopped":
+        with store.lock:
+            last = _last_msg(tid, store.state["messages"])
+        if last and last.get("state") == "stopped":
+            flags["continues"] = last.get("id")       # runs.stale_continue drops it if an answer came in meanwhile
     if by == ORCHESTRATOR:
         flags["decider"] = "orchestrator"
     else:
@@ -408,7 +421,8 @@ def settle_accept(tid: str) -> str:
     if code:
         if code == "user_pending":
             return ""
-        return "verify" if _send(tid, "accept-done", decisions.auto_accept_bounce_message(why), DECIDER,
+        from . import assessments
+        return "verify" if _send(tid, "accept-done", decisions.auto_accept_bounce_message(why, report=assessments.report_only(snap)), DECIDER,
                                  f"sent back to verify: {why}") else ""
     reason = f"PR {merged} merged" if merged else "tests green and reported, nothing left"
     with store.lock:
@@ -481,29 +495,6 @@ def settle_review_limit(tid: str) -> str:
     return f"review limit: {choice}"
 
 
-def settle_cloud(tid: str) -> str:
-    """Retire a stale Codex cloud request in the decision engine's name (remote status stays unknown; the thread is
-    held by the decision engine, never by the user)."""
-    from . import cloudturns
-    with store.lock:
-        info = cloudturns.request_info(tid)
-        if not info.get("can_abandon") or not info.get("run"):
-            return ""
-        why = cloudturns.abandon(tid, str(info["run"]), "stale cloud request retired by the decision engine",
-                                 str(info.get("version") or ""), by=DECIDER)
-        if why:
-            return ""
-        t = store.state["threads"].get(tid)
-        if t is not None:
-            _note(tid, t, "cloud-request", "stale cloud request retired", DECIDER, store.now())
-    store.save_and_push()
-    store.flush()
-    with store.lock:
-        cloudturns.finish_abandon(tid, str(info["run"]))
-    _log(tid, "cloud-request", "stale cloud request retired", DECIDER, run=info["run"])
-    return "retired"
-
-
 def settle(tid: str, cls: str) -> str:
     """Carry out the decider's step for one routine class. Returns what was done ('' when nothing)."""
     if cls not in ROUTINE:
@@ -521,7 +512,7 @@ def settle(tid: str, cls: str) -> str:
     if cls == "review-limit":
         return settle_review_limit(tid)
     if cls == "cloud-request":
-        return settle_cloud(tid)
+        return ""
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t:
@@ -538,7 +529,7 @@ def due(t: dict[str, Any], cls: str, now_s: float) -> bool:
     wait first (limits.resume_due, continuity): the decider continues it only once that wait ran out and GRACE_S
     passed without the board's own resume, or, with no end known, CHAIN_COOLDOWN_S after it began."""
     if cls == "cloud-request":
-        return _age(t.get("updated"), now_s) >= STALE_CLOUD_S
+        return False  # Only the observer can retire an interrupted launch.
     if cls == "engine-switch":
         raw_ce = t.get("chainExhausted")
         ce: dict[str, Any] = raw_ce if isinstance(raw_ce, dict) else {}
@@ -566,11 +557,17 @@ def sweep(now_s: float | None = None, *, limit: int = 16) -> list[str]:
     now_s = time.time() if now_s is None else now_s
     asked = False
     with store.lock:
-        msgs, perms = store.state["messages"], store.state["permissions"]
+        # board_tab checks for runnable work even on done threads. Keep message order
+        # while avoiding a full history scan per thread on every orchestrator tick.
+        by_thread: dict[str, list[dict[str, Any]]] = {}
+        for msg in store.state["messages"]:
+            by_thread.setdefault(msg.get("thread", ""), []).append(msg)
+        perms = store.state["permissions"]
         found: list[tuple[str, str]] = []
         for tid, t in list(store.state["threads"].items()):
             if not isinstance(t, dict):
                 continue
+            msgs = by_thread.get(tid, [])
             c = classify(tid, t, msgs, perms, now_s)
             if c in ("owner", "permission-owner"):
                 asked = show_owner_question(tid, t, c, msgs) or asked

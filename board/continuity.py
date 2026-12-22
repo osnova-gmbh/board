@@ -15,6 +15,8 @@ The design is docs/continuity.md.
   decider_chain(failed)    the engines the decision engine tries next, by the user's "decider" order
   return_due()             with "return": "return" (and always for ORCH), a moved thread goes back once its first
                            engine is in again, at its next message
+  model_before(...)        a Claude model the account refuses: the thread stays on Claude and the same message starts
+                           again on the model before it; the account stays in for every other thread
   rehome_due()             an idle thread whose engine is out until later than another engine of the order is in (or
                            back) moves there and its waiting message runs once that engine is in ('next run on ...')
 
@@ -51,6 +53,7 @@ KINDS = ("limit", "quota", "auth", "model", "capacity")   # what ends a run on a
 SESSION = "session"
 # a handoff the orchestrator left unresolved for three rounds: the thread's engine could not take it further
 GAVE_UP = "handoff"
+THREAD_SCOPE = "thread"             # a signal's "scope": the failure is the thread's own, the account is not marked out
 THREAD_KINDS = (SESSION, GAVE_UP)   # the thread's own, never the account's: nothing is marked out for other threads
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
        "capacity": "running-environment limit", SESSION: "session lost", GAVE_UP: "handoff left unresolved"}
@@ -58,7 +61,7 @@ SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with 
                           r"cloud startup did not produce a verified remote session)\b")
 CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
 # what an engine or its account runs out of for a while: a chain spent on one of these waits for an engine of the order
-# to be in again instead of asking the user (a refused model or a given-up handoff still asks)
+# to be in again instead of asking the user before routing an exhausted chain
 OUTAGES = ("limit", "quota", "auth", "capacity", SESSION)
 RESUMES_MAX = 3        # outage waits that started the thread's message again within CHAIN_HOURS; then it asks the user
 RESUME_FLOOR_SECS = 300   # an outage wait lasts at least this long (a lost session marks no engine out)
@@ -139,7 +142,9 @@ def classify(engine: str, text: str | None) -> dict[str, Any]:
         return {}
     for kind, sig in SIGNATURES.get(engine, []):
         if sig.search(collapsed):
-            return _match_notice(engine, kind, collapsed)
+            found = _match_notice(engine, kind, collapsed)
+            named = wording.CLAUDE_MODEL.search(collapsed) if kind == "model" and account(engine) == engines.CLAUDE else None
+            return {**found, "model": named.group(0)} if named else found
     return {}
 
 
@@ -207,7 +212,10 @@ def repeated_failure(tid: str, t: Thread, engine: str, run: str = "") -> dict[st
     store.log_decision({"thread": tid, "decision": "engine-failing", "engine": engine, "fails": n, "source": "rule",
                         "reason": f"{engine} failed {n} runs in a row with an ending the board does not know: "
                                   f"it counts as out for {OUT_SECS['capacity'] // 60} min and the next engine takes over"})
-    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"])}
+    # Only the orchestrator's failures count against the engine for everyone (it must always have an engine to run on).
+    # A work thread's own unknown endings are that thread's: it moves on, no other thread is held back for them.
+    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"]),
+            **({} if tid == "ORCH" else {"scope": THREAD_SCOPE})}
 
 
 def note_unclassified(tid: str, engine: str, text: str) -> None:
@@ -238,6 +246,15 @@ def kind_of(tid: str, t: Thread) -> str:
     return str(t.get("kind")) if t.get("kind") in ("review", "probe") else "work"
 
 
+PAID_LAST = ("pi",)   # the user pays extra for these: every chain asks them only after every other engine of the order
+
+
+def paid_last(engines_: list[str]) -> list[str]:
+    """The same engines with the paid ones (Pi) moved to the end, the rest in their order (the user, 20 Dec: "If
+    Claude fails, in the failover order, for every situation, Pi should be the last one because I pay extra for it")."""
+    return [e for e in engines_ if e not in PAID_LAST] + [e for e in engines_ if e in PAID_LAST]
+
+
 def order(kind: str = "work") -> list[str]:
     """The user's failover order for this kind of thread; only engines the board knows.
 
@@ -256,7 +273,7 @@ def order(kind: str = "work") -> list[str]:
             raw = None
         if isinstance(raw, str) and raw in agents.ENGINES:
             result = [raw, *[e for e in result if e != raw]]
-    return result
+    return paid_last(result)
 
 
 def wait_instead(sig: dict[str, Any], now: float | None = None) -> bool:
@@ -289,10 +306,11 @@ def account_generation(engine: str) -> int:
 def mark_out(sig: dict[str, Any], tid: str = "") -> bool:
     """The engine's account is out for every thread until its reset (or OUT_SECS when the notice names none). The
     orchestrator's row hears about it once per engine going out, not once per thread (limits.flush_rest_events).
+    A Claude model the account refuses is no outage of the account: its other models work (refuse_claude).
     True when it was in until now. Under the lock."""
     global _account_gen
     eng = account(str(sig.get("engine") or ""))
-    if not eng:
+    if not eng or (eng == engines.CLAUDE and sig.get("kind") == "model"):
         return False
     new = not is_out(eng)
     # a notice that names no reset (the decision engine's "usage limit" with no time) never pushes out a reset an earlier
@@ -313,6 +331,20 @@ def mark_out(sig: dict[str, Any], tid: str = "") -> bool:
                      "the next engine of the user's order, or wait for the reset. Nothing for the user to do"
                      + (" unless it is a sign-in or a model setting" if sig.get("kind") in ("auth", "model") else "")})
     return new
+
+
+def refuse_claude(model: str, tid: str = "") -> None:
+    """The account refuses this Claude model: no run asks for it for a while (config.refuse_claude_model). The
+    orchestrator's row hears it once, not once per thread. Under the lock."""
+    if not model or not config.refuse_claude_model(model):
+        return
+    use = config.claude_in(model)
+    until = time.strftime("%H:%M", time.localtime(time.time() + config.REFUSED_SECS))
+    store.state.setdefault("restEvents", []).append(
+        {"thread": tid if tid and tid != "ORCH" else "BOARD", "kind": "rest",
+         "line": f"the Claude account refuses {model} (asked again after {until}): "
+                 + (f"its threads go on on {use}" if use != model else "its thread follows the user's order")
+                 + ". Claude itself stays in"})
 
 
 def unknown_until(now: float | None = None) -> str:
@@ -381,6 +413,8 @@ def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs:
     t.pop("autoContinue", None)
     t["limit"] = {"until": until, "when": "", "msg": msg.get("id"), "what": "run", "at": store.now(), "outage": kind,
                   "engines": engs, "notBefore": floor, "why": why[:240], **({"engine": account(eng)} if eng else {})}
+    from . import retries
+    retries.record(t, "outage", kind, resumes(t, now_s) + 1, until)
     at = _when_text(until, store.now())
     ground = (f"{why[:1].upper()}{why[1:]}. The board starts the same message again once an engine of the order is "
               f"back (by {at} at the latest). Nothing for you to do")
@@ -397,8 +431,7 @@ def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs:
 def exhaust(tid: str, t: Thread, msg: Message, why: str, kind: str = "") -> None:
     """Every engine of the user's order failed for this thread. On an outage (OUTAGES) it waits for an engine to be in
     again and the same message starts again by itself (wait_out), up to RESUMES_MAX times within CHAIN_HOURS. Otherwise,
-    or past that, it asks the user once and nothing continues it by itself (no retry, no wait for a reset) until the
-    user answers. Under the lock."""
+    or past that, route the failure to the orchestrator under the lock."""
     if t.get("chainExhausted") or tid == "ORCH" or t.get("kind") in ("probe", "review"):
         return                               # (the orchestrator, reviews and probes have fallbacks of their own)
     lim = t.get("limit")
@@ -408,13 +441,14 @@ def exhaust(tid: str, t: Thread, msg: Message, why: str, kind: str = "") -> None
         if resumes(t) < RESUMES_MAX:
             wait_out(tid, t, msg, why, kind)
             return
-        why = f"{why}; it was started again {resumes(t)} times after outages within {CHAIN_HOURS} h"
-    t["chainExhausted"] = {"at": store.now(), "msg": msg.get("id"), "why": why}
-    t.update(run="idle", status="need", updated=store.now(),
-             needs=f"{why[:1].upper()}{why[1:]}. Retry it, or move it to done?"[:300])
-    t.pop("autoContinue", None)
-    t.pop("limit", None)
-    t.pop("parked", None)
+    from . import retries
+    if kind == GAVE_UP:
+        return  # already with the orchestrator, handled by rounds.reconcile_handoffs
+    scope = "outage" if kind in OUTAGES else "failover"
+    attempts = resumes(t) if scope == "outage" else retries.count(t, scope)
+    t["run"], t["updated"] = "idle", store.now()
+    retries.exhaust(tid, t, msg, scope, kind or scope, attempts + 1,
+                    f"{why}. Check availability and route this thread.", f"{scope} retries exhausted")
     store.log_decision({"thread": tid, "decision": "failover-exhausted", "source": "rule", "reason": why,
                         "inputs": {"run": msg.get("id")}})
 
@@ -424,16 +458,24 @@ def is_out(engine: str, now: str | None = None) -> bool:
     return isinstance(a, dict) and str(a.get("until") or "") > (now or store.now())
 
 
-def clear(engine: str, *, started_gen: int | None = None, started_at: str | None = None) -> bool:
-    """A run on the engine worked: its account is in again, unless a newer outage was recorded after the run started. Under the lock."""
+def proven_in(engine: str) -> bool:
+    """The engine's mark is gone (clear): a run or a probe on it worked, or the user said it is back. A mark whose reset
+    only passed is still there."""
+    return bool(engine) and account(engine) not in (store.state.get("accounts") or {})
+
+
+def clear(engine: str, *, started_gen: int | None = None, started_at: str | None = None,
+          confirmed: bool = False) -> bool:
+    """Retire an outage on success or explicit operator confirmation. Under the lock."""
     acc = store.state.get("accounts") or {}
     key = account(engine)
     entry = acc.get(key)
-    if not isinstance(entry, dict):
-        if key in acc:
-            acc.pop(key, None)
-            return True
+    # Older stores can retain a thread exclusion after the account mark is gone.
+    # Require fresh proof before touching such history, even on a repeated clear.
+    marked = key in acc
+    if not marked and not (confirmed or started_at):
         return False
+    entry = entry if isinstance(entry, dict) else {}
     entry_gen = entry.get("gen")
     if started_gen is not None and isinstance(entry_gen, int) and entry_gen > started_gen:
         return False
@@ -441,7 +483,20 @@ def clear(engine: str, *, started_gen: int | None = None, started_at: str | None
     if started_at and entry_at and started_at < entry_at:
         return False
     acc.pop(key, None)
-    return True
+    # Without the account generation, a same-second success cannot prove which came first.
+    now = store.now()
+    changed = marked
+    for t in store.state.get("threads", {}).values():
+        for f in t.get("failovers") or []:
+            if f.get("clearedAt") or str(f.get("until") or "") <= now or account(str(f.get("from") or "")) != key:
+                continue
+            if not marked and not confirmed:
+                at = str(f.get("at") or "")
+                if not at or not started_at or at >= started_at:
+                    continue
+            f["clearedAt"] = now
+            changed = True
+    return changed
 
 
 PAID = engines.names(paid=True)        # billed per token: they get the user's cost caps
@@ -540,12 +595,12 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     With cloud_only=True, only eligible subscription cloud providers (claude, codex, antigravity) are returned:
     never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`."""
     o = order(kind)
-    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if str(f.get("until") or "") > store.now()}
+    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("until") or "") > store.now()}
     at = o.index(failed) if failed in o else -1
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
     ro = agents.read_only(t)
-    for e in o[at + 1:] + o[:at]:
+    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
         if cloud_only and e not in cloud.PROVIDERS:
             continue                                 # a cloud thread never fails over onto paid/metered pi
         if ro and e not in READ_ONLY_ENGINES:
@@ -587,11 +642,11 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     for f in t.get("failovers") or []:
         u = str(f.get("until") or "")
         k = account(str(f.get("from") or ""))
-        if u > now and u > gone.get(k, ""):
+        if not f.get("clearedAt") and u > now and u > gone.get(k, ""):
             gone[k] = u
     ro = agents.read_only(t)
     later: list[tuple[str, str]] = []
-    for e in o[at + 1:] + o[:at]:
+    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
         if e == failed or account(e) == account(failed):
             continue
         if cloud_only and e not in cloud.PROVIDERS:
@@ -622,7 +677,22 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
 READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 
+def keep_named(t: Thread) -> None:
+    """A thread is about to leave Claude: the model somebody named for it (the thread's own, or the one picked for its
+    cloud session) waits for its way back (model_for). Under the lock."""
+    if account(engine_of(t)) != engines.CLAUDE:
+        return
+    named = (cloud.spelled(t.get("cloudPick")) if t.get("cloudNamed") else "") \
+        or agents.claude_spelled(config.own_model(t, engines.CLAUDE))
+    if named:
+        t["claudeModel"] = named
+    else:
+        t.pop("claudeModel", None)
+
+
 def model_for(engine: str, t: Thread) -> str:
+    if engine == engines.CLAUDE:
+        return str(t.get("claudeModel") or "")
     if engine == "codex":
         m = config.codex_model(t)
         last = config.codex_model_last()
@@ -638,7 +708,7 @@ def _cloud_default_model(tid: str, t: Thread, provider: str) -> str:
     clean = {k: v for k, v in t.items() if k != "model"}
     clean["engine"] = provider
     if provider == engines.CLAUDE:
-        return cloud.spelled(agents.claude_route(tid, clean)) or cloud.MODEL
+        return cloud.spelled(model_for(provider, t)) or cloud.spelled(agents.claude_route(tid, clean)) or cloud.MODEL
     if provider == engines.CODEX:
         return config.codex_model(clean)
     if provider == engines.ANTIGRAVITY:
@@ -654,13 +724,13 @@ def _git(cwd: str, *args: str, timeout: float = 20) -> tuple[int, str]:
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
-    return p.returncode, (p.stdout or "").strip()
+    return p.returncode, (p.stdout or "").rstrip("\r\n")
 
 
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
 
 
-def wip_commit(tid: str, t: Thread, why: str) -> str:
+def wip_commit(tid: str, t: Thread, why: str, *, run_hooks: bool = False) -> str:
     """The run was cut off mid-change: its work in progress is committed on the thread's own branch (never main,
     master, staging or a release branch, never a branch the thread didn't make), naming only the files git lists as
     changed. Returns the commit's short sha, or '' when nothing was committed."""
@@ -670,21 +740,43 @@ def wip_commit(tid: str, t: Thread, why: str) -> str:
     rc, branch = _git(cwd, "branch", "--show-current")
     if rc or not branch or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
         return ""
-    rc, status = _git(cwd, "status", "--porcelain", "--untracked-files=all")
+    # NUL-delimited paths preserve leading spaces, tabs and quotes. A rename is a deletion plus an addition.
+    rc, status = _git(cwd, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
     if rc or not status:
         return ""
-    files = []
-    for line in status.splitlines():
-        path = line[3:]
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        files.append(path.strip().strip('"'))
-    if not files or _git(cwd, "add", "--", *files)[0]:
+    entries = [entry for entry in status.split("\0") if entry]
+    if any("U" in entry[:2] or entry[:2] in ("AA", "DD") for entry in entries):
+        return ""  # never stage an unresolved merge
+    files = [":(top,literal)" + entry[3:] for entry in entries if entry[:2] != "D "]
+    if files and _git(cwd, "add", "--", *files)[0]:
         return ""
     title = " ".join(str(t.get("title") or "work in progress").split())[:60]
-    if _git(cwd, "commit", "--no-verify", "-q", "-m", f"wip: {title} (cut off: {why})", timeout=60)[0]:
+    options = [] if run_hooks else ["--no-verify"]
+    if _git(cwd, "commit", *options, "-q", "-m", f"wip: {title} (cut off: {why})", timeout=60)[0]:
         return ""
     return _git(cwd, "rev-parse", "--short", "HEAD")[1]
+
+
+def red_wip(tid: str, t: Thread, why: str) -> str | None:
+    """Return a saved revision, '' for no work to save, or None to block a Red transfer. Outside store.lock."""
+    cwd = str(t.get("cwd") or "")
+    if not cwd:
+        return ""
+    folder = pathlib.Path(cwd).resolve()
+    if not folder.is_dir():
+        return None
+    if not any((parent / ".git").exists() for parent in (folder, *folder.parents)):
+        return ""  # plain folders share their files directly
+    rc, status = _git(cwd, "status", "--porcelain", "--untracked-files=all")
+    if rc or not status:
+        return None if rc else ""
+    from . import policy
+    if agents.read_only(t) or any(policy.command_verdict(cmd, cwd).action not in ("allow", "none", "pass")
+                                  for cmd in ("git add -A", "git commit -m wip")):
+        return None
+    sha = wip_commit(tid, t, why, run_hooks=True)
+    rc, remaining = _git(cwd, "status", "--porcelain", "--untracked-files=all")
+    return sha if sha and not rc and not remaining else None
 
 
 TRANSCRIPT_MAX = 2_000_000         # bytes per thread; older lines are dropped from the front
@@ -838,13 +930,57 @@ def _cloud_branch(tid: str, t: Thread) -> str:
 
 # ---- the move ------------------------------------------------------------------------------------------------------
 
+def _start_again(t: Thread, msg: Message) -> None:
+    """The account refuses the run's model, not its engine: the same message starts again there on another one."""
+    from . import retries
+    store.preserve_finished(msg, carry_authority=True)
+    for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
+        msg.pop(key, None)
+    msg.update(state="queued", now=True)
+    retries.record(t, "failover", "model", retries.count(t, "failover") + 1, store.now())
+    t["run"], t["needs"] = "idle", ""
+
+
+def _asked_model(t: Thread) -> str:
+    """The model the thread's last run asked for: its log's first line says it (usage.header)."""
+    try:
+        with open(str(t.get("log") or ""), encoding="utf-8", errors="replace") as f:
+            head = json.loads(f.readline())
+    except (OSError, ValueError):
+        return ""
+    return str(head.get("model") or "") if isinstance(head, dict) and head.get("type") == "board.run" else ""
+
+
+def model_before(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
+    """msg's run ended because the account refuses its Claude model: the thread stays on Claude and the same message
+    starts again on the model before it (config.CLAUDE_BEFORE). False for any other ending, and when no model is before
+    it: then the thread follows its order. The account stays in either way. Under the lock."""
+    if sig.get("kind") != "model" or account(str(sig.get("engine") or "")) != engines.CLAUDE or msg.get("state") != "failed":
+        return False
+    asked = _asked_model(t) or str(sig.get("model") or "")
+    refuse_claude(str(sig.get("model") or asked), tid)
+    use = config.claude_in(asked)
+    if use == asked or t.get("hold") or t.get("held"):
+        return False
+    if t.get("cloud"):
+        cloud.off_refused(t)
+    _start_again(t, msg)
+    t["now"] = f"goes on on {use}: the account refuses {asked}"
+    store.log_decision({"thread": tid, "decision": "model-refused", "from": asked, "to": use, "source": "rule",
+                        **({"cloud": True} if t.get("cloud") else {}), "reason": t["now"], "inputs": {"run": msg.get("id")}})
+    return True
+
+
 def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              available_cloud: frozenset[str] | set[str] | None = None) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
-    if t.get("adoptedPr"):
-        return False  # Autonomous PR repair is restricted to Codex Cloud.
+    if sig and model_before(tid, t, msg, sig):
+        return True
+    if t.get("adoptedPr") and not t.get("cloud"):
+        return False  # Local repair threads keep their existing engine.
+    from . import comeback, retries
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
             and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
@@ -854,17 +990,15 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             # the account refuses the model chosen by size, not Codex: the same message starts again on the last-resort one
             config.refuse_codex_model(picked)
             _checked.clear()
-            store.preserve_finished(msg, carry_authority=True)
-            for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
-                msg.pop(key, None)
-            msg.update(state="queued", now=True)
-            t["run"], t["needs"] = "idle", ""
+            _start_again(t, msg)
             return True
     if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
         return False
+    if sig["kind"] in KINDS and msg.get("state") not in ("failed", "answered", "stopped") and comeback.awaited(engine_of(t)):
+        return False                       # before a start, on an old mark: the probe answers first whether it still holds
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
-    if sig["kind"] not in ("observation", *THREAD_KINDS):  # a lost session or a given-up handoff is the thread's
+    if sig["kind"] not in ("observation", *THREAD_KINDS) and sig.get("scope") != THREAD_SCOPE:  # a lost session or a given-up handoff is the thread's
         mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
@@ -888,6 +1022,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     why = "native history unavailable" if sig["kind"] == "observation" else WHY[str(sig["kind"])]
     t.pop("chainExhausted", None)
     wip = "" if from_cloud else wip_commit(tid, t, why)
+    keep_named(t)
     to_cloud = False
     if from_cloud:
         for k in cloud.KEYS:
@@ -910,6 +1045,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
         msg.pop(key, None)
+    retries.record(t, "failover", sig["kind"], retries.count(t, "failover") + 1, store.now())
     msg.update(state="queued", now=True, failoverFrom=old)
     t["needs"] = ""
     t["now"] = row_note(t)
@@ -922,13 +1058,37 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     return True
 
 
+def orch_realign(t: Thread) -> bool:
+    """The orchestrator's engine is not one the settings name (agents, continuity.order): it moves to the first engine
+    of the configured list that is in and installed (else the first that is in; else it stays). True when moved. Under
+    the lock, between runs."""
+    from . import threads
+    listed = agents.orch_engines()
+    cur = engine_of(t)
+    if not listed or t.get("orchListed") == listed or t.get("cloud"):
+        return False                     # nothing is named, or the settings are as when this engine was chosen
+    t["orchListed"] = listed
+    if cur in listed:
+        return False
+    pick = next((e for e in listed if not is_out(e) and not agents.engine_missing(e)), "") \
+        or next((e for e in listed if not is_out(e)), "")
+    if not pick:
+        return False
+    engine, model, bad = agents.pick_engine(pick, None)
+    if bad or threads.change_engine("ORCH", engine, model, source="rule"):
+        return False
+    store.log_decision({"thread": "ORCH", "decision": "orch-engine", "from": cur, "to": engine, "source": "rule",
+                        "reason": f"the settings do not list {cur} for the orchestrator: it runs on {engine}"})
+    return True
+
+
 def decider_chain(failed: str) -> list[str]:
     """The engines the decision engine asks after `failed` ended at its limit: the user's "decider" order as written,
     without the one that failed (so its last engine is asked last, whichever one ran out), skipping engines that are
     out, over their cap or without their model; else Claude after Codex, as before."""
     if enabled() and order("decider"):
-        return [e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
-                and not model_unavailable(e)]
+        return paid_last([e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
+                          and not model_unavailable(e)])
     return ["claude"] if failed == "codex" else []
 
 
@@ -940,7 +1100,7 @@ def review_engine(reviewed: str, want: str) -> str:
     reviewed = account(reviewed or "claude")
     if want != reviewed:
         return want
-    for e in [*order("review"), "claude", "codex", "pi"]:
+    for e in paid_last([*order("review"), "claude", "codex", "pi"]):
         if e != reviewed and e in agents.ENGINES and not agents.engine_missing(e) and not is_out(e) \
                 and not model_unavailable(e):
             return e
@@ -970,6 +1130,9 @@ def return_due(now: str | None = None) -> list[str]:
                     or is_out(str(m["from"]), now):
                 continue
             src = str(m["from"])
+            listed = order(kind_of(tid, t))
+            if listed and src not in listed:
+                continue                         # the user took that engine out of the order since: it stays where it is
             last = next((x for x in reversed(store.state["messages"]) if x["thread"] == tid and x.get("answer")
                          and x.get("state") == "answered" and not x.get("review")), None)
             t["engine"], t["model"] = src, model_for(src, t)
@@ -1033,15 +1196,19 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     when it stays; else {"engine", "from", "back", "msg", "start"}: start is True when its message may start now,
     False when it waits (a usage-limit wait) for the new engine's reset. Under the lock."""
     now = now or store.now()
-    if not enabled() or tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("adoptedPr"):
-        return {}                                    # (the orchestrator, reviews and probes have their own fallbacks;
-    #                                                  adopted PR repair stays on Codex)
+    if not enabled() or tid == "ORCH" or t.get("kind") in ("probe", "review"):
+        return {}                                    # the orchestrator, reviews and probes have their own fallbacks
+    if t.get("adoptedPr") and not t.get("cloud"):
+        return {}                                    # local repair threads keep their existing engine
     if t.get("status") == "done" or tid in store.procs or t.get("run") == "running" or t.get("deciding") \
             or t.get("held") or t.get("hold"):
         return {}
     old = engine_of(t)
     if not is_out(old, now):
         return {}
+    from . import comeback
+    if comeback.awaited(old):
+        return {}                                    # a mark from before this start: the probe answers first
     lim = t.get("limit")
     if isinstance(lim, dict) and (lim.get("rest") or lim.get("what") != "run" or lim.get("outage")):
         return {}                                    # a rest of the board's own, the decision engine's limit, or an
@@ -1060,6 +1227,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     acc = (store.state.get("accounts") or {}).get(account(old)) or {}
     why = WHY.get(str(acc.get("kind") or "limit"), "usage limit")
     branch = _cloud_branch(tid, t) if from_cloud else ""
+    keep_named(t)
     if from_cloud:
         for k in cloud.KEYS:
             t.pop(k, None)
@@ -1090,6 +1258,8 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
                               "Nothing for you to do"}
     else:
         t.pop("parked", None)
+    from . import retries
+    retries.record(t, "failover", "rehome", retries.count(t, "failover") + 1, t["limit"]["until"] if back else now)
     t["now"] = note
     store.log_decision({"thread": tid, "decision": "rehome", "from": old, "to": new, "source": "rule",
                         "resets": reset, "back": back, **({"cloud": True} if from_cloud else {}),

@@ -402,6 +402,10 @@ def read_messages():
             logging.getLogger(__name__).warning("read_messages failed (%s)", type(error).__name__)
             continue
         if "id" in msg and ("result" in msg or "error" in msg) and "method" not in msg:
+            if msg["id"] == "board-quota":
+                if isinstance(msg.get("result"), dict):
+                    emit({"type": "board.quota", "result": msg["result"]})
+                continue
             with id_lock:
                 ev = pending.pop(msg["id"], None)
                 if ev:
@@ -412,6 +416,9 @@ def read_messages():
             on_request(msg)
             continue
         m, p = msg.get("method", ""), msg.get("params") or {}
+        if m == "account/rateLimits/updated":
+            emit({"type": "board.quota", "method": m, "params": p})
+            continue
         if m == "item/fileChange/patchUpdated":
             key = (p.get("threadId"), p.get("turnId"), p.get("itemId"))
             state.setdefault("patches", {})[key] = p.get("changes")
@@ -425,6 +432,8 @@ def read_messages():
             state["compacted"] = True
             if cfg.get("compact"):
                 done.set()
+            else:                                   # Codex compacted on its own mid-turn: the board must hear it
+                emit({"type": "thread.compacted"})
             continue
         if cfg.get("alive") and m == "item/started" and (p.get("item") or {}).get("type") == "commandExecution" and not watching[0]:
             watching[0] = True
@@ -580,6 +589,7 @@ if __name__ == "__main__":
     try:
         request("initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
         send({"jsonrpc": "2.0", "method": "initialized"})
+        send({"jsonrpc": "2.0", "id": "board-quota", "method": "account/rateLimits/read", "params": {}})
         common = {"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write",
                   **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
                   "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}

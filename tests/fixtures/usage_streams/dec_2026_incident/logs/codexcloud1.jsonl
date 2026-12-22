@@ -1,0 +1,12 @@
+{"type":"board.run","engine":"codex","model":"gpt-6.1-sol","effort":"unknown (cloud)"}
+{"type":"board.cloud","provider":"codex","session":"session-codex-cloud","model":"gpt-6.1-sol"}
+{"type":"turn.started"}
+{"type":"board.remote-request","pending":true}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"item.completed","item":{"type":"agent_message"}}
+{"type":"turn.completed","usage":{"input_tokens":0,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0}}
+{"type":"board.remote-request","pending":false}
+{"type":"board.finished"}

@@ -244,7 +244,9 @@ class RoutineNeedsYou(unittest.TestCase):
 CARDS_SCRIPT = r'''
 import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
-from board import settle, store
+from board import ownbranches, settle, store
+ownbranches.record("CCONFLICT", "git switch -c fix/claimed")
+ownbranches.record("COTHER", "git switch -c fix/claimed")
 store.state.clear()
 store.state.update(json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")))
 store.flush(cache=False)
@@ -293,6 +295,10 @@ class PermissionCards(unittest.TestCase):
             "CPROTECTED": ("Edit", {"file_path": ".claude/settings.json"}, ["flagged-step"], "permission-owner", False),
             "CFOREIGN": ("Bash", {"command": "git push origin HEAD:fix/someone-else"}, ["push-feature", "flagged-step"],
                          "permission-owner", False),
+            "CCONFLICT": ("PowerShell", {"command": "git push origin HEAD:fix/claimed"}, ["push-feature"],
+                          "permission-owner", False),
+            "CMIXED": ("Bash", {"command": "git push origin HEAD:fix/parser HEAD:fix/another"}, ["push-feature"],
+                       "permission-owner", False),
             "CRM": ("Bash", {"command": "rm -rf data/exports"}, ["local-work", "flagged-step"], "permission-owner", False),
             "CSPEND": ("Bash", {"command": "stripe charges create --amount 4000"}, ["spend-big"], "permission-owner", False),
             "CMAIN": ("Bash", {"command": "git push origin HEAD:main"}, ["push-default"], "permission-owner", False),
@@ -304,7 +310,8 @@ class PermissionCards(unittest.TestCase):
         threads, perms = {}, []
         for i, (tid, (tool, inp, classes, _, _)) in enumerate(cases.items()):
             cwd = self.repo(tid)
-            if "file_path" in inp and not pathlib.PureWindowsPath(inp["file_path"]).root:
+            if "file_path" in inp and not (pathlib.Path(inp["file_path"]).is_absolute()
+                                           or pathlib.PureWindowsPath(inp["file_path"]).root):
                 inp = {"file_path": cwd + "/" + inp["file_path"]}
             threads[tid] = {"id": tid, "title": tid, "status": "need", "run": "running", "runId": f"r{i}",
                             "branch": "fix/parser",
@@ -350,7 +357,7 @@ class PermissionCards(unittest.TestCase):
 CLOUD_SCRIPT = r'''
 import json, pathlib, sys, time
 sys.path.insert(0, sys.argv[1])
-from board import settle, store
+from board import cloudturns, settle, store
 store.state.clear()
 store.state.update(json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")))
 store.flush(cache=False)
@@ -359,16 +366,15 @@ fresh = dict(t, updated=store.now())
 out = {"class": settle.classify("TCLOUD", t, store.state["messages"], store.state["permissions"]),
        "fresh_due": settle.due(fresh, "cloud-request", time.time()), "stale_due": settle.due(t, "cloud-request", time.time())}
 out["did"] = settle.sweep()
+out["guard"] = cloudturns.get_guard("TCLOUD")
+out["hold"] = t.get("hold")
 store.flush(cache=False)
 print(json.dumps(out))
 '''
 
 
 class StaleCloudRequest(unittest.TestCase):
-    """A native Codex cloud request whose watcher is gone (the guard made by the real cloudturns.claim): fresh, the
-    decider leaves it; stale, the decision engine retires it in its own name."""
-
-    def test_a_stale_cloud_request_is_retired_by_the_decision_engine(self):
+    def test_a_stale_cloud_request_with_session_stays_with_the_observer(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="board-settle-cloud-"))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         data = root / "data"
@@ -405,13 +411,10 @@ class StaleCloudRequest(unittest.TestCase):
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr[-3000:])
         result = json.loads(out.stdout.strip().splitlines()[-1])
-        self.assertEqual((result["class"], result["fresh_due"], result["stale_due"]), ("cloud-request", False, True))
-        self.assertEqual(result["did"], ["TCLOUD: retired"])
-        rows = [json.loads(x) for x in (data / "decisions.jsonl").read_text(encoding="utf-8").splitlines() if x]
-        [abandoned] = [r for r in rows if r.get("decision") == "cloud-request-abandoned"]
-        self.assertEqual((abandoned["source"], abandoned["by"]), ("decision engine", "decision engine"))
-        [settled] = [r for r in rows if r.get("decision") == "settled"]
-        self.assertEqual((settled["class"], settled["source"]), ("cloud-request", "decision engine"))
+        self.assertEqual((result["class"], result["fresh_due"], result["stale_due"]), ("cloud-request", False, False))
+        self.assertEqual(result["did"], [])
+        self.assertEqual(result["guard"]["session"], "remote")
+        self.assertFalse(result["hold"])
 
 
 OUTAGE_SCRIPT = r'''

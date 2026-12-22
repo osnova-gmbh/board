@@ -24,7 +24,7 @@ The simulated session's log reads like the real get_run_log: each event on one l
 cut with "… [+N chars]" after as many characters as the real one keeps for its kind (LOG_CUTS: assistant text 2,000,
 a user message 1,000, a tool output 400, a tool call 300; counted in a real session's log on 19 Dec 2026). A message
 with FAKE-LONG N gets an answer of about N characters, in lines, that ends with a MERGE REQUEST line; the session
-keeps its answers in a Claude Code transcript of its own (<dir>/home/.claude/projects), and a message holding
+keeps its answers in a Claude Code transcript of its own (<dir>/home/person/projects), and a message holding
 cloud_runner's BOARD_PART command is worked on as a model would: the command runs (this interpreter, that home) once
 per part, or once per k a follow-up names. Control "fetch": "ignore" makes the session answer without running it,
 "drop" leaves the last part out every time, "drop-once" only the first time, "garble" changes a character of the
@@ -36,6 +36,7 @@ only the first N characters of every message that goes into the session. Every m
 in <dir>/inbox-<session>.jsonl, whole.
 """
 import datetime
+import http.client
 import json
 import os
 import pathlib
@@ -161,14 +162,11 @@ def json_call(c):
         out({"type": "result", "subtype": "success", "is_error": True, "result": c.get("notice") or "limit",
              "api_error": "usage_limit_reached", "total_cost_usd": 0.0})
         return
-    if "DECISION" in text:
-        answer = "DECISION: park\nREASON: the end-to-end check decides nothing more\nWAITS FOR: your inspection of the result"
-    elif "Reply with JSON only" in text:
-        answer = json.dumps({"title": "Done", "subtitle": "The agent finished its step.",
-                             "summary": "Task: complete the test request.\nThe agent finished its step.",
-                             "open": "", "buttons": []})
-    else:
-        answer = "the agent finished its step."
+    answer = ("DECISION: park\nREASON: the end-to-end check decides nothing more\nWAITS FOR: your inspection of the result" if "DECISION" in text
+              else "the agent finished its step.")
+    if all(field in text for field in ('"title"', '"subtitle"', '"summary"', '"buttons"')):
+        answer = json.dumps({"title": "Checked the result", "subtitle": "The controlled provider completed its step.",
+                             "summary": "Task: check the result.\nDone.", "open": "", "buttons": []})
     out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "total_cost_usd": 0.0,
          "session_id": "fake-json"})
 
@@ -320,11 +318,12 @@ def plan_turn(c, sid, text, start):
     if handover:                                  # the board's Red hand-over turn: one commit with its note, then the push
         ev.append([t + 1.2, "tool_use Bash", json.dumps({"command": f'git commit --allow-empty -m "{handover.group(1)}"'})])
         ev.append([t + 1.3, "tool_result", "[" + (c.get("branch") or "e2e/cloud-work") + " 1a2b3c4] " + handover.group(1)])
-    if c.get("repo"):
-        real_git(c, text, handover)
+    revision = real_git(c, text, handover) if c.get("repo") else ""
     ev.append([t + 1.5, "tool_use Bash", json.dumps({"command": f"git push origin {c.get('branch') or 'e2e/cloud-work'}"})])
     ev.append([t + 1.6, "tool_result", "pushed"])
     done = "Done in the cloud session." + (f" Ticked for {slow.group(1)} s." if slow else "")
+    if handover and revision:
+        done = f"WIP-SHA: {revision}"
     long = re.search(r"FAKE-LONG (\d+)", text)
     if long:
         done = long_answer(int(long.group(1)))
@@ -346,20 +345,22 @@ def real_git(c, text, handover):
     branch = (handover.group(2) if handover else "") or c.get("branch") or "e2e/cloud-work"
 
     def git(*args):
-        subprocess.run(["git", "-C", repo, "-c", "user.name=cloud", "-c", "user.email=cloud@example.invalid", *args],
-                       check=True, capture_output=True, text=True)
+        return subprocess.run(["git", "-C", repo, "-c", "user.name=cloud", "-c", "user.email=cloud@example.invalid", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
     git("checkout", "-q", "-B", branch)
     work = pathlib.Path(repo) / "work.txt"
     with open(work, "a", encoding="utf-8") as f:
         f.write("half-finished parser change\n" if handover else "turn: " + text[:40] + "\n")
     git("add", "-A")
     if handover:
+        trailer = re.search(r"Board-Handover: [0-9a-f]+", text).group()
         git("commit", "-q", "--allow-empty", "-m", handover.group(1), "-m",
-            "done: the tokenizer\nleft: the parser's error paths\nnext: run tests/test_parser.py")
+            "done: the tokenizer\nleft: the parser's error paths\nnext: run tests/test_parser.py", "-m", trailer)
     else:
         git("commit", "-q", "-m", "work: " + text[:40])
     if not c.get("skip_push"):
         git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
+    return git("rev-parse", "HEAD")
 
 
 def condensed(text, kind="assistant"):
@@ -386,16 +387,57 @@ def trigger_answer(c, inp, direct=False):
         made.parent.mkdir(parents=True, exist_ok=True)
         n = int(made.read_text() or 0) + 1 if made.exists() else 1
         made.write_text(str(n))
+        with (made.parent / "triggers.txt").open("a", encoding="utf-8") as f:     # the triggers made, in order
+            f.write(trig + "\n")
+        body = inp.get("body") or {}
+        with (made.parent / "triggers.jsonl").open("a", encoding="utf-8") as f:   # ... as "list" shows them
+            f.write(json.dumps({"id": trig, "name": body.get("name"), "run_once_at": body.get("run_once_at"),
+                                "enabled": body.get("enabled", True)}) + "\n")
         if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
             save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
         return 200, json.dumps({"trigger": {"id": trig}}), None
+    if action == "list":
+        # the account's triggers: the ones made here (switched off by "update"), then the control's "account": other
+        # triggers {"id", "name", "run_once_at" | "cron_expression", "working": bool}, each with a session of its own
+        d = pathlib.Path(c["dir"])
+        made = [json.loads(x) for x in (d / "triggers.jsonl").read_text(encoding="utf-8").splitlines()] \
+            if (d / "triggers.jsonl").exists() else []
+        off = {json.loads(x)["trigger"] for x in (d / "updates.jsonl").read_text(encoding="utf-8").splitlines()} \
+            if (d / "updates.jsonl").exists() else set()
+        for t in made:
+            t["enabled"] = t["id"] not in off
+        extra = []
+        for t in c.get("account") or []:
+            sid = "session_" + t["id"].split("_", 1)[1]
+            if not session_file(c, sid).exists():
+                done = [] if t.get("working") else [[now - 50, "result", "success is_error=false — done"]]
+                save_session(c, sid, {"events": [[now - 60, "assistant", "working on it"], *done]})
+            extra.append({k: v for k, v in t.items() if k != "working"})
+        return 200, json.dumps({"data": made + extra}), None
+    if action == "update":
+        calls = pathlib.Path(c["dir"]) / "updates.jsonl"
+        calls.parent.mkdir(parents=True, exist_ok=True)
+        with calls.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"trigger": inp.get("trigger_id"), "body": inp.get("body")}) + "\n")
+        return 200, json.dumps({"trigger": {"id": inp.get("trigger_id"), **(inp.get("body") or {})}}), None
     if action == "list_runs":
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         return 200, json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]}), None
     if action == "get_run_log":
+        if c.get("log_port"):
+            conn = http.client.HTTPConnection("127.0.0.1", c["log_port"], timeout=5)
+            try:
+                conn.request("GET", "/" + inp["session_id"])
+                response = conn.getresponse()
+                body = response.read().decode()
+                if response.status != 200:
+                    return response.status, body, None
+                return 200, json.dumps({"next_cursor": None}), body
+            finally:
+                conn.close()
         lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)

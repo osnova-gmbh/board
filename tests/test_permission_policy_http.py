@@ -60,7 +60,8 @@ if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+
     folder=pathlib.Path({str(self.prompts)!r}); folder.mkdir(exist_ok=True)
     record=folder/(str(time.time_ns())+'-'+str(os.getpid())+'.json')
     temporary=record.with_suffix('.tmp')
-    temporary.write_text(json.dumps({{'text':prompt,'argv':sys.argv[1:],'pid':os.getpid()}}),encoding='utf-8')
+    env={{k:os.environ[k] for k in ('CLAUDE_CODE_PROMPT_CACHE_TTL','FORCE_PROMPT_CACHING_5M','DISABLE_PROMPT_CACHING','CLAUDE_CODE_DISABLE_CLAUDE_MDS') if k in os.environ}}
+    temporary.write_text(json.dumps({{'text':prompt,'argv':sys.argv[1:],'pid':os.getpid(),'env':env}}),encoding='utf-8')
     temporary.replace(record)
     deadline=time.monotonic()+60
     while pathlib.Path({str(self.hold_file)!r}).exists():
@@ -301,6 +302,55 @@ print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2],
         self.assertIn('change-credentials', card['policy']['classes'])
         self.assertEqual(len(self.model_calls()), 4)
 
+    def test_numeric_flags_are_specific_to_the_command(self):
+        for command in ('head -5 README.md | tail -n2', 'grep -A3 title README.md', 'ls -1'):
+            self.assert_rule(self.settled(self.ask(command), 'allowed')['id'])
+        self.assertFalse(self.model_calls())
+        for command in ('cat README.md && cat -123 README.md', 'cat -n123 README.md',
+                        'wc -12 README.md', 'gh pr view 12 -123'):
+            with self.subTest(command=command):
+                self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
+                self.assertIn(command, self.model_calls()[-1]['text'])
+
+    def test_run_list_workflow_filters_skip_the_engine(self):
+        for flag in ('--workflow', '-w'):
+            with self.subTest(flag=flag):
+                command = f'gh run list {flag} checks.yml'
+                rid = self.ask(command)
+                self.assertEqual(self.settled(rid, 'allowed')['by'], 'rule')
+                self.assert_rule(rid)
+        self.assertEqual(len(self.model_calls()), 0)
+
+    def test_browser_flags_are_not_read_only(self):
+        for option in ('pr view 12 --web', 'pr list -w', 'pr checks 12 --web=true',
+                       'run view 12 -vw', 'run list --web', 'pr view 12 -w'):
+            command = 'cat README.md && gh ' + option
+            with self.subTest(command=command):
+                self.assertEqual(self.settled(self.ask(command), 'allowed')['by'], 'orchestrator')
+                self.assertIn(command, self.model_calls()[-1]['text'])
+
+    @unittest.skipUnless(BASH, 'requires Bash')
+    def test_ineligible_bridge_commands_reach_review_and_execution_unchanged(self):
+        bridge = self.bridge('ORCH')
+        payload = '{"thread":"T5","text":"ok"}'
+        for name in ('package.json', 'order.json'):
+            (self.repo / name).write_text('{}', encoding='utf-8')
+        for command in (f"printf '%s' '{payload}' > package.json", f"printf '%s' '{payload}' > order.json",
+                        "printf '%s' '{}' > order-2.json", f'curl -s {self.origin}/api/send -d @order.json',
+                        'sqlite3 -readonly state.db "SELECT 1; DELETE FROM tasks"'):
+            with self.subTest(command=command):
+                bridge.stdin.write(command + '\n')
+                bridge.stdin.flush()
+                answer = json.loads(self.line(bridge))
+                self.assertEqual(answer['behavior'], 'allow')
+                updated = answer['updatedInput']['command']
+                self.assertEqual(updated, command)
+                self.assertIn(command, self.model_calls()[-1]['text'])
+                if command.startswith('printf'):
+                    subprocess.run([BASH, '-c', updated], cwd=self.repo, check=True, timeout=10)
+        for name in ('package.json', 'order.json'):
+            self.assertEqual((self.repo / name).read_text(encoding='utf-8'), payload)
+
     def test_unclassified_steps_use_rules_only_for_complete_safe_commands(self):
         for command in ('cat README.md && gh pr view 12 --json title | head -5', 'mkdir -p tmp/checks',
                         'cat README.md', 'gh pr view 12 --json title'):
@@ -388,6 +438,22 @@ print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2],
         entry = next(entry for entry in self.decisions() if entry.get('decision') == 'step')
         self.assertEqual((entry['verdict'], entry['classes']), ('allow', ['merge-pr']))
         self.assertFalse((self.data / 'decisions' / (second + '.json')).exists())
+
+    def test_step_check_runs_without_tools_or_prompt_cache_and_still_decides(self):
+        """A step check is one turn with everything in its message: no tools at all, no prompt cache (nothing reads
+        it again), the board's short system prompt, no CLAUDE.md; its STEP reply still decides the card."""
+        rid = self.ask(MERGE)
+        self.assertEqual(self.settled(rid, 'allowed')['by'], 'orchestrator')
+        self.assertTrue(self.answer(rid)['allow'])
+        [call] = self.model_calls()
+        argv = call['argv']
+        self.assertEqual(argv[argv.index('--tools') + 1], '')
+        self.assertEqual(argv[argv.index('--max-turns') + 1], '1')
+        self.assertNotIn('--allowedTools', argv)
+        self.assertEqual(argv[argv.index('--system-prompt') + 1], 'Answer only in the format the message asks for, with nothing before or after it.')
+        self.assertNotIn('--append-system-prompt', argv)
+        self.assertEqual(call['env'], {'DISABLE_PROMPT_CACHING': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'})
+        self.assertIn('STEP: allow | deny | user', call['text'])
 
     def test_production_is_user_card_and_orchestrator_cannot_answer_it(self):
         rid = self.ask(PROD)

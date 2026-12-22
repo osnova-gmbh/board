@@ -1,0 +1,78 @@
+"""Run sanitized assessment decisions against a chosen Board source checkout.
+Usage: .venv/bin/python -I verify.py SOURCE CASES_JSON OUTPUT_DIRECTORY
+No models, providers or live Board state are used. The production helper wait
+keeps any negative-case continuation in the real queue for observation.
+"""
+import http.cookiejar
+import json
+import os
+import subprocess
+from pathlib import Path
+import sys
+import threading
+import urllib.request
+
+source, cases_file, output = map(lambda s: Path(s).resolve(), sys.argv[1:])
+output.mkdir(parents=True, exist_ok=True)
+os.environ.update(BOARD_DATA=str(output), BOARD_SETTINGS=str(output/'settings.json'),
+                  BOARD_AUTHORITY=str(output/'authority.md'), BOARD_POLICY='strict',
+                  BOARD_PORT='0', BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0', BOARD_NO_BROWSER='1')
+(output/'settings.json').write_text(json.dumps({'auto_accept_complete_after_minutes':1}))
+sys.path.insert(0,str(source))
+from board import app, config, decisions, store, summaries, textrules, web
+from board.db import SqliteBoardStore
+# The data directory is below the task workspace; an independent clean Git
+# repository prevents the parent checkout's implementation diff becoming its work.
+repo = output / 'assessed-repo'
+repo.mkdir()
+def git(*args):
+    return subprocess.run(['git', *config.GIT_SAFE, '-C', str(repo), *args], check=True, capture_output=True, text=True)
+git('init', '-b', 'main')
+(repo/'source.txt').write_text('Pinned assessment source\n')
+git('add', 'source.txt')
+git('-c', 'user.name=Board Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'isolated baseline')
+cases=json.loads(cases_file.read_text())
+store.state.clear()
+store.state.update(threads={},messages=[],permissions=[])
+for i,(name,case) in enumerate(cases.items(),1):
+    tid=f'T{i}'
+    store.state['threads'][tid]=dict(id=tid,title=name,cwd=str(repo),driver='board',status='need',run='idle',needs='',options=[],waitingWinVerify='isolated-helper')
+    store.state['messages'].append(dict(id='report-'+tid,thread=tid,principal='user',state='answered',text=case['task'],answer=case['answer'],at=store.now(),answeredAt=store.now()))
+server=app.Server(('127.0.0.1',0),web.H)
+config.PORT=server.server_port
+# The production handler imported with port 0 must learn this server's actual port.
+import importlib
+server.RequestHandlerClass=importlib.reload(web).H
+worker=threading.Thread(target=server.serve_forever)
+worker.start()
+observed={}
+try:
+    opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    url=f'http://127.0.0.1:{server.server_port}'
+    with opener.open(url+'/login',timeout=5) as response:
+        assert response.status==200
+    reports=list(store.state['messages'])
+    for msg in reports:
+        tid=msg['thread'];t=store.state['threads'][tid];answer=msg['answer']
+        result=decisions.apply_decision(tid,t,msg,textrules.parse_summary(answer),textrules.parse_decision('DECISION: complete\nREASON: assessment evidence and requested reports delivered'),store.now())
+        # A late summary/startup scan must not re-open a completed assessment.
+        for _ in range(8):
+            msg['summary']='Finding: live queue verification was not performed.\nRelease: HOLD.'
+            summaries.uncomplete_if_open(msg,at_start=True)
+        observed[t['title']]=dict(result=result,complete=bool(t.get('complete')),status=t['status'],
+              guard=decisions.auto_accept_guard_violation(tid,t,answer,msg['summary']),lastDecision=t.get('lastDecision'))
+    store.save_and_push();store.flush()
+    with opener.open(url+'/api/state',timeout=5) as response:
+        live=json.load(response)
+    observed['http']=dict(status=200,port=server.server_port)
+    persisted=SqliteBoardStore(output/'board.db').read_state()
+    for tid,t in store.state['threads'].items():
+        assert bool(live['threads'][tid].get('complete'))==bool(persisted['threads'][tid].get('complete'))==bool(t.get('complete'))
+        assert t['status']!='done' and not t.get('autoAccepted')
+    observed['queue']=[{'thread':m['thread'],'text':m['text'],'state':m['state']} for m in persisted['messages'] if m.get('state')=='queued']
+    observed['sqlite']=dict(file='board.db',readback_matches_http=True)
+    observed['reports_unchanged']=all(next(m for m in persisted['messages'] if m['id']==msg['id'])['answer']==msg['answer'] for msg in reports)
+finally:
+    server.shutdown();worker.join(5);server.server_close();store.flush()
+(output/'observed.json').write_text(json.dumps(observed,indent=2))
+print(json.dumps(observed,indent=2))

@@ -222,6 +222,102 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(self.abandon_request()[0], 200)
         self.assertFalse(cloudturns.has_guard(self.tid))
 
+    def half_abandoned(self, reason="first: abandon locally; remote state is unknown"):
+        """The abandonment's first step (audit and tombstones in board.db) is saved, then the board ends before the
+        stop hold reaches disk and before the guard is released."""
+        store.flush()
+        with store.lock:
+            self.assertEqual(cloudturns.abandon(self.tid, "r1", reason), "")
+        self.assertTrue(cloudturns.has_guard(self.tid))
+        self.assertEqual(self._run_record("r1")["state"], "abandoning")
+
+    def _run_record(self, run_id):
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        rh = hashlib.sha256(run_id.encode()).hexdigest()
+        return SqliteBoardStore(config.DATA / "board.db").get_cloud_run_record(th, rh)
+
+    def restart(self):
+        """A fresh board process on the same data: it loads board.db and runs the start-up resume."""
+        import subprocess
+        code = ("import json,sys; from board import cloudturns, store; store.state.clear(); store.state.update(store.load()); "
+                "print(json.dumps(cloudturns.resume_abandons()))")
+        result = subprocess.run([sys.executable, "-c", code], cwd=config.HERE, env={**os.environ, "BOARD_DATA": str(config.DATA)},
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        store.state.clear()
+        store.state.update(store.load())
+        self.thread = store.state["threads"][self.tid]
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_an_abandonment_cut_off_before_its_guard_was_released_finishes_after_a_restart(self):
+        self.dead_claim()
+        self.half_abandoned()
+        self.assertEqual(self.restart(), [self.tid])
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        self.assertEqual(self._run_record("r1")["state"], "abandoned")
+        self.assertTrue(self.thread["hold"]["stop"])                 # saved before the guard was released
+        self.assertEqual(next(m for m in store.state["messages"] if m["id"] == "m1")["state"], "stopped")
+        self.assertTrue(cloudturns.reason(self.tid, self.thread, "m1").startswith("Cloud request already collected/retired"))
+        self.assertTrue(cloudturns.seen(cloudturns.guard(self.tid), "m1"))   # the old message never runs again
+        self.assertEqual(self.restart(), [])                         # a second restart finds nothing left to do
+
+    def test_repeating_a_half_finished_abandonment_keeps_its_audit_and_finishes(self):
+        self.dead_claim()
+        self.half_abandoned()
+        store.flush()                                                # the stop hold did reach disk this time
+        store.state.clear()
+        store.state.update(store.load())
+        self.thread = store.state["threads"][self.tid]
+        self.assertTrue(self.thread["hold"]["stop"])
+        code, result = self.abandon_request(reason="second: try again")
+        self.assertEqual(code, 200, result)
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        audit = self._run_audit("r1")
+        self.assertEqual(audit["reason"], "first: abandon locally; remote state is unknown")
+        self.assertIsNone(audit["previous_hold"])                    # the hold before the abandonment, not its own
+        self.assertEqual(self._run_record("r1")["state"], "abandoned")
+
+    def _staged_by(self, by):
+        """The saved audit of the half-finished abandonment names another party (on 20 Dec the decision engine had
+        staged eleven of them)."""
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
+            rows = con.execute("SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='run' AND state='abandoning'",
+                               (th,)).fetchall()
+            self.assertEqual(len(rows), 1)
+            for rid, payload in rows:
+                con.execute("UPDATE runs SET payload_json=? WHERE id=?", (json.dumps(dict(json.loads(payload), by=by)), rid))
+
+    def test_an_abandonment_staged_by_a_party_that_may_not_abandon_finishes_on_a_persons_repeat(self):
+        self.dead_claim()
+        self.half_abandoned()
+        self._staged_by("decision engine")
+        self.assertEqual(self.restart(), [])                         # the start does not finish it on that party's word
+        self.assertTrue(cloudturns.has_guard(self.tid))
+        self.assertEqual(self._run_record("r1")["state"], "abandoning")
+        code, result = self.abandon_request(reason="second: a person retires it")
+        self.assertEqual(code, 200, result)
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        self.assertEqual(self._run_record("r1")["state"], "abandoned")
+        audit = self._run_audit("r1")
+        self.assertEqual(audit["by"], "user")                        # the party whose word retired it
+        self.assertEqual(audit["staged_by"], "decision engine")
+        self.assertEqual(audit["reason"], "first: abandon locally; remote state is unknown")
+        self.assertTrue(self.thread["hold"]["stop"])
+        self.assertEqual(self.restart(), [])
+
+    def test_a_newer_runs_guard_is_never_released_for_an_older_abandonment(self):
+        self.dead_claim()
+        self.half_abandoned()
+        self._clear_active_guard()                                  # r1's guard went; a newer run r2 holds one now
+        self.cfg.update(run="r2", message="m2")
+        self.dead_claim()
+        self.assertEqual(self.restart(), [])
+        self.assertEqual(cloudturns.get_guard(self.tid)["run"], "r2")
+        self.assertEqual(self._run_record("r1")["state"], "abandoning")
+        self.assertEqual(self.abandon_request()[0], 409)            # the page's repeat for r1 cannot release r2 either
+        self.assertEqual(cloudturns.get_guard(self.tid)["run"], "r2")
+
     def test_abandonment_preserves_user_hold_and_refuses_closed_or_proposed_work(self):
         self.dead_claim()
         for change in ({"status": "done"}, {"held": True}):

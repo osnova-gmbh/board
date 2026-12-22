@@ -1,7 +1,8 @@
 """Threads that run in the cloud: the user's setting, how a run starts (cloud_runner.py), and the runner against a
 cloud that answers like the real one. No model and no cloud are called. Run:  python -I tests\\test_cloud_threads.py
 """
-import io
+import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-cloud-test-"))
@@ -222,6 +224,12 @@ class NativeCloudOutcomes(unittest.TestCase):
             runs.read_run("T5", msg, 0, TMP / "T5-native-result.jsonl")
         return t, msg
 
+    def test_claude_cloud_error_with_answer_is_failed_and_retried(self):
+        t, msg = self.read([{"type": "result", "is_error": True, "result": "remote task failed"}], engine="claude")
+        self.assertEqual(msg["state"], "failed")
+        self.assertEqual(t["retry"]["lastFailure"], "cloud")
+        self.assertEqual(t["retry"]["nextTry"], t["limit"]["until"])
+
     def test_native_cloud_errors_are_failed_messages_with_their_provider_preserved(self):
         for engine in ("codex", "antigravity"):
             with self.subTest(engine=engine):
@@ -291,6 +299,25 @@ class BrokeOff(unittest.TestCase):
         self.assertIn("stopped retrying", t["handoff"]["item"])
         self.assertEqual(t["needs"], "")
 
+    def test_crash_and_silence_share_the_budget_and_only_hand_off_once(self):
+        t = thread(run="running")
+        msg = {"id": "mixed", "thread": "T5", "text": "work", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        self.end(t, msg)
+        self.assertEqual(t["retry"]["attempts"], 1)
+        t.pop("autoContinue")
+        for i in range(2, 6):
+            failed = dict(msg, id=f"silent{i}", stalled=10)
+            store.state["messages"].append(failed)
+            with store.lock:
+                runs.limits.retry_run("T5", t, failed, f"silent for {i} minutes")
+            if i <= 3:
+                self.assertEqual(t.pop("limit")["until"], t["retry"]["nextTry"])
+                self.assertEqual(t["retry"]["attempts"], i)
+        self.assertFalse(t["needs"])
+        self.assertEqual(t["handoff"]["msg"], "silent4")
+        self.assertEqual(sum(e.get("kind") == "handoff" for e in store.state["restEvents"] if e["thread"] == "T5"), 1)
+
     def test_a_newer_message_wins(self):
         thread()
         store.state["messages"] += [{"id": "b1", "thread": "T5", "text": "go", "state": "failed", "at": store.now()},
@@ -300,32 +327,22 @@ class BrokeOff(unittest.TestCase):
         enq.assert_not_called()
 
 
-class FakeRequest(web.H):
-    """A POST as the board sees it: from the signed-in page (signed), or a program without the session whose
-    agent run the board names (agent: a thread id, "ORCH", or "" for none)."""
-    def __init__(self, path, body, signed=False, agent=""):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile, self.who = path, io.BytesIO(raw), agent
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if signed:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return self.who
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
-
-    def _refuse(self, code, why):
-        self.out = (code, {"error": why})
+_post = real_post.poster(web)
 
 
-def post(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, signed=False, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def post(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = body
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 class WhoMovesAThread(unittest.TestCase):
@@ -446,7 +463,7 @@ LOG = """HTTP 200
 [2026-12-11T16:22:38.093053Z] assistant: ready.
 [2026-12-11T16:22:38.143878Z] result: success is_error=false turns=1 duration=1s — ready.
 [2026-12-11T16:26:01.735508Z] user: carry on
-[2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/user
+[2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/person
 [2026-12-11T16:26:04.100000Z] tool_use Bash: {"command":"git status"}
 [2026-12-11T16:26:04.300000Z] assistant: [thinking]
 [2026-12-11T16:26:04.711433Z] assistant: Pushed feat/x; the pull request is open.
@@ -465,9 +482,16 @@ def as_logged(body, sent):
                   lambda m: m.group(1) + (shown if whole.startswith(m.group(2)) else m.group(2)), body)
 
 
+NEW_SESSION = {"claude": "claude", "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
+               "text": "carry on", "session": "", "poll": 1}
+CREATED = {"create": lambda i: 'HTTP 200\n{"trigger":{"id":"trig_9"}}\n',
+           "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}'}
+
+
 class TheRunner(unittest.TestCase):
-    def run_main(self, cfg, answers):
-        """cloud_runner.main with RemoteTrigger answered from `answers` (by action) and `claude --cloud` faked."""
+    def run_main(self, cfg, answers, clock=(16, 25, 0)):
+        """cloud_runner.main with RemoteTrigger answered from `answers` (by action) and `claude --cloud` faked. `clock`:
+        the PC's time (UTC) on the day of the log."""
         out, sent = [], []
         path = TMP / "run.json"
         path.write_text(json.dumps(cfg), encoding="utf-8")
@@ -487,7 +511,7 @@ class TheRunner(unittest.TestCase):
                 mock.patch.object(cloud_runner.time, "sleep", lambda s: None), mock.patch.object(sys, "argv", ["x", str(path)]):
             # the reply's time is after the message (the clock is held before the log's times)
             with mock.patch.object(cloud_runner.datetime, "datetime", wraps=cloud_runner.datetime.datetime) as dt:
-                dt.now.return_value = cloud_runner.datetime.datetime(2026, 12, 11, 16, 25, 0, tzinfo=cloud_runner.datetime.timezone.utc)
+                dt.now.return_value = cloud_runner.datetime.datetime(2026, 12, 11, *clock, tzinfo=cloud_runner.datetime.timezone.utc)
                 try:
                     cloud_runner.main()
                 except Done:
@@ -526,6 +550,76 @@ class TheRunner(unittest.TestCase):
         out, sent = self.run_main(cfg, answers)
         self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "next")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
+
+    def test_the_openers_ready_is_not_the_answer_when_the_pcs_clock_is_behind(self):
+        """The PC's clock is 8 s behind the cloud's, so the opener's reply is "later" than the task's send."""
+        out, sent = self.run_main(NEW_SESSION, {**CREATED, "get_run_log": lambda i: LOG}, clock=(16, 22, 30))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((out[-1]["result"], out[-1]["is_error"]), ("Pushed feat/x; the pull request is open.", False))
+        self.assertNotIn("ready.", json.dumps(out))
+
+    def test_the_answer_before_is_not_the_next_messages_when_the_pcs_clock_is_behind(self):
+        log = LOG.replace("This cloud session is a thread of the user's board.", "an earlier message").replace("ready.", "An earlier answer.")
+        out, _ = self.run_main({**NEW_SESSION, "session": "session_1"}, {"get_run_log": lambda i: log}, clock=(16, 22, 30))
+        self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")
+
+    def ready_then(self, answer):
+        """A new session that answers the task's own turn with "ready.", and the task sent again with `answer`."""
+        head = LOG[:LOG.index("[2026-12-11T16:26:03")]
+        once = head + ("[2026-12-11T16:26:04.000000Z] assistant: ready.\n"
+                       "[2026-12-11T16:26:04.100000Z] result: success is_error=false turns=1 duration=1s — ready.\n")
+        again = once + ("[2026-12-11T16:27:00.000000Z] user: carry on\n"
+                        f"[2026-12-11T16:27:04.000000Z] assistant: {answer}\n"
+                        f"[2026-12-11T16:27:04.100000Z] result: success is_error=false turns=1 duration=1s — {answer}\n")
+        logs = iter([head, once])                      # start() waits for the opener, then the task's own turn
+        return self.run_main(NEW_SESSION, {**CREATED, "get_run_log": lambda i: next(logs, again)})
+
+    def test_a_task_answered_only_with_ready_is_sent_once_more_in_the_same_session(self):
+        out, sent = self.ready_then("Pushed feat/x.")
+        self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "carry on")] * 2)
+        self.assertEqual((out[-1]["result"], out[-1]["is_error"]), ("Pushed feat/x.", False))
+        self.assertEqual([(e["failure"], e["attempt"]) for e in out if e.get("type") == "board.retry"], [("ready", 1)])
+
+    def test_a_task_answered_only_with_ready_twice_fails_with_the_reason(self):
+        out, sent = self.ready_then("ready")
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(out[-1]["is_error"])
+        self.assertIn('answered the task only with "ready."', out[-1]["result"])
+
+    def test_the_runners_own_messages_are_known_in_the_log_and_the_boards_are_not(self):
+        r = cloud_runner
+        for want, text in (("opener", r.OPENER), ("skills", r.SKILL_OPENER.format(skill="core:review-work")),
+                           ("part", r.PART_KEEP.format(k=1, n=3) + "the brief"), ("relay", r.FETCH_ASK), ("relay", r.FETCH_MORE),
+                           ("", r.PART_LAST.format(n=3) + "the rest"), ("", "carry on"), ("", "ready."),
+                           ("", "You continue board thread T5: x.")):
+            self.assertEqual(r.board_message(" ".join(text.split())[:1000]), want, text[:60])
+
+    def test_the_rest_of_a_long_answer_is_waited_for_when_the_pcs_clock_is_behind(self):
+        """The answer's own result looks later than the request for its rest: it doesn't end the wait for the parts."""
+        whole = "A long answer. " * 200
+        packed = zlib.compress(whole.encode(), 9)
+        asks, reads = [], []
+
+        def read_since(cfg, sid, since):
+            reads.append(since)
+            lines = [("2026-12-11T16:20:00", "user", "carry on"), ("2026-12-11T16:24:58", "assistant", whole[:2000]),
+                     ("2026-12-11T16:24:59", "result", "success is_error=false — A long"), ("2026-12-11T16:25:07", "user", asks[0])]
+            if len(reads) > 1:
+                nonce = re.search(r"python3 - '([0-9a-f]{16})'", asks[0]).group(1)
+                lines += [("2026-12-11T16:25:20", "tool_result", f"BOARD_PART {nonce} 0/1 {hashlib.sha256(whole.encode()).hexdigest()[:16]} "
+                           f"{len(packed)} {base64.b64encode(packed).decode()}"), ("2026-12-11T16:25:21", "result", "success — parts sent.")]
+            return lines
+        with mock.patch.object(cloud_runner, "send", lambda c, s, text: asks.append(text) or "2026-12-11T16:24:52"), \
+                mock.patch.object(cloud_runner, "read_since", read_since), mock.patch.object(cloud_runner, "emit"), \
+                mock.patch.object(cloud_runner.time, "sleep"):
+            got = cloud_runner.fetch_full({"poll": 1}, "session_1", whole[:2000] + "… [+1000 chars]")
+        self.assertEqual(got, (whole, ""))
+        self.assertEqual(len(asks), 1)
+
+    def test_the_published_prices_of_the_newest_models_are_counted(self):
+        million = [10 ** 6] * 4                         # input, output, cache writes, cache reads
+        for model, dollars in (("claude-opus-5-6", 29.2), ("claude-sonnet-5-6", 14.6)):
+            self.assertAlmostEqual(cloud_runner.model_cost({model: million}), dollars)
 
     def test_after_a_long_gap_the_missed_lines_and_the_final_answer_are_read(self):
         """The PC slept while the session worked on: more than one page of log came meanwhile. The runner reads back

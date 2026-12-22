@@ -33,7 +33,7 @@ it. This document is the design. `board/continuity.py` holds the first slice, wh
 | `limit` | the plan's window is used up, with a reset time | reset within `wait_minutes`: wait (as today). Otherwise move on, and mark the engine as out until the reset |
 | `quota` | credits or balance spent (paid API, OpenRouter) | move on. The engine stays out until the user tops it up (no reset time) |
 | `auth` | the sign-in no longer holds (expired token, logged out) | move on, plus one event for ORCH and the user, because signing in again is only theirs |
-| `model` | the account refuses the configured model | move on, plus one event: the setting is wrong. (Seen on 11 Dec, see the spike) |
+| `model` | the account refuses the configured model | move on, plus one event: the setting is wrong. (Seen on 11 Dec, see the spike). A Claude or Codex model: see "A refused model" below |
 
 - **Not a failover:** rate limits that clear in seconds (`429` without a plan notice), `overloaded`, 5xx, network
   errors (`ECONNRESET`, `ENOTFOUND`, `WebSocket error`), and aborted requests. These keep today's retry
@@ -96,8 +96,12 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   conversation. A move costs a fresh conversation, so a reset at 4:30 for a 4:10 cut-off is not worth it.
 - **Accounts are board-wide.** The board keeps `state.accounts[engine] = {kind, until, at, sample}`. When one thread
   finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
-  finds the account working again clears the entry.
+  finds the account working again clears the entry. When `clear()` removes it, matching unexpired thread
+  `failovers` records are stamped with `clearedAt` in saved state: their old reset no longer excludes that account,
+  including after a restart. A rejected or no-op clear leaves the records alone.
 - **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
+  A thread also skips accounts it left whose recorded reset is still in the future, unless a successful account
+  clear has stamped that record. This applies to both failover and re-homing.
   If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
 - **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
   run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
@@ -106,6 +110,14 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   (25 per step, 100 per thread). Pi runs also get `--max-budget-usd`-style caps where the CLI offers them.
 - **Auth and model** failures move the thread too. They also send one event to ORCH (`notify_on`), because only the
   user can sign in again or change the model setting.
+- **A refused model** is not the account: its other models work, so no other thread is touched and Claude is not
+  marked out. When a run ends because the account refuses its Claude model (Claude Code's own notice, or the API's 404
+  or 400), the same message starts again once on the model before it (`config.CLAUDE_BEFORE`: Opus 5.6 to 5.5, Sonnet
+  5.6 to 5.5), local, in the cloud (a new session: a session keeps its model) and for reviews (`model_before`). For six
+  hours no run asks for the refused model; ORCH's row hears it once. Like Codex's, the memory is the process's: after
+  a restart the next run that names the model asks again. With no model before it the thread follows its order.
+- **A named model** survives a turn on another engine: when a thread leaves Claude its own model, or the one picked for
+  its cloud session, is kept (`keep_named`) and used again when it comes back.
 
 ### Lost sessions and the one-pass budget
 
@@ -193,7 +205,7 @@ sandbox keeps `.git` read-only, as the spike showed.
 
 ## 4. Cloud threads
 
-**Order.** A cloud thread fails over only between subscription clouds (Claude, Codex, Antigravity) that its kind's `order` lists, never onto Pi or this PC. When the provider the thread runs on is not in that `order`, it does not move: the board waits for the reset, the same as for any engine the user left out of the order.
+**Order.** A cloud thread fails over only between subscription clouds (Claude, Codex, Antigravity) that its kind's `order` lists, never onto Pi or this PC. When the provider the thread runs on is not in that `order`, it does not move: the board waits for the reset, the same as for any engine the user left out of the order. The overflow of a full Claude cloud (`cloudoverflow.py`) goes only to a cloud of `order.work` too.
 
 A cloud session's history lives on claude.ai. The board can't give it to another engine. What it can do:
 
@@ -238,6 +250,7 @@ When the first account resets (its `accounts` entry expires, or a probe of the e
 - `return`: at its next message after the reset, the thread moves back. Its old conversation is resumed (`ccid` is
   kept, never cleared by the move) with a delta hand-over: "while you were out, codex did: …" from the transcript.
 - ORCH always returns (above).
+- Never to an engine the user has taken out of the order since. Such an engine gets no comeback probe either.
 
 ### Re-home when an engine resets (`rehome_due`)
 
@@ -248,12 +261,14 @@ so threads waited for their own engine's reset, days away, and nothing looked at
 - **Trigger:** called every round of the board loop (`orch.WATCHES`, next to `return_due` and
   `limits.resume_due`), only with continuity enabled. `runs.start_run` uses the same move (`rehome_one`) as a
   pre-start guard: no run is spawned on an engine the board knows is out (`is_out`); the thread is re-homed, or its
-  message stays queued behind a `prestart` limit wait for that engine's reset.
+  message stays queued behind a `prestart` limit wait for that engine's reset (or until a run or a probe on it works).
+- **After a start** a mark may be hours old: nothing moves off an engine the board found marked out until its first
+  probe has answered, at most two minutes (`comeback.awaited`).
 - **Which threads:** idle, not done, not held by the user, with a message waiting to run (a usage-limit wait, a
   queued message, or a last run that ended on an account notice), whose engine is out until later than another engine
   of the user's order is in or back. The target follows `next_engine`'s rules: `cloud_only` for cloud threads (never
-  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. adoptedPr
-  threads stay on Codex. A reset within `wait_minutes` is waited for instead.
+  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. Adopted
+  PR repair threads in cloud move between subscription clouds by the same rules; local repair threads stay put. A reset within `wait_minutes` is waited for instead.
 - **The `limit`:** the old engine's wait is cleared (it belongs to that account). The message is queued again and
   starts at once when the new engine is in; when the new engine is still out but back sooner, the message waits until
   that engine's `accounts[...].until + MARGIN_SECS`. `threads.change_engine` drops a foreign-account `limit` the same
@@ -320,7 +335,7 @@ per thread and 20 USD per day):
 | 1 detection | per-engine signatures for limit, quota, sign-in and refused model (18 fixtures); Codex's own error events in the log tail, including the API error inside them; board-wide `accounts` (out until the reset, cleared by a run that works); `data/logs/unclassified-endings.jsonl` | `continuity.classify`, `from_log`, `mark_out`, `is_out`, `clear`, `note_unclassified` |
 | 2 hand-over | the portable transcript `data/transcripts/<thread>.jsonl` (one engine-neutral line per run); the next run reads why it moved, the goal, the folder, your messages, and the last 8 turns, once | `record_turn`, `history`, `handover_note`, `runs.opening` |
 | 3 WIP commit | committed by the board on the thread's own branch, never on main, master, staging or a release branch | `wip_commit` |
-| 4 cloud | every cloud message says to push at every report (`cloud.PUSH_RULE`); a cloud run at the limit moves the thread to this PC, told to fetch its pushed branch into a worktree | `failover` (`from_cloud`) |
+| 4 cloud | every cloud message says to push at every report (`cloud.PUSH_RULE`); a cloud run at the limit moves between eligible subscription clouds, with a hand-over naming its pushed branch; never onto Pi or this PC | `failover` (`from_cloud`) |
 | 5 board's own runs | the orchestrator, reviews (not closed by the move) and probes (no hand-back) move by their own orders; the decision engine walks its `decider` order | `kind_of`, `decider_chain`, `decider.FALLBACKS` |
 | 6 back again | `return`: back to the first engine at the next message after its reset, resuming its old conversation, told what happened meanwhile; the orchestrator always goes back | `return_due` (a board watch) |
 | 6 visibility | the row shows "moved from X to Y: reason"; the stats page counts moves per engine pair; the orchestrator hears once per engine going out | `static/board.js`, `stats.window`, `mark_out` |
@@ -369,3 +384,11 @@ permission guards, reset expiry, late answers and cost accounting. This behavior
   engine's own log for those.
 - **Sign-in failures.** A thread that moved because of a sign-in failure only notifies the orchestrator; signing
   in again is the user's.
+
+## Quota readings and Red handover
+
+With continuity enabled, the Board reads Claude stream events and Codex session files, app-server snapshots and updates. Idle refresh uses Codex app-server and Antigravity’s usage command. Set \`continuity.quota_probes\` to false to disable active quota reads. This is separate from the recovery calls controlled by \`continuity.probe_minutes\`. Set \`continuity.probe_openrouter\` to true only when Pi runs on the OpenRouter key in \`OPENROUTER_API_KEY\`. That opt-in reads the key budget over HTTPS. Local cost estimates do not determine subscription usage.
+
+The page route \`GET /api/quota\` exposes per-account windows, UTC resets, sample age information, source, confidence and probe failures. A missing reading means unknown. \`pctPerHour\` is the change in percentage points per hour between fresh observations of the same reset window. \`estMinutesToRed\` uses that rate only when positive. A stale sample cannot initiate Red handover. Failed refreshes wait one, five and then fifteen minutes between attempts.
+
+Cloud launches stay on available cloud subscriptions. Explicit environment and skill selections stay with their provider. A Red transfer requires the finished message in SQLite and the synced transcript for this run. Read-only threads stay in place. Local dirty work requires an owned branch, policy clearance and a successful commit with hooks. Cloud work requires the exact pushed revision and this turn’s handover trailer. A failed check keeps the original session.

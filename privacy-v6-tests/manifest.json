@@ -1,0 +1,32 @@
+[
+  {
+    "path": ".gitattributes",
+    "bytes": 8,
+    "sha256": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da"
+  },
+  {
+    "path": "README.md",
+    "bytes": 1052,
+    "sha256": "c2a16d828934d0baeb6613fc0a2b2254d52a49ffeea1ca8b2ad50baa89e7f006"
+  },
+  {
+    "path": "results.json",
+    "bytes": 4622,
+    "sha256": "9e383ede39485c5879f986691588082ba39bb110c81a5096af11ec47065892e6"
+  },
+  {
+    "path": "symlink-capability.json",
+    "bytes": 180,
+    "sha256": "9624edeb6d497cf02675b08f76d93109ae02fd7276d0c159eac0412196687a87"
+  },
+  {
+    "path": "symlink-ci.yml",
+    "bytes": 620,
+    "sha256": "86ac72cae73f5839c6ca26b66db67a6fae84cb1c9ea49cce58694be95228f81c"
+  },
+  {
+    "path": "verify_v6.py",
+    "bytes": 46698,
+    "sha256": "dd6189f114bd89eab29044bda03fcb26fc109cc22158300997114d829a942b0c"
+  }
+]

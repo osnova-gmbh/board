@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import threading
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -17,7 +16,7 @@ def test_file_reader(tmp_path, monkeypatch):
     for name in list(sys.modules):
         if name == "board" or name.startswith("board."):
             monkeypatch.delitem(sys.modules, name)
-    from board import config, ghcalls, store, web
+    from board import app, config, ghcalls, store, web
     assert config.DATA == tmp_path / "data"
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -40,7 +39,7 @@ def test_file_reader(tmp_path, monkeypatch):
               "[docs/local.md](https://example.org)\n```\ndocs\\local.md\n```")
     store.state["messages"].append({"thread":"T624", "id":"a", "text":"read", "state":"answered", "answer":answer,
                                     "summaryError":"offline", "at":store.now()})
-    with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server, sync_playwright() as pw:
+    with app.Server(("127.0.0.1", 0), web.H) as server, sync_playwright() as pw:
         host = f"127.0.0.1:{server.server_port}"
         url = "http://" + host
         monkeypatch.setattr(web, "HOSTS", {host})
@@ -89,7 +88,7 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
     for name in list(sys.modules):
         if name == "board" or name.startswith("board."):
             monkeypatch.delitem(sys.modules, name)
-    from board import config, ghcalls, store, web
+    from board import app, config, ghcalls, store, web
     assert config.DATA == tmp_path / "data"
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -116,25 +115,36 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
     store.state["messages"].append({"thread": "T624", "id": "a", "text": "read", "state": "answered", "answer": answer,
                                     "summaryError": "offline", "at": store.now()})
 
-    history_gate = threading.Event()
-    history_gate.set()
-    history_hit = threading.Event()
-    remote_gate = threading.Event()
-    remote_gate.set()
-    remote_hit = threading.Event()
-    orig_get = web.H.do_GET
+    store.flush()
 
-    def gated_get(handler):
-        if handler.path.startswith("/api/history?"):
-            history_hit.set()
-            history_gate.wait(timeout=15)
-        elif handler.path.startswith("/api/file?") and "remote.md" in handler.path:
-            remote_hit.set()
-            remote_gate.wait(timeout=15)
-        return orig_get(handler)
+    def wait_pending(page, pending):
+        # A transport hold leaves the actual request intact. Unlike a handler
+        # replacement, continuation below executes the production HTTP/DB path.
+        import time
+        deadline = time.monotonic() + 5
+        while not pending and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert pending, "the real history/file request was not observed"
 
-    monkeypatch.setattr(web.H, "do_GET", gated_get)
-    with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server, sync_playwright() as pw:
+    def release(pending):
+        for route in list(pending):
+            route.continue_()
+        pending.clear()
+
+    def history_transport(pending):
+        def hold(route):
+            pending.append(route)
+        return hold
+
+    def remote_transport(hold, pending):
+        def forward(route):
+            if hold[0] and "remote.md" in route.request.url:
+                pending.append(route)
+            else:
+                route.continue_()
+        return forward
+
+    with app.Server(("127.0.0.1", 0), web.H) as server, sync_playwright() as pw:
         host = f"127.0.0.1:{server.server_port}"
         url = "http://" + host
         monkeypatch.setattr(web, "HOSTS", {host})
@@ -144,9 +154,9 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
         try:
             for width in (1280, 390):
                 # 1. History completion while pointer is pressed on code .flink must not drop the click.
-                history_gate.clear()
-                history_hit.clear()
                 page = browser.new_page(viewport={"width": width, "height": 760}, has_touch=width < 500)
+                pending_history = []
+                page.route("**/api/history?**", history_transport(pending_history))
                 external = []
                 page.on("request", lambda r, external=external: external.append(r.url) if "bad.invalid" in r.url else None)
                 try:
@@ -156,14 +166,24 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
                     chat = page.locator("#conv")
                     local = chat.locator('[data-fpath="docs/local.md:100"].flink')
                     expect(local).to_be_visible()
-                    assert history_hit.wait(timeout=5)
+                    wait_pending(page, pending_history)
+                    # A new browser's timed first-sight note changes panel height.
+                    # Observe it before measuring the held press, so this scenario
+                    # isolates the history redraw rather than unrelated onboarding.
+                    expect(page.locator("#p-sub")).to_contain_text("the screens show each question")
                     local.tap() if width < 500 else local.click()
                     expect(page.locator(".fv-hit[data-n='100']")).to_be_in_viewport()
                     page.locator("#fv-x").click()
                     expect(local).to_be_focused()
+                    page.wait_for_function("!history.state?.fv")
                     code_link = chat.locator("code .flink")
+                    page.evaluate("document.fonts.ready")
+                    code_link.scroll_into_view_if_needed()
+                    expect(code_link).to_be_in_viewport()
                     box = code_link.bounding_box()
                     assert box is not None
+                    assert page.evaluate("""b => document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)
+                        ?.closest('[data-fpath]')?.dataset.fpath""", box) == "docs/remote.md"
                     page.evaluate("""() => {
                         window.__convMutated = false;
                         new MutationObserver(() => { window.__convMutated = true; })
@@ -171,26 +191,34 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
                     }""")
                     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                     page.mouse.down()
-                    history_gate.set()
+                    release(pending_history)
                     page.wait_for_timeout(300)
                     assert page.evaluate("() => window.__convMutated") is False
                     page.mouse.up()
-                    expect(page.locator("#fv")).to_be_visible()
+                    expect(page.locator("#fv")).to_be_visible(timeout=30000)
                     expect(page.locator("#fv-where")).to_contain_text("feat/docs")
                     expect(page.locator(".fv-md h2")).to_have_text("Branch")
                     expect(page.locator(".fv-md img,.fv-md script,.fv-md a,.fv-md iframe")).to_have_count(0)
                     assert not external
                     expect(chat).to_contain_text("welcome to T624")
+                    if output := os.getenv("BOARD_READER_SHOTS"):
+                        folder = Path(output)
+                        folder.mkdir(parents=True, exist_ok=True)
+                        page.screenshot(path=folder / f"reader-real-transport-{width}.png")
                     page.keyboard.press("Escape")
                     expect(page.locator("#fv")).to_be_hidden()
                 finally:
-                    history_gate.set()
+                    release(pending_history)
                     page.close()
 
                 # 2. Synchronous hydration on redraw (no 60ms dead-link gap) and focus recovery across redraw.
-                history_gate.clear()
-                history_hit.clear()
                 page = browser.new_page(viewport={"width": width, "height": 760}, has_touch=width < 500)
+                pending_history = []
+                page.route("**/api/history?**", history_transport(pending_history))
+                pending_remote = []
+                hold_remote = [False]
+
+                page.route("**/api/file?**", remote_transport(hold_remote, pending_remote))
                 try:
                     page.goto(url + "/#T624", wait_until="domcontentloaded")
                     page.locator('[data-scr-open="T624"]').first.click()
@@ -198,7 +226,11 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
                     chat = page.locator("#conv")
                     local = chat.locator('[data-fpath="docs/local.md:100"].flink')
                     expect(local).to_be_visible()
-                    assert history_hit.wait(timeout=5)
+                    wait_pending(page, pending_history)
+                    # A new browser's timed first-sight note changes panel height.
+                    # Observe it before measuring the held press, so this scenario
+                    # isolates the history redraw rather than unrelated onboarding.
+                    expect(page.locator("#p-sub")).to_contain_text("the screens show each question")
                     local.tap() if width < 500 else local.click()
                     expect(page.locator(".fv-hit[data-n='100']")).to_be_in_viewport()
                     page.evaluate("""() => {
@@ -211,28 +243,27 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
                             }
                         }).observe(conv, {childList: true});
                     }""")
-                    history_gate.set()
+                    release(pending_history)
                     page.wait_for_function("() => window.__hydrated !== null", timeout=5000)
                     assert page.evaluate("() => window.__hydrated") == {"fok": "1", "hasFlink": True}
                     page.locator("#fv-x").click()
                     expect(chat.locator('[data-fpath="docs/local.md:100"].flink')).to_be_focused()
 
                     # 3. Stale slow /api/file response must not reopen #fv after a newer open/close.
-                    remote_gate.clear()
-                    remote_hit.clear()
+                    hold_remote[0] = True
                     chat.locator("code .flink").click()
-                    assert remote_hit.wait(timeout=5)
+                    wait_pending(page, pending_remote)
                     chat.locator('[data-fpath="docs/local.md:100"].flink').click()
                     expect(page.locator("#fv-where")).to_contain_text("the thread's folder")
                     page.locator("#fv-x").click()
                     expect(page.locator("#fv")).to_be_hidden()
-                    remote_gate.set()
+                    release(pending_remote)
                     page.wait_for_timeout(500)
                     expect(page.locator("#fv")).to_be_hidden()
                     expect(page.locator("#fv-where")).to_contain_text("the thread's folder")
                 finally:
-                    history_gate.set()
-                    remote_gate.set()
+                    release(pending_history)
+                    release(pending_remote)
                     page.close()
         finally:
             browser.close()

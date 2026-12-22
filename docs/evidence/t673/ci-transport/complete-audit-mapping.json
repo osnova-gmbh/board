@@ -1,0 +1,330 @@
+{
+  "audit_revision": "4d399242c9fa84ef244cbc2398fee03617738b35",
+  "file": "tests/test_ci_watch.py",
+  "scenarios": [
+    {
+      "audited": "MergeCheck.test_a_green_head_that_contains_main_merges",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_green_pinned_head_and_real_output_filter_parsing_are_allowed"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_a_head_that_is_behind_but_apart_from_main_merges",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_a_merge_with_output_filters_gets_the_same_check",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_green_pinned_head_and_real_output_filter_parsing_are_allowed",
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed",
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_output_writes_and_commands_do_not_inherit_the_merge_rule"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_a_piped_merge_is_refused_when_it_overlaps_and_allowed_when_apart",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_a_re_run_that_went_green_counts_and_skipped_alone_is_not_green",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_latest_check_attempt_wins_independently_of_response_order"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_an_orchestrator_go_ahead_does_not_open_a_merge_that_is_behind",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_orchestrator_grants_cannot_override_actual_overlapping_history"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_gh_answers_are_read_into_a_state",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_blocked_metadata_uses_real_base_and_check_results_without_assuming_green"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_the_board_says_no_at_once_and_the_hook_hands_it_to_the_board",
+      "replacement": [
+        "tests/test_merge_permissions_http.py::MergePermissionsHTTP::test_verified_hook_process_and_http_route_refuse_actual_overlap"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_the_merge_command_goes_through_for_a_head_behind_but_apart",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_the_merge_is_refused_when_red_or_pending",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_github_failed_pending_skipped_and_moved_head_states_fail_closed"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "MergeCheck.test_the_merge_is_refused_when_the_head_is_behind_main",
+      "replacement": [
+        "tests/test_merge_policy_git.py::MergePolicyGit::test_actual_git_overlap_is_refused_but_disjoint_main_changes_are_allowed"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Prompts.test_the_orchestrator_prompt_has_the_ci_watch_and_the_merge_rule",
+      "replacement": [
+        "tests/lint/test_ci_instruction_contracts.py::CIInstructionContracts::test_ci_instructions_retain_postmerge_watch_and_recovery_contracts"
+      ],
+      "kind": "intentional_instruction_lint"
+    },
+    {
+      "audited": "Prompts.test_the_repository_rule_names_the_main_check",
+      "replacement": [
+        "tests/lint/test_ci_instruction_contracts.py::CIInstructionContracts::test_ci_instructions_retain_postmerge_watch_and_recovery_contracts"
+      ],
+      "kind": "intentional_instruction_lint"
+    },
+    {
+      "audited": "Prompts.test_the_thread_prompt_says_to_wait_for_mains_run",
+      "replacement": [
+        "tests/lint/test_ci_instruction_contracts.py::CIInstructionContracts::test_ci_instructions_retain_postmerge_watch_and_recovery_contracts"
+      ],
+      "kind": "intentional_instruction_lint"
+    },
+    {
+      "audited": "StandaloneHook.test_policy_loaded_by_its_path_asks_github",
+      "replacement": [
+        "tests/test_merge_permissions_http.py::MergePermissionsHTTP::test_verified_hook_process_and_http_route_refuse_actual_overlap"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "StandaloneHook.test_the_package_keeps_its_own_call_counting",
+      "replacement": [
+        "tests/test_merge_permissions_http.py::MergePermissionsHTTP::test_http_merge_admission_uses_each_remote_answer_once_and_persists"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_cancelled_run_on_main_is_not_red",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_newest_workflow_and_events_select_actual_main_failures"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_closed_pull_request_is_cleared",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_owned_red_pr_survives_reload_without_duplicate_and_new_git_head_is_reported"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_failed_gh_call_does_not_send_a_reported_pull_request_again",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_failed_pr_read_preserves_persisted_deduplication"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_green_run_of_another_workflow_does_not_make_main_green",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_newest_workflow_and_events_select_actual_main_failures"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_main_run_still_going_keeps_the_red_item_open",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_real_pending_main_keeps_the_previous_red_item_until_its_run_is_green"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_new_head_that_is_red_again_is_sent_again",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_owned_red_pr_survives_reload_without_duplicate_and_new_git_head_is_reported"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_pull_request_from_a_fork_is_never_a_threads_even_with_its_branch_name_or_number",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_real_pr_ownership_rejects_forks_unknown_identity_and_unowned_branches"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_pull_request_of_a_running_thread_waits",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_actual_owner_process_defers_its_red_pr_until_the_process_stops"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_re_run_that_fails_again_on_the_same_head_is_not_sent_again",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_owned_red_pr_survives_reload_without_duplicate_and_new_git_head_is_reported"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_re_run_that_went_green_makes_the_pull_request_green",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_successful_rerun_clears_canonical_red_pr"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_red_main_nobody_owns_asks_for_a_fix_thread",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_unowned_red_main_dispatches_a_real_fix_request"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_red_main_reaches_orch_as_one_event",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_real_red_main_dispatches_once_with_git_owner_and_quoted_log"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_red_main_waits_while_gh_cannot_name_its_failing_jobs",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_missing_jobs_retries_before_real_dispatch"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_red_main_without_jobs_still_goes_out",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_no_failed_jobs_still_dispatches_startup_failure"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_a_red_pull_request_is_sent_after_ten_minutes",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_a_fresh_actual_red_pr_waits_in_persistence_without_launching_orch"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_an_empty_failure_answer_is_asked_again",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_empty_failure_retries_then_caches_actual_jobs_and_log"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_draft_experiments_are_never_reported",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_draft_experiment_is_ignored_until_published"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_first_error_lines_drop_the_log_prefix",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_first_error_parser_preserves_the_actual_error_without_prefixes"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_it_waits_while_orch_runs",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_busy_actual_orch_defers_ci_until_its_process_stops"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_log_lines_and_names_reach_the_orchestrator_as_quoted_data",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_actual_github_names_and_logs_cannot_create_a_board_instruction_line"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_main_runs_keeps_the_newest_run_of_each_workflow",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_newest_workflow_and_events_select_actual_main_failures"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_open_prs_marks_forks_and_counts_an_unknown_one_as_a_fork",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_real_pr_ownership_rejects_forks_unknown_identity_and_unowned_branches"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_pull_requests_no_board_thread_opened_are_left_alone",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_real_pr_ownership_rejects_forks_unknown_identity_and_unowned_branches"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_repositories_take_turns_and_unwatched_ones_are_cleared",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_real_repository_rotation_and_closed_scope_cleanup"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_repositories_without_an_open_thread_are_not_watched",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_idle_repositories_do_not_consult_github"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_runs_of_pull_requests_from_a_branch_named_main_are_not_main",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_newest_workflow_and_events_select_actual_main_failures"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_the_branch_owner_wins_over_a_thread_that_mentions_the_pull_request",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_owned_red_pr_survives_reload_without_duplicate_and_new_git_head_is_reported"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_the_review_round_lists_open_red_items",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_review_round_removes_main_item_after_actual_green_run"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_the_round_lists_a_red_pull_request_once",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_transport_review_round_lists_red_pr_once_without_ci_duplicate"
+      ],
+      "kind": "behavior_or_external_boundary"
+    },
+    {
+      "audited": "Watch.test_the_same_failure_is_not_sent_twice",
+      "replacement": [
+        "tests/test_ci_watch_real.py::CIWatch::test_real_red_main_dispatches_once_with_git_owner_and_quoted_log"
+      ],
+      "kind": "behavior_or_external_boundary"
+    }
+  ]
+}

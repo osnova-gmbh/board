@@ -3,7 +3,6 @@ prompts, get a "compare with the batch" button, send the orchestrator notes, and
 every thread of the batch has finished.
 Run:  python -I tests\\test_batches.py
 """
-import io
 import json
 import os
 import pathlib
@@ -26,31 +25,22 @@ ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="
 PLAN = "Plan: build the shop. Task 1: the cart API. Task 2: the cart page. Task 3: the checkout."
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def __init__(self, path, body, cookie=True, agent=""):
-        raw = json.dumps({"via": "typed", **body}).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
-
-    def _agent(self):
-        return self._who
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def post(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, cookie=True, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def post(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = {"via": "typed", **body}
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 REAL_PR_STATE = batches.pr_state             # each test below runs with a fake one (setUp)
@@ -607,8 +597,28 @@ class Batches(unittest.TestCase):
 
     def test_only_the_orchestrator_and_the_user_group_threads(self):
         a, b = self.new("x"), self.new("y")
-        self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=a)[0])
-        self.assertEqual(403, post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=None)[0])
+
+        def logged_since(size):
+            if not store.DECISIONS_LOG.exists():
+                return []
+            with open(store.DECISIONS_LOG, encoding="utf-8") as f:
+                f.seek(size)
+                return [json.loads(line) for line in f.read().splitlines() if line.strip()]
+
+        for caller, audited, who in ((a, a, "an agent other than the orchestrator"), (None, "BOARD", "a caller the board can't name")):
+            size = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+            before = (dict(store.state.get("batches") or {}), {k: store.state["threads"][k].get("batch") for k in (a, b)})
+            code, out = post("/api/threads/batch", {"threads": [a, b], "topic": "t"}, cookie=False, agent=caller)
+            self.assertEqual(403, code, out)
+            self.assertEqual("only the orchestrator and the user group threads into batches", out["error"])
+            # the refusal is audited, under the caller's thread (or BOARD for a caller the board can't name) ...
+            refused = [d for d in logged_since(size) if d.get("decision") == "agent-refused"]
+            self.assertEqual([(audited, "board", f"{who} tried to group threads at /api/threads/batch")],
+                             [(d["thread"], d["source"], d["message"]) for d in refused])
+            # ... and nothing was grouped: no batch made, no thread moved, no batch decision logged
+            self.assertEqual(before, (dict(store.state.get("batches") or {}),
+                                      {k: store.state["threads"][k].get("batch") for k in (a, b)}))
+            self.assertEqual([], [d for d in logged_since(size) if str(d.get("decision", "")).startswith("batch-")])
         self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "t"})[0])
         self.assertEqual(200, post("/api/threads/batch", {"threads": [a, b], "topic": "y" * batches.TOPIC_MAX})[0])
         for bad in ({"threads": [a, "T99"], "topic": "t"}, {"threads": [a]}, {"batch": "nope", "threads": [a]},

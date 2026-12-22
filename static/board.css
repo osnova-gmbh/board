@@ -419,7 +419,7 @@ body.in-screens .brand{margin-bottom:8px}
 .scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 0 6px;box-sizing:border-box}
 .scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
 .scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
-.scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none}
+.scr-id{font:500 13px var(--mono);color:var(--green);text-decoration:underline;padding:0;text-transform:none;flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scr-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px var(--sans);color:var(--ink);text-transform:none}
 .scr-n{flex:none;margin-left:auto}
 .scr-icons{flex:none;display:flex;align-items:center;gap:4px}
@@ -722,9 +722,16 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .sc-engines h3{margin:0;font:600 15px/1.4 inherit}
 .sc-engines-h span{font:400 12px "JetBrains Mono",ui-monospace,monospace;color:var(--muted)}
 .sc-engines tbody tr:last-child td{background:var(--wash);font-weight:600}
+.sc-measures tbody tr:last-child td{background:none;font-weight:inherit}
+.sc-measures td small,.sc-measures td b+small{display:block;color:var(--muted);font-size:11.5px;font-weight:400}
+.sc-measures td:first-child small{display:block}
+.sc-sort{all:unset;cursor:pointer;font-weight:600;display:inline-block;padding:2px 0}
+.sc-sort:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.sc-sort i{font-style:normal;font-size:.75em;color:var(--muted)}
+.sc-engines em[title]{cursor:help}
 .sc-engines>details{border-top:1px solid var(--line)}
 .sc-engines>details>summary{padding:9px 0;font-size:13px}
-@media(max-width:600px){.sc-grid{grid-template-columns:1fr;gap:8px}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid .sc-pair{gap:16px}.sc-grid .sc-pair strong+strong{padding-left:14px}.sc-engines{padding:12px 12px 4px}.sc-engines :is(td,th):first-child{min-width:120px}.sc-engines :is(td,th){min-width:64px;padding:8px 5px}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
+@media(max-width:600px){.sc-grid{grid-template-columns:1fr;gap:8px}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid .sc-pair{gap:16px}.sc-grid .sc-pair strong+strong{padding-left:14px}.sc-engines{padding:12px 10px 4px}.sc-measures :is(td,th){min-width:0;padding:8px 4px}.sc-measures table{table-layout:fixed}.sc-measures th:first-child{width:34%}.sc-measures :is(td,th):first-child{min-width:0}.sc-measures :is(td,th){overflow-wrap:anywhere}.sc-engines :is(td,th):first-child{min-width:120px}.sc-engines :is(td,th){min-width:64px;padding:8px 5px}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
 /* Leave room for the full bulk count with wider fallback fonts in the narrow desktop toolbar. */
 @media (min-width:821px) and (max-width:1120px){
   .toolbar>.tabs{gap:2px}

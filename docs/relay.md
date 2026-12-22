@@ -40,6 +40,7 @@ so the key is not hidden from agents: being named as an agent is the defence.
 ```
 python scripts/relay.py send <thread> "fix the findings, then report"
 python scripts/relay.py send <thread> "stop" --stop-order --why "the user asked"
+python scripts/relay.py --via codex reopen <thread>
 python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "size": "small"}'
 ```
 
@@ -69,16 +70,22 @@ own principal (`supervisor:<via>`), never as the user:
 
 | control | route | recorded as |
 | --- | --- | --- |
-| close / accept a thread as done | `/api/status` with `status: "done"` only (a `by: "you"` in the body is ignored) | `status-done` decision with `by: supervisor:<via>` and `via`; the closing measurement's actor is the supervisor |
+| close a thread | `/api/status` with `status: "done"` | `status-done` records the supervisor as the closing actor |
+| reopen one closed card | `/api/status` with `status: "need"` | `status-reopen` records the supervisor and driver name |
 | continue a thread | `/api/continue` | a `continue` message with `principal: supervisor:<via>`, `relay: <via>`; a `continue` decision with `by` |
 | switch its engine | `/api/threads/engine` (already a program route) | `engine` decision with `source` and `by: supervisor:<via>` |
+| stop a run | `/api/stop` | the stop hold carries `by: supervisor:<via>`; a Claude cloud thread's session gets the stop at once, recorded as a `cloud-stop` decision with `sent` |
 | retire a stuck cloud request | `/api/threads/cloud-request/abandon` | `cloud-request-abandoned` decision, the run receipt and the stop hold all carry `by: supervisor:<via>` |
 
 A relayed close is not the user's acceptance: it refuses (409) a running thread, one with a user message on its way,
 and one that waits to start (closing would discard it); it does not tell the orchestrator that the user answered. A
-relayed continue does not lift a hold the user set. Reopening a thread, bulk accept (`/api/accept-done`) and everything
-below stay the page's. An unsigned caller, a bad or used signature and an agent run presenting a signature are refused
-as on any other route.
+relayed continue does not lift a hold the user set. Bulk accept (`/api/accept-done`) stays with the page.
+
+Reopening starts a new episode on the same card. It preserves holds and history and sends no message.
+Use a separate send or continue request to start new work. Closed cards with only queued messages stay
+in Done. The server rejects a reopen on an open or running card, the orchestrator or a scheduled start
+with HTTP 409. It ignores `by: "you"` from a relay. Unsigned callers, invalid or reused signatures and
+Board agent processes cannot use these supervisor controls.
 
 ### Approving a held step in its own name
 

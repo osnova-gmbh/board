@@ -59,8 +59,11 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
     can't move between engines: the next run starts a fresh one on the new engine, which is handed where the thread
     stands and where the earlier agent's history is (runs.start_run). Returns '' when changed, else why not. Under the lock."""
     t = store.state["threads"].get(tid)
-    if not t or tid == "ORCH":
+    if not t:
         return "unknown thread"
+    if tid == "ORCH" and (t.get("cloud") or engine not in agents.OWN_RUNS):
+        return ("the orchestrator runs on this PC, on " + ", ".join(agents.OWN_RUNS)
+                + (": a cloud orchestrator is moved with its cloud setting" if t.get("cloud") else f" (not {engine})"))
     if t.get("kind") == "probe":
         return "a probe runs on the board's probe engine"
     if tid in store.procs or t.get("run") == "running":
@@ -68,6 +71,10 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
     if t.get("engine") == engine and (t.get("model") or "") == model:
         return ""
     was_cloud, old_engine = bool(t.get("cloud")), t.get("engine")
+    if old_engine != engine:
+        from . import continuity
+        continuity.keep_named(t)
+        model = model or (continuity.model_for(engine, t) if engine == engines.CLAUDE else "")
     if was_cloud and old_engine != engine:
         from . import cloud
         cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
@@ -76,6 +83,8 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
         if sid_field:
             t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
+    if tid == "ORCH":
+        t["orchListed"] = agents.orch_engines()       # a choice made now holds until the settings change
     _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
         from . import cloud
@@ -399,7 +408,7 @@ def ensure_orch() -> bool:
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
         "model": "", "effort": "high", "tier": "ultrafast",
-        "steering": True, "created": store.now(),
+        "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
     }
     from . import cloud
     if cloud.orch_where() == "cloud":
@@ -492,7 +501,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
-               admission: tuple[store.BoardStore, int] | None = None, **extra: Any) -> str:
+               admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -502,11 +511,16 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         raise ValueError("a thread's folder can't be a network path")
     # the engine the caller chose (checked already, see agents.pick_engine), else the board's default
     engine = engine or agents.threads_engine()
-    if not extra.get("cloud"):
+    if not cloud_launch:
         # Yellow/Red: a new thread starts on the next engine of the owner's order while its own is near its limit
         from . import quota
+        original = engine
         engine = quota.route(engine, "probe" if extra.get("kind") == "probe" else
-                             "review" if extra.get("kind") == "review" else "work")
+                             "review" if extra.get("kind") == "review" else "work", remote=bool(extra.get("cloud")))
+        if original != engine:
+            model = ""
+            if extra.get("cloud"):
+                extra["cloudProvider"] = engine
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:

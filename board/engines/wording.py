@@ -18,6 +18,8 @@ CODEX_TRY_AGAIN = re.compile(r"usage limit[^\"]*?try again at ([A-Z][a-z]{2} \d+
 SAYS_LIMIT = re.compile(r"(?i)usage limit|limit reached|rate limit")
 SAYS_USAGE_LIMIT = re.compile(r"(?i)usage limit")
 
+CLAUDE_MODEL = re.compile(r"\bclaude-[a-z]+-\d[\d-]*\b")       # the model a Claude notice names
+
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
     "claude": [
         ("limit", re.compile("(?i)" + _CLAUDE_LIMIT)),
@@ -25,7 +27,13 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
         ("quota", re.compile(r"(?i)\bcredit balance is too low\b")),
         ("auth", re.compile(r"(?i)\b(?:invalid api key|please run /login|oauth token (?:has )?expired|"
                             r"not logged in|authentication_error)\b")),
-        ("model", re.compile(r"(?i)\b(?:issue with the selected model|not_found_error\b.{0,60}\bmodel)\b")),
+        # the account may not use the model: Claude Code's notices, and the API's 404 and 400 (the cloud passes them on).
+        # Not a request the model declines, a policy message, an overload or a setting the model doesn't take
+        ("model", re.compile(r"(?i)\b(?:issue with the selected model|not_found_error\b.{0,60}\bmodel|model_not_found|"
+                             r"claude code [\d.]+ does not support this model|"
+                             r"claude \w+ is not available with the claude \w+ plan)\b|"
+                             r"\bmodel '[^']{1,80}' (?:not found|is not available|is restricted by your organization)\b|"
+                             r"\b400\b.{0,160}\b(?:model|claude-[\w.-]+)\b[^.]{0,40}? is (?:not available|unavailable)\b")),
     ],
     "codex": [
         ("limit", re.compile(r"(?i)\b(?:hit your (?:[\w-]+\s+){0,2}usage limit|usage[ _]limit[ _](?:reached|exceeded))\b")),

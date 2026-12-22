@@ -73,6 +73,24 @@ class Slots(unittest.TestCase):
             del store.procs["B0"]
             self.assertEqual(runs.free_slots(), ["T1"])
 
+    def test_a_pool_that_fills_on_the_way_does_not_hold_back_the_other_pools(self):
+        self.busy(15)                                    # one local slot free ...
+        thread("T1", slotWait={"msg": "m1", "since": "a"})
+        queued("T1", "m1")
+        thread("T2", cloud=True, cloudProvider="codex", slotWait={"msg": "m2", "since": "b"})
+        queued("T2", "m2")
+
+        def start(tid, msg):
+            if tid == "T1" and "B15" not in store.procs:   # ... which another run takes while T1 starts
+                thread("B15", run="running")
+                store.procs["B15"] = P()
+            self.fake_start(tid, msg)
+        with mock.patch.object(config, "setting", side_effect=lambda k, d: {"codex": 2} if k == "cloud_runs_max" else d), \
+                mock.patch.object(runs, "start_run", start):
+            self.assertEqual(runs.free_slots(), ["T2"])  # the cloud thread still starts
+        self.assertIn("slotWait", store.state["threads"]["T1"])   # T1 waits again for its local slot
+        self.assertEqual(self.started, ["T2"])
+
     def test_the_default_cap_is_sixteen_and_the_seventeenth_waits_with_a_note(self):
         self.assertEqual(runs.local_cap(), 16)
         self.busy(16)

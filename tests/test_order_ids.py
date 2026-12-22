@@ -3,7 +3,6 @@ DECISION; both carry a short id the agent reads and quotes, a repeat of an open 
 thread alone while the other's open item is on it, and sees it before it acts (the architecture review's H3).
 Run:  python -I tests\\test_order_ids.py
 """
-import io
 import json
 import os
 import pathlib
@@ -26,37 +25,22 @@ def stamp(ago_s=0):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def __init__(self, path, body, cookie=True, agent=""):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
-
-    def _agent(self):
-        return self._who
-
-    def _agent_refused(self, who, what):
-        pass
-
-    def _refuse(self, code, why):
-        self.out = (code, {"error": why})
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def post(path, body, **kw):
-    r = FakeRequest(path, body, **kw)
-    r.do_POST()
-    return r.out
+def _opts(path, body, cookie=True, agent=""):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def post(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = body
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 def decisions_log():
@@ -206,6 +190,18 @@ class Send(Base):
                          agent=intake.LANE)
         self.assertEqual(code, 409)
         self.assertIn("open order", out["error"])
+        self.assertEqual(len(self.open_msgs()), 1)
+        self.assertEqual(decisions_log()[-1]["decision"], "order-held")
+
+    def test_the_main_run_waits_for_the_intake_runs_order(self):
+        code, _out = post("/api/send", {"thread": "T01", "text": "Orchestrator: fix the tests"}, cookie=False, agent=intake.LANE)
+        self.assertEqual(code, 200)
+        first = self.open_msgs()[0]
+        self.assertEqual(first["decider"], "intake")
+        code, out = post("/api/send", {"thread": "T01", "text": "Orchestrator: repair the tests"}, cookie=False, agent="ORCH")
+        self.assertEqual(code, 409)
+        self.assertIn("open order", out["error"])
+        self.assertEqual(out["ref"], first["ref"])
         self.assertEqual(len(self.open_msgs()), 1)
         self.assertEqual(decisions_log()[-1]["decision"], "order-held")
 

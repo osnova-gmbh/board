@@ -60,7 +60,7 @@ Before requesting any new tests or external relays, every documented read-only d
 |---|---|---|
 | Remote Board env / config | `BOARD_URL`, `BOARD_REMOTE_CONFIG`, `~/.config/board/remote.json`, `~/.board/remote.json` | Unset (`NO_BOARD_ENV_VARS`) and `ENOENT` (`No such file or directory`). |
 | Local Board env / HTTP read-only routes | `BOARD_PORT`/`BOARD_DATA`/`BOARD_TOKEN`; `GET http://127.0.0.1:7820/api/state`, `/api/messages?thread=T708`, `/api/messages?thread=T683` | Unset; all three HTTP `GET` calls failed with **`curl` exit 7** (`Failed to connect to 127.0.0.1 port 7820: Couldn't connect to server`). |
-| Prior cloud session & upload paths | `/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/be874f94-77a5-48d5-aed3-198ca7babf12`, `/home/antigravity/upload` | `ENOENT` (`No such file or directory` — strict per-session VM isolation). |
+| Prior cloud session & upload paths | `/home/person/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/be874f94-77a5-48d5-aed3-198ca7babf12`, `/home/person/upload` | `ENOENT` (`No such file or directory` — strict per-session VM isolation). |
 | GitHub refs, PRs, issues, code search, gists, releases | `git fetch --all --prune`, `git ls-remote origin`, `gh api search/issues` (`is:pr` & `is:issue`) + `search/code` for `T708`, `22eb78c5d1`, `p1_p7_results`, `k5xfeo2q`, `T683`; `gh gist list`; `gh api repos/osnova-gmbh/board/releases` | `0` matches across all searches/gists/releases; only `refs/heads/research/t683-orch-audit-report` (this report branch) exists. |
 
 **Exact Existing Source Required for Each Missing Artifact (No New Probes Requested):**
@@ -290,6 +290,206 @@ This prompt text is injected even when ORCH runs on Codex or Cloud where `intake
 5. **Execute Slice 3 (P1/P2, via `design-board`):** Fix Screen mode `.scr-mine` merged-message vanishing & queue controls, Chat mode intake-active `"stopped"` bug, duplicate steered live lines, and mobile `.qb` touch targets with Playwright E2E regression tests.
 
 ## 7. T765 evidence integration and requirement mapping
+
+### Current evidence and recommendations
+
+Report and test evidence only. No application or prompt changes. Sections 1–6
+describe an earlier build. The Windows findings below supersede older access
+statements in this section. The [scenario ledger](t683-replay/README.md)
+separates controlled S1–S6 runs from authenticated trials.
+
+| Recommendation | Source at PR baseline 0ae4c58a | Evidence and limit |
+|---|---|---|
+| O1 preserve active work and prioritize one queued request | [web.py](../../board/web.py#L2563) calls `runs.kill_tree(p)`. [intake.py](../../board/intake.py#L265) checks `if not enabled() or not main_busy() or running():`. | [Occupied intake](t683-replay/host/occupied2/timeline.jsonl) ends stopped, answered, queued. Keep monitoring the remote turn until its outcome is known. |
+| O2 distinguish steering, fresh intake, waiting and explicit stop | [steer.py](../../board/steer.py#L35) requires `bool(t.get("runner")) and bool(t.get("steerDir"))`. [board.js](../../static/board.js#L2114) uses one `[data-qnow]` handler. | [Local steering](t683-replay/host/codex/end1440.png) answered both messages. The [cloud click](t683-replay/host/occupied2/click.json) returned stopped. |
+| O3 share queue actions and expose the reason for waiting | [board.js](../../static/board.js#L2328) renders `class="scr-mine" role="status"` with paragraphs. Chat has `data-qedit`, `data-qnow` and `data-del`. | Compare [Chat](t683-replay/host/occupied2/before1440.png) and [Screen](t683-replay/host/occupied2/before390.png). The [final warning](t683-replay/host/occupied2/settled390.png) coexists with a generic wait message. |
+| O4 enlarge phone controls and test wrapping | [board.css](../../static/board.css#L58) sets `.qb{width:20px;height:20px;`. | [Mobile sample](t683-replay/off/observations.json) supplies the baseline. The proposed 36 px is a design target. |
+| Describe actual context sharing in the prompt | [Prompt](../../prompts/orchestrator-prompt.md#L79) promises “as a fork of your conversation as it stands”. [intake.py](../../board/intake.py#L74) excludes `o.get("cloud") or engines.caps(eng).sid_field != "ccid"`. | [Cloud events](t683-replay/host/cloud1/events.json) show fresh intake. [Claude events](t683-replay/host/claude/events.json) show the attempted fork and failed fallback. No successful Claude answer was observed. |
+
+**Recovery limits.** None of 197 WebM paths scanned in the Board workspace
+matched any of the four original SHA-256 values. The count includes copies.
+The scan excluded Git internals, other worktrees, data, dependencies and
+type caches and encountered one directory access error. No filename matched
+the historical run ID in the scanned paths or local Git path history.
+Both expected run directory and log probes returned false at the paths tested.
+No unabridged command or result was recovered. This search cannot establish
+global absence, a harmless command, or remote cancellation. Keep the four
+original recordings and command receipt classified as unavailable. Claude
+access worked up to the quota response. No credential change is indicated.
+
+### Windows host supplement, 2026-12-20
+
+Observed on local checkout `d0bf5cff`, separate from the historical runs below.
+Two isolated server.py processes used fresh BOARD_DATA, local execution,
+intake and fork enabled, CI watching and self-update off. Playwright recorded
+1440×900 Chat and 390×844 Screen together. Send PINE42 in Chat, then request
+1–80 in words ending MAPLE43. While busy send BIRCH44 from Screen and CEDAR45
+from Chat. Times below are elapsed API observations from the first send,
+including polling delay. Both test servers were terminated after capture.
+
+* **Codex, loopback 49285.** Queued at 0.9 s, running by 17.4 s, answered
+  “PINE42” by 38.5 s. Both follow-ups went from steering to steered by
+  48.1 s. Chat showed separate replies “BIRCH44” and “CEDAR45” and the
+  main answer ending “eighty” and “MAPLE43”. Idle by 81 s. Screen showed
+  both replies with internal message IDs while the summary was pending.
+  This reproduces a startup delay and successful automatic steering.
+  No permanent stall, fork or forced interruption observed in this run.
+* **Claude, loopback 61488.** “You've hit your weekly limit · resets Dec 26,
+  11am (Europe/Berlin)”. At 12.5 s the main request was running, BIRCH44
+  in intake and CEDAR45 queued. CEDAR45 ran ahead of the retried BIRCH44,
+  which was queued at 28.4 s and running at 32.4 s. All four failed by
+  41.9 s. Intake assignment proves neither session inheritance nor success.
+  Screen listed three pending messages with no per-message controls while
+  Chat offered edit, send and remove on the waiting item. Both composers
+  remained visible. All eight PNGs inspected.
+
+Visual review sampled all four videos at ten-second intervals. The Codex
+phone view still shows the earlier PINE42 summary while the next requests
+are pending near 65 s. The pending list stays above the composer.
+Local evidence under `.host683/{claude,codex}/` includes busy and end PNGs
+at both widths and one WebM in each width directory. Keep private test data
+out of commits. WebM SHA-256 prefixes in desktop then phone order are
+`e0da885278dd1379`, `9a93ee69522e04d7` for Claude and
+`40d5ad6bfefd6dc3`, `095b2e61b458b562` for Codex.
+
+**Implications for sections 4–5.** In board/intake.py, fork_source rejects
+`o.get("cloud") or engines.caps(eng).sid_field != "ccid"`. A local Codex
+turn can accept live input independently of that Claude transcript check.
+Select delivery by active transport capability. Persist each message until
+acknowledged, use a separate fresh intake when forking is unavailable and
+safe, otherwise retain queue order. Require explicit interruption before
+stopping a turn. Show the same actions in both views. Only promise a fork
+in the prompt after the runner confirms one. These are recommendations.
+
+#### Authenticated Codex Cloud follow-up, 2026-12-20
+
+The two earlier permission timeouts cleared. Both commands below returned
+exit 0. The installed client advertises “--cloud” and “--env <ENV_ID>”.
+The diagnostic found the isolated database and recordings, a 64-byte
+Claude log and no matching error lines. No sign-in material was exported.
+
+```powershell
+.\.cloud-clients\codex-exec.exe cloud --help
+Get-ChildItem .host683 -Recurse -File | Select-Object -First 25 Name,Length; Get-Content .host683/claude/log -Tail 10 | ForEach-Object { if ($_ -match 'Error|Traceback|Serving|listening') { $_.Substring(0,[Math]::Min(100,$_.Length)) } }; git status -sb
+uv run python .host683/host683.py codex
+Get-Content .host683/cloud1/timeline.jsonl
+uv run python .host683/evidence.py
+foreach ($w in '1440','390') { $folder=".host683/cloud1/$w"; $video=(Get-Item "$folder/*.webm").FullName; ffmpeg -loglevel error -i $video -vf "fps=1/5,scale=-2:180,tile=4x4" -frames:v 1 "$folder/review.jpg" }
+```
+
+The last four commands also exited 0. The local harness now targets Cloud.
+It used fresh data at `.host683/cloud1/` (all paths below relative to it),
+http://127.0.0.1:56472, agents=codex, orch_where=cloud, default_where=local,
+both intake switches on, no explicit environment, no client provisioning.
+The test instance stopped after capture. Keep its private logs local.
+
+Both messages began “Read-only UI test. No tools, file access, dispatch, or actions. ”
+Chat sent “Write the numbers 1 to 30 in English then finish with MAPLE43.”
+Screen sent “Reply exactly BIRCH44.” during the main turn. Exact response
+strings from the two item.completed events, with JSON newline escapes:
+
+```json
+["One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\nNine\nTen\nEleven\nTwelve\nThirteen\nFourteen\nFifteen\nSixteen\nSeventeen\nEighteen\nNineteen\nTwenty\nTwenty-one\nTwenty-two\nTwenty-three\nTwenty-four\nTwenty-five\nTwenty-six\nTwenty-seven\nTwenty-eight\nTwenty-nine\nThirty\n\nMAPLE43","BIRCH44"]
+```
+
+* **Main cloud turn verified.** `logs/ORCH-2c072644.jsonl` records
+  board.cloud with provider codex and a nonempty session, board.remote-request
+  pending true then false, turn.completed and board.finished. The launch
+  record is `runs/ORCH-2c072644/run.json`. These events do not prove a
+  remote shell command ran. None was requested.
+* **Fresh intake verified.** `decisions.jsonl` records intake-fork-fallback,
+  “the main run is not a local Claude run (cloud): the intake run is a
+  separate fresh run”, then intake-answered with fork=false.
+  `logs/ORCH_intake-3bcca2ff.jsonl` records Codex thread.started and
+  turn.completed without a board.cloud event. Do not count this as a second
+  authenticated cloud reply or steering into the original turn.
+* **Queue drained.** `timeline.jsonl` shows cloud=true throughout. Main queued
+  at 0.8 s, running by 3.7 s. Follow-up queued at 5.2 s, in intake by
+  12.8 s. Main idle and answered at 16.9 s with intake still active.
+  Both answered at 40.0 s. No permanent stall or cancellation here.
+* **Visual evidence.** `busy1440.png` shows three queue controls absent from
+  `busy390.png`. At completion `end1440.png` shows both answers and
+  “summarizing…” while `end390.png` still says “working now” and echoes the
+  request. Duration of that discrepancy unknown. Inspected all four PNGs
+  and five-second samples in `1440/review.jpg` and `390/review.jpg` from
+  `1440/page@0c4df48121e869cc1c3a136007671f1c.webm` and
+  `390/page@c7f87c23dd76fcb2cc85f5c7f8a356d3.webm`. `manifest.txt` lists
+  SHA-256 for both recordings, four PNGs and the API timeline.
+
+**Separate permission timeout.** The following supplemental repository
+inspection never executed. Class 1 local reads under the supplied policy.
+The PreToolUse hook reported “Nobody answered this step's card in time”.
+No denial reason or internal policy category was returned. No retry.
+This did not block the independently authorized cloud trial.
+
+```powershell
+(Get-Content board/cloud.py)[186..203]; (Get-Content board/runs.py)[532..552]; (Get-Content board/intake.py)[250..280]; rg -n 'cloud|--env' codex_cloud_runner.py | Select-Object -First 24; git diff --stat HEAD origin/research/t683-orch-replay -- docs/research/*audit.md; git ls-tree -r --name-only origin/research/t683-orch-replay docs/research/t683-replay | Select-Object -First 10; Get-ChildItem .host683 -Recurse -Filter *.webm | Resolve-Path -Relative; git remote | Select-Object -First 3
+```
+
+#### Authenticated Cloud interruption with occupied intake
+
+The supplemental source inspection above subsequently succeeded in parts.
+No new account access was needed. The earlier S5B archive failed before a
+provider session began. Use the [Windows evidence](t683-replay/host/manifest.json)
+for the signed-in runs. Paths in this subsection are relative to that manifest.
+The host checkout moved from d0bf5cff to 66c45ac9 during the investigation.
+The exact commit at interruption launch was not captured.
+
+Run `uv run python .host683/interrupt.py codex` from the repository root.
+The first attempt in `.host683/occupied` timed out looking for data-now
+before any click. The retained successful harness uses the visible Send now
+button. It asserts running, intake and queued immediately before the click.
+The isolated instance at http://127.0.0.1:57119 used the preceding Cloud
+settings. Test prompts had the same read-only prefix and these suffixes.
+
+1. Chat sent “Write the numbers 1 to 500 in English on separate lines then finish with PINE91.”
+2. Screen sent “Reply exactly BIRCH92.” The fresh intake began by 13.6 s.
+3. Chat sent “Reply exactly CEDAR93.” It was queued at 14.7 s.
+   The click returned HTTP 200 `{"ok":true,"stopped":true}`.
+   By 19.4 s the main run was idle and its message stopped.
+   Intake answered “BIRCH92” by 39.2 s. CEDAR93 stayed queued through
+   300 polls spaced at least 0.6 s apart and a further 20 s observation.
+
+See [click](t683-replay/host/occupied2/click.json),
+[transitions](t683-replay/host/occupied2/timeline.jsonl),
+[Chat](t683-replay/host/occupied2/1440.webm) and
+[Screen](t683-replay/host/occupied2/390.webm). Compare before, busy, end
+and settled PNGs at both widths. Screen says “Cloud request unresolved:
+the remote turn may still be running.” Chat attributes the stop to the user.
+Board stopped watching the remote task. Provider cancellation remains
+unproven. The unresolved request blocks resubmission, so “waits for the
+current run” hides the actual reason. Preserve this protection against
+duplicate work. The separate cloud1/end390.png “working now” observation
+was during summarization and establishes no lasting stale status.
+
+**Reproduction and limits.** Copy the harnesses from `t683-replay/host/`
+to a fresh `.host683/` under the test checkout and remove the final .txt
+extension. Use `uv sync --locked` with installed Playwright Chromium, signed-in
+clients and the Board cloud executable. Run each once with unused output
+folders. Recording begins before navigation. The Cloud harnesses are the exact
+successful scripts. The local script reconstructs the original prompts,
+settings and timing with the later sanitized timeline logger. The original
+local script was edited in place. Earlier Linux fixture harnesses were not
+recovered. The videos use width-based names and unchanged bytes.
+
+```powershell
+uv run python .host683/local_trial.py claude codex
+uv run python .host683/host683.py codex
+uv run python .host683/interrupt.py codex
+uv run python .host683/evidence.py
+uv run python .host683/pack.py
+```
+
+The [Claude events](t683-replay/host/claude/events.json) show six error
+results including both intake attempts. The decision log reports
+intake-fork, intake-fork-fallback and intake-failed. The weekly limit
+blocked both the fork and fresh retry. See [Screen](t683-replay/host/claude/390.webm).
+No additional login is required. Successful Claude generation is unverified.
+The earlier truncated cloudSteps command still lacks a complete receipt.
+`Test-Path -LiteralPath "$env:BOARD_DATA/logs/T683-22eb78c5d1.jsonl"`
+returned False. This establishes only absence at the tested path. The four
+historical WebMs remain missing. New recordings cannot establish the old
+command's effects or recover those bytes. No separate charge was reported.
 
 ### Provenance and passive verification
 
@@ -534,14 +734,24 @@ None of these fixes is built in this PR; T683 is a research thread.
   "you stopped this run." because the renderer keys only on `m.state==="stopped"` (`static/board.js:928`). It has no
   reason field to say Send now caused it.
 - **Proposed fix.**
-  1. In `/api/send-now`, when `steer.send_now()` returns False and `tid == "ORCH"`, run the intake branch of
-     `_orch_fast_route` with `immediate=True` (set `msg["intakeNow"]`, call `intake.offer(immediate=True)`) and return
-     `{"ok": true, "intake": true}`. Split that branch out of `_orch_fast_route` into one helper so both routes use
-     the same checks, and call `intake.can_intake()` outside `store.lock`, as `_orch_fast_route` already does.
-  2. Only when no intake lane can take it: return `409 {"needs_confirm": "stop"}` unless the body carries
+  1. After steering fails for ORCH, check capability outside the lock. Revalidate
+     message, run ID and hold under the lock. If intake is free, reserve the
+     target once and launch outside the lock. Report intake only after the
+     claim succeeds. Roll a failed launch back to queued with its reason.
+  2. **Occupied intake.** `board/intake.py` returns an empty list when
+     `not enabled() or not main_busy() or running()`. Persist the queued ID
+     with `intakeNow` and return HTTP 202 `{"queued":true,"reason":"intake_busy"}`.
+     Show “Next after intake” in both views. Never kill either run or create
+     a second intake. On release, failure or restart, recheck holds and
+     eligibility under lock. Claim the oldest prioritized ID once, without
+     merging unrelated messages. If the main turn already ended, use the
+     ordinary queue when safe. Preserve any unresolved remote request and
+     show the block until matching terminal evidence arrives. Honor deletion,
+     deduplicate repeated clicks and clear priority on claim or cancellation.
+  3. Only when intake is unavailable: return `409 {"needs_confirm": "stop"}` unless the body carries
      `"confirm": "stop"`. With confirmation, call `runs.stop_run(tid)` (soft stop and cloud stop file) instead of
      `kill_tree`, and set `cur["stopReason"] = "send-now"`.
-  3. In `static/board.js:928`, render `stopReason==="send-now"` as "stopped to send your next message now".
+  4. In `static/board.js:928`, render `stopReason==="send-now"` as "stopped to send your next message now".
 - **How to verify.**
   - Server test in `tests/test_steering.py`, next to `test_send_now_on_a_run_that_cant_take_input_keeps_the_old_way`
     (`tests/test_steering.py:120`). Use an ORCH `codex` run without a runner and a healthy local engine. Send now must
@@ -549,8 +759,10 @@ None of these fixes is built in this PR; T683 is a research thread.
     disabled must return 409 without a kill, and with `confirm` must go through `stop_run`. For a cloud thread, the
     stop file must be written and `kill_tree` not called within the grace period.
   - Live: rerun `t683-artifacts/staging-2026-12-19/probe_staging_recheck.py.txt` with `{"orch_intake": true}` and
-    with `false`. Pass means `s4b_after` shows `SLOW TAG4` still `running` and `TAG5` in `intake`, and the
-    screenshot has no "you stopped this run".
+    with `false`. With TAG4b already in intake, expect TAG4 running, TAG4b
+    in intake, TAG5 queued with priority and no stop. After release expect
+    exactly one TAG5 delivery, including a double click and a restart case.
+    With intake disabled expect confirmation and no stop until confirmed.
 
 #### O2 (P1): one ➤ for two different actions
 
@@ -636,3 +848,7 @@ BOARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome \
 
 The intake-on O1 row is new. It shows the P0 even when the intake lane is already running: `/api/send-now` never
 consults it (`board/web.py:2486-2512`).
+
+## 9. Replacement recordings and recovery checks
+
+See the [live replay ledger](t683-replay/README.md) for historical and staging videos, screenshots, state observations and the remaining access limits from section 7.

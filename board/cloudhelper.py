@@ -57,6 +57,17 @@ def ensure() -> str:
     return path
 
 
+def helper_python() -> str:
+    """Launch the stdlib-only helper directly so Popen owns the process that answers ping.
+
+    On Windows a venv's python.exe can be a redirector with a different PID. Killing
+    that launcher can leave the actual helper alive and still serving the old file.
+    """
+    if os.name == "nt":
+        return getattr(sys, "_base_executable", None) or sys.executable
+    return sys.executable
+
+
 def _keep() -> None:
     """Start the helper and start it again whenever it ends, ever later when it ends at once."""
     global _proc
@@ -66,7 +77,7 @@ def _keep() -> None:
         with _lock:
             path = _path
         try:
-            p = subprocess.Popen([sys.executable, "-I", str(config.HERE / SCRIPT), path, config.CLAUDE],
+            p = subprocess.Popen([helper_python(), "-I", str(config.HERE / SCRIPT), path, config.CLAUDE],
                                  cwd=str(config.HERE), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, creationflags=config.NO_WINDOW if os.name == "nt" else 0,
                                  env=config.clean_env(strip_session=True))

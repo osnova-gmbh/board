@@ -60,15 +60,23 @@ Bring current main into the fix or revert and wait for its own CI to go green. W
 
 ## Native cloud ownership
 
-Codex and Antigravity cloud runs do not emit terminal tool events. For an explicit
-PR link in their reply or a `MERGE REQUEST`, Board can instead record GitHub
-attribution in `data/own-branches/<thread>.json` and `decisions.jsonl`. It checks
-same-repository origin, the default target, an unprotected head, no conflicting
-thread claim, and the authenticated GitHub author or a thread ID branch slug.
-Both PR creation and every returned PR commit must postdate thread creation.
-GitHub does not expose branch creation time; missing timestamps or old commits
-fail closed rather than guessing ownership. Existing command-derived JSON lists
-remain readable; new attribution records preserve command-derived branches.
+For Codex and Antigravity, Board checks the latest GitHub activity on the exact
+branch. The signed-in account must own the PR and have pushed its head to this
+repository during the thread's native run. The PR and all returned commits must
+postdate thread creation. Both attribution and landing require the configured
+integration branch, or the default branch when no integration branch is configured.
+
+Together with that GitHub update, Board needs either a saved successful
+standalone `git push` of the branch from the same run, or, when command events
+are absent, the branch assigned before launch matched to the native session that
+completed and reported the head. A missing
+or failed command completion cannot stand in for a successful push. Board records evidence in
+`data/own-branches/<thread>.json` and `decisions.jsonl`. A PR link, author,
+date or branch name alone cannot establish ownership.
+
+When another thread already claims the branch, Board reports the conflict
+even if push evidence is missing. Leave both ownership records intact and
+use a fresh assigned feature branch from the requesting thread.
 
 Attribution alone does not queue a PR. A head-pinned merge request still needs
 repository authorization and green CI. Trunk receives `/trunk merge` (or

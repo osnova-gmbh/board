@@ -264,6 +264,11 @@ class Watch(unittest.TestCase):
                                           "answer": f"PR https://github.com/{REPO}/pull/95 is open."}],
                             "permissions": []})
         store.procs.clear()
+        from tests.claim_github import install
+        install()
+        from board import quiet
+        quiet.RESTARTING.set()
+        self.addCleanup(quiet.RESTARTING.clear)
         self.sent, self.failures = [], []
         self.main = {"id": "700", "status": "completed", "conclusion": "SUCCESS", "sha": "a" * 40, "url": "https://x/runs/700",
                      "title": "Merge pull request #94 from osnova-gmbh/feat/list", "workflow": "ci"}
@@ -293,7 +298,15 @@ class Watch(unittest.TestCase):
         ciwatch.FAILURE = failure
         ciwatch.BRANCHES = lambda tid: frozenset({"T5": {"feat/list"}, "T6": {"feat/ci-watch"}}.get(tid, set()))
         ciwatch.REPO_OF = lambda cwd: REPO if cwd == str(BOARD) else ""
-        ciwatch.threads.enqueue = lambda tid, text, **kw: self.sent.append((tid, text, kw))
+        def capture(tid, text, **kw):
+            with store.lock:
+                if kw.get("eligible") and not kw["eligible"]():
+                    return
+                if kw.get("on_admit"):
+                    kw["on_admit"]()
+                self.sent.append((tid, text, kw))
+
+        ciwatch.threads.enqueue = capture
         store.save_and_push = lambda: None
         store.log_decision = lambda d: None
         self.now = time.time()
@@ -319,10 +332,11 @@ class Watch(unittest.TestCase):
         self.assertIn("AssertionError: 1 != 2", sent)
         self.assertIn("Owner: T5 (fix the list)", sent, "the merged pull request's branch is T5's")
 
-    def test_a_red_main_nobody_owns_asks_for_a_fix_thread(self):
+    def test_a_red_main_nobody_owns_starts_one_fix_thread(self):
         self.main["title"] = "Merge pull request #3 from someone/else"
         self.red_main()
-        self.assertIn("no board thread: open a fix thread", self.look())
+        self.assertIn("Fix underway", self.look())
+        self.assertEqual(len([t for t in store.state["threads"].values() if t.get("repairClaims")]), 1)
 
     def test_the_same_failure_is_not_sent_twice(self):
         self.red_main()
@@ -514,7 +528,9 @@ class Watch(unittest.TestCase):
         self.look(10)
         self.look(15)
         self.assertIn("osnova-gmbh/zz-other main", store.state["ciWatch"]["open"])
-        store.state["threads"]["T8"]["status"] = "done"
+        for t in store.state["threads"].values():
+            if t.get("cwd") == "elsewhere":
+                t["status"] = "done"
         self.look(20)
         self.assertNotIn("osnova-gmbh/zz-other main", store.state["ciWatch"]["open"])
 
@@ -573,7 +589,7 @@ class Watch(unittest.TestCase):
         runs.insert(0, {"id": 49053184836, "status": "in_progress", "conclusion": "", "name": "checks",
                         "event": "push"})
         self.assertIsNone(self.look(5), "the newer merge's run still going: nothing to say")
-        runs[0].update(status="completed", conclusion="failure")
+        runs[0].update(status="completed", conclusion="failure", head_sha=SHA)
         self.assertIn(f"{REPO} main is red", self.look(10), "a real failure after it still goes out")
 
     def test_an_empty_failure_answer_is_asked_again(self):

@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      sweep_performance:
+        description: Compare sweep performance and run its file five times with four workers
+        type: boolean
+        default: false
+      baseline_ref:
+        description: Unchanged baseline commit or ref for the sweep comparison
+        type: string
+        default: staging
 
 concurrency:
   group: nightly-windows-${{ github.ref }}
@@ -14,9 +23,11 @@ permissions:
 
 jobs:
   tests:
+    if: github.event_name != 'workflow_dispatch' || !inputs.sweep_performance
     name: tests (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 30
+    # Full suites already take 26+ minutes; retain a bound with room for runner variance.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -25,4 +36,39 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: nightly-windows
       - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results.xml -p no:cacheprovider
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-full-suite-results
+          path: windows-results.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  sweep-performance:
+    if: github.event_name == 'workflow_dispatch' && inputs.sweep_performance
+    name: Sweep performance (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: sweep-performance-windows
+      - run: uv sync --locked --python 3.11
+      - name: Baseline, optimized timings, and five parallel runs
+        env:
+          SWEEP_BASELINE: ${{ inputs.baseline_ref }}
+        run: uv run python -I scripts/benchmark_pr_sweep.py --base "$env:SWEEP_BASELINE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sweep-performance-windows
+          path: .scratch/sweep-performance.json
+          include-hidden-files: true
+          retention-days: 7

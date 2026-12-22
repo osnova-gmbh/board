@@ -110,7 +110,8 @@ def test_live_markdown(tmp_path, width):
     state['permissions'] = []
     state['messages'] = [dict(id='markdown', thread='T509', state='answered', at='2026-01-01T00:00:00Z',
                               answeredAt='2026-01-01T00:01:00Z', text='# Request\n\n- Render this report', title='Markdown report',
-                              summary=MARKDOWN, answer=MARKDOWN),
+                              # A seeded subtitle keeps the board from asking a real model to rewrite this note at start.
+                              subtitle='Formatting sample', summary=MARKDOWN, answer=MARKDOWN),
                          dict(id='reply', thread='T509', state='steered', at='2026-01-01T00:02:00Z',
                               text='A follow-up', reply=MARKDOWN)]
     state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle', cwd=str(tmp_path))

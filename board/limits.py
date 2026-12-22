@@ -17,6 +17,7 @@ import calendar
 import re
 import time
 from typing import Any
+from . import retries
 from . import brakes, decisions, events, runs, status, store, textrules, threads
 from .engines import wording
 from .shapes import Message, Thread
@@ -127,6 +128,7 @@ def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str
     eng = continuity.account(continuity.engine_of(t)) if what == "run" else ""
     t["limit"] = {"until": until(when, engine=eng), "when": when, "msg": msg.get("id"), "what": what, "at": store.now(),
                   **({"engine": eng} if eng else {})}     # whose account the wait is for (threads.change_engine)
+    retries.record(t, "limit", "usage-limit", retries.count(t, "limit") + 1, t["limit"]["until"])
     if what == "decision":
         t["limit"]["decisionRevision"] = t.get("decisionRevision", 0)
     status.park(tid, t, msg, "the usage limit to reset" + ("" if when == "unknown time" else f" ({when})"),
@@ -166,6 +168,8 @@ def rests_in_a_row(tid: str, kind: str) -> int:
         # A delayed answer may be appended after the rest for a message sent before it.
         same_series = saved["user"] == _user_id(tid) or brakes.user_spoke_at(tid, store.state["messages"]) < saved["at"]
         return int(saved["count"]) if same_series else 0
+    if retries.count(t, kind):
+        return retries.count(t, kind)
     if kind in t.get("decisionRests", {}):
         return int(t["decisionRests"][kind])
     # Seed old threads from the available journal once. Further rests survive log rotation.
@@ -194,14 +198,16 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     if kind in CAPPED_RESTS and before >= BRAKE_RESTS_MAX:
         said = (f"the thread hit a brake {before + 1} times since the user last wrote" if kind == "brake"
                 else f"the thread rested {before + 1} times in a row on the same ground ({REST_WORDS.get(kind, kind)})")
-        handoff(tid, t, msg, f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
-                             "why it keeps looping, then continue, redirect or stop it", f"too many {kind} rests in a row",
-                from_agent=False)
+        item = (f"{said} ({textrules.short(why_text, 120)}); the board stopped letting it go on by itself: look at "
+                "why it keeps looping, then continue, redirect or stop it")
+        retries.exhaust(tid, t, msg, kind, kind, before + 1, item, f"too many {kind} rests in a row")
         return
+    if kind == "engine":
+        retries.reset(t, "decision")
     if kind == "brake":
         t["brakeRests"] = {"user": _user_id(tid), "count": before + 1, "at": store.now()}
-    elif kind in CAPPED_RESTS:
-        t.setdefault("decisionRests", {})[kind] = before + 1
+    if kind in (*CAPPED_RESTS, "restart"):
+        retries.record(t, kind, kind, before + 1, _stamp(until_s))
     urgent = before + 1 >= ESCALATE_AFTER
     again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
     t["limit"] = {"until": _stamp(until_s), "when": "", "msg": msg.get("id"), "what": what, "at": store.now(),
@@ -273,26 +279,28 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
         t["needs"] = blocked
         t.pop("limit", None)
         return False
-    tries = int(msg.get("retryTry") or 0)
-    if tries >= len(RETRY_SECS_RUN):
-        broke_off_again(tid, t, msg, tries + 1, why_text)
-        return True
-    until = time.time() + RETRY_SECS_RUN[tries]
+    floor = 0.0
     from . import cloud
     if t.get("cloud") and cloud.provider(t) == cloud.CLAUDE and not cloud.session(t):
         # the retry needs a new cloud session, so a launch slot: while the board's launch queue is backed off past the
         # usual wait, the retry waits for the queue instead of claiming one more slot behind it (19 Dec)
-        until = max(until, cloud.launch_queue_until())
-    rest(tid, t, msg, until, "retry", why_text, what="retry")
+        floor = cloud.launch_queue_until()
+    failure = "silence" if msg.get("stalled") else "cloud" if t.get("cloud") else "run"
+    attempt, due_at = retries.schedule_run(t, msg, failure, RETRY_SECS_RUN, floor)
+    if due_at:
+        rest(tid, t, msg, store.ts(due_at), "retry", why_text, what="retry")
+    else:
+        broke_off_again(tid, t, msg, attempt, why_text, failure)
     return True
 
 
-def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str) -> None:
+def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str, failure: str = "crash") -> None:
     """The board's own retries are used up: the run goes to the orchestrator's row as a board event (handoff), to
     look at why it keeps breaking off and continue it or route it. The thread counts as working. Under the lock."""
-    handoff(tid, t, msg, f"the run broke off {times} times in a row ({textrules.short(why_text, 140)}); the board "
+    retries.exhaust(tid, t, msg, "run", failure, times,
+                    f"the run broke off {times} times in a row ({textrules.short(why_text, 140)}); the board "
                          "stopped retrying: find out why, then continue it or route it",
-            "the board's automatic retries are used up", from_agent=False)
+            "the board's automatic retries are used up")
 
 
 def engine_rest_secs(tid: str) -> float:
@@ -325,8 +333,11 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
             moved_on = True
         if moved_on:
             t.pop("limit", None)
-        elif tid not in store.procs and (str(lim.get("until") or "") <= now or continuity.outage_back(lim, now)):
-            out.append((tid, dict(lim)))        # (an outage wait also ends once an engine of its order is in again)
+        elif tid not in store.procs and (str(lim.get("until") or "") <= now or continuity.outage_back(lim, now)
+                                         or (lim.get("prestart") and continuity.proven_in(str(lim.get("engine") or "")))):
+            # an outage wait also ends once an engine of its order is in again; a wait for one engine's reset once a run
+            # or a probe on it worked
+            out.append((tid, dict(lim)))
     return out
 
 
@@ -362,7 +373,7 @@ def resume_due(now: str | None = None) -> list[str]:
                     msg.pop(key, None)
                 msg["state"] = "queued"
             revision = t.get("decisionRevision", 0)
-            tries = int(msg.get("retryTry") or 0) + 1       # a run that broke off: which try the next one is
+            tries = retries.count(t, "run", int(msg.get("retryTry") or 0) + 1)       # a run that broke off: which try the next one is
         over = (f"the rest is over ({REST_WORDS.get(lim['rest'], lim['rest'])}): the board goes on" if lim.get("rest")
                 else "an engine of the thread's order is in again after the outage: the same message starts again"
                 if lim.get("outage") else "the usage limit's reset time has come: the board goes on")
@@ -394,12 +405,15 @@ def resume_due(now: str | None = None) -> list[str]:
                         or t.get("status") == "done" or t.get("waitFor") or status.asks_user(tid, t)
                         or t.get("decisionRevision", 0) != revision or (review_id and latest is not msg)):
                     continue
-                attempts = int(lim.get("attempts", 0)) + 1
-                if review_id and attempts >= BRAKE_RESTS_MAX:
-                    handoff(tid, t, msg, "The review verdict could not be decided after repeated attempts.",
-                            "review decision retries exhausted", from_agent=False)
+                attempts = retries.count(t, "redecide", int(lim.get("attempts", 0))) + 1
+                if attempts >= BRAKE_RESTS_MAX:
+                    retries.exhaust(tid, t, msg, "redecide", "redecide", attempts,
+                                    "The review verdict could not be decided after repeated attempts." if review_id else
+                                    "The board could not decide the answer after repeated attempts.",
+                                    "review decision retries exhausted" if review_id else "decision retries exhausted")
                 else:
                     t["limit"] = dict(lim, until=_stamp(time.time() + AGAIN_SECS), attempts=attempts)
+                    retries.record(t, "redecide", "redecide", attempts, t["limit"]["until"])
     if waiting:
         store.save_and_push()
         flush_rest_events()

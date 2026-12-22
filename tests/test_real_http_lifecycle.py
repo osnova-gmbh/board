@@ -31,7 +31,7 @@ def cleanup_board(directory):
             directory.cleanup()
             return
         except PermissionError as exc:
-            if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+            if getattr(exc, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
                 raise
             time.sleep(0.05)
 

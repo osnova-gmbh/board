@@ -12,14 +12,17 @@ import queue
 import re
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
 from board.engines.base import json_line, kill_child_tree
-from board import cloudturns, delivery
+# Importing delivery loads the server store and takes a SQLite write lock before submission.
+from board import cloudturns
 
 PROVIDER = "codex"
 
@@ -189,7 +192,7 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
 
 
 def _is_active_turn_refusal(text: str) -> bool:
-    return bool(text) and (delivery.REFUSAL in text or "remote thread already has an active turn" in text.lower())
+    return bool(text) and ("remote thread already has an active turn" in text.lower())
 
 
 def run(cfg: dict[str, Any]) -> int:
@@ -197,7 +200,19 @@ def run(cfg: dict[str, Any]) -> int:
         emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
         return 0
     try:
-        request = cloudturns.claim(cfg)
+        # Only retry the atomic reservation. Never retry a spawned cloud command.
+        for attempt in range(4):
+            try:
+                request = cloudturns.claim(cfg)
+                break
+            except OSError as exc:
+                if attempt == 3 or not _busy(exc):
+                    raise
+                emit({"type": "board.claim-wait", "attempt": attempt + 1})
+                time.sleep(0.25 * (attempt + 1))
+                if pathlib.Path(cfg["stop_file"]).exists():
+                    emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
+                    return 0
     except FileExistsError:
         path = pathlib.Path(cfg["request_guard"])
         note = ("Cloud request already collected or retired: repeated execution of the same Board message is blocked."
@@ -245,8 +260,26 @@ def run(cfg: dict[str, Any]) -> int:
         emit({"type": "result", "is_error": True,
               "result": "the run ended with an error: " + (reason or f"Codex cloud exited {result} without completing")})
         return result or 1
-    cloudturns.completed(request)
+    # The remote turn completed and its answer is relayed: only the local record is left. A board.db write lock
+    # (Board saving) must not turn paid, finished work into a failed run; the record is retried as the claim is,
+    # never the cloud command. If it still cannot be written the guard stays active and blocks any replay.
+    for attempt in range(4):
+        try:
+            cloudturns.completed(request)
+            return 0
+        except OSError as exc:
+            if attempt == 3 or not _busy(exc):
+                raise
+            emit({"type": "board.complete-wait", "attempt": attempt + 1})
+            time.sleep(0.25 * (attempt + 1))
     return 0
+
+
+def _busy(exc: OSError) -> bool:
+    """board.db was busy or locked by another writer (board/db.py wraps SQLite's error in an OSError)."""
+    cause = exc.__cause__
+    return (isinstance(cause, sqlite3.OperationalError)
+            and getattr(cause, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 
 
 def main() -> int:

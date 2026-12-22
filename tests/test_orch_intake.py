@@ -7,7 +7,6 @@ what waits together goes into one run, read as one request (a later message corr
 messages keep the main lane; the intake run's threads are its own batch, and the main run hears what it did, once.
 Run:  python -I tests\\test_orch_intake.py
 """
-import io
 import json
 import os
 import pathlib
@@ -27,30 +26,14 @@ from board import agents, batches, config, engines, intake, orch, permissions, r
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return "" if self.headers.get("Cookie") else None
-
-    def __init__(self, path, body, user=True):
-        raw = json.dumps({"via": "typed", **body}).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if user:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body, user=True):
-    r = FakeRequest(path, body, user)
-    r.do_POST()
-    return r.out
+    return _post(path, {"via": "typed", **body}, cookie=bool(user))
 
 
 class FakeProc:
@@ -93,7 +76,8 @@ class Base(unittest.TestCase):
             store.procs.clear()
         threads.ensure_orch()
         with store.lock:
-            store.state["threads"]["ORCH"].update(cwd=str(TMP), runId="main1")
+            # a local Claude orchestrator, as these tests describe: never the engine some settings file names
+            store.state["threads"]["ORCH"].update(cwd=str(TMP), runId="main1", engine=engines.CLAUDE)
 
     def tearDown(self):
         runs.start_run, runs.spawn, engines.get(engines.CLAUDE).args = self.saved["start_run"], self.saved["spawn"], self.saved["claude_args"]
@@ -418,9 +402,9 @@ class Plumbing(Base):
         self.busy()
         self.queue("x", age=40)
         intake.tick()
-        code, out = post("/api/perm/ask", {"thread": "ORCH", "run": intake.run_id()}, user=False)
+        code, out = _post("/api/perm/ask", {"thread": "ORCH", "run": intake.run_id()}, agent="ORCH")
         self.assertNotEqual(code, 403, out)
-        code, out = post("/api/perm/ask", {"thread": "ORCH", "run": "someoneelse"}, user=False)
+        code, out = _post("/api/perm/ask", {"thread": "ORCH", "run": "someoneelse"}, agent="ORCH")
         self.assertEqual(code, 403)
 
     def test_restart_gives_intake_messages_back(self):

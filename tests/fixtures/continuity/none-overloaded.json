@@ -1,0 +1,6 @@
+{
+ "engine": "claude",
+ "kind": "",
+ "source": "Claude Code's documented wording for an overloaded API (code.claude.com/docs/en/errors)",
+ "text": "API Error: Repeated 529 Overloaded errors. The API is at capacity. This is usually temporary. Try again in a moment."
+}

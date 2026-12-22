@@ -22,7 +22,10 @@ A Claude cloud thread runs in a Claude Code session on claude.ai. Its run on thi
 
 One process per board makes those reads for all its cloud runs (`cloud_helper.py`, kept by `board/cloudhelper.py`). It holds one `claude mcp serve` and calls the tool there directly: no Claude Code start, no model call and no start-up hooks per read. The board starts it with its first Claude cloud run, starts it again when it ends, and it ends with the board. Only a run that was given the same Claude Code as the helper asks it.
 
-- **Fallback.** A run that gets no answer from the helper makes the call the earlier way, with a short `claude -p` of its own. The one exception is a new session whose answer was lost: it is not made a second time, and the run ends with an error.
+Anthropic documents [running Claude Code as an MCP server](https://code.claude.com/docs/en/mcp#use-claude-code-as-an-mcp-server). Board discovers `RemoteTrigger` through `tools/list` and uses `tools/call` with `get_run_log`. The server command is documented. We have no published guarantee that every version or account exposes this tool or that manually archiving a session produces a particular HTTP status or event. Each runner requests its own log through the shared server.
+
+- **Archive detection.** A 4xx or 5xx log response explicitly saying the watched cloud session is archived ends the watch on that read. A successful log can quote the same text without ending the watch. The HTTP 410 test uses wording observed on a refused send. It simulates a read refusal. If the provider only stops adding events, the silence watchdog still applies.
+- **Fallback.** If the helper is unavailable, the tool is missing, or a log call loses its answer, the affected runner starts its own `claude -p` model call. This consumes model usage per fallback request. The runner tries the shared helper again on its next read. The one exception is a new session whose answer was lost: it is not made a second time, and the run ends with an error.
 - **Usage limit.** A read through the helper still works while the account is out, so it no longer tells. Before a new session is made, and when a session has shown nothing new for five minutes, the helper asks the account with one small model call, at most once in five minutes for all runs together. A limit notice there ends the run as before, and continuity moves the thread on.
 - **Silence.** The run writes a line only when its session shows something, or while the session's last event is under an hour old. A session silent for longer is closed by the run watchdog after its usual quiet time.
 - **Off switch.** `"cloud_helper": false` in `board-settings.json` makes every read start its own `claude -p` again.
@@ -82,7 +85,7 @@ Sources: [Codex with a ChatGPT plan](https://help.openai.com/en/articles/1136954
 
 Regression coverage uses isolated temporary data and deterministic CLI stand-ins. It checks placement, provider identity, incompatible session changes, launch/resume arguments, large Unicode messages, subscription-only authentication, failure reporting and pre-launch stopping. Live subscription execution requires the user's account and environment; stand-ins do not establish that a particular account currently has provider access.
 
-Live Antigravity verification on Windows on 14 December 2026 established new cloud creation, a returned reply, a follow-up command turn (`/home/antigravity`, `Linux`), and confirmed cancellation. The native history independently confirmed the remote terminal commands and interruption. Disposable Antigravity cloud environments were removed; the two local test records were kept at the user's request.
+Live Antigravity verification on Windows on 14 December 2026 established new cloud creation, a returned reply, a follow-up command turn (`/home/person`, `Linux`), and confirmed cancellation. The native history independently confirmed the remote terminal commands and interruption. Disposable Antigravity cloud environments were removed; the two local test records were kept at the user's request.
 
 Live Codex verification established cloud creation (`BOARD_CODEX_CLOUD_OK`) and a follow-up on the same cloud UUID returning `Linux` and `/workspace/osnova-gmbh/board`. The separate native client built successfully and all three Rust cloud-policy regression tests passed. The local requirements file was verified byte-for-byte unchanged, with `in_app_updates = false` still present. No separately billed API request was used.
 
@@ -90,12 +93,23 @@ The implementation and tested native client are preserved on an isolated local b
 
 ## Branch ownership evidence (T630)
 
-Native cloud merging requires a saved successful origin-push command from the requesting thread. PR authorship,
-commit/PR dates, branch names, initial branch declarations, answers and green checks do not prove that action.
-The native check reads Board's recorded `usage.jsonl` launch row (exact thread, run and repository, no guessed or
-backfilled context), then the corresponding `logs/<thread>-<run>.jsonl`. A command start and its matching successful
-completion must occur in that same log. Explicit cwd/`git -C` context must resolve to the recorded repository.
-A fork push URL, force push, dry run, compound command, missing completion or quoted/nested event cannot grant it.
+Native cloud merging requires GitHub's own record of the push plus evidence from the requesting thread's run. The
+latest update of the PR branch in GitHub's repository activity must be a push or branch creation by the signed-in
+account (which also authored the PR), on the exact ref, with the PR head as its result, inside one of this thread's
+native runs (between its recorded start and end, after the thread was created). Together with that record, one of
+these must hold for the same run:
+
+- a saved successful origin-push command for the branch, as below; or
+- the branch is the one Board assigned in that run's saved `run.json` before launch (`feature/<32 hex>`), and the
+  native session completed, reported that head and failed nowhere. Live native streams omit command steps (see
+  below), so this is how a native thread normally proves its push.
+
+PR authorship, commit/PR dates, branch names, a branch the agent chose itself, answers and green checks do not prove
+the push on their own. For the command path, the check reads Board's recorded `usage.jsonl` launch row (exact thread,
+run and repository, no guessed or backfilled context), then the corresponding `logs/<thread>-<run>.jsonl`. A command
+start and its matching successful completion must occur in that same log. Explicit cwd/`git -C` context must resolve
+to the recorded repository. A fork push URL, force push, dry run, compound command, missing completion or
+quoted/nested event cannot grant it.
 The existing trusted Board launch/log storage is the boundary; no arbitrary log upload or provider-history importer
 is introduced. This does not authenticate files forged by someone who can modify Board's trusted storage.
 
@@ -117,8 +131,8 @@ launch configuration contains no remote execution receipt.
 This isolated checkout contains no saved creation/push runs for T584 (board-app PR 11) or T911 (cogit-core PR 243).
 Their ownership remains an explicit evidence gap; neither is attributed by this repair. On the machine holding the
 trusted data, the normal native ownership check can recover matching saved receipts after this code is deployed.
-If receipts or their launch binding are absent, it fails closed: continue the same thread through a command-reporting
-runner, create and push a fresh feature branch carrying the task commits, then open its PR and wait for green.
+If neither proof matches, it fails closed: continue the same thread, push the task commits to the fresh feature
+branch Board assigns to its run (or use a command-reporting runner), then open its PR and wait for green.
 Selecting local execution remains the user's choice. Do not replay commands or edit ownership files to claim a branch.
 
 Behavioral verification uses actual Git creation and successful pushes to disposable bare repositories, with a

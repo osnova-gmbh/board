@@ -1,0 +1,16 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ CIWatch.test_transport_empty_failure_retries_then_caches_actual_jobs_and_log _
+tests/test_ci_watch_real.py:389: in test_transport_empty_failure_retries_then_caches_actual_jobs_and_log
+    self.assertEqual(self.watch._failure("acme/board-ci", "700"), ([], ""))
+E   AssertionError: Tuples differ: (None, '') != ([], '')
+E   
+E   First differing element 0:
+E   None
+E   []
+E   
+E   - (None, '')
+E   + ([], '')
+=========================== short test summary info ============================
+FAILED tests/test_ci_watch_real.py::CIWatch::test_transport_empty_failure_retries_then_caches_actual_jobs_and_log
+1 failed, 20 deselected in 1.04s

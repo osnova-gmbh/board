@@ -6,6 +6,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -127,7 +128,10 @@ def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[s
     return loaded
 
 
-load_dotenv()
+# BOARD_DOTENV=0: the folder's .env is not read (the test suite sets it, so a live board's own .env in the checkout,
+# such as Staging's BOARD_PAGE_FROM_DISK=1, never changes a test's result; 22 Dec: four page tests failed there only)
+if os.environ.get("BOARD_DOTENV") != "0":
+    load_dotenv()
 
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _FOLDER / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
@@ -172,9 +176,11 @@ def settings() -> dict[str, Any]:
 def setting(name: str, default: Any = None) -> Any:
     """One value from board-settings.json, read fresh (the user edits it while the board runs); default when the
     file or the value is missing. Personal values live there, not in the code:
+      board_name       public GitHub repair lease holder (default hostname)
       codex_model      the last-resort model Codex threads use ("" or missing: CODEX_MODEL)
       codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
+      models           {"small", "medium", "large", "hierarchical"}: Claude's model by the work's size; "large" also for the orchestrator, reviews, probes and threads without a size
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
@@ -191,6 +197,16 @@ def setting(name: str, default: Any = None) -> Any:
       windows_staging_verify  dict configuring bounded local Windows staging verification for cloud branches (staging_dir, enabled, auto_trigger, require_pass_for_merge, timeout_s, max_tests)"""
     v = settings().get(name)
     return default if v is None else v
+
+
+def repair_name(value: Any = "") -> str:
+    """The public identity shared by settings, GitHub comments and thread titles."""
+    name = value.strip() if isinstance(value, str) else ""
+    return re.sub(r"[^\w.-]", "-", name or socket.gethostname() or "board")[:48]
+
+
+def board_name() -> str:
+    return repair_name(setting("board_name"))
 
 
 def own_model(t: dict[str, Any] | None, engine: str) -> Any:
@@ -227,13 +243,62 @@ def codex_catalog() -> list[str]:
 CODEX_MODEL_LARGE = "gpt-6.3-astra"     # Codex's counterpart of Opus work (the orchestrator, reviews, large and hierarchical threads)
 CODEX_EFFORT_LARGE = "medium"
 CODEX_MODEL_SMALL = "gpt-6.1-sol"       # ... and of Sonnet work (small and medium threads)
-_refused: dict[str, float] = {}         # mapped Codex models the account refused in a real run -> when to try them again
+# the Claude model a run takes while the account refuses the newer one of its family
+CLAUDE_BEFORE = {"claude-opus-5-6": "claude-opus-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5"}
+_refused: dict[str, float] = {}         # mapped Codex and Claude models the account refused in a real run -> when to try them again
 REFUSED_SECS = 6 * 3600
+
+
+def _refused_file() -> pathlib.Path:
+    return DATA / "refused-models.json"
+
+
+def load_refused() -> None:
+    """The refusals a board before this start saw and that have not expired (REFUSED_SECS): a restart no longer asks the
+    account for a refused model again. Called once when this module loads."""
+    try:
+        raw = json.loads(_refused_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    now = time.time()
+    if isinstance(raw, dict):
+        for model, until in raw.items():
+            if isinstance(model, str) and isinstance(until, (int, float)) and not isinstance(until, bool) \
+                    and now < until <= now + REFUSED_SECS:
+                _refused[model] = float(until)
+
+
+def _save_refused() -> None:
+    now = time.time()
+    live = {m: u for m, u in list(_refused.items()) if u > now}
+    path = _refused_file()
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(live), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass                                 # the refusal still holds in this process
 
 
 def refuse_codex_model(model: str) -> None:
     """A real run said the account refuses this model: codex_pick takes the last-resort model until REFUSED_SECS pass."""
     _refused[model] = time.time() + REFUSED_SECS
+    _save_refused()
+
+
+def refuse_claude_model(model: str) -> bool:
+    """A real run said the account refuses this Claude model: claude_in takes the one before it until REFUSED_SECS
+    pass. True when that is news."""
+    news = _refused.get(model, 0) <= time.time()
+    _refused[model] = time.time() + REFUSED_SECS
+    _save_refused()
+    return news
+
+
+def claude_in(model: str) -> str:
+    """The Claude model itself, or the one before it in its family while the account refuses it."""
+    return CLAUDE_BEFORE.get(model, model) if _refused.get(model, 0) > time.time() else model
 
 
 def codex_mapped_models() -> set[str]:
@@ -467,10 +532,16 @@ def refused_exe(exe: str) -> str:
         return (f"{exe} is a .cmd/.bat script, which the board won't start (cmd.exe would read the message as commands). "
                 "Install the program's .exe, or set BOARD_CLAUDE to it.")
     return ""
-# every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv)
+# every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv).
+# --no-optional-locks: "git status" otherwise takes index.lock to save its refreshed index. Killed by a time limit or a
+# board stop meanwhile, it leaves the empty lock behind, and every later commit in that folder fails.
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
             "-c", "diff.external=", "-c", "core.pager=cat", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
-            "-c", "gpg.program=false", "-c", "core.sshCommand=false", "-c", "credential.helper=", "--no-pager"]
+            "-c", "gpg.program=false", "-c", "core.sshCommand=false", "-c", "credential.helper=", "--no-pager",
+            "--no-optional-locks"]
 
 
 NO_FAST = '{"fastMode": false}'   # never fast mode on board runs: it bills extra credits beyond the subscription (user, 3 Dec)
+
+
+load_refused()

@@ -65,26 +65,29 @@ def _upstream_branch() -> str:
     return _valid_branch(upstream.split("/", 1)[1])
 
 
-def target_branch() -> str:
-    """Resolve the branch this checkout tracks: explicit env/settings, checkout upstream, or BRANCH."""
+def target_branch(upstream: str | None = None, cfg: dict[str, Any] | None = None) -> str:
+    """Resolve the branch this checkout tracks: explicit env/settings, checkout upstream, or BRANCH. ``upstream``: the
+    checkout's upstream as already read (GET /api/health's snapshot); None reads it now (one git process). ``cfg``: the
+    board settings as already read; None reads them now."""
     env_branch = _valid_branch(os.environ.get("BOARD_SELF_UPDATE_BRANCH"))
     if env_branch:
         return env_branch
-    settings = config.setting("self_update", {})
+    settings = (config.settings() if cfg is None else cfg).get("self_update") or {}
     if isinstance(settings, dict):
         cfg_branch = _valid_branch(settings.get("branch"))
         if cfg_branch:
             return cfg_branch
-    upstream = _upstream_branch()
+    if upstream is None:
+        upstream = _upstream_branch()
     if upstream:
         return upstream
     return BRANCH
 
 
-def mode() -> str:
-    """Effective mode, including the legacy environment opt-in/disable."""
+def mode(cfg: dict[str, Any] | None = None) -> str:
+    """Effective mode, including the legacy environment opt-in/disable. ``cfg``: the board settings as already read."""
     override = os.environ.get("BOARD_SELF_UPDATE")
-    settings = config.setting("self_update", {})
+    settings = (config.settings() if cfg is None else cfg).get("self_update") or {}
     mode = settings.get("mode") if isinstance(settings, dict) else None
     if mode in ("off", "manual", "auto"):
         return "off" if mode == "auto" and override == "0" else mode
@@ -97,7 +100,7 @@ def enabled() -> bool:
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
     try:
-        r = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(REPO), *args], capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", creationflags=config.NO_WINDOW if os.name == "nt" else 0)
         return r.returncode, (r.stdout or "").strip() or (r.stderr or "").strip()
     except (OSError, subprocess.SubprocessError) as e:
@@ -363,11 +366,65 @@ def tick(now: float | None = None, force: bool = False) -> str:
     return apply(head, target, restart, now, force)
 
 
+SLOW_WHY = "this PC was too slow for the canary (it timed out three times): the commit is not marked bad"
 ROLLBACK_SHA = ""
 CANARY_SECONDS = 10.0
 HEALTH_TIMEOUT = 10.0
 PROBATION = 60.0
+CANARY_FLOOR = 12.0                                   # s: the probe's deadline never drops below this
+WORKTREE_SECONDS = 600.0                              # s: its own bound for the checkout, apart from the probe's deadline
+TIMEOUT_CAP = 3                                       # canaries that only ran out of time, on one commit, then the hold
+TIMEOUT_BACKOFF = 300.0                               # s before the second try; doubles for each further one
 _blacklist: set[str] = set()
+_timeouts: dict[str, tuple[int, float]] = {}          # commit -> (tries that ran out of time, time.time() of the last)
+_TIMEOUT_WHY = ("worktree: TimeoutExpired", "TimeoutError")   # how a canary that failed only on time reads in a log
+
+
+def canary_timeout() -> float:
+    """The probe's deadline: CANARY_FLOOR, or self_update.canary_timeout_s in board-settings.json when that is more."""
+    cfg = config.setting("self_update", {})
+    raw = cfg.get("canary_timeout_s") if isinstance(cfg, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != raw:
+        return CANARY_FLOOR
+    return max(CANARY_FLOOR, min(float(raw), 3600.0))
+
+
+def timed_out(why: str) -> bool:
+    """A canary reason that says the PC was too slow, not that the commit is bad (also how old log rows read)."""
+    return why.startswith(_TIMEOUT_WHY)
+
+
+def pc_fault(why: str) -> bool:
+    """Too slow, or the worktree could not be made at all: the PC's doing, not the commit's."""
+    return timed_out(why) or why.startswith("worktree: ")
+
+
+def _timeout_rows(target: str) -> tuple[int, float]:
+    """Tries on `target` that ran out of time, and when the last was, from the log and this process."""
+    n, last = _timeouts.get(target, (0, 0.0))
+    try:
+        with LOG.open(encoding="utf-8") as f:
+            for line in f:
+                with suppress(ValueError, TypeError):
+                    row = json.loads(line)
+                    if isinstance(row, dict) and row.get("event") == "canary-timeout" and row.get("new") == target:
+                        n, last = max(n, int(row.get("tries") or 0)), max(last, float(row.get("ts") or 0))
+    except OSError:
+        pass
+    _timeouts[target] = (n, last)
+    return n, last
+
+
+def too_slow(target: str) -> bool:
+    return _timeout_rows(target)[0] >= TIMEOUT_CAP
+
+
+def retry_in(target: str, now: float) -> float:
+    """Seconds until a commit whose canary ran out of time may be tried again (0: now)."""
+    n, last = _timeout_rows(target)
+    if not n or n >= TIMEOUT_CAP:
+        return 0.0
+    return max(0.0, last + TIMEOUT_BACKOFF * 2 ** (n - 1) - now)
 
 
 def rejected(target: str) -> bool:
@@ -379,7 +436,7 @@ def rejected(target: str) -> bool:
                     with suppress(ValueError):
                         row = json.loads(line)
                         if isinstance(row, dict):
-                            if row.get("event") == "canary-failed":
+                            if row.get("event") == "canary-failed" and not timed_out(str(row.get("why") or "")):
                                 _blacklist.add(str(row.get("new")))
                             elif row.get("event") == "auto-rollback":
                                 _blacklist.add(str(row.get("old")))
@@ -460,15 +517,18 @@ def _stop_canary(proc: subprocess.Popen[bytes]) -> None:
     proc.wait(timeout=5)
 
 
-def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
-    deadline = time.monotonic() + timeout_s
+def canary_check(target_sha: str, timeout_s: float | None = None) -> tuple[bool, str]:
+    """Try the commit in a detached worktree. Creating it has its own bound (WORKTREE_SECONDS); the probe's deadline
+    (timeout_s, default canary_timeout()) starts once the worktree exists."""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-canary-")).resolve()
     wt, data, err = tmp / "wt", tmp / "data", tmp / "stderr"
     proc = None
+    deadline = 0.0
     try:
-        rc, why = _git("worktree", "add", "--detach", str(wt), target_sha, timeout=_remaining(deadline))
+        rc, why = _git("worktree", "add", "--detach", str(wt), target_sha, timeout=WORKTREE_SECONDS)
         if rc:
             return False, f"worktree: {why[:200]}"
+        deadline = time.monotonic() + (canary_timeout() if timeout_s is None else timeout_s)
         data.mkdir()
         if config.STATE_FILE.is_file():
             with store.lock:
@@ -508,6 +568,9 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
         return True, ""
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"
+        if (deadline and isinstance(exc, (OSError, http.client.HTTPException)) and not isinstance(exc, TimeoutError)
+                and time.monotonic() >= deadline):
+            reason = f"TimeoutError: {reason}"        # the deadline cut the connection (_expire): it ran out of time
         if err.exists():
             with suppress(OSError):
                 lines = err.read_text(encoding="utf-8", errors="replace").strip().splitlines()
@@ -521,7 +584,7 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
         finally:
             removed = False
             try:
-                removed = _git("worktree", "remove", "--force", str(wt))[0] == 0
+                removed = _git("worktree", "remove", "--force", str(wt), timeout=WORKTREE_SECONDS)[0] == 0
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
                 if removed:
@@ -633,7 +696,25 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
     if rejected(target):
         _set("held", "this commit failed its health check", target)
         return "held"
+    if too_slow(target):
+        _set("held", SLOW_WHY, target, True)
+        return "held"
+    wait = retry_in(target, time.time())
+    if wait > 0:
+        _set("waiting", f"the canary ran out of time on this commit: trying again in {int(wait // 60) + 1} min", target)
+        return "waiting"
     ok, reason = canary_check(target)
+    if not ok and pc_fault(reason):
+        from . import events
+        n = _timeout_rows(target)[0] + 1
+        _timeouts[target] = (n, time.time())
+        log({"event": "canary-timeout", "old": head, "new": target, "why": reason, "tries": n, "ts": time.time()})
+        if n >= TIMEOUT_CAP:
+            _set("held", SLOW_WHY, target, True)
+            events.record_event("BOARD", "blocked", f"Update {target[:12]}: {SLOW_WHY}", level="now")
+            return "held"
+        _set("waiting", f"the canary ran out of time ({n} of {TIMEOUT_CAP}): trying again later", target)
+        return "waiting"
     if not ok:
         from . import events
         _blacklist.add(target)
@@ -786,42 +867,13 @@ def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
 
 
 _health_git_lock = threading.Lock()
-_health_git_cache: tuple[str, tuple[int, int], float, tuple[str, str, bool]] | None = None
+# (repo, monotonic time, (folder, branch, dirty), upstream branch): what GET /api/health shows of the checkout
+_health_git_cache: tuple[str, float, tuple[str, str, bool], str] | None = None
+_health_refreshing = threading.Event()     # one background refresh at a time
 
 
-def _git_stat_sig(repo: pathlib.Path) -> tuple[int, int]:
-    git_dir = repo / ".git"
-    if git_dir.is_file():
-        # Linked worktree: .git is a file pointing to the gitdir; use its mtime and repo dir mtime.
-        try:
-            st = git_dir.stat()
-            return (int(st.st_mtime_ns), int(st.st_size))
-        except OSError:
-            return (0, 0)
-    sig0 = sig1 = 0
-    try:
-        sig0 = int((git_dir / "HEAD").stat().st_mtime_ns)
-    except OSError:
-        pass
-    try:
-        sig1 = int((git_dir / "index").stat().st_mtime_ns)
-    except OSError:
-        pass
-    return (sig0, sig1)
-
-
-def _health_git_status(*, max_age: float = 0.0) -> tuple[str, str, bool]:
-    global _health_git_cache
-    if not (REPO / ".git").exists():
-        return "", "", False
-    repo_key = str(REPO)
-    sig = _git_stat_sig(REPO) if max_age > 0 else (0, 0)
-    now = time.monotonic()
-    if max_age > 0:
-        with _health_git_lock:
-            cached = _health_git_cache
-            if cached is not None and cached[0] == repo_key and cached[1] == sig and now - cached[2] < max_age:
-                return cached[3]
+def _read_git_status() -> tuple[str, str, bool]:
+    """(HEAD commit, branch, dirty) of the checkout: one `git status` process."""
     rc, out = _git_safe("status", "--porcelain=v2", "--branch", "--untracked-files=no")
     folder = ""
     branch = ""
@@ -842,18 +894,87 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[str, str, bool]:
                 dirty = True
         if branch == "HEAD" and not folder:
             branch = ""
-    result = (folder, branch, dirty)
-    if max_age > 0:
-        with _health_git_lock:
-            _health_git_cache = (repo_key, sig, time.monotonic(), result)
-    return result
+    return folder, branch, dirty
+
+
+def _refresh_health_git() -> tuple[tuple[str, str, bool], str]:
+    """Read the checkout's status and upstream (two git processes) and keep them for GET /api/health."""
+    global _health_git_cache
+    status = _read_git_status()
+    upstream = _upstream_branch()
+    with _health_git_lock:
+        _health_git_cache = (str(REPO), time.monotonic(), status, upstream)
+    return status, upstream
+
+
+def _refresh_health_git_bg() -> None:
+    try:
+        _refresh_health_git()
+    except Exception as e:                    # never takes the board down; the last snapshot stays
+        print("health git status:", type(e).__name__, e, flush=True)
+    finally:
+        _health_refreshing.clear()
+
+
+def warm_health() -> None:
+    """At startup, off the request path: the first GET /api/health finds the checkout's status ready."""
+    if (REPO / ".git").exists() and not _health_refreshing.is_set():
+        _health_refreshing.set()
+        threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
+
+
+def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], str | None]:
+    """The checkout's (folder, branch, dirty) and its upstream branch for GET /api/health.
+
+    max_age 0 reads them now. With max_age > 0 (the HTTP path) no git process runs in the request once a snapshot
+    exists: a snapshot older than max_age is answered as it is and read again in the background. On Windows one
+    process start costs 0.5-1 s on a busy PC; the old cache also compared .git/index's time, which `git status`
+    itself rewrites, so every probe ran git again. The upstream is None when it was not read."""
+    if max_age <= 0:
+        if not (REPO / ".git").exists():
+            return ("", "", False), None
+        return _read_git_status(), None
+    with _health_git_lock:
+        cached = _health_git_cache
+    if cached is None and not (REPO / ".git").exists():
+        return ("", "", False), None
+    if cached is None or cached[0] != str(REPO):
+        if _health_refreshing.is_set():          # the startup read is under way: wait for it (once, at startup)
+            for _ in range(200):
+                time.sleep(0.05)
+                with _health_git_lock:
+                    cached = _health_git_cache
+                if cached is not None and cached[0] == str(REPO):
+                    break
+        if cached is None or cached[0] != str(REPO):
+            return _refresh_health_git()
+    # by age only: no file is looked at in the request (each stat hands the GIL over, and waits for it back behind
+    # whatever Python work runs)
+    if time.monotonic() - cached[1] >= max_age and not _health_refreshing.is_set():
+        _health_refreshing.set()
+        threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
+    return cached[2], cached[3]
+
+
+# Coalesce filesystem reads during bursts of probes. Save faults stay live.
+_health_disk: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
 
 
 def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
-    folder, branch, dirty = _health_git_status(max_age=max_age)
+    (folder, branch, dirty), upstream = _health_git_status(max_age=max_age)
     from . import storage
-    effective_mode = mode()
+    global _health_disk
+    cached = _health_disk
+    now = time.monotonic()
+    key = str(config.DATA)
+    if cached and cached[1] == key and now - cached[0] < min(max_age, 1.0):
+        cfg, pressure = cached[2:]
+    else:
+        cfg, pressure = config.settings(), storage.health_summary()
+        if max_age > 0:
+            _health_disk = (now, key, cfg, pressure)
+    effective_mode = mode(cfg)
     return {
         "ok": True,
         "port": config.PORT,
@@ -863,12 +984,12 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "branch": branch,
         "dirty": dirty,
         "selfUpdateMode": effective_mode,
-        "selfUpdateBranch": target_branch(),
+        "selfUpdateBranch": target_branch(upstream, cfg),
         "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
         "saveProblem": store.has_save_problem(),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
-        "storage": storage.health_summary(),
+        "storage": dict(pressure),
     }
 
 

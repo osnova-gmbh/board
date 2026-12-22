@@ -1,0 +1,5 @@
+{"type":"board.run","engine":"antigravity","model":"gemini-4-neon","effort":"high"}
+{"type":"board.cloud","provider":"antigravity","session":"session-agy-cloud","model":"gemini-4-neon"}
+{"type":"board.remote-request","pending":true}
+{"type":"result","is_error":false,"usage":{"input_tokens":42466,"output_tokens":2463,"cache_read_input_tokens":71266}}
+{"type":"board.remote-request","pending":false}

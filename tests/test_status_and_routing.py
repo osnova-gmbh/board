@@ -1,7 +1,6 @@
 """Thread status after a run, probe and review routing, option parsing and thread settings, with fake runs only.
 Run:  python -I tests\\test_status_and_routing.py
 """
-import io
 import json
 import os
 import pathlib
@@ -343,15 +342,24 @@ class OneAcceptButton(Base):
         self.assertEqual(t["lastDecision"]["kind"], "continue")
         self.assertIn("Execute the live end-to-end verification", store.state["messages"][-1]["text"])
 
-    def test_complete_rejected_for_only_fake_request_tests(self):
+    def check_verification_continues(self, admission):
         t = store.state["threads"]["T1"]
-        answer = DONE_ANSWER + "\nThe new tests only use FakeRequest and stubbed handlers."
+        answer = DONE_ANSWER + "\n" + admission
         m = self.msg(answer=answer)
         decisions.apply_decision("T1", t, m, textrules.parse_summary(answer),
                                  textrules.parse_decision("DECISION: complete\nREASON: goal reached"), store.now())
         self.assertFalse(t.get("complete", False))
         self.assertEqual(t["lastDecision"]["kind"], "continue")
         self.assertIn("SQLite database", store.state["messages"][-1]["text"])
+
+    def test_never_ran_live_trial_requires_continuation(self):
+        self.check_verification_continues("I never ran the live queue trial.")
+
+    def test_exclusively_mocked_checks_require_continuation(self):
+        self.check_verification_continues("I tested exclusively with mocks.")
+
+    def test_complete_rejected_for_only_fake_request_tests(self):
+        self.check_verification_continues("The new tests only use FakeRequest and stubbed handlers.")
 
     def test_late_summary_with_missing_trial_withdraws_complete_and_continues(self):
         t = store.state["threads"]["T1"]
@@ -369,28 +377,22 @@ class OneAcceptButton(Base):
         self.assertEqual(status.without_close([{"label": "Done"}, {"label": "go"}]), [{"label": "go"}])
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return ""
-
-    def __init__(self, path, body, token=True):
-        raw = json.dumps({"via": "typed", **body}).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}", **({"Cookie": f"{web.COOKIE}={config.SESSION}"} if token else {})}
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def post(path, body, token=True):
-    r = FakeRequest(path, body, token)
-    r.do_POST()
-    return r.out
+def _opts(path, body, token=True):
+    return locals()          # the old FakeRequest signature, kept so every call site reads the same
+
+
+def post(path, body, *_a, **_kw):
+    o = _opts(path, body, *_a, **_kw)
+    cookie = o.get("cookie", o.get("signed", o.get("user", o.get("token", True))))
+    agent = o.get("agent", "")
+    body = {"via": "typed", **body}
+    return _post(path, body, cookie=bool(cookie), agent=agent)
 
 
 class ProbeChanges(Base):
@@ -475,6 +477,15 @@ class Settings(Base):
     def test_agents_are_told(self):
         self.assertIn("never edit the board's data/state.json, never restart the board", prompts.RULES)
         self.assertIn("Board settings: mode acceptEdits", prompts.RULES)
+
+    def test_closed_thread_with_old_queued_notice_is_done_but_running_work_still_counts(self):
+        closed = {"id": "T985", "driver": "board", "status": "done", "run": "idle", "updated": store.now()}
+        notice = [{"id": "old", "thread": "T985", "state": "queued", "principal": "board", "text": "old notice", "at": store.now()}]
+        self.assertEqual(status.board_tab(closed, notice, []), "done")
+        self.assertEqual(status.board_tab(dict(closed, run="running"), notice, []), "working")
+        self.assertEqual(status.board_tab(dict(closed, status="need"), notice, []), "working")
+        waiting = [{"id": "p1", "thread": "T985", "state": "waiting"}]
+        self.assertEqual(status.board_tab(closed, notice, waiting), "need")
 
     def test_cloud_blocked_queued_thread_is_not_working_or_busy(self):
         from board import cloudturns, payload

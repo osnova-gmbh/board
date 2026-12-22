@@ -249,15 +249,21 @@ def _is_standalone_checkout(script_dir: pathlib.Path, ancestor_cwd: pathlib.Path
         if parent == cur:
             break
         cur = parent
+    return _is_board_environment(script_dir, root=root)
+
+
+def _is_board_environment(folder: pathlib.Path, root: pathlib.Path | None = None) -> bool:
+    """True when the folder is a configured Board installation (its .env, or its data lock outside the temp folder):
+    such a board, Staging's for one, is never a thread's test board, also when a thread works in that very folder."""
     try:
-        if (script_dir / ".env").is_file():
+        if (folder / ".env").is_file():
             return True
     except OSError:
         return True
     temp = _real(root or temp_root())
-    if not _inside(script_dir, temp):
+    if not _inside(folder, temp):
         try:
-            if (script_dir / "data" / "board.lock").is_file():
+            if (folder / "data" / "board.lock").is_file():
                 return True
         except OSError:
             return True
@@ -281,12 +287,13 @@ def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, An
         best = ("", 0)
         for t_id, t in (state.get("threads") or {}).items():
             cwd = str(t.get("cwd") or "")
-            if not cwd:
-                continue
+            if not cwd or t.get("cloud"):
+                continue                                   # a cloud thread runs in the cloud: no process here is its own
             real_cwd = _real(pathlib.Path(cwd))
             if not _inside(script.parent, real_cwd):
                 continue
-            if real_cwd != script.parent and _is_standalone_checkout(script.parent, real_cwd, root=root):
+            if (_is_standalone_checkout(script.parent, real_cwd, root=root) if real_cwd != script.parent
+                    else _is_board_environment(script.parent, root=root)):
                 continue
             if len(cwd) > best[1]:
                 best = (t_id, len(cwd))
@@ -356,6 +363,21 @@ def _gone_within(pid: int, secs: float) -> bool:
         if time.monotonic() >= end:
             return False
         time.sleep(0.1)
+
+
+# Windows lets go of a dead process's file locks some time after the process has ended ("the time it takes ... depends
+# on available system resources", LockFileEx): a board reported gone can hold its data folder's lock a little longer.
+LOCK_RELEASE_S = 10.0
+
+
+def _released(folder: pathlib.Path, secs: float) -> bool:
+    """The stopped board's data-folder lock is let go within secs: only then is its folder no longer in use."""
+    end = time.monotonic() + secs
+    while _lock_held(folder):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _alive(pid: int) -> bool:
@@ -591,6 +613,8 @@ def run_once(
                         still.add(b["folder"])
                     continue
             gone = [_stop(q, b["started"].get(q)) for q in b["pids"]]   # the board and any server its launcher started
+            if all(gone) and b["folder"] and not _released(pathlib.Path(b["folder"]), LOCK_RELEASE_S):
+                still.add(b["folder"])                         # stopped, but its folder still reads as in use: kept
             if all(gone):
                 stopped.append({k: b[k] for k in ("pid", "port", "thread", "stop")})
             elif b["folder"]:
@@ -660,6 +684,8 @@ def disk_pressure_tick(now: float | None = None) -> dict[str, Any]:
 
 def loop() -> None:
     """The board's own thread for this: a round can take minutes on a full temp folder."""
+    from . import stray_servers
+    stray_servers.scan()
     time.sleep(FIRST_AFTER_S)
     while True:
         try:

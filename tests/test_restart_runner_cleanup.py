@@ -68,11 +68,11 @@ def start_runner(case):
         t = case.state()["threads"]["C1"]
         if t.get("pid") and t.get("runId"):
             log = case.data / "logs" / f"C1-{t['runId']}.jsonl"
-            if log.is_file() and "tick 1" in log.read_text(encoding="utf-8"):
+            if log.is_file() and "tick 1" in log.read_text(encoding="utf-8", errors="replace"):
                 return t
         return None
 
-    thread = case.wait_for(running, SEND_TIMEOUT_S, "the real test runner's first output")
+    thread = case.wait_for(running, max(120, SEND_TIMEOUT_S), "the real test runner's first output")
     cfg = pathlib.Path(thread["steerDir"]).parent / "run.json"
     assert cfg.resolve().is_relative_to(case.data_root)
     assert json.loads(cfg.read_text(encoding="utf-8"))["argv"][0] == env["BOARD_CLAUDE"]

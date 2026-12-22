@@ -17,6 +17,7 @@ from typing import Any, TypeGuard
 from . import config, db as board_db
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
+NO_SESSION = "Cloud launch interrupted: no session ID received. Waiting for the observation window to expire."
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
         "Submission is blocked until a supported observer verifies a matching remote result.")
 
@@ -506,6 +507,9 @@ def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
         return ""
     path = guard(tid)
     if has_guard(path):
+        record = get_guard(path)
+        if record and not record.get("session") and not thread.get("cloudSid"):
+            return NO_SESSION
         return WAIT
     if message and seen(path, message):
         return "Cloud request already collected/retired or replay history unavailable: submission of this Board message is blocked."
@@ -631,7 +635,7 @@ def request_info(tid: str) -> dict[str, Any]:
         version = guard_version(path)
         row = _store_for(path).get_active_cloud_guard(path.name)
         if row is not None:
-            out.update(available=True, version=version)
+            out.update(available=True, version=version, created_at=row["created_at"])
             try:
                 record = json.loads(row["payload_json"])
             except ValueError:
@@ -663,13 +667,19 @@ def request_info(tid: str) -> dict[str, Any]:
     return out
 
 
+def may_abandon(by: Any) -> bool:
+    """Only the user (the page) or a verified supervisor relay may retire a cloud request (board/db.py
+    finish_abandon_cloud_guard checks the same)."""
+    return by == "user" or str(by or "").startswith("supervisor:")
+
+
 def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", by: str = "user") -> str:
     """The page's action, or a verified relay's in its own name (by "supervisor:<via>", board/web.py RELAY_ACTIONS).
     Under store.lock; retire locally, hold, and never submit/cancel.
 
     Permanent message tombstones prevent replay. The archived receipt records unknown remote status.
     """
-    from . import cloud, holds, store
+    from . import cloud, store
     t = store.state["threads"].get(tid)
     if not t or not t.get("cloud") or cloud.provider(t) != "codex":
         return "no native Codex cloud thread"
@@ -703,8 +713,31 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
     mids = {str(m["id"]) for m in messages if m.get("id")}
     if record.get("message"):
         mids.add(str(record["message"]))
-    if by not in ("user", "decision engine") and not by.startswith("supervisor:"):
-        return "only the page, a verified relay or the decision engine (stale requests) abandons a cloud request"
+    if by != "user" and not by.startswith("supervisor:"):
+        return "only the page or a verified relay can manually abandon a cloud request"
+    try:
+        staged = _store_for(path).staged_cloud_abandons(path.name, _hash(expected_run))
+    except (OSError, ValueError):
+        return "the request changed while it was inspected"
+    if staged:
+        # An earlier abandonment of this run was saved but stopped before its guard was released (a failed save,
+        # a restart): its audit (who, why, the hold before it) and its tombstones stand. The repeat completes it, and
+        # fences the thread's messages that came since as well.
+        first = staged[0]["record"]
+        mids |= set(map(str, first.get("blocked_messages") or []))
+        audit = dict(first, blocked_messages=sorted(mids))
+        if not may_abandon(first.get("by")):
+            # staged by a party that may not retire a request (the decision engine did, before that was taken
+            # back): it could never finish on that party's word. This request is the authority now; the audit keeps
+            # who staged it, and why
+            audit.update(by=by, staged_by=first.get("by"), authorized_at=store.now())
+        _store_for(path).stage_abandon_cloud_guard(
+            tid, path.name, expected_run, _hash(expected_run), audit, sorted(mids))
+        _hold_abandoned(tid, t, audit, mids)
+        store.log_decision({"thread": tid, "decision": "cloud-request-abandon-resumed", "source": by, "by": by,
+                            "run": expected_run, "remote_status": "unknown",
+                            **({"staged_by": audit["staged_by"]} if "staged_by" in audit else {})})
+        return ""
     record.update(status="abandoned", remote_status="unknown", by=by, at=store.now(), reason=why,
                   previous_hold=t.get("hold"), blocked_messages=sorted(mids))
     # The audit and tombstones are durable in board.db BEFORE releasing admission protection.
@@ -712,18 +745,26 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
         tid, path.name, expected_run, _hash(expected_run), record, sorted(mids), damaged=bool(info.get("damaged")))
     store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": by, "by": by,
                         "run": expected_run, "session": record.get("session"), "remote_status": "unknown", "reason": why})
+    _hold_abandoned(tid, t, record, mids)
+    return ""
+
+
+def _hold_abandoned(tid: str, t: dict[str, Any], record: dict[str, Any], mids: set[str]) -> None:
+    """The board's half of an abandonment: a stop hold in the abandoning party's name and the thread's waiting
+    messages stopped (only those the abandonment names). Under store.lock."""
+    from . import holds, store
+    by = str(record.get("by") or "user")
     if not t.get("hold") or t["hold"].get("by") != "user":
         holds.put(tid, t, "native cloud request abandoned locally; remote status unknown", by, stop=True)
     else:
         t["hold"] = dict(t["hold"], stop=True)
-    for msg in messages:
-        if msg.get("state") in ("queued", "pending", "steering"):
+    for msg in store.state["messages"]:
+        if msg.get("thread") == tid and str(msg.get("id")) in mids and msg.get("state") in ("queued", "pending", "steering"):
             msg.update(state="stopped", remoteAbandoned=True)
     t.pop("limit", None)
     t.pop("autoContinue", None)
     t.pop("cutOff", None)
     t["needs"] = "Request abandoned locally; remote status unknown. The thread remains on hold."
-    return ""
 
 
 def finish_abandon(tid: str, expected_run: str) -> str:
@@ -738,6 +779,49 @@ def finish_abandon(tid: str, expected_run: str) -> str:
         return _store_for(path).finish_abandon_cloud_guard(path.name, expected_run, _hash(expected_run))
     except (OSError, ValueError):
         return "abandonment could not finish; admission remains blocked"
+
+
+def resume_abandons() -> list[str]:
+    """At start: finish every abandonment that was saved in board.db but stopped before its guard was released (the
+    save of its stop hold failed, or the board ended in between). The hold is put again and saved first, as the page's
+    request does. Only the guard of the abandoned run itself is released: a thread whose active guard belongs to
+    another (newer) run, or that runs again, is left as it is, and so is one staged by a party that may not retire a
+    request (it waits for the page's or a supervisor's repeat). Not under store.lock."""
+    from . import cloud, store
+    try:
+        staged = _store_for().staged_cloud_abandons()
+    except (OSError, ValueError):
+        return []
+    done = []
+    for row in staged:
+        record = row["record"]
+        tid, run = str(record.get("thread") or ""), str(row["run_id"] or "")
+        path = guard(tid)
+        if not tid or not run or path.name != row["thread_hash"] or record.get("run") != run:
+            continue
+        if not may_abandon(record.get("by")):
+            continue                                     # staged on a word that cannot retire it: waits for a person
+        try:
+            active = get_guard(path)
+        except (OSError, ValueError):
+            continue
+        if not active or active.get("run") != run:
+            continue                                     # released already, or a newer run's guard: never touched
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if (not t or not t.get("cloud") or cloud.provider(t) != "codex" or tid in store.procs
+                    or t.get("run") == "running"):
+                continue
+            _hold_abandoned(tid, t, record, set(map(str, record.get("blocked_messages") or [])))
+        store.save_and_push()
+        store.flush()
+        with store.lock:
+            why = finish_abandon(tid, run)
+        if not why:
+            done.append(tid)
+            store.log_decision({"thread": tid, "decision": "cloud-request-abandon-resumed", "source": "board",
+                                "by": record.get("by"), "run": run, "remote_status": "unknown"})
+    return done
 
 
 def release_guard(

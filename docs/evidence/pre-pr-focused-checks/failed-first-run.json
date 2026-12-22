@@ -1,0 +1,70 @@
+{
+  "schema": "pre-pr-evidence/1",
+  "result": "failed",
+  "reason": "pytest batch 1/1 (2 files) failed",
+  "base": {
+    "ref": "origin/staging",
+    "merge_base": "45fa97631b63439dbf52f303261e4d1a6b6b3824"
+  },
+  "head": "1a954628a960aaef81d7b2d4521929579f3541e6",
+  "key": {
+    "tree": "f8c31c685e17be44d517f776566104c8a3d1506d",
+    "base": "45fa97631b63439dbf52f303261e4d1a6b6b3824",
+    "os": "Linux-x86_64",
+    "python": "3.11",
+    "dependencies": "9f2696583122964a7d696a2d47ac4a3db6ad1bcb",
+    "selector": "focused-2",
+    "workflow": "78991a547c4f0765c224e8cdc0b7b67b21fe21da",
+    "mypy": "2.5.0"
+  },
+  "changed_files": [
+    "board/runs.py"
+  ],
+  "docs_only": false,
+  "docs_problems": [],
+  "full": false,
+  "selected_tests": [
+    {
+      "path": "tests/test_runs.py",
+      "blob": "6ded25d7c1010e3372677babb6be4e73de4fba29",
+      "why": [
+        "imports board.runs"
+      ]
+    },
+    {
+      "path": "tests/test_queue_delivery.py",
+      "blob": "305bc29914eb431a5a2f4fa60e12435ea64f25f9",
+      "why": [
+        "imports board.runs"
+      ]
+    }
+  ],
+  "browser_tests": [],
+  "signals": {
+    "modules": [
+      "board.runs"
+    ],
+    "routes": [],
+    "symbols": []
+  },
+  "manifest_digest": "22c1b79d6da0e59cd4ad3e734e00a1fa938b023ab4cbac75b94269deaad5f9ff",
+  "deferred_risks": [
+    "1 pytest warning(s) were raised: a pass does not explain them; read them above"
+  ],
+  "observations": {
+    "steps": [
+      {
+        "label": "pytest batch 1/1 (2 files)",
+        "returncode": 1,
+        "passed": 41,
+        "failed": 1,
+        "skipped": 0,
+        "warnings": 1,
+        "errors": 0,
+        "failed_ids": [
+          "tests/test_queue_delivery.py::test_decision_prompt_concurrency"
+        ]
+      }
+    ]
+  }
+}

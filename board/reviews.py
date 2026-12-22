@@ -207,6 +207,9 @@ def engine_fallback(
     providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
+    if sig and continuity.model_before(tid, rt, msg, sig):
+        rt["status"] = "working"
+        return True                    # the account refuses the model, not the engine: the review stays on Claude
     from_cloud = bool(rt.get("cloud"))
     src_cloud = cloud.provider(rt) if from_cloud else ""
     if sig and sig.get("kind") in continuity.KINDS:
@@ -227,7 +230,10 @@ def engine_fallback(
         index = order.index(old)
         candidates = [e for e in order[index + 1:] + order[:index] if e in candidates]
     new = next(iter(candidates), "")
+    from . import retries
     rt["engineTries"] = tried
+    retries.record(rt, "review", str((sig or {}).get("kind") or "review-failure"), len(tried),
+                   store.now() if new else "")
     if not new or (from_cloud and (new not in cloud.PROVIDERS or new == src_cloud)):
         if msg.get("account") or msg.get("limit") or msg.get("stalled") or (msg.get("answer") and not msg.get("brokeOff")):
             rt["reviewExhausted"] = True
@@ -286,11 +292,40 @@ def reusable_pass(t, msg, kind):
     return cloudmerge.approved(t, msg["recoveryRepo"], msg["recoveryPr"], msg["recoveryHead"])
 
 
+def automatic(msg) -> bool:
+    """A review the board or the orchestrator started by itself (the gate, the PR sweep, PR recovery), not one a person
+    asked for on the board."""
+    return bool(msg.get("auto") or msg.get("by_orch"))
+
+
+def fixture_work(t) -> bool:
+    """The thread's work is done by the zero-cost fixture agent (a benchmark or replay run, BOARD_FIXTURE_AGENT=1)."""
+    return str(t.get("engine") or "") == engines.FIXTURE
+
+
+def skip_fixture_review(tid, t, msg, kind) -> bool:
+    """An automatic review of fixture-agent work never starts: there is no real work to judge, and every reviewer
+    engine is a real, paid one (the fixture agent itself can't review). The gate counts the kind as accepted for this
+    work, so it doesn't ask again for the same run. Under the lock."""
+    if not (automatic(msg) and fixture_work(t)):
+        return False
+    why = f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine"
+    t.setdefault("gateAccepted", {})[kind] = {"by": "board", "at": store.now(), "why": why,
+                                              "work": (reviewgate.last_work(tid) or {}).get("id", "")}
+    msg.update(state="answered", answeredAt=store.now(), answer=why[0].upper() + why[1:] + ".")
+    return True
+
+
 def spawn_review(tid, msg, kind):
     """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
         t = store.state["threads"][tid]
         revision = t.get("decisionRevision", 0)
+        skipped = skip_fixture_review(tid, t, msg, kind)
+    if skipped:
+        store.log_decision({"thread": tid, "decision": "review-skipped", "review": kind, "reason": "fixture-agent work"})
+        store.save_and_push()
+        return ""
     if msg.get("recoveryHead"):
         diff = reviewgate.pr_diff(t["cwd"], str(msg["recoveryPr"]))
         if (diff.get("head") != msg["recoveryHead"] or str(diff.get("repo")).lower() != msg["recoveryRepo"]
@@ -341,18 +376,20 @@ def spawn_review(tid, msg, kind):
     with _created:
         _created.wait_for(lambda: key not in _creating)
         claims = store.state.setdefault("reviewClaims", {})
-        child = claims.get(key)
-        rt = store.state["threads"].get(child)
-        if not rt or rt.get("reviewClaim") != key:
-            # Also recognize a review started before claims were introduced.
-            child = None if msg.get("recoveryHead") else next((k for k, v in store.state["threads"].items()
-                          if v.get("reviewOf") == tid and v.get("reviewKind") == kind
-                          and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
-            rt = store.state["threads"].get(child)
+        # never two reviews of one kind running for one thread: a request joins the one that runs, before any saved
+        # claim is looked at. A thread restored to an earlier snapshot finds that snapshot's finished claim, and taking
+        # it first started a second reviewer beside the running one.
+        child = running_review(tid, kind)
+        rt = store.state["threads"].get(child) if child else None
         if not rt:
-            # never two reviews of one kind running for one thread: a second request joins the one that runs
-            child = running_review(tid, kind)
-            rt = store.state["threads"].get(child) if child else None
+            child = claims.get(key)
+            rt = store.state["threads"].get(child)
+            if not rt or rt.get("reviewClaim") != key:
+                # Also recognize a review started before claims were introduced.
+                child = None if msg.get("recoveryHead") else next((k for k, v in store.state["threads"].items()
+                              if v.get("reviewOf") == tid and v.get("reviewKind") == kind
+                              and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
+                rt = store.state["threads"].get(child)
         if rt and rt.get("reviewExhausted") and reviewgate.empty_key(kind, rt.get("reviewSeen")) != empty:
             rt = None
         if rt and not rt.get("reviewExhausted") and local and (rt.get("cloud") or rt.get("cwd", local) != local):
@@ -466,6 +503,31 @@ FINDING = re.compile(r"(\d+)\. \[(critical|high|medium|low)\] [^\s:]+:[1-9]\d* F
 CLOSING_TAIL = re.compile(r"(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):(\s.*)?", re.I)
 
 
+CLOUD_ROW = re.compile(r" +(?=\d+\. \[|(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|CONFIDENCE):(?: |$))")
+
+
+def restore_cloud_review(answer: str) -> str:
+    """Recover a final block from the single-line session log before validating it normally."""
+    if len(answer.splitlines()) != 1 or answer.count("VERDICT:") != 1:
+        return answer
+    prefix, _, body = answer.partition("VERDICT:")
+    if prefix:
+        # A flattened example or instruction must never become an approval. Require a
+        # sentence boundary or the session log's own message label before the block.
+        if not prefix.endswith(" "):
+            return answer
+        if body.startswith(" approve") and not (
+            prefix.rstrip().endswith((".", "!", "?")) or re.fullmatch(r"Message [a-zA-Z0-9_-]+: ", prefix)
+        ):
+            return answer
+        if not textrules._strip_quoted_blocks(prefix).strip() or any(
+            marker in prefix for marker in ("```", "~~~", "<<UNTRUSTED", "> ")
+        ):
+            return answer
+        prefix = prefix.rstrip() + "\n"
+    return prefix + "VERDICT:" + textrules._sub_outside_quotes(CLOUD_ROW, "\n", body)
+
+
 def verdict_block(answer: str) -> dict[str, str]:
     """Only the final unquoted block can authorize a pass. Every change is mandatory. The board's closing lines after
     it and blank lines inside it are left out; any other text after it voids it."""
@@ -523,7 +585,11 @@ def review_handback(rtid, t, msg):
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
     if t.get("reviewExhausted"):
-        t.update(status="need", complete=False, reviewDone=False, needs="All available reviewer engines failed. Retry this review.")
+        from . import retries
+        t.update(status="need", complete=False, reviewDone=False)
+        retries.exhaust(rtid, t, msg, "review", "review-failure", len(t.get("engineTries") or []) or 1,
+                        f"All reviewer engines failed for {t.get('reviewOf') or rtid}. Route the review.",
+                        "review engines exhausted")
     return t.get("reviewOf"), s
 
 
@@ -537,6 +603,20 @@ def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> b
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
             and (pt.get("status") != "done" or standalone)
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
+
+
+def _busy_since(parent: str, pt: Thread, revision: int) -> bool:
+    """The reviewed thread only went on working since the review started: more of its own turns came or are queued,
+    and nothing else changed (the same decision revision; no stop, question, wait, hold or close). Its findings then
+    go to it after that work instead of being dropped: every finding goes back to the building thread by itself."""
+    return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+                     or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
+            and pt.get("status") != "done")
+
+
+LATE_NOTE = ("These findings are from a review of this thread's earlier work: it went on working while the review ran. "
+             "Check each against your latest work and fix what still applies.")
 
 
 VERDICTS = re.compile(r"^(approve|changes-needed|blocked|ok|concerns|stop)$")
@@ -654,6 +734,9 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
     def eligible():
         return _can_return(parent, pt, pm, revision)
 
+    def busy():
+        return _busy_since(parent, pt, revision)
+
     user_only = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
     if user_only and not parts:
         with store.lock:
@@ -668,7 +751,7 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
         return
     if parts:
-        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask, eligible=eligible)
+        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask, eligible=eligible, busy=busy)
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
@@ -753,8 +836,9 @@ def without_user_steps(text, t):
     return fix, held
 
 
-def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
-    """Every finding goes to the still-eligible reviewed thread. A standalone review can reopen a done thread
+def send_findings(parent, rtid, kind, parts, ask="", eligible=None, busy=None):
+    """Every finding goes to the still-eligible reviewed thread, or, when it only went on working since (busy), to it
+    after that work, marked as findings on earlier work. A standalone review can reopen a done thread
     for fixes. A thread the board must not run (discarded, on
     hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
     A step in them that only the user may take is split off and named as theirs, so the rest is never held back with
@@ -776,8 +860,12 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
         pt = store.state["threads"].get(parent) or {}
         closed = bool(pt.get("discarded") or holds.hold_of(pt) or startwhen.waiting(pt))
         done = pt.get("status") == "done"
+        late = False
         if not closed and eligible and not eligible():
-            return False
+            if not (busy and busy()):
+                return False
+            late = True
+            text = LATE_NOTE + "\n" + text
 
     def admitted():
         reopens = not closed and done and pt.get("status") == "done"
@@ -794,7 +882,8 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              principal=f"thread:{rtid}", reviewFix=rtid, eligible=eligible, on_admit=admitted)
+                              principal=f"thread:{rtid}", reviewFix=rtid, eligible=busy if late else eligible,
+                              on_admit=admitted)
     if closed:
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
         threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "
@@ -880,8 +969,9 @@ def review_prompt(tid, msg, kind):
         *(fence.lines("Its earlier history (Claude, JSONL)", [str(hist)], mk) if hist else []),
         "Judge what is actually there (code, diffs, tests, configs, evidence), not the claims.",
         "The board sends findings automatically. Never send them yourself, never offer a button to send the findings.",
-        *(["The cloud cuts replies at 2000 characters. Keep the whole reply under 1500 characters. Return only the final block."] if rt.get("cloud") else []),
-        "Put any explanation and NEEDS YOU before the final block. End with exactly one plain line:",
+        *(["The cloud cuts replies at 2000 characters. Keep the whole reply under 1500 characters.",
+           "The cloud can remove line breaks. End any text before the verdict with a period."] if rt.get("cloud") else []),
+        "Put any explanation and NEEDS YOU before the final block. Begin that block with one plain line:",
         "VERDICT: approve | changes-needed | blocked (choose one value only).",
         "For approve, stop there. For changes-needed or blocked, append one or more numbered must-fixes,",
         "one per line starting at 1, each with severity [critical], [high], [medium] or [low], file:line and a",
@@ -939,8 +1029,10 @@ def start_review(tid, msg, kind):
         # always a Claude model: the review model when the thread names none (or another engine's), so a review the
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
-            model = agents.CLAUDE_OPUS
-        args = engines.get(engines.CLAUDE).review_args(model, effort)      # board/engines/claude.py
+            model = agents.claude_default()
+        model = config.claude_in(model)
+        system_prompt = agents.system_file(tid, rt, rt.get("runId") or msg["id"], rules_only=True)
+        args = engines.get(engines.CLAUDE).review_args(model, effort, system_prompt)      # board/engines/claude.py
     else:
         args = engines.get(engines.CODEX).review_args(rt, t, model, effort, "-")       # board/engines/codex.py
     runs.launch(tid, msg, args, t["cwd"], prompt)

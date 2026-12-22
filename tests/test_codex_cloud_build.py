@@ -1,6 +1,9 @@
 """The cloud-client build may normalize upstream workspace versions, never external dependency pins."""
 import importlib.util
 import pathlib
+import subprocess
+import sys
+import textwrap
 import tempfile
 import tomllib
 import unittest
@@ -105,6 +108,103 @@ class BuildFolders(unittest.TestCase):
         (self.root / ".cloud-clients" / builder.CLIENT_NAME).with_suffix(".failed").unlink()
         self.assertEqual(builder.ensure_installed(self.root)["status"], "installed")
         self.assertEqual(self.folders(), [])
+
+
+class BuildCommand(unittest.TestCase):
+    """Run main in a real process with tiny source/Rust fixtures instead of downloading and compiling Codex."""
+
+    def run_command(self, root, *, fail=False, work=None):
+        script = textwrap.dedent("""
+            import importlib.util
+            import pathlib
+            import subprocess
+            import sys
+            spec = importlib.util.spec_from_file_location("builder", sys.argv.pop(1))
+            builder = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(builder)
+            fail = sys.argv.pop(1) == "fail"
+
+            def source(folder):
+                locked = folder / "locked.rs"
+                locked.write_text("source fixture", encoding="utf-8")
+                locked.chmod(0o444)
+                return folder
+
+            def build(project, target):
+                subprocess.run([sys.executable, "-I", "-c", "import sys; sys.exit(23 if " + str(fail) + " else 0)"], check=True)
+                target.mkdir()
+                binary = target / builder.CLIENT_NAME
+                binary.write_bytes(b"fixture binary")
+                return binary
+
+            builder.rust_missing_reason = lambda: ""
+            builder.source = source
+            builder.build = build
+            builder.main()
+        """)
+        args = [sys.executable, "-I", "-c", script, str(HERE / "tools" / "build_codex_cloud_client.py"),
+                "fail" if fail else "success", "--dest-root", str(root), "--if-missing"]
+        if work is not None:
+            args += ["--work", str(work)]
+        return subprocess.run(args, capture_output=True, text=True, timeout=30)
+
+    def assert_no_success_report(self, result):
+        self.assertNotIn("Installed cloud-only client:", result.stdout)
+        self.assertNotIn("already installed:", result.stdout)
+        self.assertNotIn("were not changed", result.stdout)
+
+    def test_failed_process_and_cached_failure_exit_nonzero_and_clean_only_owned_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            foreign = root / ".scratch" / "codex-cloud-build-foreign"
+            foreign.mkdir(parents=True)
+            (foreign / "keep").write_bytes(b"keep")
+            first = self.run_command(root, fail=True)
+            self.assertEqual(first.returncode, 1, first.stderr)
+            self.assertIn("exit status 23", first.stderr)
+            self.assert_no_success_report(first)
+            self.assertEqual(list((root / ".scratch").iterdir()), [foreign])
+            destination = root / ".cloud-clients" / builder.CLIENT_NAME
+            marker = destination.with_suffix(".failed")
+            recorded = marker.read_bytes()
+            self.assertFalse(destination.exists())
+            second = self.run_command(root)
+            self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+            self.assertIn("previous build of these inputs failed", second.stderr)
+            self.assert_no_success_report(second)
+            self.assertEqual(marker.read_bytes(), recorded)
+            self.assertFalse(destination.exists())
+            self.assertEqual(list((root / ".scratch").iterdir()), [foreign])
+            self.assertEqual((foreign / "keep").read_bytes(), b"keep")
+
+    def test_success_installs_then_reuses_client_with_zero_exit_and_no_build_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            first = self.run_command(root)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("Installed cloud-only client:", first.stdout)
+            self.assertEqual(first.stderr, "")
+            destination = root / ".cloud-clients" / builder.CLIENT_NAME
+            self.assertEqual(destination.read_bytes(), b"fixture binary")
+            self.assertEqual(destination.with_suffix(".stamp").read_text().strip(), builder.expected_stamp())
+            second = self.run_command(root, fail=True)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn("already installed:", second.stdout)
+            self.assertEqual(second.stderr, "")
+            self.assertEqual(list((root / ".scratch").iterdir()), [])
+            self.assertFalse(destination.with_suffix(".failed").exists())
+
+    def test_explicit_work_folder_survives_failed_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            work = root / "retained-work"
+            result = self.run_command(root, fail=True, work=work)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assert_no_success_report(result)
+            self.assertEqual((work / "locked.rs").read_text(), "source fixture")
+            # Restore fixture permissions so TemporaryDirectory also cleans up on Windows.
+            (work / "locked.rs").chmod(0o666)
+            self.assertFalse((root / ".cloud-clients" / builder.CLIENT_NAME).with_suffix(".failed").exists())
 
 
 if __name__ == "__main__":

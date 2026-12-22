@@ -11,7 +11,6 @@ open card (no stall), an agent that lingers after its answer, a process that nev
 the queue sweeper, and retry and drop of failed runs.
 Run:  python -I tests\\test_queue_delivery.py
 """
-import io
 import json
 import os
 import pathlib
@@ -34,24 +33,14 @@ from board import agents, buttons, config, decisions, runs, store, summaries, we
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
-class FakeRequest(web.H):
-    def __init__(self, path, body, user=True):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if user:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body, user=True):
-    r = FakeRequest(path, body, user)
-    r.do_POST()
-    return r.out
+    return _post(path, body, cookie=bool(user))
 
 
 def assistant_tool(tid="toolu_1"):
@@ -183,7 +172,9 @@ class Watchdog(Base):
             n[0] += 1
             if n[0] in grow_at:
                 with open(self.log, "a", encoding="utf-8") as f:
-                    f.write("{}\n")
+                    event = {"type": "assistant", "message": {"content": []}}
+                    f.write(json.dumps(event) + "\n")
+                    act.see(event)
             if n[0] > steps:
                 act.done = True
         return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep)
@@ -259,7 +250,9 @@ class SleepingPC(Watchdog):
             n[0] += 1
             if n[0] in grow_at:
                 with open(self.log, "a", encoding="utf-8") as f:
-                    f.write("{}\n")
+                    event = {"type": "assistant", "message": {"content": []}}
+                    f.write(json.dumps(event) + "\n")
+                    act.see(event)
             if n[0] > steps:
                 act.done = True
         return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep)
@@ -390,12 +383,26 @@ class CloudReadAtTheLimit(Watchdog):
     def unread(self, at, said=LIMIT_SAID):
         return {"type": "board.unread", "session": "session_1", "at": at, "said": said}
 
+    def test_relay_calls_and_usage_never_extend_silence_or_cancel_a_wait(self):
+        act = runs.RunActivity()
+        wall = time.time()
+        lines = {k: [{"type": "board.call"}, {"type": "board.usage"}, {"type": "board.call_end"},
+                     {"type": "assistant", "board_note": True}, {"type": "turn.completed", "source": "board-usage"}] for k in range(1, 25)}
+        self.assertEqual(self.run_with(act, 24, lines, wall), "stalled")
+        self.assertEqual(self.msg["stalled"], 10)
+        self.assertNotIn("lastOutputAt", self.t)
+        act.see(self.unread(wall, "You've hit your limit · resets in 3h"))
+        for event in lines[1]:
+            act.see(event)
+        self.assertGreater(act.limit_until, wall)
+
     def test_a_read_failing_on_the_limit_keeps_the_run_open_and_it_goes_on_after_the_reset(self):
         wall0 = time.time()
         act = runs.RunActivity()
         said = "You've hit your weekly limit · resets in 2h"           # a reset 2 hours from the failed read
         fails = {k: [self.unread(wall0 + k * 60, said)] for k in range(1, 121, 10)}   # every 10 min while limited
-        after = {k: [{"type": "board.alive", "session": "session_1"}] for k in range(125, 200, 1)}
+        after = {k: [{"type": "assistant", "message": {"content": [{"type": "text", "text": str(k)}]}}]
+                 for k in range(125, 200)}
         self.assertEqual(self.run_with(act, 200, {**fails, **after}, wall0), "")
         self.assertEqual(self.ended, [])
         self.assertNotIn("stalled", self.msg)
@@ -429,6 +436,7 @@ class CloudReadAtTheLimit(Watchdog):
         act.see(self.unread(1_000_000.0, "Credit balance is too low"))           # the account's credits are spent
         self.assertEqual(act.limit_until, 1_000_000.0 + 6 * 3600)
         act.see({"type": "board.alive", "session": "session_1"})
+        self.assertEqual(act.progress, 0)
         self.assertEqual((act.unreadable, act.limit_until), (False, 0.0))
 
 

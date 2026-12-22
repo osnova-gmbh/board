@@ -415,7 +415,9 @@ def pr_diff(cwd: str, number: str) -> dict[str, Any]:
 
 def ci_of(rollup: Any) -> str:
     """A pull request's checks (gh's statusCheckRollup): "red" when one failed, "green" when all passed, else pending or unknown."""
-    states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or [] if isinstance(c, dict)]
+    from . import policy
+    states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or []
+              if isinstance(c, dict) and not policy.repair_status(c)]
     if any(x in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for x in states):
         return "red"
     if "SUCCESS" in states and all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in states):
@@ -431,7 +433,7 @@ def linked_worktree(cwd: str) -> bool:
         return False
     git_dir, common = out[0].strip(), out[1].strip()
     try:
-        # the same folder, however it is written: a Windows short (8.3) name such as C:\Users\RUNNER~1, case, slashes
+        # the same folder, however it is written: a Windows short (8.3) name such as RUNNER~1, case, slashes
         return not os.path.samefile(git_dir, common)
     except OSError:
         return os.path.normcase(git_dir.replace("\\", "/")) != os.path.normcase(common.replace("\\", "/"))
@@ -873,6 +875,13 @@ def covered(tid: str, kind: str, a: dict[str, Any]) -> str:
     return ""
 
 
+def pending_checks(a: dict[str, Any], assessment: bool = False) -> bool:
+    """Whether work still needs green checks; a green report PR is no operational change."""
+    ci = str(a["measure"].get("ci") or "")
+    return not a["green"] and bool(a["code_files"] or (ci and (ci != "green" or not assessment))
+                                 or (a["checks_pending"] and not assessment))
+
+
 def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What stands before "accept as done": {"review": kind, "level": "deep", "why": ..., "recheck": {...}?} for the
     next review due, {"checks_required": instruction} when check evidence is missing, {"stop": why} when MAX_REVIEWS gated reviews already started, or {} when nothing does. Always
@@ -895,7 +904,12 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         return {"review": kind, "level": "deep", "why": d["why"], "mode": d["mode"],
                 **({"recheck": d["recheck"]} if d.get("recheck") else {}), "assessment": a}
     # A pass (including one borrowed from another thread) is not evidence that checks finished.
-    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or a["checks_pending"]):
+    # A documented adverse assessment result is not a pending implementation
+    # check. Measured code/CI and all reviews above keep their existing gates.
+    from . import assessments
+    report = last_work(tid) or {}
+    assessment = assessments.delivered(tid, str(report.get("answer") or ""), textrules.note_of(report))
+    if pending_checks(a, assessment):
         return {"checks_required": "Checks have not been confirmed green. Run or wait for the checks, "
                                   "resolve failures and report the final results.", "assessment": a}
     return {"assessment": a}
@@ -939,7 +953,10 @@ def empty_exhausted(t: dict[str, Any], kind: str, head: str) -> bool:
 def empty_verdict(t: dict[str, Any], key: str) -> int:
     """A review ended without a verdict: counted for its kind and commit. Returns the count. Under the lock."""
     box = t.setdefault("reviewEmpty", {})
-    box[key] = int(box.get(key) or 0) + 1
+    from . import retries
+    scope = "verdict:" + key
+    box[key] = retries.count(t, scope, int(box.get(key) or 0)) + 1
+    retries.record(t, scope, "empty-verdict", box[key], store.now() if box[key] < EMPTY_MAX else "")
     return box[key]
 
 

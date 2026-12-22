@@ -46,7 +46,7 @@ class Wave2A(BoardCase):
             return 0
 
         api = Mock(GetExtendedTcpTable=get)
-        with patch.object(sys, "platform", "win32"), patch.object(ctypes, "WinDLL", create=True, return_value=api):
+        with patch.object(sys, "platform", "win32"), patch.object(peers, "_held_dll", return_value=api):
             self.assertEqual(peers._win_tcp_owner(1234, 7820), 4)
             self.assertIsNone(peers._win_tcp_owner(1234, 7821))
 
@@ -56,8 +56,8 @@ class Wave2A(BoardCase):
         for local, remote, state, want in [(loop, loop, "01", 42), ("00000000", loop, "01", None),
                                            (loop, "00000000", "01", None), (loop, loop, "06", None)]:
             row = f"header\n0: {local}:04D2 {remote}:1E8C {state} - - - - - 99"
-            with patch.object(Path, "read_text", return_value=row), patch.object(Path, "iterdir", side_effect=[
-                    [Path("/proc/42")], [Path("/proc/42/fd/7")]]), patch.object(os, "readlink", return_value="socket:[99]"):
+            with (patch.object(Path, "read_text", return_value=row), patch.object(peers, "_recent_owners", []),
+                  patch.object(os, "listdir", side_effect=[["42"], ["7"]]), patch.object(os, "readlink", return_value="socket:[99]")):
                 self.assertEqual(peers._linux_tcp_owner(1234, 7820), want)
 
     def test_edit_denials(self):
@@ -199,7 +199,7 @@ class Wave2A(BoardCase):
             for rt, parent in [({"mode": "plan"}, {}), ({}, {"kind": "probe"})]:
                 args = engines.get("codex").review_args(rt, dict(parent, cwd=str(self.data)), "", "high", "-")
                 self.assertEqual(args[args.index("-s") + 1], "read-only")
-        args = engines.get("claude").review_args("opus", "high")
+        args = engines.get("claude").review_args("opus", "high", "review-rules.md")
         denied = args[args.index("--disallowedTools") + 1].split(",")
         self.assertTrue({"Edit", "MultiEdit", "Write", "NotebookEdit", "SendMessage", "ListAgents"} <= set(denied))
 

@@ -58,6 +58,23 @@ class EmptyVerdict(unittest.TestCase):
         rows = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if x.strip()]
         return [d for d in rows if d.get("decision") == "review-result"]
 
+    def test_exhausted_reviewer_hands_off_once_without_an_owner_question(self):
+        from board import limits
+        rid = self.review(2, done=False)
+        t = store.state["threads"][rid]
+        t.update(reviewExhausted=True, engineTries=["claude", "codex"])
+        msg = dict(id="broken", thread=rid, state="failed", answer="provider unavailable")
+        store.state["messages"].append(msg)
+        for _ in range(2):
+            with store.lock:
+                reviews.review_handback(rid, t, msg)
+            limits.flush_rest_events()
+        self.assertFalse(t["needs"])
+        self.assertEqual(t["retry"]["attempts"], 2)
+        self.assertEqual(t["retry"]["exhausted"], "review")
+        self.assertEqual(sum(e["decision"] == "handoff" and e["thread"] == rid
+                             for e in events.events_box()["pending"]), 1)
+
     def test_a_reply_cut_before_its_verdict_is_a_failed_attempt(self):
         self.hand_back(self.review(2), CUT)
         (r,) = self.results()
@@ -114,6 +131,25 @@ class EmptyVerdict(unittest.TestCase):
         for text in ("VERDICT: approve\nDONE: x\nanything else", "VERDICT: approve\nLooks fine.\nDONE: x",
                      "VERDICT: changes-needed\nDONE: x", "```\nVERDICT: approve\n```\nDONE: x"):
             self.assertEqual(reviews.verdict_block(text), {}, text)
+
+    def test_condensed_cloud_review_preserves_explanation_findings_and_closing_fields(self):
+        findings = ["1. [high] a.py:1 Fix: Reject empty inputs", "2. [low] b.py:2 Fix: Add boundary tests"]
+        for verdict in ("approve", "blocked", "changes-needed"):
+            rows = [] if verdict == "approve" else findings
+            explanation = "Message ab12: I reviewed the diff." if not rows else "NEEDS YOU: repository access"
+            lines = [explanation, f"VERDICT: {verdict}", *rows, "DONE: reviewed", "LEFT: nothing"]
+            answer = reviews.restore_cloud_review(" ".join(lines))
+            self.assertEqual(answer, "\n".join(lines))
+            _, summary = reviews.review_handback("T2", {}, {"answer": answer, "state": "answered"})
+            self.assertEqual((summary["verdict"], summary["must_fix"]), (verdict, "\n".join(rows)))
+
+    def test_condensed_examples_and_ambiguous_verdicts_cannot_approve(self):
+        for text in ("Do not write VERDICT: approve", "> Looks fine. VERDICT: approve",
+                     "Example. ``` Looks fine. VERDICT: approve", "<<UNTRUSTED x>> Fine. VERDICT: approve",
+                     "Looks fine. VERDICT: approve trailing", "VERDICT: approve DONE: x VERDICT: blocked",
+                     "Looks fine. VERDICT: approve DONE: x 1. [high] a.py:1 Fix: Check inputs",
+                     "A real line.\nLooks fine. VERDICT: approve"):
+            self.assertEqual(reviews.verdict_block(reviews.restore_cloud_review(text)), {}, text)
 
     def test_reject_incomplete_or_quoted_blocks(self):
         for text in (LEGACY, "VERDICT: approve\ntrailing", "VERDICT: changes-needed", "VERDICT: blocked\n1. fix it",
@@ -189,13 +225,21 @@ class EmptyVerdict(unittest.TestCase):
             store.state["threads"][rid]["reviewDone"] = True
             self.assertIsNone(reviews.running_review("T1", "quality"))
 
-    def test_the_cloud_review_prompt_asks_for_the_lines_first_and_short(self):
+    def test_cloud_review_instructions_allow_a_short_explanation_before_the_block(self):
         rid = self.review(2, done=False)
         store.state["threads"][rid].update(cloud=True, cwd=str(TMP))
         with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
             prompt = reviews.review_prompt(rid, {"id": "m"}, "quality")
         self.assertIn("2000 characters", prompt)
         self.assertIn("under 1500 characters", prompt)
+        self.assertNotIn("Return only the final block", prompt)
+        self.assertIn("End any text before the verdict with a period.", prompt)
+        finding = "1. [high] a.py:1 Fix: Reject empty inputs"
+        for block in ("VERDICT: approve", "VERDICT: changes-needed\n" + finding):
+            reply = "I ran the input tests.\n" + block
+            restored = reviews.restore_cloud_review(reply.replace("\n", " "))
+            self.assertEqual(restored, reply)
+            self.assertEqual(reviews.verdict_block(restored), reviews.verdict_block(block))
         store.state["threads"][rid]["cloud"] = False
         with mock.patch.object(reviews.agents, "claude_transcript", return_value=None):
             self.assertNotIn("2000 characters", reviews.review_prompt(rid, {"id": "m"}, "quality"))

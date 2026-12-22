@@ -394,7 +394,11 @@ def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
 def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merges: dict[tuple[str, int], Row],
                  now: float) -> dict[str, Any]:
     mature = {k: r for k, r in merges.items() if r["at"] + DAY <= now}
-    covered = {k: r for k, r in mature.items() if number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY}
+    # A merge the board recorded itself carries no "hotfixThrough" at all: nothing writes one later, so it was watched
+    # the whole time since the merge. An imported merge has the key (possibly empty) and states how far it was observed.
+    covered = {k: r for k, r in mature.items()
+               if "hotfixThrough" not in r
+               or (number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY)}
     hit = {
         (r["repo"], r["pr"])
         for r in rows
@@ -533,7 +537,7 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row
         "USD",
         "API equivalent",
         len(mature),
-        known / clean if clean and not missing else None,
+        known / clean if clean and known > 0 else None,      # a lower bound while some run has no price: status "partial"
         known,
         clean,
         missing,

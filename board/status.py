@@ -420,7 +420,7 @@ def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
     return cast(list[Option], out)
 
 
-CLOUD_BLOCKED_PREFIXES = ("Cloud request unresolved:", "Cloud request already collected/retired")
+CLOUD_BLOCKED_PREFIXES = ("Cloud launch interrupted: no session ID", "Cloud request unresolved:", "Cloud request already collected/retired")
 
 
 def cloud_blocked(t: dict[str, Any]) -> bool:
@@ -460,7 +460,8 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
                        and (not m.get("answeredAt") or now_s - store.ts(m.get("answeredAt")) <= 240))
             break
     runnable = {"running", "steering", "intake"}
-    if not t.get("startWhen") and not hold and not t.get("held") and not t.get("slotWait") and not cloud_blocked(t):
+    if (t.get("status") != "done" and not t.get("startWhen") and not hold and not t.get("held")
+            and not t.get("slotWait") and not cloud_blocked(t)):
         runnable.add("queued")
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
             or any(m.get("thread") == tid and m.get("state") in runnable for m in messages)):

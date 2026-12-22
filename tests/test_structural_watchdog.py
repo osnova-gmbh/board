@@ -149,6 +149,8 @@ def test_pr_recovery_seeds_dispatches_prunes_reconciles_trunk_and_releases_lock(
         data,
         """
         import json, os, pathlib, subprocess, sys, threading, time
+        from tests.claim_github import install
+        install()
         from board import config, ownbranches, pr_recovery, store, trunk_webhooks, watchdog
         from board.db import SqliteBoardStore
 
@@ -239,6 +241,8 @@ def test_pr_recovery_seeds_dispatches_prunes_reconciles_trunk_and_releases_lock(
             repairs = [m for m in store.state["messages"] if m["thread"] == "T1" and m.get("repairPr") == 41]
             assert len(repairs) == 1 and head_conflict in repairs[0]["text"], repairs
 
+            receipt, = store.state["threads"]["T1"]["repairClaims"].values()
+            assert receipt["scope"] == "41" and receipt["ident"] > 0
             t2 = store.state["threads"]["T2"]
             assert t2["trunkQueue"]["state"] == "merged", t2
             assert "parked" not in t2, t2
@@ -578,7 +582,7 @@ def test_stalled_threads_recovers_orphans_resurfaces_3_retry_and_isolates_siblin
                         # 3) Genuine live running thread (matching pid + pidStarted) -> must NOT be touched.
                         "T_LIVE_RUN": {{**base, "id": "T_LIVE_RUN", "status": "working", "run": "running",
                                         "pid": live_child.pid, "pidStarted": live_started}},
-                        # 4) 3-retry exhausted parked outage thread -> must resurface to Needs You.
+                        # 4) 3-retry exhausted parked outage thread -> one handoff.
                         "T_3RETRY": {{**base, "id": "T_3RETRY", "status": "working", "run": "idle",
                                       "parked": {{"on": "outside", "note": "Azure 503 outage", "retries": 3, "at": old_iso}},
                                       "limit": {{"until": future_iso, "rest": "retry", "why": "503 outage", "msg": "m-3r"}}}},
@@ -634,12 +638,12 @@ def test_stalled_threads_recovers_orphans_resurfaces_3_retry_and_isolates_siblin
                 # Genuine live run remained untouched.
                 assert ts["T_LIVE_RUN"]["run"] == "running" and "cutOff" not in ts["T_LIVE_RUN"]
 
-                # 3-retry park/outage surfaced cleanly to Needs You with recovery buttons.
+                # Old persisted budgets use the same handoff as new runs.
                 t3 = ts["T_3RETRY"]
-                assert t3["status"] == "need" and "parked" not in t3 and "limit" not in t3, t3
-                assert t3["lastDecision"]["kind"] == "ask-user" and t3["lastDecision"]["source"] == "watchdog"
-                assert [o["label"] for o in t3["options"][:2]] == ["continue", "retry"]
-                assert status.board_tab(t3, saved["messages"], saved["permissions"], now) == "need"
+                assert t3["retry"]["attempts"] == 3 and t3["retry"]["exhausted"] == "run"
+                assert not t3["needs"] and "limit" not in t3 and t3["handoff"]["msg"] == "m-3r"
+                assert sum(e["decision"] == "handoff" and e["thread"] == "T_3RETRY"
+                           for e in saved["orchEvents"]["pending"]) == 1
 
                 # 3-round handoff escalated to Needs You.
                 th = ts["T_HANDOFF3"]

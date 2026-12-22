@@ -14,18 +14,20 @@ the configured merge or queue request here with this PC's gh login:
   - policy.pr_check says "green" for that exact head: every check passed, and the head contains the current base
     or is apart from it (no file it changes changed on the base since it branched), the check the board applies to
     agents' own admin merges.
-It refuses with the reason otherwise. Either way the thread gets a message with the outcome: the merge commit and how
-to watch main's run for it through REST (the cloud can read GitHub through REST), or the reason and what to do."""
+The thread gets the merge commit and instructions to watch the target branch, or a fixable refusal.
+External blockers go to the orchestrator once per PR, head and reason."""
 from urllib.parse import quote
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
-from . import mergequeue, ownbranches, policy, status, store
+from . import events, mergequeue, ownbranches, policy, retries, status, store
 
 REQUEST = re.compile(
     r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
@@ -40,6 +42,8 @@ AFTER_SENTENCE = re.compile(r"(?i)(?:[.!?)]|\bGOAL REACHED[*_]*[ \t]*:[*_]*[ \t]
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
+PROTECTION_WAITS = (0.5, 1.5)     # s before the 2nd and 3rd read of the branch's protection; then the refusal is temporary
+_LOOKING: set[tuple[str, int, str]] = set()   # (repo, pull request, head) with a board re-look already waiting
 
 
 def _gh(args: list[str], cwd: str) -> tuple[int, str]:
@@ -77,6 +81,68 @@ def _ends_sentence(before: str) -> bool:
     return before.count("`") % 2 == 0 and AFTER_SENTENCE.search(before) is not None
 
 
+def _failure_name(err: str) -> str:
+    """What failed in a gh call, in words for a refusal."""
+    text = (err or "").strip()
+    if "timed out" in text.lower():
+        return "the read timed out"
+    if re.search(r"(?i)rate limit", text):
+        return "GitHub's rate limit"
+    if m := re.search(r"HTTP (\d{3})", text):
+        code = m.group(1)
+        return f"no permission (HTTP {code})" if code in ("401", "403") else f"HTTP {code}"
+    return "gh could not read it" if text else "gh did not answer"
+
+
+def _read_protection(repo: str, branch: str, cwd: str) -> tuple[bool | None, str]:
+    """(the branch's protected flag, "") or (None, what failed). A failed or malformed read is never a flag. No lock is held."""
+    from . import ghcalls
+    path = f"repos/{repo}/branches/{quote(branch, safe='')}"
+    why = ""
+    for attempt in range(len(PROTECTION_WAITS) + 1):
+        if attempt:
+            time.sleep(PROTECTION_WAITS[attempt - 1])
+        memo = policy._GH_MEMO.get()           # the request's own deadline, as for every other merge-check read
+        remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
+        if remaining <= 0:
+            return None, why or "the request ran out of time"
+        out, err = ghcalls.call_with_error("merge-check", ["api", path], cwd=cwd or None, timeout=remaining)
+        if out is None:
+            why = _failure_name(err)
+            continue
+        try:
+            data = json.loads(out or "null")
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("protected"), bool):
+            return data["protected"], ""
+        why = "GitHub's answer had no protected flag"
+    return None, why
+
+
+def _handoff(pr_info: dict | None, notice: str) -> None:
+    """Keep instructions and remote branch names out of orchestrator events."""
+    if pr_info is not None:
+        pr_info["mergeHandoff"] = notice
+
+
+def _native_owner(tid: str, thread: dict, repo: str, pr: int, info: dict, target: str) -> bool:
+    cwd = str(thread.get("cwd") or "")
+    branch = str(info.get("headRefName") or "")
+    if (not branch or PROTECTED.match(branch) or branch == target or info.get("isCrossRepository") is not False
+            or not thread.get("created") or not info.get("createdAt") or not info.get("commits")
+            or policy.repo_identity(cwd) != repo.lower() or ownbranches.claimed_elsewhere(tid, branch)):
+        return False
+    user = VIEW(["api", "user"], cwd)
+    # Query fields as gh's own -f pairs: no `&` or `%` in an argument a Windows shell wrapper could split or expand.
+    changes = VIEW(["api", "-X", "GET", f"repos/{repo}/activity", "-f", "ref=refs/heads/" + branch,
+                    "-f", "per_page=1"], cwd)
+    if not isinstance(user, dict) or not isinstance(changes, list) or not changes or not isinstance(changes[0], dict):
+        return False
+    return ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""),
+                                    activity=changes[0], target=target)
+
+
 def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = None) -> tuple[str, str]:
     """('', the landing mode) when the thread's pull request may be merged now, else (the reason, '')."""
     with store.lock:
@@ -89,6 +155,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     pol = policy.load()
     rules = [r for r in policy.rules_for(cwd, repo, pol) if "admin-merge" in r["allow"]]
     if not rules and policy.repo_identity(cwd) != repo.lower():
+        _handoff(pr_info, "no admin-merge rule")
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
@@ -103,6 +170,9 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return f"the board could not read the default branch of {repo} from GitHub; ask again in a minute", ""
     target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd)
     base = str(info.get("baseRefName") or "")
+    if info.get("state") == "MERGED":
+        _handoff(pr_info, "already merged")
+        return f"pull request #{pr} is not open (it is merged)", ""
     if base != target:
         if target != default:
             return (f"pull request #{pr} goes into {base or '(unknown)'}, not into {target}: the board "
@@ -116,22 +186,32 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"the head of pull request #{pr} is {str(info.get('headRefOid'))[:10]}, not {sha[:10]}: it moved; "
                 "wait for green on the new head and ask again with its sha"), ""
     branch = str(info.get("headRefName") or "")
+    unowned = (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one "
+               "this thread made and pushed")
+    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not branch or branch in (target, default):
+        return unowned, ""
     from . import cloud
     native = cloud.provider(t) in ("codex", "antigravity")
     if native:
-        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, "")
+        owned = _native_owner(tid, t, repo, pr, info, target)
     else:
         owned = branch in ownbranches.of(tid)
-    if native and not owned and info.get("isCrossRepository") is False and not PROTECTED.match(branch):
+    if ownbranches.claimed_elsewhere(tid, branch):
+        _handoff(pr_info, "branch claimed by another thread")
+        return (f"pull request #{pr} is not this thread's own: another thread already claims {branch}. "
+                "Leave that branch and its ownership records intact. Push the task commits to a fresh "
+                "feature branch from this thread and open a new pull request."), ""
+    if native and not owned:
+        _handoff(pr_info, "not this thread’s own PR")
         return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
-                f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "
-                "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
+                f"{branch or '(unknown)'} and GitHub update for this head during a native run. PR authorship, dates and names do not prove "
+                "ownership. Use this same thread's assigned fresh feature branch or a command-reporting runner to push a branch "
                 "carrying the task commits (local execution requires the user's choice); do not replay commands or "
                 "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
                 "and matching command completion."), ""
-    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
-        return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
-                "thread made and pushed"), ""
+    if not owned:
+        _handoff(pr_info, "not this thread’s own PR")
+        return unowned, ""
     from . import measurements, pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, target)
     measurements.emit_pr_observation(repo, pr, thread=tid, episode_id=str(t.get("episodeId") or tid), info=info, source="GitHub")
@@ -151,18 +231,24 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
 def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
     """Shared protection, base freshness and CI gates after the caller verifies authority."""
     # GitHub's protected flag covers classic protection and applicable rulesets.
-    protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
-    ordinary = isinstance(protection, dict) and protection.get("protected") is False
+    protected, failed = _read_protection(repo, default, cwd)
+    if protected is None and (mode == "direct" or not rules):
+        # Unknown is neither protected nor unprotected: nothing merges, and the board looks again by itself.
+        if pr_info is not None:
+            pr_info["mergeTemporary"] = True
+        return f"the board could not verify branch protection: {failed}; it looks again by itself", ""
+    ordinary = protected is False
     state, base = policy.pr_check(str(pr), repo, cwd, sha, pr_data=info if isinstance(info, dict) else None)
-    if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
-        return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
+        _handoff(pr_info, "no admin-merge rule")
         return f"{repo} has no admin-merge rule and ordinary landing eligibility was not verified", ""
     if pr_info is not None:
         pr_info.update(info, ordinary=ordinary)
         # An active queue check can itself be pending. Only acknowledge it, never issue a new command.
         if state == "pending" and mergequeue.is_trunk_mode(mode) and mergequeue.trunk_running(info, sha):
             return "", mode
+    if state == "pending":
+        _handoff(pr_info, "checks pending or absent, wait for green")
     if state in policy.MERGE_REFUSED:
         return policy.MERGE_REFUSED[state].format(base=base or "main").replace("The board refuses this merge: ", ""), ""
     if state == "moved":
@@ -292,13 +378,16 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
     if not reqs or msg.get("mergeAsked"):
         return False
     msg["mergeAsked"] = True
-    threading.Thread(target=_work, args=(tid, reqs), daemon=True).start()
+    threading.Thread(target=_work, args=(tid, reqs, msg), daemon=True).start()
     return True
 
 
-def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
+def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None = None) -> None:
+    from . import limits
     from . import threads                       # (threads imports runs, which imports this module)
     parts = []
+    exhausted = []
+    reserved = []
     for repo, pr, sha in reqs:
         info_out: dict[str, Any] = {}
         try:
@@ -306,19 +395,126 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
         if res.get("review"):
-            from . import reviewgate
+            from . import pr_sweep, reviewgate
             with store.lock:
-                t = store.state["threads"].get(tid) or {}
-                can_start = (not t.get("waitingReview") and not reviewgate.empty_exhausted(t, "quality", sha)
-                             and reviewgate.starts(t) < reviewgate.MAX_REVIEWS)
-            if can_start and threads.enqueue(tid, f"Independently review {repo}#{pr} at {sha} before landing.",
-                                             auto=True, review="quality", reviewLevel="deep", recoveryHead=sha,
-                                             recoveryPr=pr, recoveryRepo=repo.lower()):
+                current = store.state["threads"].get(tid) or {}
+                if current.get("waitingReview"):
+                    continue
+                can_start = (not reviewgate.empty_exhausted(current, "quality", sha)
+                             and reviewgate.starts(current) < reviewgate.MAX_REVIEWS)
+            if can_start:
+                if not pr_sweep._queue_review(tid, repo.lower(), pr, sha, "quality"):
+                    continue
+                _handoff(info_out, "saved review does not provide independent approval for this thread")
+            else:
+                _handoff(info_out, "independent approval required, review limit reached")
+        if not res["ok"] and info_out.get("mergeTemporary"):
+            _look_again(tid, repo, pr, sha, res["reason"])
+            continue
+        duplicate = False
+        if not res["ok"]:
+            notice_key = [repo.lower(), pr, sha.lower(), res["reason"]]
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if t is None:
+                    continue
+                notices = t.setdefault("mergeRefusals", [])
+                duplicate = notice_key in notices
+                if not duplicate:
+                    notices.append(notice_key)
+            if notice := info_out.get("mergeHandoff"):
+                if duplicate:
+                    continue
+                events.record_event(tid, "handoff", f"{repo}#{pr} at {sha} refused: {notice}", "soon")
                 continue
+            if not duplicate:
+                reserved.append(notice_key)
+        # Each new request still passes every live gate. An unchanged refusal
+        # on the same head cannot send the agent around indefinitely.
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if not t:
+                return
+            key = f"merge:{repo.lower()}#{pr}"
+            if res.get("ok"):
+                retries.reset(t, key)
+                retries.reset(t, f"merge-look:{repo.lower()}#{pr}")
+                t.get("retry", {}).get("mergeRefusals", {}).pop(key, None)
+            elif tid != "ORCH":
+                r = retries.state(t)
+                refused = r.setdefault("mergeRefusals", {})
+                signature = [sha, str(res.get("reason", ""))[:300]]
+                n = retries.count(t, key) if refused.get(key) == signature else 0
+                if not n:
+                    retries.reset(t, key)
+                if key not in refused and len(refused) >= 12:
+                    oldest = next(iter(refused))
+                    refused.pop(oldest)
+                    retries.reset(t, oldest)
+                refused[key] = signature
+                if n >= len(limits.RETRY_SECS_RUN):
+                    exhausted.append((key, f"{repo}#{pr} at {sha}"))
+                    continue
+                retries.record(t, key, "merge-refused", n + 1, store.now())
         branch = str(info_out.get("baseRefName") or "main")
-        parts.append(reply_text(repo, pr, sha, res, branch=branch))
-    if parts:
-        threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
+        if not duplicate:
+            parts.append(reply_text(repo, pr, sha, res, branch=branch))
+    if exhausted:
+        with store.lock:
+            latest = next((m for m in reversed(store.state["messages"])
+                           if m["thread"] == tid and m.get("state") != "deleted"), None)
+            if msg is not None and latest is msg and t.get("status") != "done" and not t.get("hold"):
+                key = exhausted[0][0]
+                retries.exhaust(tid, t, msg, key, "merge-refused", retries.count(t, key) + 1,
+                                "Repeated merge refusal for " + ", ".join(ref for _, ref in exhausted),
+                                "merge retries exhausted")
+        limits.flush_rest_events()
+        store.save_and_push()
+    if parts and not threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True):
+        # A hold can block admission. Let a later request deliver the missing feedback.
+        with store.lock:
+            notices = (store.state["threads"].get(tid) or {}).get("mergeRefusals", [])
+            for notice_key in reserved:
+                if notice_key in notices:
+                    notices.remove(notice_key)
+
+
+def _look_again(tid: str, repo: str, pr: int, sha: str, reason: str) -> None:
+    """A temporary refusal goes to no agent: the board asks again itself after the usual waits, then hands off once."""
+    from . import limits
+    scope, ref = f"merge-look:{repo.lower()}#{pr}", (repo.lower(), pr, sha.lower())
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if t is None:
+            return
+        seen = retries.state(t).setdefault("mergeLook", {})
+        if seen.get(scope) != sha.lower():
+            retries.reset(t, scope)
+            seen[scope] = sha.lower()
+        n = retries.count(t, scope)
+        if ref in _LOOKING:
+            return
+        if n < len(limits.RETRY_SECS_RUN):
+            wait = limits.RETRY_SECS_RUN[n]
+            retries.record(t, scope, "merge-lookup-failed", n + 1, store.now())
+            _LOOKING.add(ref)
+        else:
+            wait = -1
+            notices = t.setdefault("mergeRefusals", [])
+            notice_key = [repo.lower(), pr, sha.lower(), reason]
+            if notice_key in notices:
+                return
+            notices.append(notice_key)
+    if wait < 0:
+        events.record_event(tid, "handoff", f"{repo}#{pr} {reason}", "soon")
+        return
+
+    def again() -> None:
+        _LOOKING.discard(ref)
+        _work(tid, [(repo, pr, sha)])
+    timer = threading.Timer(wait, again)
+    timer.daemon = True
+    timer.start()
 
 
 def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
@@ -336,14 +532,12 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
             info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
                          "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits,mergeCommit,mergedAt,url"], cwd)
             meta = VIEW(["api", f"repos/{repo}"], cwd)
-            user = VIEW(["api", "user"], cwd)
             pr_state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
             default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
             target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd) if default else ""
-            allowed_bases = {b for b in (target, default) if b}
-            if (isinstance(info, dict) and isinstance(meta, dict) and isinstance(user, dict)
+            if (isinstance(info, dict) and isinstance(meta, dict)
                     and pr_state in ("OPEN", "MERGED") and target
-                    and info.get("baseRefName") in allowed_bases):
+                    and info.get("baseRefName") == target and info.get("headRefName") not in (default, target)):
                 from . import pr_recovery
                 branch = str(info.get("headRefName") or "")
                 head = str(info.get("headRefOid") or "")
@@ -352,7 +546,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                 merged_at = str(info.get("mergedAt") or "").strip()
                 pr_url = str(info.get("url") or "").strip()
                 if cloud.provider(thread) in ("codex", "antigravity"):
-                    owned = ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
+                    owned = _native_owner(tid, thread, repo, pr, info, target)
                 else:
                     owned = (info.get("isCrossRepository") is False and not PROTECTED.match(branch)
                              and branch in ownbranches.of(tid) and not ownbranches.claimed_elsewhere(tid, branch))

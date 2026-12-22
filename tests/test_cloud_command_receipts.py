@@ -6,6 +6,7 @@ disposable bare origin, printing the `codex exec --json` lines Codex prints: eac
 becomes the thread's run log exactly as the board saves it; the board's unmodified ownership and landing code read
 that log. GitHub is a loopback HTTP server, so the `/trunk merge` request is an observed request, not a stub's return.
 """
+import datetime
 import http.server
 import json
 import os
@@ -29,11 +30,17 @@ SHA = "c" * 40
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
+    # Store opens SQLite on import. Select a disposable database before importing Board.
+    data = tmp_path / "data"
+    monkeypatch.setenv("BOARD_DATA", str(data))
+    for name in list(sys.modules):
+        if name == "board" or name.startswith("board."):
+            monkeypatch.delitem(sys.modules, name)
     from board import cloudmerge
     own, store = cloudmerge.ownbranches, cloudmerge.store
     config, policy = own.config, cloudmerge.policy
-    data, logs = tmp_path / "data", tmp_path / "data" / "logs"
-    logs.mkdir(parents=True)
+    logs = data / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(config, "DATA", data)
     monkeypatch.setattr(config, "LOGS", logs)
     monkeypatch.setattr(store, "DECISIONS_LOG", data / "decisions.jsonl")
@@ -75,6 +82,9 @@ def say(event):
 say({{"type": "thread.started", "thread_id": "019f0000-0000-7000-8000-0000000000aa"}})
 say({{"type": "turn.started"}})
 for n, argv in enumerate({commands!r}):
+    if argv[:2] == ["git", "push"]:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd={str(workspace)!r}, text=True).strip()
+        argv[-1] = sha + ":refs/heads/" + argv[-1]
     shown = "/bin/bash -lc " + shlex.quote(shlex.join(argv))
     item = {{"id": f"item_{{n}}", "type": "command_execution", "command": shown, "cwd": {str(workspace)!r}}}
     say({{"type": "item.started", "item": {{**item, "status": "in_progress"}}}})
@@ -95,12 +105,14 @@ say({{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1
     return [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
 
 
-def save_run(world, tid: str, run: str, events: list[dict]) -> None:
+def save_run(world, tid: str, run: str, events: list[dict], provider="codex") -> None:
     """The board's own bookkeeping for a run: its log file and its launch row (thread, run, repository, folder)."""
     (world["logs"] / f"{tid}-{run}.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
     with (world["data"] / "usage.jsonl").open("a", encoding="utf-8") as rows:
+        at = datetime.datetime.fromisoformat("2026-12-19T00:00:00Z").timestamp()
         rows.write(json.dumps({"ev": "start", "thread": tid, "run": run, "repo": REPO, "cwd": str(world["local"]),
-                               "where": "cloud", "engine": "codex"}) + "\n")
+                               "where": "cloud", "engine": provider, "at": at - 5}) + "\n")
+        rows.write(json.dumps({"ev": "end", "run": run, "end": at + 5, "outcome": "answered"}) + "\n")
 
 
 def push(branch: str) -> list[list[str]]:
@@ -135,6 +147,8 @@ def github(world, monkeypatch):
                 result = info
             elif args[1] == "user":
                 result = {"login": "owner"}
+            elif f"repos/{REPO}/activity" in args:
+                result = [state["activity"]]
             elif "/compare/" in args[1]:
                 result = {"behind_by": 0}
             elif "/branches/" in args[1]:
@@ -167,11 +181,13 @@ def github(world, monkeypatch):
     worker.join(timeout=5)
 
 
-def open_pr(github, branch: str) -> None:
+def open_pr(github, branch: str, head=SHA) -> None:
     github["pr"].clear()
-    github["pr"].update({"state": "OPEN", "headRefName": branch, "headRefOid": SHA, "isCrossRepository": False,
+    github["activity"] = {"activity_type": "branch_creation", "actor": {"login": "owner"},
+                          "ref": "refs/heads/" + branch, "after": head, "timestamp": "2026-12-19T00:00:00Z"}
+    github["pr"].update({"state": "OPEN", "headRefName": branch, "headRefOid": head, "isCrossRepository": False,
                          "baseRefName": "staging", "createdAt": "2026-12-19T00:00:00Z", "author": {"login": "owner"},
-                         "commits": [{"oid": SHA, "committedDate": "2026-12-19T00:00:00Z"}], "comments": [],
+                         "commits": [{"oid": head, "committedDate": "2026-12-19T00:00:00Z"}], "comments": [],
                          "statusCheckRollup": [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]})
 
 
@@ -192,8 +208,12 @@ def test_relay_reports_each_remote_command_bound_to_the_thread_folder(world):
     assert cloud["tool_events"] is False
     pushes = [e["item"] for e in events if e.get("item", {}).get("type") == "command_execution"
               and "push" in e["item"]["command"]]
-    assert [p["command"] for p in pushes] == ["git push -u origin feat/cloud-shape"] * 2
-    assert all("cwd" not in p and Path(p["remote_cwd"]) == world["tmp"] / "workspace-shape" / REPO for p in pushes)
+    head = world["git"]("rev-parse", "feat/cloud-shape", cwd=world["bare"]).stdout.strip()
+    assert [p["command"] for p in pushes] == [f"git push -u origin {head}:refs/heads/feat/cloud-shape"] * 2
+    for record in pushes:
+        assert "cwd" not in record
+        assert Path(record["remote_cwd"]) == world["tmp"] / "workspace-shape" / REPO
+        assert Path(record["remote_cwd"]).as_posix().endswith("org/repo")
     assert all(p["shell_command"].startswith("/bin/bash -lc ") for p in pushes)
     assert pushes[-1]["exit_code"] == 0
     # The push really reached the origin.
@@ -204,17 +224,18 @@ def test_recorded_cloud_push_grants_ownership_and_enters_trunk(world, github, mo
     own, cm = world["own"], world["cloudmerge"]
     save_run(world, "TCODEX", "r1", cloud_codex(world, "own", push("feat/cloud-own")))
     cloud_thread(world, monkeypatch, "TCODEX")
-    open_pr(github, "feat/cloud-own")
+    head = world["git"]("rev-parse", "feat/cloud-own", cwd=world["bare"]).stdout.strip()
+    open_pr(github, "feat/cloud-own", head)
     cm.store.state["threads"]["TCODEX"]["reviewOk"] = {"quality": {"verdict": "approve",
-        "src": [{"kind": "pr", "repo": REPO, "pr": 42, "head": SHA}]}}
-    result = cm.request("TCODEX", REPO, 42, SHA)
+        "src": [{"kind": "pr", "repo": REPO, "pr": 42, "head": head}]}}
+    result = cm.request("TCODEX", REPO, 42, head)
     assert result["ok"] and result["queued"], result
     assert [c[-1] for c in trunk_comments(github)] == ["/trunk merge"]
-    assert "Trunk Merge Queue" in cm.reply_text(REPO, 42, SHA, result, branch="staging")
+    assert "Trunk Merge Queue" in cm.reply_text(REPO, 42, head, result, branch="staging")
     record = json.loads((world["data"] / "own-branches" / "TCODEX.json").read_text(encoding="utf-8"))
     assert "feat/cloud-own" in record["pushed"]
     assert record["attributions"][-1]["basis"] == "successful-origin-push"
-    assert record["attributions"][-1]["command"] == "git push -u origin feat/cloud-own"
+    assert record["attributions"][-1]["command"] == f"git push -u origin {head}:refs/heads/feat/cloud-own"
     decisions = [json.loads(x) for x in (world["data"] / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
     assert {"cloud-branch-attributed", "cloud-merge-queued"} <= {d["decision"] for d in decisions}
     assert own.saved_push_evidence("TCODEX", REPO, "feat/cloud-own")["log"] == "TCODEX-r1.jsonl"
@@ -241,14 +262,15 @@ def test_push_by_another_thread_is_refused(world, github, monkeypatch):
     save_run(world, "TASKER", "r1", cloud_codex(world, "asker", [["git", "status"]]))
     cloud_thread(world, monkeypatch, "TOTHER")
     cloud_thread(world, monkeypatch, "TASKER")
-    open_pr(github, "feat/cloud-other")
-    refused = cm.request("TASKER", REPO, 44, SHA)
+    head = world["git"]("rev-parse", "feat/cloud-other", cwd=world["bare"]).stdout.strip()
+    open_pr(github, "feat/cloud-other", head)
+    refused = cm.request("TASKER", REPO, 44, head)
     assert not refused["ok"] and "saved successful origin-push evidence" in refused["reason"]
     assert trunk_comments(github) == []
     # The thread that pushed it owns it; once recorded, the other thread can't take it either.
-    assert own.verify_cloud("TOTHER", world["store"].state["threads"]["TOTHER"], REPO, 44, github["pr"], "")
+    assert cm._native_owner("TOTHER", world["store"].state["threads"]["TOTHER"], REPO, 44, github["pr"], "staging")
     assert own.claimed_elsewhere("TASKER", "feat/cloud-other")
-    again = cm.request("TASKER", REPO, 44, SHA)
+    again = cm.request("TASKER", REPO, 44, head)
     assert not again["ok"] and "not this thread's own" in again["reason"]
     assert trunk_comments(github) == []
 

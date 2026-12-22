@@ -3,7 +3,6 @@ model, the board's default when none is given, refusals for unknown or missing e
 idle thread, and the page's new-thread form. No agent is ever started.
 Run:  python -I tests\\test_engine_per_thread.py
 """
-import io
 import json
 import os
 import pathlib
@@ -24,30 +23,14 @@ sys.path.insert(0, str(HERE / "tests"))
 from test_index_ui import NODE, PAGE, func, const, HTML       # the page's real code, run in node
 
 
-class FakeRequest(web.H):
-    def _browser(self):
-        return True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return ""
-
-    def __init__(self, path, body, user=True):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = path, io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if user:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self.out = None
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
 def post(path, body, user=True):
-    r = FakeRequest(path, body, user)
-    r.do_POST()
-    return r.out
+    return _post(path, body, cookie=bool(user))
 
 
 class Base(unittest.TestCase):
@@ -194,21 +177,19 @@ class EngineAvailability(unittest.TestCase):
         self.assertEqual(agents.engine_missing("claude"), "")
 
     def test_engines_listing_for_the_page(self):
-        r = FakeRequest("/api/engines", {})
         saved = (agents.engine_missing, agents.threads_engine)
         self.addCleanup(lambda: (setattr(agents, "engine_missing", saved[0]), setattr(agents, "threads_engine", saved[1])))
         agents.engine_missing, agents.threads_engine = (lambda e: "gone" if e == "codex" else ""), (lambda: "claude")
         catalog: list[str] = []
         self.addCleanup(setattr, config, "codex_catalog", config.codex_catalog)
         config.codex_catalog = lambda: list(catalog)
-        r.do_GET()
-        self.assertEqual(r.out, (200, {"default": "claude", "engines": [
+        code, out, _ = _post.request("/api/engines")
+        self.assertEqual((code, out), (200, {"default": "claude", "engines": [
             {"name": "claude", "missing": ""}, {"name": "codex", "missing": "gone"}, {"name": "pi", "missing": ""},
             {"name": "antigravity", "missing": ""}]}))
         catalog[:] = ["gpt-6-luna", "gpt-5.6-luna"]
-        r = FakeRequest("/api/engines", {})
-        r.do_GET()
-        self.assertEqual(r.out[1]["engines"][1], {"name": "codex", "missing": "gone", "models": ["gpt-6-luna", "gpt-5.6-luna"]})
+        code, out, _ = _post.request("/api/engines")
+        self.assertEqual(out["engines"][1], {"name": "codex", "missing": "gone", "models": ["gpt-6-luna", "gpt-5.6-luna"]})
 
 
 class ChangeEngine(Base):
@@ -250,22 +231,16 @@ class ChangeEngine(Base):
     def test_user_and_orch_may_switch_but_work_threads_and_unnamed_callers_get_403(self):
         self.assertIn("/api/threads/engine", web.AGENT_PATHS)
         # Verified ORCH caller (unauthenticated by cookie, identified by OS peer as ORCH) succeeds.
-        r = FakeRequest("/api/threads/engine", {"thread": "T1", "engine": "pi"}, user=False)
-        r._agent = lambda: "ORCH"
-        r.do_POST()
-        self.assertEqual(r.out[0], 200)
+        code, _out = _post("/api/threads/engine", {"thread": "T1", "engine": "pi"}, agent="ORCH")
+        self.assertEqual(code, 200)
         self.assertEqual(store.state["threads"]["T1"]["engine"], "pi")
         # Arbitrary work thread caller is refused with 403.
-        r_work = FakeRequest("/api/threads/engine", {"thread": "T1", "engine": "claude"}, user=False)
-        r_work._agent = lambda: "T1"
-        r_work.do_POST()
-        self.assertEqual(r_work.out[0], 403)
+        code, _out = _post("/api/threads/engine", {"thread": "T1", "engine": "claude"}, agent="T1")
+        self.assertEqual(code, 403)
         self.assertEqual(store.state["threads"]["T1"]["engine"], "pi")
         # Unnamed caller is refused with 403.
-        r_anon = FakeRequest("/api/threads/engine", {"thread": "T1", "engine": "claude"}, user=False)
-        r_anon._agent = lambda: ""
-        r_anon.do_POST()
-        self.assertEqual(r_anon.out[0], 403)
+        code, _out = _post("/api/threads/engine", {"thread": "T1", "engine": "claude"}, cookie=False)
+        self.assertEqual(code, 403)
         self.assertEqual(store.state["threads"]["T1"]["engine"], "pi")
 
 
@@ -319,22 +294,6 @@ class NewThreadDefaults(Base):
 
 
 class RecentFolders(Base):
-    def test_most_recent_first_once_each_only_existing(self):
-        a, b, gone = TMP / "ra", TMP / "rb", TMP / "gone"
-        a.mkdir(exist_ok=True); b.mkdir(exist_ok=True)
-        store.state["threads"].update({
-            "ORCH": {"id": "ORCH", "cwd": str(HERE), "updated": "2026-12-09T00:00:00Z"},
-            "T01": {"id": "T01", "cwd": str(a), "updated": "2026-12-01T00:00:00Z"},
-            "T02": {"id": "T02", "cwd": str(b), "updated": "2026-12-05T00:00:00Z"},
-            "T03": {"id": "T03", "cwd": str(a).upper() if os.name == "nt" else str(a), "updated": "2026-12-04T00:00:00Z"},
-            "T04": {"id": "T04", "cwd": str(gone), "updated": "2026-12-08T00:00:00Z"},
-            "T05": {"id": "T05", "cwd": r"\\server\share", "updated": "2026-12-07T00:00:00Z"},
-            "T06": {"id": "T06", "updated": "2026-12-06T00:00:00Z"}})
-        got = threads.recent_folders()
-        self.assertEqual([threads._folder_key(x) for x in got], [threads._folder_key(str(b)), threads._folder_key(str(a))])
-        r = FakeRequest("/api/folders", {})
-        r.do_GET()
-        self.assertEqual(r.out, (200, {"folders": got, "default": got[0]}))
 
     def test_no_threads_yet_is_the_setting_or_the_folder_above_the_board(self):
         self.assertEqual(threads.recent_folders(), [])

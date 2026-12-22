@@ -12,7 +12,8 @@ while Codex cloud may sit idle. So:
 Either way the thread takes the whole hand-over (continuity.handover_note, plus the cloud's own first-run handover,
 because the other cloud's session is new). A Codex launch error marks the repository unreachable on Codex for HOLD_SECS,
 and the thread itself is not overflowed again for HOLD_SECS: it waits on its cloud as before, never ping-pongs.
-A thread whose run is going, or that started its task, is never moved.
+A thread whose run is going, or that started its task, is never moved, and none goes to an engine the user's continuity
+order leaves out.
 
 board-settings.json "cloud_overflow": {"enabled": true, "at": 25}  (false or {"enabled": false} turns it off)."""
 import re
@@ -80,8 +81,11 @@ def eligible(tid: str, t: dict[str, Any]) -> bool:
         return False
     if t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("kind") in ("probe", "review") or held(t):
         return False
-    if cloud.provider(t) not in OTHER:
-        return False
+    from . import continuity            # (continuity imports cloud, which this module imports)
+    order = continuity.order("work") if continuity.enabled() else []
+    to = OTHER.get(cloud.provider(t))
+    if not to or (order and to not in order):
+        return False                     # no other cloud, or one the user left out of the order: it gets no work
     if cloud.provider(t) == CLAUDE and t.get("cloudSkills"):
         return False                     # skill plugins come with Claude's cloud environment only
     return True
@@ -121,6 +125,7 @@ def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | 
                 t.pop(k, None)
     frm = cloud.provider(t)
     branch = continuity._cloud_branch(tid, t)
+    continuity.keep_named(t)
     for k in cloud.KEYS:
         t.pop(k, None)                   # the other cloud's session is new: its first run gets cloud.handover too
     t.update(cloud=True, cloudProvider=to)
@@ -133,6 +138,8 @@ def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | 
     t.pop("slotWait", None)
     t.pop("failStreak", None)            # a fresh start on the other cloud: no failures in a row carried over
     if msg is not None and requeue:
+        from . import retries
+        retries.record(t, "failover", "cloud-overflow", retries.count(t, "failover") + 1, store.now())
         store.preserve_finished(msg, carry_authority=True)
         refused = next((m for m in store.state["messages"] if m.get("id") == msg.get("supersedes")), None)
         if refused is not None:

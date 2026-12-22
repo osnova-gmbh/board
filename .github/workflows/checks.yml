@@ -13,6 +13,9 @@ on:
   merge_group:
   workflow_dispatch:
 
+# Which jobs run where (owner's rule): into staging only lint, type checks and the unit tests a change affects; the
+# full suite (3 Ubuntu shards, Windows, browser) gates main: pull requests into main, pushes to main, the merge queue
+# and manual runs. Agents run the tests of what they touched before they push. Nightly runs are unchanged.
 # A newer push to the same regular pull request supersedes its run.
 # Trunk queue runs are not cancelled once started.
 concurrency:
@@ -47,7 +50,16 @@ jobs:
           elif grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload|senders|buttons|filelinks|relay|local_worktree|statsview)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
-          if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/(local_worktree|winverify)\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
+          # Selection evidence for the reviewer, read from the same discovery the local check uses: nothing is re-run.
+          if [ -f scripts/pre_pr_check.py ]; then
+            {
+              echo '### Pre-PR evidence (selection only; the jobs below are the proof)'
+              echo '```'
+              python3 -I scripts/pre_pr_check.py --base HEAD^1 --list || echo "evidence unavailable"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py|tests/test_cloud_merge(_repeated_[a-z]+)?\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
           fi
           if grep -zEq '^(board/(startwhen|startwhen_models|waits|shapes|config|store)\.py|tests/(test_start_when|test_waits)\.py|\.github/workflows/checks\.yml)$' "$RUNNER_TEMP/changed"; then
@@ -75,7 +87,7 @@ jobs:
 
   ui-gate:
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -115,7 +127,7 @@ jobs:
   # Batched into one runner (instead of 3 matrix runners) and path-filtered on PRs to cut billed minutes.
   pydantic-compat:
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.pydantic == 'true'
+    if: (github.event_name == 'pull_request' && needs.lint.outputs.pydantic == 'true') || (github.event_name != 'pull_request' && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -136,8 +148,33 @@ jobs:
             echo "::endgroup::"
           done
 
+  # Pull requests into staging: the unit test files the pre-PR check selects for the change (no browser, no shards).
+  tests-unit:
+    name: unit tests (affected)
+    needs: lint
+    if: github.event_name == 'pull_request' && github.base_ref != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: unit-tests
+      - name: affected unit tests
+        run: |
+          python3 -I scripts/pre_pr_check.py --base HEAD^1 --light --list --json > "$RUNNER_TEMP/evidence.json"
+          python3 -I -c 'import json, sys; print("\n".join(t["path"] for t in json.load(open(sys.argv[1]))["selected_tests"]))' "$RUNNER_TEMP/evidence.json" > "$RUNNER_TEMP/tests.txt"
+          if [ ! -s "$RUNNER_TEMP/tests.txt" ]; then echo "the light run selects no unit test file for this change; deferred risks:"; python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["deferred_risks"]) or "none")' "$RUNNER_TEMP/evidence.json"; exit 0; fi
+          cat "$RUNNER_TEMP/tests.txt"
+          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest $(cat "$RUNNER_TEMP/tests.txt") -n auto --dist loadfile -q -p no:cacheprovider
+
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/3)
+    if: (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -156,19 +193,20 @@ jobs:
 
   tests-ubuntu:
     name: tests (ubuntu-latest)
-    needs: tests-ubuntu-shard
-    if: always()
+    # The one Ubuntu status: the 3 shards for main, the affected unit tests for pull requests into staging.
+    needs: [tests-ubuntu-shard, tests-unit]
+    if: always() && ((github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main') || github.event_name == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify Ubuntu test shards
-        if: needs.tests-ubuntu-shard.result != 'success'
+      - name: Verify Ubuntu tests
+        if: needs.tests-ubuntu-shard.result == 'failure' || needs.tests-ubuntu-shard.result == 'cancelled' || needs.tests-unit.result == 'failure' || needs.tests-unit.result == 'cancelled' || (needs.tests-ubuntu-shard.result == 'skipped' && needs.tests-unit.result == 'skipped')
         run: exit 1
 
   tests-windows:
     name: tests (windows-latest)
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.windows == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || needs.lint.outputs.windows == 'true')
     runs-on: windows-latest
     timeout-minutes: 10
     steps:

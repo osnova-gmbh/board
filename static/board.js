@@ -105,7 +105,7 @@
   // the same, or the plain words when it has no note of its own
   const parkNote=t=>parkOwn(t)||"not finished · nothing is needed from you now";
   function untilText(iso){ const d=new Date(iso); const sameDay=d.toDateString()===new Date().toDateString();
-    return sameDay ? d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : d.toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); }
+    return sameDay ? hm(iso) : d.toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}); }
   // the waiting row's line: "waits for: <its note>" (a note that itself starts with "waits for" says it once), or the
   // plain words when it has no note of its own. a thread that only its agent's report keeps open (parked.on is
   // "report") waits for nobody, and its label says so. under it, one small line: since when it waits, and why
@@ -341,7 +341,7 @@
       if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
     return d; }
   function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
-    $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.revision?" · "+(j.where.includes(" on ")?j.revision.slice(0,10):new Date(Number(j.revision)/1e6).toLocaleString()):"")+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
+    $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.revision?" · "+(j.where.includes(" on ")?j.revision.slice(0,10):dt(new Date(Number(j.revision)/1e6).toISOString())):"")+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
     const md=j.kind==="markdown"; $("fv-mode").hidden=!md; $("fv-mode").textContent=f.raw?"rendered":"as text";
     body.innerHTML=md&&!f.raw?`<div class="fv-md">${mdFile(j.text)}</div>`:fileLines(j.text,j.line);
     if(!d.open) d.showModal();
@@ -370,7 +370,13 @@
   document.addEventListener("click",fileHit,true);
   document.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.matches&&e.target.matches('span[data-fpath][data-fok="1"]')) fileHit(e); },true);
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
-  const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
+  // one local clock for every time on the page: 24-hour, never AM/PM or 24:00; a missing or invalid time shows nothing
+  const hm=iso=>{try{ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return ""; return new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(d); }catch(e){return ""}};
+  // a message header's time: local date and 24-hour time, e.g. "20 Dec 2026 · 06:18"
+  const dt=iso=>{try{ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return "";
+    const p={}; new Intl.DateTimeFormat([], {day:"numeric",month:"short",year:"numeric"}).formatToParts(d).forEach(x=>{p[x.type]=x.value;});
+    return `${p.day} ${p.month} ${p.year} · ${hm(iso)}`; }catch(e){return ""}};
+  const whenSuffix=iso=>{ const x=dt(iso); return x?" · "+x:""; };
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
   // the orchestrator is deciding the thread (or its row still says so): working, never a question for the user
   const DECIDING_NOTE="the orchestrator is deciding this…";
@@ -624,7 +630,7 @@
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -944,10 +950,10 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with the message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? (t.run==="running" ? "running since "+hm(m.startedAt) : "stopped") : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with the message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? (t.run==="running" ? "running since "+hm(m.startedAt) : "stopped") : m.state==="answered" ? (m.cost!=null?"$"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
-        if(editing===m.id){ html.push(`<div class="message user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns">${m.principal==="user"?`<button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button>`:""}<button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        if(editing===m.id){ html.push(`<div class="message user"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns">${m.principal==="user"?`<button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button>`:""}<button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
@@ -955,22 +961,22 @@
       const internalPrompt=!orchT&&(!!fromBoard||!!m.by_orch||(!!m.from_agent&&(m.decider==="orchestrator"||m.decider==="intake")));
       if(!internalPrompt){
         if(fromBoard){   // a message the board sent (ORCH only): one muted line
-          html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
+          html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
         } else if(m.by_orch){
           const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
           const bodyTxt=m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,"");
           const sumHint=clip((m.orch_reason||bodyTxt).replace(/\s+/g," "),80);
-          html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">${esc(sender(m))} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
+          html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">${esc(sender(m))} ${esc(verb)}${esc(whenSuffix(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
         } else if(m.text)
-        html.push(`<div class="message user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}${heldApprovedLine(m)}<span class="st">${esc(st)}</span>${no}</div>`);
+        html.push(`<div class="message user"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}${heldApprovedLine(m)}<span class="st">${esc(st)}</span>${no}</div>`);
       }
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
         // all, as the last thing on the page); its closing lines never show here
         const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
         html.push(rep
-          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="sum-body">${mdb(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
-          : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
+          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report${esc(whenSuffix(m.repliedAt))}</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="sum-body">${mdb(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works${esc(whenSuffix(m.repliedAt))}</span>${said}</div>`);
       }
       if(((m.state==="running" && t.run==="running") || m.state==="intake") && m.live){
         const {words,doing}=liveParts(m.live);
@@ -979,12 +985,12 @@
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);
         html.push(m.summary
-          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="sum-body">${mdb(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
+          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${esc(whenSuffix(m.answeredAt))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="sum-body">${mdb(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
             ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:(m.answer&&!m.brokeOff?esc(m.answer):"this run ended without an answer.")} pick continue below, or ask where it stood.</div></div>`
             : sumWait(m)
-              ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`
-              : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
+              ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${esc(whenSuffix(m.answeredAt))} · summarizing…</span>${full}</div>`
+              : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${esc(whenSuffix(m.answeredAt))}${cpBtn(m.id,"a")}</span>${full}</div>`);
         ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
         if(isOrch(t)) html.push(sinceLine(m));
       }
@@ -1036,7 +1042,7 @@
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv");
-    outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">outbox · ${esc(hm(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
+    outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">outbox${esc(whenSuffix(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -2063,7 +2069,12 @@
     const h=decodeURIComponent(location.hash.slice(1));
     return Object.values(S.threads).find(t=>t.uuid===h.toLowerCase())?.id||h;
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); } }
+  // Native restoration can scroll back to the phone table even after the first render.
+  if(location.hash&&matchMedia("(max-width:820px)").matches) history.scrollRestoration="manual";
+  function revealPhonePanel(behavior="auto"){
+    if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior});
+  }
+  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -2098,7 +2109,7 @@
     const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; stopConfirmOpen=false; scrPin=null; scrFresh=true; render(); revealPhoneTab(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
-      if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
+      revealPhonePanel("smooth");
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
@@ -2325,7 +2336,7 @@
       ||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
       &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">${esc(sender(m))} · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">${esc(sender(m))}${esc(whenSuffix(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrButtons(s){
     const off=s.state!=="open", pick=s.state==="answered"?s.chosen:-2, keys=typeof OPT_KEYS!=="undefined"?OPT_KEYS:["A","S","D","Y/Z","X","C"];
     let slot=0;
@@ -2350,7 +2361,7 @@
         const items=hist.slice().reverse().map(m=>{
           const showQ=m.text&&!hidePrompt(m), showA=m.answer&&m.id!==s.fullId, showR=!!m.reply;
           if(!showQ&&!showA&&!showR) return "";
-          return `<div class="message" data-history-id="${esc(m.id)}">${showQ?`<div class="user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${showA?`<span class="who">${esc(answerBy(S.threads[s.tid],m))}</span>${mdb(m.answer)}`:""}${showR?`<span class="who">${esc(answerBy(S.threads[s.tid],m))}</span>${mdb(m.reply)}`:""}</div>`;
+          return `<div class="message" data-history-id="${esc(m.id)}">${showQ?`<div class="user"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))}</span>${mdb(m.text)}</div>`:""}${showA?`<span class="who">${esc(answerBy(S.threads[s.tid],m))}${esc(whenSuffix(m.answeredAt))}</span>${mdb(m.answer)}`:""}${showR?`<span class="who">${esc(answerBy(S.threads[s.tid],m))}${esc(whenSuffix(m.repliedAt))}</span>${mdb(m.reply)}`:""}</div>`;
         }).filter(Boolean);
         if(!items.length) return "";
         return `<details class="scr-earlier" data-full="${esc(hk)}"${histOpen?" open":""}><summary>earlier messages (${items.length})</summary>`
@@ -2537,7 +2548,7 @@
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub";
+  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
@@ -2608,7 +2619,11 @@
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
       if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
-      if(first) render(); else renderSoon(); };
+      if(first){
+        render();
+        // Reload can restore the phone's document scroll down at the table.
+        if(sel&&hashThread()===sel) revealPhonePanel();
+      } else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
     es.onmessage=ev=>{ if(es===mine) holdWhilePressed(ev,land); };
@@ -2676,6 +2691,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
   function usageHtml(d){ const ft=n=>{ n=Number(n)||0; if(n>=1e9) return (n/1e9).toFixed(1)+"B"; if(n>=1e6) return Math.round(n/1e6)+"M"; if(n>=1e3) return Math.round(n/1e3)+"K"; return String(Math.round(n)); }, fu=v=>{ v=Number(v)||0; if(v>=1e6) return "$"+(v/1e6).toFixed(1)+"M"; if(v>=1e3) return "$"+(v/1e3).toFixed(1)+"K"; if(v>=10) return "$"+Math.round(v); return "$"+v.toFixed(2); }; return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span><span title="${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":""}">${r.measured_runs?ft(r.tokens)+" tokens":"Tokens unknown"}</span> · <span title="${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2):""}">${(r.spend_runs||r.measured_calls)?fu(r.estimated_spend)+" estimated":"Spend unknown"}</span></span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}</article>`; }
+  const POINTS_HELP="Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), divided by the days in the period. A thread with a merged pull request counts once.";
   function quietScorecard(d,q,per,filt){
     const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
     const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
@@ -2713,7 +2729,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const dpt=metrics.decisionsPerThread||{}, dpd=metrics.decisionsPerDay||{}, scope=dpd.decisionsScope||dpt.decisionsScope||{};
     const pts=v=>v==null?"—":num(v);
     const powerCard=section("powerOfSwarm",`<span class="sc-kicker">North star · output</span><span>Power of the Swarm</span>`
-      +`<strong>${pts(pow.value)}<em>pts/day</em></strong><small>${deltaOf("powerOfSwarm","pts/day")}</small>`
+      +`<strong>${pts(pow.value)}<em title="${esc(POINTS_HELP)}">delivered work (points a day)</em></strong><small>${deltaOf("powerOfSwarm","points a day")}</small>`
       +`<span class="sc-line">${num(pow.swarmPoints||0)} pts · ${num(pc.mergedPRs||0)} merged PRs (${num(pc.weightedMergedPRs||0)}p) + ${num(pc.completedThreadsWithoutPR||0)} done without a PR (${num(pc.weightedCompletedThreadsWithoutPR||0)}p)${px.mean!=null?` · avg size ${num(px.mean)}`:""}${px.triagedShare!=null?` · ${num(100*px.triagedShare)}% sized by the orchestrator`:""}</span><span class="sc-more">formula & size breakdown</span>`,
       `<p>Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), per day. A thread with a merged pull request counts once. ${pow.prSource==="heuristic"?"No canonical merge was recorded, so pull requests named in answers stand in.":"Merges come from the board's merge records."}</p>${detail(pow)}${detail(ref.powerOfSwarm)}`,"sc-star");
     const sw=["work","orch","stale"], stot=sw.reduce((a,k)=>a+(scope[k]||0),0);
@@ -2728,16 +2744,45 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const tw=c.tokens.find(t=>t.key===(q.period==="day"?"1d":"7d"))||c.tokens[c.tokens.length-1];
     const usd=r=>r.spend!=null?fmt(r.spend,"USD"):r.knownUSD?fmt(r.knownUSD,"USD")+" known":"—";
     const big=n=>{n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?Math.round(n/1e3)+"K":String(n);};
+    const sortKeys=r=>[String((r.engine||r.kind||"")+" "+(r.model||"")).toLowerCase(),r.runs||0,r.new||0,r.cacheWrite||0,r.output||0,r.cacheRead||0,(r.spend!=null?r.spend:r.knownUSD)||0];
+    const sortBy=q.sort&&Number.isInteger(q.sort.col)&&q.sort.col>=0&&q.sort.col<7?q.sort:{col:1,dir:-1};
+    const sortRows=list=>list.map(r=>[sortKeys(r),r]).sort((a,b)=>{const x=a[0][sortBy.col],y=b[0][sortBy.col]; return (x<y?-1:x>y?1:a[0][0]<b[0][0]?-1:1)*sortBy.dir;}).map(x=>x[1]);
+    const sortTable=(headers,rows,foot)=>`<div class="sc-scroll"><table class="sc-sortable"><thead><tr>${headers.map((h,i)=>`<th aria-sort="${sortBy.col===i?(sortBy.dir>0?"ascending":"descending"):"none"}"><button type="button" class="sc-sort" data-sc-sort="${i}">${h}<i aria-hidden="true">${sortBy.col===i?(sortBy.dir>0?" ▲":" ▼"):""}</i></button></th>`).join("")}</tr></thead><tbody>${[...rows,...foot].map(r=>`<tr>${r.map(x=>`<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
     const tokRow=r=>[`<b>${esc(r.engine||r.kind||"")}</b>${[r.kind&&r.engine?r.kind:"",r.model].filter(Boolean).map(x=>" · "+esc(x)).join("")}`,num(r.runs),big(r.new),big(r.cacheWrite),big(r.output),big(r.cacheRead),usd(r)];
     const tokHead=["Engine / model","Runs","Input","Writes","Output","Cache reads","API USD"];
     const polls=tw?.pollHelpers||[], pollRuns=polls.reduce((a,r)=>a+r.runs,0);
     const engines=tw?`<section class="sc-engines" data-evidence="tokens"><div class="sc-engines-h"><h3>Engines & tokens · ${esc(tw.label)}</h3><span>${num(tw.runsWithoutFigures)} runs without figures · ${num(tw.helpersWithoutFigures)} helpers without figures${tw.failedHelpers?` · ${num(tw.failedHelpers)} failed helpers`:""}</span></div>`
-      +table(tokHead,[...tw.rows,...(tw.coreHelpers||[])].map(tokRow).concat([[`<b>Total</b>`,num(tw.totals.runs),big(tw.totals.new),big(tw.totals.cacheWrite),big(tw.totals.output),big(tw.totals.cacheRead),usd(tw.totals)]]))
+      +sortTable(tokHead,sortRows([...tw.rows,...(tw.coreHelpers||[])]).map(tokRow),[[`<b>Total</b>`,num(tw.totals.runs),big(tw.totals.new),big(tw.totals.cacheWrite),big(tw.totals.output),big(tw.totals.cacheRead),usd(tw.totals)]])
       +`<p>All runs · filters do not apply. Input, writes and output are new tokens; cache reads are separate. USD is the API-list equivalent; subscription engines show what is known.</p>`
       +(polls.length?section("polls",`Cloud relay polls · ${num(pollRuns)} calls`,table(tokHead,polls.map(tokRow))):"")
       +((tw.byKind||[]).length?section("bykind","By run kind",table(["Kind","Runs","Input","Writes","Output","Cache reads","API USD"],tw.byKind.map(tokRow))):"")
       +section("gens",`Runtime generations · ${now.generations.length}`,now.generations.map(g=>`<p>${esc(g.gen.slice(0,8))} · ${g.runs} runs · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`).join("")||"<p>None recorded.</p>")
       +`</section>`:"";
+    // the six measures of who decides and what it costs, this period against the one before it
+    const ms=k=>metrics[k]||{}, rs=k=>ref[k]||{};
+    const pct=v=>v==null?"—":num(v)+"%";
+    const mins=v=>v==null?"—":num(v)+" min";
+    const shareCell=(src,k)=>{const sp=src.deciderSplit||{}; return sp.shares&&sp.shares[k]!=null?`${pct(sp.shares[k])} <small>(${num(sp.counts[k])} of ${num(sp.denominator)})</small>`:"—";};
+    const costCell=a=>{ if(!a||!a.coverage) return "—";
+      if(a.value!=null) return fmt(a.value,"USD")+(a.status==="partial"?" <small>lower bound</small>":"");
+      if(a.matureCohortCostPerCleanMergedPR!=null) return fmt(a.matureCohortCostPerCleanMergedPR,"USD")+" <small>day before</small>";
+      if(a.knownCostPerMergedPR!=null) return fmt(a.knownCostPerMergedPR,"USD")+" <small>per merge so far</small>";
+      return a.totalMerges===0?"no merged PR":"not measured"; };
+    const target=k=>{const t=(ms("deciderSplit").targets||{})[k]; return t?(t[0]===t[1]?num(t[0]):num(t[0])+"–"+num(t[1]))+"%":"—";};
+    const deciderRows=[["engine","Decision engine"],["orchestrator","Orchestrator"],["supervisor","Supervisors"],["owner","Owner"]]
+      .map(([k,l])=>[`<b>${l}</b> <small>share of decisions</small>`,shareCell(metrics,k),c.reference?shareCell(ref,k):"—",target(k)]);
+    const refText=c.reference?(q.baseline?"Baseline":(q.period==="day"?"Yesterday":"Last week")):"Reference";
+    const curText=q.period==="day"?"Today":"This week";
+    const perStart=a=>a.value==null?"—":`${num(a.value)} <small>(${num(a.refusals)} in ${num(a.starts)} starts)</small>`;
+    const wait=a=>a.value==null?(a.pending?`${num(a.pending)} waiting`:"—"):`${mins(a.value)} <small>p50 · p90 ${mins(a.p90)}${a.pending?` · ${num(a.pending)} still waiting`:""}${a.coverage.missing?` · ${num(a.coverage.missing)} not timed`:""}</small>`;
+    const measures=`<section class="sc-engines sc-measures" data-evidence="measures"><div class="sc-engines-h"><h3>Measures · who decides, what it costs</h3></div>`
+      +table(["Measure",curText,refText,"Target"],[...deciderRows,
+        [`<b>Cost per clean merged PR</b> <small>merged PRs with no hotfix in 24 h</small>`,costCell(metrics.costPerCleanMergedPR),c.reference?costCell(ref.costPerCleanMergedPR):"—","—"],
+        [`<b>Threads per day</b> <small>work threads active</small>`,fmt(ms("threadsPerDay").value,"/day"),fmt(rs("threadsPerDay").value,"/day"),"—"],
+        [`<b>Owner decisions per thread</b> <small>fewer is better</small>`,fmt(ms("decisionsPerThread").value,"/thread"),fmt(rs("decisionsPerThread").value,"/thread"),"—"],
+        [`<b>Refusals per start</b> <small>refused steps and starts per run start</small>`,perStart(ms("refusalsPerStart")),perStart(rs("refusalsPerStart")),"—"],
+        [`<b>Card wait</b> <small>minutes a card waited for the owner</small>`,wait(ms("cardWaitMinutes")),wait(rs("cardWaitMinutes")),"—"]])
+      +`<p>Decision engine: log entries from the engine, step checks included. Orchestrator: its runs. Supervisors: their messages, holds and stops. Owner: decisions that reached the owner. Shares are of all four together.</p></section>`;
     const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
     const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
     const quotaCell=pools=>pools?.map(p=>{
@@ -2758,6 +2803,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
       <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
       <div class="sc-grid">${cards}</div>
+      ${measures}
       ${engines}
       ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
       ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}
@@ -2840,7 +2886,7 @@ ${note}${d.scorecard?"</details>":""}`; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
   let dashOn=false, dashSeq=0;
-  const dashQ={period:"week",by:"engine",f:{},open:{},baseline:""};
+  const dashQ={period:"week",by:"engine",f:{},open:{},baseline:"",sort:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
@@ -2872,7 +2918,7 @@ ${note}${d.scorecard?"</details>":""}`; }
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
-      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||"";
+      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
@@ -2882,7 +2928,8 @@ ${note}${d.scorecard?"</details>":""}`; }
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
       },true);
-      s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
+      s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; }
+        const so=e.target.closest("[data-sc-sort]"); if(so){ const col=Number(so.dataset.scSort), cur=dashQ.sort||{col:1,dir:-1}; dashQ.sort={col,dir:cur.col===col?-cur.dir:(col===0?1:-1)}; dashKeep(); dashLoad(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
       s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
         if(e.target.matches("[data-sc-baseline]")){ dashQ.baseline=e.target.value; dashLoad(); return; }

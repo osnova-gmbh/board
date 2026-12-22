@@ -87,7 +87,7 @@ class QueueSweepRetries(unittest.TestCase):
         self.assertNotIn(tid, store.procs)
         self.assertFalse([d for d in decisions(tid) if d["decision"] == "queue-unstuck"])
 
-    def test_a_start_refused_every_time_ends_in_need_after_the_cap_and_stays_there_after_a_restart(self):
+    def test_a_start_refused_every_time_hands_off_once_across_restart(self):
         tid = "T1074"
         t = self.thread(tid, engine="claude")
         # a delivery to a thread that is no longer in the cloud: the board's start refuses it without a change
@@ -100,13 +100,14 @@ class QueueSweepRetries(unittest.TestCase):
         self.assertEqual(m["state"], "failed", m)
         self.assertEqual(m["sweepTries"], runs.SWEEP_TRIES)
         self.assertEqual((t["status"], t["run"]), ("need", "idle"))
-        self.assertIn("couldn't start", t["needs"])
-        self.assertIn("Retry, or move it to done?", t["needs"])
-        self.assertEqual([o["label"] for o in t["options"]], ["retry"])
+        self.assertFalse(t["needs"])
+        self.assertEqual(t["retry"]["exhausted"], "queue")
+        self.assertEqual(t["retry"]["attempts"], runs.SWEEP_TRIES)
+        self.assertEqual(t["handoff"]["msg"], "q1")
         kinds = [d["decision"] for d in decisions(tid)]
-        self.assertEqual(kinds, ["queue-start-refused", "queue-gave-up"], kinds)
+        self.assertEqual(kinds, ["queue-start-refused", "handoff", "queue-gave-up"])
         self.tick(10)
-        self.assertEqual(len(decisions(tid)), 2)
+        self.assertEqual(len(decisions(tid)), 3)
         store.flush()
         # a restart: a new board process on the same data folder sweeps several times
         code = textwrap.dedent(f"""
@@ -118,13 +119,15 @@ class QueueSweepRetries(unittest.TestCase):
                 runs.sweep_queue(); time.sleep(0.06)
             t = store.state["threads"]["{tid}"]
             m = next(x for x in store.state["messages"] if x["id"] == "q1")
-            print(json.dumps([t["status"], m["state"], sorted(store.procs)]))
+            pending = store.state["orchEvents"]["pending"]
+            print(json.dumps([t["needs"], m["state"], sorted(store.procs),
+                              sum(e["decision"] == "handoff" and e["thread"] == "{tid}" for e in pending)]))
         """)
         out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120,
                              env=dict(os.environ, BOARD_DATA=str(TMP)), cwd=str(HERE))
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), ["need", "failed", []])
-        self.assertEqual(len(decisions(tid)), 2, decisions(tid))
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), ["", "failed", [], 1])
+        self.assertEqual(len(decisions(tid)), 3, decisions(tid))
 
     def test_the_pause_between_refused_starts_grows(self):
         tid = "T968"

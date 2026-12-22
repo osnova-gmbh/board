@@ -9,6 +9,7 @@ import os
 import pathlib
 import queue
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -22,7 +23,7 @@ from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
-from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -41,7 +42,55 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
-COOKIE_MAX_AGE = 365 * 86400
+# The session lives on the server: the board's one session secret (config.SESSION) is good for SESSION_LIFETIME from
+# when it was made, across restarts (its start time is kept beside it in runtime/cookie-lifetime.json, under a digest of
+# the secret, never the secret itself). After that, or after POST /logout, the board makes a new secret: every copy of
+# the old cookie counts for nothing, and the page reloads and gets the new one (there is no sign-in to repeat).
+SESSION_LIFETIME = max(1, int(os.environ.get("BOARD_SESSION_LIFETIME_S") or 7 * 86400))
+_session_lock = threading.Lock()
+_session_issued: dict[str, Any] = {}
+
+
+def _session_file() -> pathlib.Path:
+    return config.DATA / "runtime" / "cookie-lifetime.json"
+
+
+def session_issued() -> float:
+    """When the current session secret was made (epoch seconds): kept for the secret a restart handed on, else now."""
+    digest = hashlib.sha256(config.SESSION.encode()).hexdigest()
+    with _session_lock:
+        if _session_issued.get("digest") == digest:
+            return float(_session_issued["at"])
+        at = None
+        try:
+            saved = json.loads(_session_file().read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and saved.get("digest") == digest:
+                at = float(saved["issued"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        if at is None:
+            at = time.time()
+            try:
+                _session_file().parent.mkdir(parents=True, exist_ok=True)
+                _session_file().write_text(json.dumps({"digest": digest, "issued": at}), encoding="utf-8")
+            except OSError:
+                pass
+        _session_issued.update(digest=digest, at=at)
+        return at
+
+
+def session_left() -> int:
+    """Seconds the current session has left (0 once it ran out)."""
+    return max(0, int(session_issued() + SESSION_LIFETIME - time.time()))
+
+
+def end_session(why: str) -> None:
+    """Invalidate the session on the server: a new secret, so the cookie every browser holds counts for nothing."""
+    with _session_lock:
+        config.SESSION = secrets.token_urlsafe(32)
+        _session_issued.clear()
+    session_issued()
+    store.log_decision({"thread": "BOARD", "decision": "session-ended", "reason": why})
 _STATS_CACHE: dict[Any, tuple[float, dict[str, Any]]] = {}
 _STATS_LOCK = threading.Lock()
 _STATS_TTL = 60.0
@@ -84,8 +133,17 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
     return out
 
 
-def warm_stats() -> None:
-    """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
+STATS_WARM_DELAY_S = 90.0   # after a start: the page reconnects and reloads first, the stats warm-up waits
+
+
+def warm_stats(delay: float | None = None) -> None:
+    """Pre-warm backfill and the default stats view in the background so the first click on stats is instant. Waits
+    STATS_WARM_DELAY_S first: the warm-up parses the whole decisions log and the state for seconds of pure Python, and
+    right after a start (every self-update restarts the board) it made the page's own requests wait for the GIL; the
+    cookie handoff took 2-3 s on a 1,200-thread board. Opening the stats before then starts the builder at once."""
+    wait = STATS_WARM_DELAY_S if delay is None else delay
+    if wait > 0:
+        time.sleep(wait)
     try:
         usage.summary()
         statscache.start()
@@ -108,7 +166,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
-AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
+AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
@@ -119,21 +177,21 @@ AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api
               "board is the user's")
 TITLE_MAX = 120
 # The few page controls an assistant session that signs with its own relay credential (board/relay.py) may use, in its
-# own name: recorded as by supervisor:<via>, never as the user. Route -> what its body must say. Everything else of the
+# own name: recorded as by supervisor:<via>, never as the user. Everything else of the
 # page (merges and their go-aheads, permission cards and grants, policy and settings, the user's go-ahead buttons)
 # stays the page's. (Switching a thread's engine is already open to it: /api/threads/engine is in AGENT_PATHS.)
-RELAY_ACTIONS: dict[str, dict[str, Any]] = {
-    "/api/status": {"status": "done"},                   # close / accept a thread as done (never reopen it)
-    "/api/continue": {},                                  # continue an idle thread
-    "/api/threads/cloud-request/abandon": {},             # retire a stuck native cloud request
-    "/api/engines/back": {},                              # an engine marked out (usage limit) is back before its reset
-}
+RELAY_ACTIONS = frozenset({
+    "/api/status",                                     # close or reopen one thread
+    "/api/stop",                                       # stop one thread's run (a cloud one in its session too)
+    "/api/continue",                                   # continue an idle thread
+    "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
+    "/api/engines/back",                               # an engine is back before its reset
+})
 
 
 def relay_may(path: str, body: dict[str, Any]) -> bool:
     """Whether a verified relay may make this page-only request (RELAY_ACTIONS)."""
-    want = RELAY_ACTIONS.get(path)
-    return want is not None and all(body.get(k) == v for k, v in want.items())
+    return path in RELAY_ACTIONS and (path != "/api/status" or body.get("status") in ("done", "need"))
 
 
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -342,6 +400,17 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def handle_one_request(self):
+        self._cpu0 = time.thread_time()
+        super().handle_one_request()
+
+    def end_headers(self):
+        # the request's own work so far: CPU time of the thread that answers it (no wait for a lock, a process or a
+        # busy machine), as a standard Server-Timing entry for probes and the request-path benchmark
+        if (cpu0 := getattr(self, "_cpu0", None)) is not None:
+            self.send_header("Server-Timing", f"cpu;dur={(time.thread_time() - cpu0) * 1e3:.1f}")
+        super().end_headers()
+
     def _refuse(self, code, why):
         """Refused before the body was read. A small body (up to AGENT_BODY_MAX) is drained unread, in chunks and
         thrown away, so the caller gets this answer: on Windows, closing a connection with unread data resets it and
@@ -390,7 +459,13 @@ class H(BaseHTTPRequestHandler):
         except _cookies.CookieError:
             return False
         got = jar[COOKIE].value if COOKIE in jar else ""
-        return bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
+        matches = bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())
+        if not matches:
+            return False
+        if session_left() <= 0:
+            end_session("the session's lifetime ran out")
+            return False
+        return True
 
     _token_ok = _signed_in          # the old name
 
@@ -403,10 +478,31 @@ class H(BaseHTTPRequestHandler):
         return bool(self._authed or self._relayed)
 
     def _browser(self) -> bool:
-        """Check the socket owner as well as same-origin browser metadata."""
+        """Check the socket owner as well as same-origin browser metadata. Through Tailscale Serve the socket owner is
+        the proxy: there the owner's tailnet device stands for it (board/tailnet.py)."""
         address = self.server.server_address
         return (isinstance(address, tuple) and self.headers.get("Sec-Fetch-Site") == "same-origin"
-                and peers.browser_peer(self.client_address[1], int(address[1])))
+                and (bool(self._tailnet()) or peers.browser_peer(self.client_address[1], int(address[1]))))
+
+    def _tailnet(self) -> str:
+        """"tailnet:<login>" when this request comes from the owner's own device through Tailscale Serve (see
+        board/tailnet.py), else "". Worked out once per request."""
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return ""
+        cached = getattr(self, "_tailnet_seen", None)
+        if cached is not None and cached[0] is headers:
+            return cached[1]
+        addr = getattr(getattr(self, "server", None), "server_address", None)
+        who = tailnet.device(headers, getattr(self, "client_address", None), int(addr[1])) if isinstance(addr, tuple) else ""
+        self._tailnet_seen = (headers, who)
+        return who
+
+    def _host_ok(self) -> bool:
+        return self.headers.get("Host") in HOSTS or bool(self._tailnet())
+
+    def _origin_ok(self) -> bool:
+        return self.headers.get("Origin") in ORIGINS or bool(self._tailnet() and self.headers.get("Origin") == tailnet.origin())
 
     def _message_flags(self, body: dict[str, Any], who: str | None, tid: str = "") -> dict[str, Any]:
         if self._relayed:
@@ -434,10 +530,13 @@ class H(BaseHTTPRequestHandler):
             ipid = intake.pid()
             if ipid:
                 roots[ipid] = intake.LANE                # the orchestrator's intake run (board/intake.py)
+        self._lane = ""                  # set below for the intake run only; a kept-alive connection starts each request fresh
         addr = getattr(getattr(self, "server", None), "server_address", None)
         client = getattr(self, "client_address", None)
         if not isinstance(addr, tuple) or not isinstance(client, tuple):
             return None                  # not a real connection (a request built by hand): nothing to look up
+        if self._tailnet():
+            return ""                    # the owner's own device, through Tailscale Serve (board/tailnet.py)
         self._looked_up = peers.SUPPORTED
         who = peers.agent_of(int(client[1]), int(addr[1]), roots)
         if who == intake.LANE:                           # the intake run is the orchestrator, in its other lane
@@ -576,7 +675,7 @@ class H(BaseHTTPRequestHandler):
         native = remote or mobile_auth.presented(self.headers)
         if native and not self._mobile_request("GET", remote=remote):
             return
-        if not native and self.headers.get("Host") not in HOSTS:
+        if not native and not self._host_ok():
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
@@ -590,8 +689,11 @@ class H(BaseHTTPRequestHandler):
             if agent != "":
                 self._agent_refused(agent or peers.UNKNOWN, "cookie asked by an agent at")
                 return self._html(403, AGENT_PAGE)
+            if session_left() <= 0:                                  # never hand over a session that ran out
+                end_session("the session's lifetime ran out")
             self.send_response(303)
-            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
+            secure = "; Secure" if self._tailnet() else ""          # over https from the owner's tailnet device
+            self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max(1, session_left())}{secure}")
             # Keep only a validated theme override across the first-visit cookie handoff.
             theme = (parse_qs(url.query).get("theme") or [""])[0]
             self.send_header("Location", f"/?theme={theme}" if theme in {"dark", "light"} else "/")
@@ -820,7 +922,8 @@ class H(BaseHTTPRequestHandler):
             self._json(200, ghcalls.stats())
         elif self.path == "/api/update":
             # the settings menu: the commit the board runs, and what the next update of its folder waits for
-            self._json(200, selfupdate.view())
+            from . import stray_servers
+            self._json(200, {**selfupdate.view(), "strayServers": stray_servers.listed()})
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info(max_age=5.0))
         elif url.path == "/api/storage":
@@ -888,15 +991,16 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/events":
             self.request.settimeout(30)
             # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
-            # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
+            # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server).
+            # The first frame is made before the headers go, so their Server-Timing counts the work of the first paint.
             with store.lock:
                 store.clear_expired_snoozes()
                 q = payload.feed.subscribe(store.state)
             try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
                 while True:
                     if not payload.feed.has(q):
                         self.close_connection = True
@@ -976,8 +1080,8 @@ class H(BaseHTTPRequestHandler):
     @staticmethod
     def _status_result(tid, to, by, *, acceptance="", actor=""):
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
-        the request. actor: a verified relay's supervisor ("supervisor:<via>") closing it in its own name: never the
-        user's acceptance, so a running thread or one with a user message on its way is not closed under it."""
+        the request. A verified supervisor acts in its own name. Only a closed card may be reopened this way.
+        A supervisor cannot close a running thread or dismiss a pending user message."""
         if actor:
             by, acceptance = None, ""
         manual_done = to == "done" and (by == "you" or bool(acceptance))
@@ -1001,6 +1105,13 @@ class H(BaseHTTPRequestHandler):
             return (200, {"ok": startwhen.discard(tid, "user")})
         dismiss_guard = None
         with store.lock:
+            if actor and to == "need":
+                # Check the transition under the same lock as the edit. A second request must
+                # never reset a live card or start another episode after the first reopen.
+                if tid == "ORCH" or store.state["threads"].get(tid) is not t or t.get("status") != "done":
+                    return (409, {"error": "only a closed work thread can be reopened"})
+                if t.get("run") == "running" or tid in store.procs or startwhen.waiting(t):
+                    return (409, {"error": "the thread is running or waiting to start"})
             if to == "done":
                 from . import delivery
                 if manual_done:
@@ -1017,7 +1128,7 @@ class H(BaseHTTPRequestHandler):
             if to == "done":
                 t.pop("reopenedAt", None)
             t.pop("snoozeUntil", None)
-            t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
+            t.pop("parked", None)        # an explicit status change replaces the mark
             if to == "done":
                 grants.closed(t)         # every go-ahead ends with the thread
             parent = store.state["threads"].get(t.get("spawned_by") or "")
@@ -1044,7 +1155,8 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
         if actor:
-            store.log_decision({"thread": tid, "decision": "status-done", "source": actor, "by": actor,
+            store.log_decision({"thread": tid, "decision": "status-done" if to == "done" else "status-reopen",
+                                "source": actor, "by": actor,
                                 "via": actor.removeprefix("supervisor:")})
         return (200, {"ok": True})
 
@@ -1459,9 +1571,9 @@ class H(BaseHTTPRequestHandler):
             raw = self._mobile_body
             size = len(raw)
         else:
-            if self.headers.get("Host") not in HOSTS:
+            if not self._host_ok():
                 return self._refuse(403, "unknown host")
-            if self.headers.get("Origin") not in ORIGINS:
+            if not self._origin_ok():
                 return self._refuse(403, "only the board page may do this")
             self._authed, self._relayed = self._signed_in() and not self.headers.get(relay.HEADER), ""
             if self._authed:
@@ -1482,6 +1594,20 @@ class H(BaseHTTPRequestHandler):
             if size > (26 * 1024 * 1024 if self._authed else AGENT_BODY_MAX):
                 return self._refuse(413, "files up to 25 MB" if self._authed else "too large")
             raw = self.rfile.read(size) if size else b""
+        if path_only == "/logout":
+            # only the signed-in board page on this PC ends its session (an agent's call never got this far)
+            if remote or not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            end_session("signed out from the board page")
+            body_out = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body_out)))
+            self.end_headers()
+            self.wfile.write(body_out)
+            return None
         if self.path.startswith("/api/upload?"):
             return self._upload(raw, size)
         relay_header = "" if self._authed else str(self.headers.get(relay.HEADER) or "")
@@ -1510,6 +1636,15 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "supervisor:" + self._relayed,
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path == "/api/stray-servers/stop":
+            from . import stray_servers
+            if remote or not self._authed or not self._browser():
+                return self._json(403, {"error": "only the local board page may stop servers"})
+            try:
+                remaining = stray_servers.stop()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return self._json(503, {"error": "Could not check running servers"})
+            return self._json(200, {"strayServers": remaining})
         if self.path == "/api/engines/back":
             # the user's (or a verified relay's) word that an engine marked out by a usage limit works again before the
             # reset its notice named: only a successful run clears the mark, and none starts while it is set (19 Dec:
@@ -1520,7 +1655,7 @@ class H(BaseHTTPRequestHandler):
             engine = str(body.get("engine") or "").strip().lower()
             with store.lock:
                 was = (store.state.get("accounts") or {}).get(continuity.account(engine))
-                cleared = continuity.clear(engine) if engine else False
+                cleared = continuity.clear(engine, confirmed=True) if engine else False
             if not cleared:
                 return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
             said_by = ("supervisor:" + self._relayed) if self._relayed else "user"
@@ -1761,12 +1896,14 @@ class H(BaseHTTPRequestHandler):
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
-            if engine == CODEX:
+            with store.lock:
+                cloud_thread = bool((store.state["threads"].get(tid) or {}).get("cloud"))
+            if cloud_thread and engine == CODEX:
                 from .engines import codex_cloud
                 codex_cloud.missing()               # warm the capability cache before a cloud provider change
-            if engine == ANTIGRAVITY:
+            if cloud_thread and engine == ANTIGRAVITY:
                 from .engines import antigravity_cloud
-                antigravity_cloud.missing()
+                antigravity_cloud.missing()         # (three CLI runs, slow on a cold start: only a cloud thread needs them)
             source = self._creator()
             with store.lock:
                 why = threads.change_engine(tid, engine, model, source=source)
@@ -1787,6 +1924,10 @@ class H(BaseHTTPRequestHandler):
                 store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
             return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if self.path == "/api/orch/view":
+            if not self._may_orchestrate("read the board view at"):
+                return self._json(403, {"error": "only the orchestrator and the user may read the board view"})
+            return self._json(200, {"view": orch.board_view()})
         if self.path == "/api/policy/repo-rules":
             # a repository rule (policy.REPO_STEPS): added, changed or removed by the user on the page, or by the
             # orchestrator's run for the user. No other agent: a thread could otherwise allow itself a step
@@ -1929,11 +2070,10 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, result)
 
     def _command_result(self, body, thread_id, message_text, request_id, repository, seq):
-        if self.path == "/api/status" and self._relayed:      # only "done" gets here (RELAY_ACTIONS)
-            return self._status_result(str(body.get("thread") or ""), "done", None, actor="supervisor:" + self._relayed)
         if self.path == "/api/status":
-            return self._status_result(str(body.get("thread") or ""), body.get("status"), body.get("by"),
-                                    acceptance="single" if self._authed and body.get("by") == "you" else "")
+            return self._status_result(thread_id, body.get("status"), body.get("by"),
+                                       actor=self._creator() if self._relayed else "",
+                                       acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
@@ -2155,7 +2295,8 @@ class H(BaseHTTPRequestHandler):
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
                     skip = self._page_or_supervisor() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
-                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(caller or "", "")
+                    # (_agent() reports the intake run as "ORCH" and keeps its lane in self._lane)
+                    who = "" if skip or caller != "ORCH" else "intake" if getattr(self, "_lane", "") == "intake" else "orchestrator"
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
@@ -2166,7 +2307,7 @@ class H(BaseHTTPRequestHandler):
                     approver = ("supervisor:" + self._relayed) if self._relayed else "ORCH" if who_sent == "ORCH" else ""
                     approved: list[str] = []
                     if approver and tid != "ORCH" and not compact and not ordered:
-                        step = " ".join(str(t.get("needs") or "").split())
+                        step = str(t.get("needs") or "")
                         approved, alone = grants.approve_held(t, text, approver)
                         if alone:
                             store.log_decision({"thread": tid, "decision": "held-approval-refused", "by": approver,
@@ -2182,7 +2323,7 @@ class H(BaseHTTPRequestHandler):
                         msg["heldApproved"] = {"by": approver, "classes": approved}
                         store.log_decision({"thread": tid, "decision": "held-approved", "by": approver,
                                             "class": approved[0], "classes": approved,
-                                            "step": textrules.short(step, 300), "message": msg["id"]})
+                                            "step": step, "message": msg["id"]})
                         # its answer takes the question off the row, as the user's own words would
                         t["options"], t["needs"], t["status"] = [], "", "working"
                         t.pop("escalated", None)
@@ -2351,6 +2492,10 @@ class H(BaseHTTPRequestHandler):
                 if why:
                     return (400, {"error": why})
 
+                from . import quota
+                routed = quota.route(engine, remote=True)
+                if routed != engine and not cenv and not cskills:
+                    engine, model, pick = routed, "", None
                 said = body.get("cloud") is not None
 
                 def in_cloud(new: str) -> None:
@@ -2403,7 +2548,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
-                                     on_created=made, admission=(repository, seq), eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
@@ -2625,13 +2770,14 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't open it: {type(e).__name__}"})
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
-            runs.stop_run(thread_id)
+            by = self._creator() if self._relayed else "user"
+            runs.stop_run(thread_id, by=by) if self._relayed else runs.stop_run(thread_id)
             with store.lock:
                 t = store.state["threads"].get(thread_id)
                 if t is not None and thread_id != "ORCH" and t.get("status") != "done":
                     if not holds.hold_of(t):
-                        holds.put(thread_id, t, "stopped by you", "user", stop=True)
-                        holds.log(thread_id, "hold", holds.hold_of(t), "user", stopped=True)
+                        holds.put(thread_id, t, "stopped by you" if by == "user" else f"stopped by {by}", by, stop=True)
+                        holds.log(thread_id, "hold", holds.hold_of(t), by, stopped=True)
                     if thread_id not in store.procs and t.get("run") == "running":
                         t["run"] = "idle"
                         t["status"] = "need"
@@ -2807,6 +2953,7 @@ class H(BaseHTTPRequestHandler):
                 if not req:
                     return self._json(409, {"error": "already answered"})
                 req["state"] = "allowed" if allow else "denied"
+                req["decidedAt"] = store.now()              # the stats read how long the card waited for the owner
                 if body.get("message"):
                     req["message"] = str(body.get("message"))[:2000]
                 legacy = not req.get("proof_sha256")   # a run started by an older board still waits for a file

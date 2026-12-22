@@ -5,6 +5,7 @@ Before this, only a successful run cleared the mark (continuity.clear), and no r
 an account that reset before the time its notice named stayed blocked until then (Codex, 19 Dec: reset early, blocked
 until 22 Dec). POST /api/engines/back stays the manual way.
 
+  begin()    at the board's start: the engines it finds marked out keep their waiting threads until their first probe
   tick()     called every round of the board's events loop (orch.WATCHES): probes each engine that is out and due
   probe(e)   one tiny call on e's engine (Engine.ask, read-only, no tools, a temporary folder); True when it answered
 
@@ -27,6 +28,8 @@ LOG = logging.getLogger("board.comeback")
 _lock = threading.Lock()              # one probe of an engine at a time
 _busy: set[str] = set()
 _booted: set[str] = set()             # engines probed since this board started (the probe at startup)
+AWAIT_SECS = 120                      # how long threads wait at most for that first probe before they move as usual
+_awaited: dict[str, float] = {}       # engines this start found marked out and has not probed yet -> until when
 STARTED = time.time()                 # a mark older than this start is probed at once; a newer one after the interval
 
 
@@ -85,6 +88,30 @@ def due(eng: str, mark: dict[str, Any], now_s: float) -> bool:
     return not last or now_s - last >= every * 60
 
 
+def begin() -> None:
+    """A mark this board finds at its start may be hours old: no waiting thread moves off that engine before its probe
+    has answered (awaited)."""
+    if not minutes():
+        return
+    with store.lock:
+        for eng, _ in out_engines():
+            if eng in engines.CAPS and wanted(eng):
+                _awaited[eng] = time.time() + AWAIT_SECS
+
+
+def awaited(engine: str) -> bool:
+    return _awaited.get(continuity.account(engine), 0) > time.time()
+
+
+def wanted(eng: str) -> bool:
+    """An engine of one of the user's orders (every engine when there is none): one left out gets no call. An engine no
+    order can name (the fixture engine of a scratch board) is never left out by them."""
+    if eng not in agents.ENGINES:
+        return True
+    orders = [o for kind in ("work", "orch", "review", "probe", "decider") if (o := continuity.order(kind))]
+    return not orders or any(eng in o for o in orders)
+
+
 def probe(eng: str) -> bool:
     """One tiny call on an engine that is out; clears its mark when it works (unless a newer outage was recorded
     while the call ran). Never under the lock: the call is a subprocess."""
@@ -98,6 +125,8 @@ def probe(eng: str) -> bool:
             if not isinstance(mark, dict):
                 return False
             gen = continuity.account_generation(eng)
+            account = continuity.account(eng)
+            before = dict((store.state.get("quota") or {}).get(account) or {})
             started = store.now()
             mark["probedAt"] = started
         _booted.add(eng)
@@ -116,9 +145,15 @@ def probe(eng: str) -> bool:
                                                                     or info.get("account") or "no answer"))
             cleared = ok and continuity.clear(eng, started_gen=gen, started_at=started)
             if cleared:
+                # quota.record replaces each sampled row. Retire only pre-probe readings,
+                # even if a concurrent update has the same second-resolution timestamp.
+                current = (store.state.get("quota") or {}).get(account) or {}
+                for name, row in before.items():
+                    if name in current and current[name] is row:
+                        del current[name]
                 line = f"{eng} is back: a probe call worked before the reset its notice named ({secs} s)"
                 store.state.setdefault("restEvents", []).append(
-                    {"thread": "ORCH", "kind": "rest",
+                    {"thread": "BOARD", "kind": "rest",     # events.record_event drops anything about ORCH itself
                      "line": line + "; its threads can run on it again. Nothing for the user to do"})
         if cleared:
             LOG.info("%s", line)
@@ -132,6 +167,7 @@ def probe(eng: str) -> bool:
     finally:
         with _lock:
             _busy.discard(eng)
+            _awaited.pop(eng, None)
 
 
 def textrules_short(text: str) -> str:
@@ -148,6 +184,8 @@ def tick(now: float | None = None) -> list[str]:
     for eng in todo:
         if eng not in engines.CAPS:
             _booted.add(eng)
+            continue
+        if not wanted(eng):
             continue
         if probe(eng):
             back.append(eng)

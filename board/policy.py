@@ -750,13 +750,19 @@ MERGE_REFUSED = {
 }
 
 
+def repair_status(check: dict[str, Any]) -> bool:
+    """Legacy lease writes are not evidence of a CI job. Never mask failures."""
+    return (str(check.get("state") or "").upper() == "SUCCESS"
+            and str(check.get("context") or "").lower().startswith("board-repair/"))
+
+
 def latest_checks(checks: Any) -> list[dict[str, Any]]:
     """The checks of a head as they stand now: GitHub's statusCheckRollup keeps every attempt of a re-run job, so a job
     that failed and went green when it ran again is there twice. Of each check (its workflow and name, or a status's
     context) only the newest attempt counts, by when it started (gh pr checks does the same)."""
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
     for i, c in enumerate(checks if isinstance(checks, list) else []):
-        if not isinstance(c, dict):
+        if not isinstance(c, dict) or repair_status(c):
             continue
         name = str(c.get("name") or c.get("context") or "") or f"#{i}"      # a check without a name stands alone
         key = (str(c.get("__typename") or ""), str(c.get("workflowName") or ""), name)
@@ -1546,6 +1552,22 @@ def prod_name(text: str, pol: dict[str, Any]) -> bool:
     return False
 
 
+def is_production_repo(repo: str, pol: dict[str, Any] | None = None) -> bool:
+    """The GitHub repository (owner/name) is one of the user's own production systems (production_names): a name
+    equal to or contained in its owner/name, case-insensitive, read like prod_name. The board's automatic paths (CI
+    and nightly watch, PR sweep and recovery, repair leases) never start work there on their own; what the user or a
+    supervisor dispatches there by hand is not affected."""
+    repo = str(repo or "").strip().lower().removesuffix(".git")
+    if not repo:
+        return False
+    pol = pol or load()
+    names = [str(n).strip().lower() for n in pol.get("production_names") or [] if str(n).strip()]
+    if not names:
+        return False
+    parts = {repo, *repo.split("/")}
+    return any(n in parts for n in names) or prod_name(repo, pol)
+
+
 def repo_remotes(cwd: str) -> str:
     """The remote addresses of the repository a folder belongs to, read from its .git files (no program is started);
     '' when unknown. A merge or a push to the main branch of a repository the user calls production is production."""
@@ -2304,10 +2326,37 @@ def _dotfile(path: str) -> bool:
     return any(n.startswith(".") and n not in (".", "..") for n in re.split(r"[\\/]", _unquote(path.strip())))
 
 
-def _write_ok(path: str, cwd: str) -> bool:
-    """A file a command may write beside a step the board lets through: in the folder, and no dotfile."""
+def _below_folder(path: str, cwd: str) -> list[str]:
+    """The names a path inside the thread's folder has below that folder (call only when inside_folder holds), as
+    written and as worked out: the folders above the thread's own, such as the .worktrees folder its checkout lives in,
+    are not the file's names. A spelling that does not start with the folder as written is kept whole, and so is
+    every name a .. passes through (a dot folder there can be a link that leads elsewhere)."""
     p = _unquote(path.strip())
-    return bool(NULL_DEVICE.match(p)) or (inside_folder(p, cwd) and not _dotfile(p))
+    if p.startswith("~"):
+        p = str(pathlib.Path.home()) + p[1:]
+    folder = cwd.strip()
+    if not folder:
+        return [p, _norm_path(p)]
+    rel = not (p.startswith(("/", "\\")) or _DRIVE.match(p))
+    full, top = _norm_path(folder.rstrip("\\/") + "/" + p if rel else p), _norm_path(folder)
+    raw = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p.replace("\\", "/"))
+    if _DRIVE.match(top) or _DRIVE.match(full) or top.startswith("//"):
+        full, top, raw = full.lower(), top.lower(), raw.lower()
+    prefix = top.rstrip("/") + "/"
+    if not rel:
+        raw = raw[len(prefix):] if raw.startswith(prefix) else raw
+    return [raw, "." if full == top else full[len(prefix):]]
+
+
+def _write_ok(path: str, cwd: str) -> bool:
+    """A file a command may write beside a step the board lets through: in the folder, and below it no dotfile and no
+    key or sign-in file."""
+    p = _unquote(path.strip())
+    if NULL_DEVICE.match(p):
+        return True
+    if not inside_folder(p, cwd):
+        return False
+    return not any(_dotfile(rest) or file_names_keys(rest) for rest in _below_folder(p, cwd))
 
 
 def _masked_quotes(text: str) -> str:
@@ -3454,7 +3503,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
+OPEN_ROUTES = (r"(?:send|orch/view|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard))")
 
 

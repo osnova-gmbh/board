@@ -45,6 +45,16 @@ else:
 time.sleep(120)
 """
 
+# A board whose data-folder lock outlives its process: a helper shares the lock and lets go of it a moment after the
+# board is gone. Windows does that by itself: it releases a dead process's file locks some time after the process ends
+# (LockFileEx), so the board's folder still reads as in use when the stop has already taken.
+LINGERING = STAND_IN.replace("time.sleep(120)\n", """import subprocess
+subprocess.Popen([sys.executable, "-I", "-c", "import os, sys, time\\nend = time.monotonic() + 120\\n"
+                  "while os.getppid() == int(sys.argv[1]) and time.monotonic() < end: time.sleep(0.02)\\ntime.sleep(1.0)",
+                  str(os.getpid())], pass_fds=(f.fileno(),))
+time.sleep(120)
+""")
+
 
 def folder(root, name, age_s, size=1000):
     p = root / name
@@ -285,10 +295,10 @@ class TestBoards(unittest.TestCase):
     def restore(self):
         store.state["threads"], cleanup.LOG = self.saved
 
-    def board(self, name, thread, age_s=0):
+    def board(self, name, thread, age_s=0, script=STAND_IN):
         data = self.root / name
         data.mkdir()
-        (data / "server.py").write_text(STAND_IN, encoding="utf-8")       # holds its data folder's lock, as a board
+        (data / "server.py").write_text(script, encoding="utf-8")       # holds its data folder's lock, as a board
         p = subprocess.Popen([sys.executable, "-I", str(data / "server.py")])
         self.addCleanup(self.end, p)
         (data / cleanup.MARKER).write_text(json.dumps({"pid": p.pid, "started": peers.started(p.pid), "port": 1,
@@ -306,7 +316,7 @@ class TestBoards(unittest.TestCase):
             time.sleep(0.1)
         if age_s:
             old = time.time() - age_s
-            for q in (data / "server.py", data / cleanup.MARKER, data):
+            for q in (data / "server.py", data / cleanup.MARKER, data / "board.lock", data):
                 os.utime(q, (old, old))
         return p, data
 
@@ -361,6 +371,16 @@ class TestBoards(unittest.TestCase):
                 break
             time.sleep(0.1)
         return p
+
+    @unittest.skipIf(os.name == "nt", "Windows lets go of a dead board's lock late by itself: the launcher test shows it there")
+    def test_a_stopped_boards_folder_goes_in_the_same_round_once_its_lock_is_let_go(self):
+        store.state["threads"] = {"T1": {"status": "done"}}
+        p, data = self.board(own("linger"), "T1", age_s=3 * DAY, script=LINGERING)
+        got = cleanup.run_once(root=self.root)
+        self.assertTrue(self.gone(p))
+        self.assertEqual([(s["thread"], s["stop"]) for s in got["stopped"]], [("T1", "its thread is done")])
+        self.assertFalse(data.exists())
+        self.assertEqual(got["names"], [own("linger")])
 
     def test_a_forged_marker_stops_nothing(self):
         # T534's review: a board-test.json anyone wrote, naming another process's number, is not believed
@@ -441,10 +461,9 @@ class TestBoards(unittest.TestCase):
 
     def test_an_old_board_without_marker_goes_by_the_thread_folder_its_server_runs_from(self):
         work = self.root / "clone"
-        work.mkdir()
-        (work / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(work / "server.py")])
-        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(10)))
+        # (listed once the process has started its script: asked at once after the start, a busy system listed it
+        # without its command line yet, and the test was skipped as if the system told none)
+        p = self.server_like(work)
         if not cleanup._cmdlines().get(p.pid):
             self.skipTest("this system doesn't tell command lines")
         store.state["threads"] = {"T5": {"status": "working", "cwd": str(work)}}
@@ -504,6 +523,48 @@ class TestBoards(unittest.TestCase):
         self.assertIsNone(
             cleanup.owner(staging_proc.pid, f"{sys.executable} {staging / 'nested' / 'server.py'}", None, store.state, root=self.root)
         )
+
+    def test_a_board_installation_or_a_cloud_threads_folder_is_never_a_done_threads_test_board(self):
+        # 22 Dec: Staging's own board (board-staging/server.py, its .env beside it) was stopped as a done thread's test
+        # board: that thread, a cloud one, had board-staging as its folder
+        workspace = pathlib.Path(tempfile.mkdtemp(prefix="cleanup-install-"))
+        self.addCleanup(shutil.rmtree, workspace, True)
+        clean_env = {k: v for k, v in os.environ.items() if k != "BOARD_RUN_THREAD"}
+
+        def spawn(where):
+            where.mkdir(parents=True, exist_ok=True)
+            (where / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+            proc = subprocess.Popen([sys.executable, "-I", str(where / "server.py")], env=clean_env)
+            self.addCleanup(self.end, proc)
+            for _ in range(100):
+                listed = cleanup._cmdlines()
+                if not listed or proc.pid in listed:
+                    break
+                time.sleep(0.1)
+            return proc
+
+        install = workspace / "board-staging"
+        (install / ".git").mkdir(parents=True)
+        (install / ".env").write_text("BOARD_PORT=8898\n", encoding="utf-8")
+        install_proc = spawn(install)
+        cloud_clone = workspace / "cloud-clone"
+        cloud_proc = spawn(cloud_clone)
+        local_clone = workspace / "local-clone"
+        local_proc = spawn(local_clone)
+        listed = cleanup._cmdlines()
+        if not all(listed.get(proc.pid) for proc in (install_proc, cloud_proc, local_proc)):
+            self.skipTest("this system doesn't tell command lines")
+
+        store.state["threads"] = {
+            "T_INSTALL": {"status": "done", "cwd": str(install)},
+            "T_CLOUD": {"status": "done", "cloud": True, "cwd": str(cloud_clone)},
+            "T_LOCAL": {"status": "done", "cwd": str(local_clone)},
+        }
+        got = cleanup.run_once(root=self.root)
+        self.assertIsNone(install_proc.poll())
+        self.assertIsNone(cloud_proc.poll())
+        self.assertTrue(self.gone(local_proc))                 # a local thread's own test board still goes
+        self.assertEqual({s["thread"] for s in got["stopped"]}, {"T_LOCAL"})
 
 
 class Stop(unittest.TestCase):

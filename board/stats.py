@@ -105,7 +105,7 @@ def _decision_log() -> list[dict[str, Any]]:
 
 
 estimate_size = threads.estimate_size
-MSG_KEYS = ("id", "thread", "answer", "answeredAt", "state", "review", "reviewThread", "limit", "by_orch", "at", "via")
+MSG_KEYS = ("id", "thread", "answer", "answeredAt", "state", "review", "reviewThread", "limit", "by_orch", "at", "via", "principal")
 
 
 def snapshot() -> dict[str, Any]:
@@ -122,7 +122,8 @@ def snapshot() -> dict[str, Any]:
                 first.add(tid)
                 row["text"] = m["text"]
             msgs.append(row)
-        perms = [{k: p.get(k) for k in ("at", "auto", "by", "thread")} for p in store.state.get("permissions") or []]
+        perms = [{k: p.get(k) for k in ("at", "auto", "by", "thread", "state", "decidedAt", "endedAt")}
+                 for p in store.state.get("permissions") or []]
     return {"threads": ths, "messages": msgs, "permissions": perms}
 
 
@@ -261,7 +262,18 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     with _memo_lock:
         for mkey in [k for k in _memo if k[1] not in live]:
             del _memo[mkey]
+    # what the decider split and the card wait read: the supervisors' messages, and every card that reached the owner
+    supervisor_msgs = [{"at": at, "thread": str(m.get("thread") or "")} for m in msgs
+                       if str(m.get("principal") or "").startswith("supervisor:") and (at := store.ts(m.get("at")))]
+    cards = []
+    for p in state.get("permissions") or []:
+        at = store.ts(p.get("at"))
+        if not at or not p.get("thread") or (p.get("auto") and p.get("by") != "no answer"):
+            continue
+        end = store.ts(p.get("decidedAt")) or store.ts(p.get("endedAt"))
+        cards.append({"at": at, "thread": str(p["thread"]), "end": end, "waiting": p.get("state") in ("waiting", "deciding")})
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
+            "supervisorMessages": supervisor_msgs, "cards": cards,
             "completions": completions, "reviews": reviews, "sizes": sizes,
             "failovers": failovers, "answers": answers}
 

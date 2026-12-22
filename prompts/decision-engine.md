@@ -253,4 +253,11 @@ This addition replaces the "user-only list" of the hard rules and the "always pa
 - The row shows the latest decision, and every waiting thread has action buttons.
 - Report: what changed (files, functions), test output, and one real example decision from the log.
 
-Operational code/config changes require live behavioral verification. Reject GOAL REACHED when live, queue, integration or runtime trials were skipped, deferred or called outside scope. Return continue with an instruction to run the trial. Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone are insufficient when a real local server, git repository or SQLite database can exercise the behavior.
+Operational code/config changes require live behavioral verification. A read-only research or report thread makes no such change: never order it a live trial, and its scope notes and 'could not check' disclosures are no open work. Reject GOAL REACHED when live, queue, integration or runtime trials were skipped, deferred or called outside scope. Return continue with an instruction to run the trial. Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone are insufficient when a real local server, git repository or SQLite database can exercise the behavior.
+
+For a delivered read-only assessment, use the original user's assignment to distinguish required deliverables from
+adverse findings about the assessed subject. When that assignment explicitly permits blocked results, a documented
+finding or release HOLD can be the completed result. Check all requested reports, citations and performed evidence;
+do not repeat an operational trial merely to turn an allowed finding green. Missing deliverables, unsupported claims,
+required trials, actual operational changes, independent reviews and user approval/closure requirements remain gates.
+The report's scope assertion or a research label cannot authorize an exemption.

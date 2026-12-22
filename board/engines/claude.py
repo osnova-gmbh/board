@@ -24,6 +24,26 @@ HOOK_ON_FAILURE_FROM = (2, 1, 295)     # first Claude Code with "onFailure" on c
 VERSION_TTL = 3600                      # seconds a version read stands: a CLI upgraded while the board runs is seen within the hour
 _version: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 
+# The decision engine's own system prompts, in place of Claude Code's. Only how to answer: the message itself says what
+# the engine is and holds everything a decision rests on (the thread, its answer, the rules, the reply format). A role
+# written here moves the answers (a "you check whether it may go ahead" line turned allowed steps into refusals, 20 Dec).
+ANSWER_ONLY = "Answer only in the format the message asks for, with nothing before or after it."
+DECIDER_SYSTEM = "You may read files in the working folder with Read, Grep and Glob; you cannot change anything. " + ANSWER_ONLY
+STEP_SYSTEM = ANSWER_ONLY
+
+
+def decider_env(step: bool) -> dict[str, str]:
+    """The decision engine's prompt cache and context, set through the CLI's environment (read from Claude Code
+    2.1.353's own settings): a decision is written once and read at most by its own next turns, so the 5-minute cache
+    (1.25x input) instead of the one-hour one (2x) a subscription gets by default; a step check is one turn whose prompt
+    is never read again, so no cache at all. CLAUDE.md files are left out: the board's prompt says what applies."""
+    env = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
+    if step:
+        env["DISABLE_PROMPT_CACHING"] = "1"
+    else:
+        env.update(CLAUDE_CODE_PROMPT_CACHE_TTL="5m", FORCE_PROMPT_CACHING_5M="1")   # the second for older CLIs
+    return env
+
 
 class Claude:
     caps = CAPS["claude"]
@@ -69,25 +89,28 @@ class Claude:
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
-            summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
+            summary_thread: str | None = None, step: bool = False) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's): read-only tools, no saved session, no MCP servers. Returns (final
-        text, info): info has secs, cost_usd, and usage_limit and error when it failed."""
-        from .. import limits, usage      # (here: these import the board's runs, which import the drivers)
+        text, info): info has secs, cost_usd, and usage_limit and error when it failed. A model the account refuses is
+        asked for once: the same call goes to the one before it (config.claude_in).
+        step: a step check (one command or tool call to allow or refuse): no tools at all, one turn, no prompt cache."""
+        from .. import continuity, limits, usage      # (here: these import the board's runs, which import the drivers)
         # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
         if summary_thread is not None:
             model = agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5"
+        model = config.claude_in(model)
+        if summary_thread is not None:
             args = self.summary_args(model, config.per_kind("effort", "summary", "low"))
         else:
-            args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
-                    "--effort", agents.claude_effort(effort), "--output-format", "json",
-                    "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
-                    "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+            args = self.decider_args(model, effort, step=step)
         kind = "summary" if summary_thread is not None else "decider"
         facts = usage.facts_of(args)
         call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
         env = config.clean_env(strip_session=True)
+        if summary_thread is None:
+            env.update(decider_env(step))
         final, info, t0 = "", {}, time.time()
-        recorded_use = False
+        recorded_use = refused = False
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -104,6 +127,10 @@ class Claude:
                 recorded_use = True
             if not out.get("is_error"):
                 final = (out.get("result") or "").strip()
+            elif continuity.classify("claude", str(out.get("result") or "")).get("kind") == "model":
+                refused = True
+                with store.lock:
+                    continuity.refuse_claude(model)
             if out.get("total_cost_usd") is not None:
                 info["cost_usd"] = out["total_cost_usd"]
             # the account's usage limit comes as the reply itself ("You've hit your 5-hour limit · resets 4:30am"): it is
@@ -123,6 +150,8 @@ class Claude:
         if not recorded_use:
             outcome = "limit" if info.get("usage_limit") else ("error" if info.get("error") else "empty")
             usage.record_call_end(call_id, kind, facts, outcome=outcome, reason=str(info.get("error") or ""), thread=summary_thread or "")
+        if refused and config.claude_in(model) != model:
+            return self.ask(prompt, cwd, effort=effort, model=model, summary_thread=summary_thread)
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 
@@ -214,14 +243,30 @@ class Claude:
         args += ["--disallowedTools", ",".join(no_tools)]
         return args
 
-    def review_args(self, model: str, effort: str) -> list[str]:
+    def review_args(self, model: str, effort: str, system_prompt_file: str) -> list[str]:
         """An independent review: a full Claude agent with a fresh conversation (saved: the orchestrator may ask it more),
         in the reviewed thread's folder. The review text goes on stdin."""
-        from .. import prompts
         return [config.CLAUDE, "-p", "--settings", self.settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",
-                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents,Edit,MultiEdit,Write,NotebookEdit",
+                "--append-system-prompt-file", system_prompt_file, "--disallowedTools", "SendMessage,ListAgents,Edit,MultiEdit,Write,NotebookEdit",
                 "--model", model, "--effort", agents.claude_effort(effort)]
+
+    def decider_args(self, model: str, effort: str, step: bool = False) -> list[str]:
+        """The decision engine's call: the board's short prompt in place of Claude Code's own system prompt (whose tool
+        guide, environment and CLAUDE.md made an 18k-token prefix, written to the cache for every decision and never read
+        again: 19 Dec, ~$100 a day). A decision may read the thread's folder (Read, Grep, Glob: the only tools whose
+        definitions are sent); a step check has everything it needs in its message: no tools, one turn. The prompt goes
+        on stdin; the cache settings go in the environment (decider_env)."""
+        tools = [] if step else list(ENGINE_READ_TOOLS)
+        args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
+                "--effort", agents.claude_effort(effort), "--output-format", "json",
+                "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
+                "--system-prompt", STEP_SYSTEM if step else DECIDER_SYSTEM, "--tools", ",".join(tools)]
+        if step:
+            args += ["--max-turns", "1"]
+        else:
+            args += ["--allowedTools", ",".join(tools)]
+        return [*args, "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
 
     def summary_args(self, model: str, effort: str) -> list[str]:
         """The summary call (one turn, no tools, no saved session). The text goes on stdin."""

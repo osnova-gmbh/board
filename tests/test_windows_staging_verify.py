@@ -67,6 +67,7 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.origin_repo = self.data / "origin.git"
         self.main_repo = self.data / "main-checkout"
         self.staging_repo = self.data / "staging-checkout"
+        self.addCleanup(self._check_worktree_cleanup)
         self.cloud_repo = self.data / "cloud-clone"
         self.git_config = self.data / "gitconfig"
         self.git_config.write_text(
@@ -169,6 +170,13 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
             self.own.record(record_owner, f"git switch -c {branch}")
             self.own.record_pushed(record_owner, f"git push -u origin {branch}")
         return sha
+
+    def _check_worktree_cleanup(self) -> None:
+        # Git registrations alone miss untracked directories left by a fixture.
+        root = self.staging_repo / ".worktrees"
+        if root.exists():
+            self.assertEqual(list(root.iterdir()), [])
+            root.rmdir()
 
     def _assert_checkouts_unmutated(self) -> None:
         self.assertEqual(_git(self.main_repo, "rev-parse", "HEAD"), self.base_sha)
@@ -390,16 +398,12 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertTrue(rec["ok"], rec)
         self.assertEqual(rec["passedCount"], 1)
         self.assertTrue(rec["worktreeCleaned"])
-        # Trusted runner was NEVER inside the untrusted detached worktree, nor inside the staging checkout's
-        # ".worktrees" folder: the two locations _trusted_runner_candidate rejects. Compare against those real
-        # paths, not a bare ".worktrees" substring, because the checkout running this test may itself be a git
-        # worktree whose own trusted interpreter legitimately lives under a ".worktrees" directory.
-        runner = str(rec["command"][0]).replace("\\", "/")
-        untrusted = str(rec["worktreePath"]).replace("\\", "/").rstrip("/")
-        wt_root = str(rec["stagingDir"]).replace("\\", "/").rstrip("/") + "/.worktrees"
-        self.assertTrue(runner and untrusted and rec["stagingDir"], rec)
-        self.assertNotIn(untrusted + "/", runner + "/")
-        self.assertNotIn(wt_root + "/", runner + "/")
+        # Trusted runner was NEVER inside the untrusted worktree.
+        runner = pathlib.Path(rec["command"][0])
+        untrusted_root = (self.staging_repo / ".worktrees").resolve()
+        self.assertFalse(runner.absolute().is_relative_to(untrusted_root))
+        self.assertFalse(runner.resolve().is_relative_to(untrusted_root))
+        self.assertFalse(runner.resolve().is_relative_to(self.staging_repo.resolve() / ".worktrees"))
         # External symlink target survived untouched and stayed read-only (never chmod'd or deleted!).
         self.assertTrue(outside_file.is_file())
         self.assertEqual(outside_file.read_text(encoding="utf-8"), "do-not-chmod-or-delete\n")
@@ -794,8 +798,10 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         sha = self._push_cloud_branch(branch, {"scripts/check.cmd": "echo check\n"})
         occupied = self.staging_repo / ".worktrees" / "wv-T9-known"
         occupied.mkdir(parents=True)
+        self.addCleanup(occupied.rmdir)
         marker = occupied / "keep"
         marker.write_bytes(b"preserve")
+        self.addCleanup(marker.unlink, missing_ok=True)
         result = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha, run_id="known")
         self.assertEqual(result["status"], "refused")
         self.assertEqual(marker.read_bytes(), b"preserve")

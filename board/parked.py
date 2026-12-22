@@ -38,7 +38,7 @@ def _last(tid: str) -> Message | None:
 
 
 def _eligible(tid: str, t: Thread) -> bool:
-    return (tid != "ORCH" and isinstance(t, dict) and t.get("status") == "need" and not t.get(MARK)
+    return (tid != "ORCH" and isinstance(t, dict) and t.get("status") == "need" and not t.get(MARK) and not t.get("handoff")
             and t.get("kind") not in ("probe", "review") and t.get("run") != "running" and tid not in store.procs
             and not t.get("deciding") and not t.get("held") and not holds.hold_of(t) and not isinstance(t.get("limit"), dict)
             and not t.get("startWhen") and not t.get("waitFor") and store.ts(t.get("snoozeUntil")) <= store.ts(store.now()))
@@ -60,6 +60,11 @@ def classify(tid: str, t: Thread) -> tuple[str, str]:
     needs = str(t.get("needs") or "")
     if needs.startswith(HANDOFF_ASK):
         return "handoff", continuity.GAVE_UP
+    chain = t.get("chainExhausted")
+    if (msg and msg.get("state") == "failed" and msg.get("account") == "model"
+            and isinstance(chain, dict) and chain.get("msg") == msg.get("id")
+            and needs.endswith("Retry it, or move it to done?")):
+        return "exhausted", "model"
     texts = _texts(t, msg)
     if continuity.engine_of(t) == engines.ANTIGRAVITY or "running-environment limit" in " ".join(texts):
         if any(CAPACITY.search(x) for x in texts + continuity.log_errors(t.get("log"))):
@@ -90,8 +95,13 @@ def _recover_one(tid: str, t: Thread, ending: str, kind: str, ready: frozenset[s
         return ""                                    # no probe: never probe under the lock
     if ending == "cloud" and cloudturns.reason(tid, t, str(msg.get("id") or "")):
         return ""                                    # the guard still holds: the remote turn may still be running
+    if ending == "exhausted" or (ending == "outage" and msg.get("state") == "failed"
+                                 and continuity.resumes(t) >= continuity.RESUMES_MAX):
+        t.pop("chainExhausted", None)
+        continuity.exhaust(tid, t, msg, f"The previous engine order failed on {eng}", kind)
+        return "handoff"
     if ending == "outage":
-        if msg.get("state") != "failed" or continuity.resumes(t) >= continuity.RESUMES_MAX:
+        if msg.get("state") != "failed":
             return ""
         t.pop("chainExhausted", None)
         continuity.wait_out(tid, t, msg, f"the last run ended at its {continuity.WHY.get(kind, 'usage limit')} on {eng}",
@@ -108,8 +118,8 @@ def _recover_one(tid: str, t: Thread, ending: str, kind: str, ready: frozenset[s
         return f"moved to {t.get('engine')}"
     if isinstance(t.get("limit"), dict) and t["limit"].get("outage"):
         return "outage-wait"                         # the one-pass budget was spent: it waits for an engine instead
-    if t.get("chainExhausted"):
-        return "asks (one-pass budget spent)"
+    if t.get("handoff"):
+        return "handoff"
     if kind in continuity.OUTAGES and len(t.get("failovers") or []) == before and continuity.resumes(t) < continuity.RESUMES_MAX:
         continuity.wait_out(tid, t, msg, f"{continuity.WHY.get(kind, kind)} on {eng}, and no other engine of the order "
                                          "is in now", kind, floor_secs=0)

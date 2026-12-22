@@ -1,0 +1,97 @@
+"""Local replay harness. Run from repository root with fresh output directories."""
+import os,sys,subprocess as sp,time,json,socket,pathlib,urllib.request
+from playwright.sync_api import sync_playwright
+P=pathlib.Path
+root=P('.host683').resolve()
+def trial(p,engine):
+ d=root/'occupied2'
+ d.mkdir(parents=True)
+ env={k:v for k,v in os.environ.items() if not k.startswith('BOARD_')}
+ with socket.socket() as sock:
+  sock.bind(('127.0.0.1',0))
+  port=sock.getsockname()[1]
+ url=f'http://127.0.0.1:{port}'
+ (d/'settings.json').write_text(json.dumps(dict(agents=engine,ci_watch=False,settle_routine=False,default_where='local',orch_where='cloud',orch_intake=True,orch_intake_fork=True)))
+ (d/'policy.json').write_text('{"preset":"hands-off"}')
+ (d/'authority.md').write_text('Read-only test. Reply only in plain text. No tools, actions or dispatch.')
+ env.update(BOARD_PORT=str(port),BOARD_DATA=str(d),BOARD_SETTINGS=str(d/'settings.json'),BOARD_POLICY=str(d/'policy.json'),BOARD_AUTHORITY=str(d/'authority.md'),BOARD_SELF_UPDATE='0',BOARD_CLEANUP='0',BOARD_NO_BROWSER='1',BOARD_AUTO_PROVISION_CODEX_CLOUD='0')
+ with (d/'log').open('wb') as log:
+  proc=sp.Popen([sys.executable,'-I','server.py'],env=env,stderr=log,stdout=log)
+  try:
+   for _ in range(100):
+    try:
+     urllib.request.urlopen(url,timeout=1).close()
+     break
+    except Exception:time.sleep(.2)
+   assert proc.poll() is None
+   b=p.chromium.launch()
+   cs=[]
+   for w,h in [(1440,900),(390,844)]:
+    size=dict(width=w,height=h)
+    c=b.new_context(viewport=size,record_video_dir=d/str(w),record_video_size=size,is_mobile=w==390,has_touch=w==390)
+    cs.append(c)
+    g=c.new_page()
+    g.set_default_timeout(10000)
+    g.goto(url)
+    g.locator("#rows [data-t='ORCH'] .row-name").click()
+    if (g.locator('#panel-view').get_attribute('aria-pressed')=='true')!=(w==390):g.locator('#panel-view').click()
+   a,m=[c.pages[0] for c in cs]
+   def state():
+    s=a.evaluate("fetch('/api/state').then(r=>r.json())")
+    o=s['threads']['ORCH']
+    ms=[x for x in s['messages'] if x['thread']=='ORCH' and not x.get('event')]
+    row=[o.get('engine'),o.get('run'),o.get('cloud'),[(x.get('state'),x.get('principal')) for x in ms]]
+    if row!=hist[-1]:
+     hist.append(row)
+     with (d/'timeline.jsonl').open('a') as f:print(json.dumps([round(time.time()-t,1),row]),file=f)
+     print(engine,url,round(time.time()-t,1),ascii(row)[:550],flush=True)
+    return o,ms
+   hist=[None];t=time.time()
+   o,_=state()
+   assert o.get('engine')==engine
+   def send(page,txt):
+    page.locator('#msg').fill('Read-only UI test. No tools, file access, dispatch, or actions. '+txt)
+    page.locator('#orb').click()
+   def wait():
+    for i in range(300):
+     time.sleep(.6)
+     o,ms=state()
+     if ms and o.get('run')!='running' and not any(x.get('state') in ('running','queued','steering','intake') for x in ms):break
+   send(a,'Write the numbers 1 to 500 in English on separate lines then finish with PINE91.')
+   for _ in range(60):
+    time.sleep(.5);o,ms=state()
+    if o.get('run')=='running' or (ms and ms[-1].get('state')=='failed'):break
+   if o.get('cloud') and o.get('run')=='running':
+    send(m,'Reply exactly BIRCH92.')
+    for _ in range(120):
+     time.sleep(.2);o,ms=state()
+     if len(ms)>1 and ms[-1]['state']=='intake' or o.get('run')!='running':break
+    if ms[-1]['state']=='intake' and o['run']=='running':
+     send(a,'Reply exactly CEDAR93.')
+     for _ in range(30):
+      time.sleep(.2);o,ms=state()
+      if len(ms)==3 and ms[-1]['state']=='queued':break
+     btn=a.locator(".qb[title*='send now' i], .qb:has-text('➤')").last
+     btn.wait_for(timeout=5000)
+     for page,w in [(a,1440),(m,390)]:page.screenshot(path=d/f'before{w}.png')
+     o,ms=state()
+     assert [x['state'] for x in ms]==['running','intake','queued']
+     a.on('dialog',lambda dialog:dialog.accept())
+     with a.expect_response('**/api/send-now') as resp:btn.click()
+     result=[resp.value.status,resp.value.json()]
+     print(result,flush=True)
+     (d/'click.json').write_text(json.dumps(result))
+     state()
+   for name in ['busy','end','settled']:
+    if name=='settled':time.sleep(20)
+    time.sleep(1);state()
+    for page,w in [(a,1440),(m,390)]:page.screenshot(path=d/f'{name}{w}.png')
+    if name=='busy':wait()
+  finally:
+   for c in locals().get('cs',[]):c.close()
+   if 'b' in locals():b.close()
+   proc.terminate();proc.wait()
+with sync_playwright() as p:
+ for e in sys.argv[1:]:
+  try:trial(p,e)
+  except Exception as exc:print(ascii(exc)[:400],flush=True);raise

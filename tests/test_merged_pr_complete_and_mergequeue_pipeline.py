@@ -633,6 +633,8 @@ def test_watchdog_and_sweep_enqueue_green_pr_requeue_stale_receipt_and_wake_conf
             tmp_path / "data",
             """
             import json, os, time
+            from tests.claim_github import install
+            install()
             from board import ciwatch, mergequeue, ownbranches, pr_recovery, quiet, status, store, trunk_webhooks, watchdog
 
             quiet.RESTARTING.set()

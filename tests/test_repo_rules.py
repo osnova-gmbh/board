@@ -4,7 +4,6 @@ thread whose folder belongs there gets the rule in its prompt, the orchestrator 
 page) or the orchestrator (for the user) adds, changes and removes them.
 Run:  python -I tests\\test_repo_rules.py
 """
-import io
 import json
 import os
 import pathlib
@@ -163,7 +162,7 @@ class CommandCheck(Base):
         for cmd in (f'{MERGE} --body "$(echo hi)"', f'{MERGE} --body "$(cat ~/.ssh/id_rsa)"', f"{MERGE} -b `whoami`",
                     f'{MERGE} -b "$HOME"', f'{MERGE} -b "${{HOME}}"', f'{MERGE} -t "%USERNAME%"', f"{MERGE} -b <(cat x)",
                     f"{MERGE} --body-file notes.md", f"{MERGE} --body-file=notes.md", f"{MERGE} -F notes.md",
-                    f"{MERGE} -F C:/Users/someone/.aws/credentials"):
+                    f"{MERGE} -F C:/Users/person/.aws/credentials"):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(self.verdict(cmd).action, "allow")
         for cmd in (f'{MERGE} --body "plain text"', f'{MERGE} -t "Merge the rules" -b "no surprises"'):
@@ -409,28 +408,14 @@ class File(unittest.TestCase):
         self.assertEqual(len([p for p in pol["problems"] if p.startswith("repo_rules")]), 3)
 
 
-class FakeRequest(web.H):
-    def __init__(self, body, agent="ORCH", cookie=False):
-        raw = json.dumps(body).encode()
-        self.path, self.rfile = "/api/policy/repo-rules", io.BytesIO(raw)
-        self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
-                        "Host": f"127.0.0.1:{config.PORT}"}
-        if cookie:
-            self.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        self._who = agent
-        self.out = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import real_post
 
-    def _agent(self):
-        return self._who
-
-    def _json(self, code, obj):
-        self.out = (code, obj)
+_post = real_post.poster(web)
 
 
-def post(body, **kw):
-    r = FakeRequest(body, **kw)
-    r.do_POST()
-    return r.out
+def post(body, agent="ORCH", cookie=False):
+    return _post("/api/policy/repo-rules", body, cookie=cookie, agent=agent)
 
 
 class Api(File):

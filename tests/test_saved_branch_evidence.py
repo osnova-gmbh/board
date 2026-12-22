@@ -19,7 +19,7 @@ def evidence(tmp_path, monkeypatch):
     config = own.config
     data = tmp_path / "data"
     logs = data / "logs"
-    logs.mkdir(parents=True)
+    logs.mkdir(parents=True, exist_ok=True)   # importing board above may already have made it (under BOARD_DATA)
     monkeypatch.setattr(config, "DATA", data)
     monkeypatch.setattr(config, "LOGS", logs)
     monkeypatch.setattr(store, "DECISIONS_LOG", data / "decisions.jsonl")
@@ -45,10 +45,13 @@ def evidence(tmp_path, monkeypatch):
     (repo / "file").write_text("base\n")
     git("add", "file")
     git("commit", "-m", "base")
+    head = git("rev-parse", "HEAD").stdout.strip()
     branch = "feature/without-thread-or-author-name"
     events = []
 
     def execute(*args, provider="codex"):
+        if args[-3:] == ("push", "origin", branch):
+            args = (*args[:-1], f"{head}:refs/heads/{branch}")
         iid = f"cmd{len(events)}"
         command = shlex.join(["git", *config.GIT_SAFE, *args])
         if provider == "claude":
@@ -69,19 +72,27 @@ def evidence(tmp_path, monkeypatch):
         return result
 
     def save(tid="TEVIDENCE", run="run1", rows=None, stream=None):
-        launch = {"ev": "start", "thread": tid, "run": run, "repo": "evidence/repo", "cwd": str(repo)}
-        (data / "usage.jsonl").write_text("\n".join(json.dumps(r) for r in (rows if rows is not None else [launch])))
+        launch = {"ev": "start", "thread": tid, "run": run, "repo": "evidence/repo", "cwd": str(repo),
+                  "at": 1767225600, "engine": "codex", "where": "cloud"}
+        ledger = rows if rows is not None else [launch]
+        (data / "usage.jsonl").write_text("\n".join(json.dumps(r) for r in [
+            *ledger, {"ev": "end", "run": run, "end": 1767225700}]))
         (logs / f"{tid}-{run}.jsonl").write_text("\n".join(json.dumps(e) for e in (stream if stream is not None else events)))
         return launch
 
-    thread = {"cloud": True, "engine": "codex", "cwd": str(repo)}
-    info = {"headRefName": branch, "isCrossRepository": False, "headRefOid": "a" * 40}
+    thread = {"cloud": True, "engine": "codex", "cwd": str(repo), "created": "2025-12-31T12:00:00Z"}
+    info = {"headRefName": branch, "isCrossRepository": False, "headRefOid": head, "baseRefName": "main",
+            "createdAt": "2026-01-01T00:01:00Z", "author": {"login": "owner"},
+            "commits": [{"oid": head, "committedDate": "2026-01-01T00:00:02Z"}]}
     return own, data, logs, repo, bare, git, execute, events, save, thread, info
 
 
 def verify(e, info=None, tid="TEVIDENCE"):
     own, *_, thread, original = e
-    return own.verify_cloud(tid, thread, "evidence/repo", 1, original if info is None else info, "irrelevant-author")
+    activity = {"timestamp": "2026-01-01T00:00:03Z", "ref": "refs/heads/" + original["headRefName"],
+                "after": original["headRefOid"], "actor": {"login": "owner"}, "activity_type": "push"}
+    return own.verify_cloud(tid, thread, "evidence/repo", 1, original if info is None else info, "owner",
+                            activity=activity, target="main")
 
 
 @pytest.mark.parametrize("provider", ["codex", "claude", "pi", "antigravity"])
