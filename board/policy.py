@@ -249,8 +249,12 @@ def load() -> dict[str, Any]:
         else:
             problems.append(f"limits: {k!r} must be one of {', '.join(LIMITS)} and a number")
     lists = {}
+    name_deciders, why = _name_deciders(raw.get("production_names"))
+    problems.extend(why)
     for k, default in LISTS.items():
         v = raw.get(k)
+        if k == "production_names" and isinstance(v, list):
+            v = [x.get("name") if isinstance(x, dict) else x for x in v]
         extra = [str(x).strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
         if v is not None and not isinstance(v, list):
             problems.append(f"{k} must be a list of names")
@@ -270,13 +274,52 @@ def load() -> dict[str, Any]:
     never, why = never_parse(raw.get("never_touch"))
     problems.extend(why)
     protected = raw.get("protected_setup")
-    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
+    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "name_deciders": name_deciders,
+           "commands": commands, "repo_rules": repo_rules,
            "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
         _cache["built"] = pol
     return pol
+
+
+NAME_DECIDERS = (O, U)        # who may decide the production steps of one name of its own
+
+
+def _name_deciders(v: Any) -> tuple[dict[str, str], list[str]]:
+    """production_names entries that carry their own decider ({"name": "invoice processor", "decider":
+    "orchestrator"}): the steps on that system are decided by it, while plain names keep the class's decider. One
+    system can be opened that way without opening the others. name (casefolded, spaces as one) -> tier."""
+    out: dict[str, str] = {}
+    problems: list[str] = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        name = " ".join(str(x.get("name") or "").split())
+        decider = x.get("decider")
+        if not name:
+            problems.append(f"production_names: {x!r} needs a name")
+        elif decider not in NAME_DECIDERS:
+            problems.append(f"production_names: {name!r}: decider {decider!r} must be one of {', '.join(NAME_DECIDERS)}")
+        else:
+            out[name.casefold()] = decider
+    return out, problems
+
+
+def name_tier(cid: str, text: str, pol: dict[str, Any]) -> str:
+    """Who decides a production step whose words are text: the decider of the production names it names when every
+    one of them carries its own (the strictest of them), else the class's own. A step that also says production,
+    prod or prd in its own words, or names none of the names, keeps the class's decider."""
+    base = pol["tiers"].get(cid, U)
+    deciders = pol.get("name_deciders") or {}
+    if cid not in ("production", "production-read") or not deciders or re.search(r"(?i)" + PROD, text or ""):
+        return base
+    named = prod_names_in(text, pol)
+    if not named or any(n.casefold() not in deciders for n in named):
+        return base
+    order = {T: 0, O: 1, U: 2}
+    return max((deciders[n.casefold()] for n in named), key=lambda tr: order.get(tr, 2))
 
 
 def tier(cid: str, pol: dict[str, Any] | None = None) -> str:
@@ -398,7 +441,9 @@ def save(change: dict[str, Any]) -> str:
             name = " ".join(x.split())
             if name:
                 kept.setdefault(name.casefold(), name)
-        raw["production_names"] = list(kept.values())[:50]
+        # a name that carries its own decider in the file keeps it (the page lists names only)
+        own, _ = _name_deciders(raw.get("production_names"))
+        raw["production_names"] = [{"name": n, "decider": own[k]} if k in own else n for k, n in kept.items()][:50]
     if "never_touch" in change:
         listed = change["never_touch"]
         if not isinstance(listed, list) or len(listed) > 50:
@@ -1539,6 +1584,12 @@ def _prod(text: str, pol: dict[str, Any]) -> bool:
 def prod_name(text: str, pol: dict[str, Any]) -> bool:
     """The text names one of the user's own production names. A name that stands inside the name of a test
     environment (shop-org-staging-secure, invoice_processor_test) is that test environment, not production."""
+    return bool(prod_names_in(text, pol, first=True))
+
+
+def prod_names_in(text: str, pol: dict[str, Any], first: bool = False) -> list[str]:
+    """The user's own production names the text names, read like prod_name (first: stop at the first one)."""
+    found: list[str] = []
     for name in pol["production_names"]:
         parts = [re.escape(w) for w in re.findall(r"[A-Za-z0-9]+", name)]
         if not parts:
@@ -1548,8 +1599,11 @@ def prod_name(text: str, pol: dict[str, Any]) -> bool:
             after = re.match(r"[\w.-]*", text[m.end():])
             whole = (before.group(0) if before else "") + m.group(0) + (after.group(0) if after else "")
             if not re.search(r"(?i)" + TEST, whole.replace("_", "-")):
-                return True
-    return False
+                found.append(name)
+                break
+        if found and first:
+            break
+    return found
 
 
 def is_production_repo(repo: str, pol: dict[str, Any] | None = None) -> bool:
@@ -4515,7 +4569,7 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     need_user: list[str] = []
     need_orch: list[str] = []
     for h in hits:
-        t = pol["tiers"].get(h.cls, U)
+        t = name_tier(h.cls, h.what, pol)
         ok = granted.get(h.cls)
         if not h.explicit and h.cls == "production" and granted.get("deploy-test"):
             # no environment named: a go-ahead for a test deploy covers it (the orchestrator knows where it goes)
