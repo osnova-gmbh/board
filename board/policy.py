@@ -2310,10 +2310,37 @@ def _dotfile(path: str) -> bool:
     return any(n.startswith(".") and n not in (".", "..") for n in re.split(r"[\\/]", _unquote(path.strip())))
 
 
-def _write_ok(path: str, cwd: str) -> bool:
-    """A file a command may write beside a step the board lets through: in the folder, and no dotfile."""
+def _below_folder(path: str, cwd: str) -> list[str]:
+    """The names a path inside the thread's folder has below that folder (call only when inside_folder holds), as
+    written and as worked out: the folders above the thread's own, such as the .worktrees folder its checkout lives in,
+    are not the file's names. A spelling that does not start with the folder as written is kept whole, and so is
+    every name a .. passes through (a dot folder there can be a link that leads elsewhere)."""
     p = _unquote(path.strip())
-    return bool(NULL_DEVICE.match(p)) or (inside_folder(p, cwd) and not _dotfile(p))
+    if p.startswith("~"):
+        p = str(pathlib.Path.home()) + p[1:]
+    folder = cwd.strip()
+    if not folder:
+        return [p, _norm_path(p)]
+    rel = not (p.startswith(("/", "\\")) or _DRIVE.match(p))
+    full, top = _norm_path(folder.rstrip("\\/") + "/" + p if rel else p), _norm_path(folder)
+    raw = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p.replace("\\", "/"))
+    if _DRIVE.match(top) or _DRIVE.match(full) or top.startswith("//"):
+        full, top, raw = full.lower(), top.lower(), raw.lower()
+    prefix = top.rstrip("/") + "/"
+    if not rel:
+        raw = raw[len(prefix):] if raw.startswith(prefix) else raw
+    return [raw, "." if full == top else full[len(prefix):]]
+
+
+def _write_ok(path: str, cwd: str) -> bool:
+    """A file a command may write beside a step the board lets through: in the folder, and below it no dotfile and no
+    key or sign-in file."""
+    p = _unquote(path.strip())
+    if NULL_DEVICE.match(p):
+        return True
+    if not inside_folder(p, cwd):
+        return False
+    return not any(_dotfile(rest) or file_names_keys(rest) for rest in _below_folder(p, cwd))
 
 
 def _masked_quotes(text: str) -> str:

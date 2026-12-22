@@ -123,6 +123,15 @@ def fail_start(tid, msg, why):
         start_run(tid, msg)
 
 
+def _stopped_while_starting(p):
+    """The message was stopped while its process started (stop_run): the process ends unregistered, nothing runs."""
+    kill_tree(p)
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def launch(tid, msg, args, cwd, prompt=None):
     run_id = uuid.uuid4().hex[:8]
     t = store.state["threads"][tid]
@@ -139,18 +148,22 @@ def launch(tid, msg, args, cwd, prompt=None):
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     with store.lock:
-        store.procs[tid] = p
-        refresh_local_running()
-        t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
-        t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
-        t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
-        t.pop("parked", None)                # it runs again: no longer waiting
-        msg.pop("providerAt", None)
-        msg.update(state="running", startedAt=store.now(), live="",
-                   answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
-        _start_cloud = cloud.provider(t) if t.get("cloud") else ""
-        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
-        _run_account_gen[run_id] = continuity.account_generation(_start_eng)
+        late = msg.get("state") == "stopped"        # stopped while it started (stop_run)
+        if not late:
+            store.procs[tid] = p
+            refresh_local_running()
+            t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+            t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
+            t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
+            t.pop("parked", None)                # it runs again: no longer waiting
+            msg.pop("providerAt", None)
+            msg.update(state="running", startedAt=store.now(), live="",
+                       answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+            _start_cloud = cloud.provider(t) if t.get("cloud") else ""
+            _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
+            _run_account_gen[run_id] = continuity.account_generation(_start_eng)
+    if late:
+        return _stopped_while_starting(p)
     usage.record_start(tid, run_id, t, msg, **facts)     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -429,6 +442,8 @@ def start_run(tid, msg):
     me = threading.get_ident()
     side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
     with store.lock:
+        if msg.get("state") == "stopped":
+            return                                 # stopped before it started (stop_run): it stays stopped
         owner = _starting.get(tid)
         mine = busy = False
         if owner == me or (side and owner is not None):
@@ -638,29 +653,33 @@ def _start_run(tid, msg):
         return fail_start(tid, msg, str(e)[:300])
     pid_started = peers.started(p.pid)        # read process start time outside store.lock
     with store.lock:
-        store.procs[tid] = p
-        refresh_local_running()
-        t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
-        t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
-        t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
-        t.pop("parked", None)                # it runs again: no longer waiting
-        t.pop("stopping", None)
-        if not msg.get("review"):
-            if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
-                t["needs"] = ""
-            if any(o.get("label") in ("continue", "where did you stop?", holds.RELEASE_LABEL) for o in (t.get("options") or [])):
-                t["options"] = [o for o in (t.get("options") or [])
-                                if o.get("label") not in ("continue", "where did you stop?", holds.RELEASE_LABEL)]
-        if opus_plans:
-            # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the runner
-            # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
-            t["planned"] = True
-        grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
-        msg.update(state="running", startedAt=store.now(), live="",
-                   answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
-        _start_cloud = cloud.provider(t) if t.get("cloud") else ""
-        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
-        _run_account_gen[run_id] = continuity.account_generation(_start_eng)
+        late = msg.get("state") == "stopped"        # stopped while it started (stop_run)
+        if not late:
+            store.procs[tid] = p
+            refresh_local_running()
+            t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
+            t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
+            t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
+            t.pop("parked", None)                # it runs again: no longer waiting
+            t.pop("stopping", None)
+            if not msg.get("review"):
+                if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                    t["needs"] = ""
+                if any(o.get("label") in ("continue", "where did you stop?", holds.RELEASE_LABEL) for o in (t.get("options") or [])):
+                    t["options"] = [o for o in (t.get("options") or [])
+                                    if o.get("label") not in ("continue", "where did you stop?", holds.RELEASE_LABEL)]
+            if opus_plans:
+                # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the runner
+                # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
+                t["planned"] = True
+            grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
+            msg.update(state="running", startedAt=store.now(), live="",
+                       answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+            _start_cloud = cloud.provider(t) if t.get("cloud") else ""
+            _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
+            _run_account_gen[run_id] = continuity.account_generation(_start_eng)
+    if late:
+        return _stopped_while_starting(p)
     usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -2277,11 +2296,26 @@ def stop_run(tid):
         if m:
             m["state"] = "stopped"
         t = store.state["threads"].get(tid) or {}
+        rhand = None
+        if not p and not m and t.get("kind") == "review" and not t.get("reviewDone"):
+            # a review whose run just ended without a verdict and was queued again on another engine: the restart is
+            # not started yet (or is starting). The stop ends it as if it had come while the run went: the queued
+            # message is stopped and the review hands back, so no restart follows and the parent no longer waits
+            q = next((x for x in store.state["messages"] if x["thread"] == tid and x["state"] == "queued" and x.get("review")), None)
+            if q:
+                q.update(state="stopped", answeredAt=store.now())
+                t["run"] = "idle"
+                parent, s = reviews.review_handback(tid, t, q)
+                rhand = (parent, s, t.get("reviewKind") or q.get("review") or "review", q.get("answer") or "")
         if p or m or t.get("run") == "running":
             t["stopping"] = True
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
+    if rhand:
+        store.save_and_push()
+        if rhand[0]:
+            reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
     if stop_file and p:
         pid = p.pid
 
