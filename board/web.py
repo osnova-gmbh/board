@@ -2426,22 +2426,51 @@ class H(BaseHTTPRequestHandler):
                     # approval, never as the user's. A step that stays the user's alone is refused, and stays asked
                     approver = ("supervisor:" + self._relayed) if self._relayed else "ORCH" if who_sent == "ORCH" else ""
                     approved: list[str] = []
+                    stale: list[dict[str, Any]] = []
+                    question = ""
                     if approver and tid != "ORCH" and not compact and not ordered:
                         step = str(t.get("needs") or "")
                         approved, alone = grants.approve_held(t, text, approver)
                         if alone:
                             store.log_decision({"thread": tid, "decision": "held-approval-refused", "by": approver,
-                                                "classes": alone, "step": textrules.short(step, 300),
+                                                "source": approver, "classes": alone, "step": textrules.short(step, 300),
                                                 "reason": "only the user may approve this kind of step"})
                             return (403, {"error": "only the user may approve this step ("
                                                    + ", ".join(policy.BY_ID[c].title for c in alone if c in policy.BY_ID)
                                                    + "): it stays asked", "userOnly": alone})
+                        if not approved:
+                            # a newer instruction: the cards the thread still carries are stale, and go (each relayed
+                            # instruction was answered with the same old card again, 22 Dec); this message reaches the agent
+                            stale = permissions.superseded(t, approver)
+                            # a supervisor's relay answers a question the thread put to the user, as their own words
+                            # would: it closes, and is not asked a second time. Recorded as the supervisor's answer
+                            pending = [c for c in t.get("askedClasses") or [] if c in policy.BY_ID]
+                            if (grants.is_supervisor(approver) and t.get("status") == "need" and step
+                                    and not t.get("complete") and not permissions.held_cards(t.get("askedStep"))
+                                    and not permissions.waiting_cards(tid) and not grants.alone_for(approver, pending, step)):
+                                question = step
+                                t.pop("askedClasses", None)
+                                t.pop("askedStep", None)
+                                t["options"], t["needs"], t["status"] = [], "", "working"
+                                t.pop("escalated", None)
+                            elif stale and not permissions.held_cards(t.get("askedStep")) and t.get("status") == "need":
+                                t["options"], t["needs"], t["status"] = [], "", "working"
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **flags}       # not the user: see do_POST
+                    if stale:
+                        store.log_decision({"thread": tid, "decision": "held-superseded", "by": approver, "source": approver,
+                                            "commands": [textrules.short(str(c.get("command") or ""), 300) for c in stale],
+                                            "reason": "a newer instruction reached the thread: its stale cards are not asked again",
+                                            "message": msg["id"]})
+                    if question:
+                        msg["answered"] = {"by": approver, "question": textrules.short(question, 300)}
+                        store.log_decision({"thread": tid, "decision": "question-answered", "by": approver, "source": approver,
+                                            "question": textrules.short(question, 300), "message": msg["id"],
+                                            "reason": "a signed supervisor answered the thread's question for the user"})
                     if approved:
                         msg["heldApproved"] = {"by": approver, "classes": approved}
-                        store.log_decision({"thread": tid, "decision": "held-approved", "by": approver,
+                        store.log_decision({"thread": tid, "decision": "held-approved", "by": approver, "source": approver,
                                             "class": approved[0], "classes": approved,
                                             "step": step, "message": msg["id"]})
                         # its answer takes the question off the row, as the user's own words would
