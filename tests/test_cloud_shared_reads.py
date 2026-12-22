@@ -129,7 +129,8 @@ def test_a_session_that_fails_or_ends_after_a_quiet_spell_is_noticed_in_the_next
     if not failed:
         assert f"DONE: {sid} finished" in result["result"]
     reads = stage.records("mcp-call")[calls:]
-    assert [r["action"] for r in reads] == ["get_run_log"]
+    # each read's time against the publication's: one before it is a read already under way, not a second round
+    assert [r["action"] for r in reads] == ["get_run_log"], {"published": at, "reads": [(r["action"], r["at"]) for r in reads]}
     assert stage.records("cloud-helper") == []
     print(f"{sid}: one log read, result after {elapsed:.3f}s (poll 1s)")
 
