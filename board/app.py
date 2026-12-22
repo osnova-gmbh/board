@@ -458,6 +458,8 @@ def main() -> None:
         web.resume_answers()
         from . import federation
         federation.start_if_enabled()
+        from . import fleet_autoscale
+        fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
     quiet.STARTED.set()
     if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _terminate)
