@@ -605,9 +605,9 @@ CLAUDE_OPUS, CLAUDE_SONNET, CLAUDE_HAIKU = "claude-opus-5-5", "claude-sonnet-5-5
 CLAUDE_ALIASES = {"opus": CLAUDE_OPUS, "sonnet": CLAUDE_SONNET, "haiku": CLAUDE_HAIKU, "fable": "claude-fable-5-2"}
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what claude --effort takes
 ULTRACODE = "ultracode"            # a brief's effort word: xhigh with ultracode on (thread_ultracode)
-# The effort of a Claude work thread by its triage size, when its brief names none (the setting "effort".<size> wins).
-# Reviews and the decider keep their own scaling (reviewgate.tier, the decider's own effort).
-CLAUDE_EFFORT_ROUTES = {"tiny": "low", "small": "medium", "medium": "high", "large": "high", "hierarchical": "xhigh"}
+# The effort of a Claude work thread by the model it runs on, when its brief names none (the setting "effort".<family>
+# wins: "opus", "sonnet", "haiku"). Reviews and the decider keep their own scaling (reviewgate.tier, the decider's own).
+CLAUDE_MODEL_EFFORT = {"opus": "medium", "sonnet": "high", "haiku": "high"}
 
 
 def default_effort(tid: str, t: dict[str, Any]) -> str:
@@ -617,9 +617,16 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
 
 
 def triage_size(t: dict[str, Any]) -> str:
-    """The thread's triage size as the routes name it ('' when it has none: an estimate is no triage size)."""
+    """The thread's triage size as the routes name it ('' when it has none: an estimate is no triage size). "tiny"
+    (briefly a size of its own) is small."""
     size = str(t.get("size") or "").strip().lower()
-    return {"normal": "medium", "complex": "hierarchical"}.get(size, size)
+    return {"normal": "medium", "complex": "hierarchical", "tiny": "small"}.get(size, size)
+
+
+def model_family(model: str) -> str:
+    """opus, sonnet or haiku for a Claude model name (opusplan starts on Opus); '' for any other."""
+    m = str(model or "").lower()
+    return "opus" if m == OPUS_PLANS else next((f for f in CLAUDE_MODEL_EFFORT if f in m), "")
 
 
 def thread_ultracode(t: dict[str, Any]) -> bool:
@@ -629,17 +636,17 @@ def thread_ultracode(t: dict[str, Any]) -> bool:
 
 def thread_effort(tid: str, t: dict[str, Any]) -> str:
     """A Claude run's effort, as claude --effort takes it: the brief's own ("effort"; ultracode runs at xhigh), else
-    the setting "effort".<size>, else CLAUDE_EFFORT_ROUTES by the triage size; the orchestrator, reviews, probes and
-    threads without a triage size take default_effort. Always one, so the run's command line and ledger row say it."""
+    the setting "effort".<family> of the model it runs on (opus, sonnet, haiku), else CLAUDE_MODEL_EFFORT; the
+    orchestrator, reviews and probes take default_effort. Always one, so the run's command line and ledger row say it."""
     own = str(t.get("effort") or "").strip().lower()
     if thread_ultracode(t):             # ultracode needs xhigh: a brief's lower effort gives way to it
         return "max" if claude_effort(own) == "max" else "xhigh"
     if own:
         return claude_effort(own)
-    size = triage_size(t)
-    if tid == "ORCH" or t.get("kind") in ("review", "probe") or size not in CLAUDE_EFFORT_ROUTES:
+    family = model_family(claude_route(tid, t))
+    if tid == "ORCH" or t.get("kind") in ("review", "probe") or not family:
         return claude_effort(default_effort(tid, t))
-    return claude_effort(config.per_kind("effort", size, CLAUDE_EFFORT_ROUTES[size]))
+    return claude_effort(config.per_kind("effort", family, CLAUDE_MODEL_EFFORT[family]))
 
 
 def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
@@ -679,11 +686,12 @@ SHELL_WRITES = (r"(?i)\bsed\b[^|;&\n]*\s(-i|--in-place)|\bperl\s+-[a-z]*i"
                 r"|(?<!<)<<-?(?!<)\s*\w|\btee\b|\b(cp|mv)\s|\b(Set-Content|Add-Content|Out-File|New-Item|Copy-Item|Move-Item)\b"
                 r"|\bgit\b(\s+-C\s+\S+)*\s+(apply|commit|am)\b|\bpatch\s+-|\bcurl\b[^|;&\n]*\s(-o|--output)\b|\bwget\b")
 SHELL_WRITES_RAW = r"""\bopen\s*\([^)]*['"][wax]b?\+?['"]|\.write_(text|bytes)\s*\("""
-# The default model of a Claude work thread by the work's difficulty: the orchestrator's triage size (tiny: chores such
-# as a status text, a label, a one-line doc fix; low and medium: small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus by default; a
+# The default model of a Claude work thread by the work's difficulty: the orchestrator's triage size (low and medium:
+# small, medium; high: large; extra-high: hierarchical). Haiku is never forced: a brief names it ("model": "haiku")
+# for really small work. Behind the setting "claude_routing" (false: Opus by default; a
 # thread's own model still wins).
 # A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus (claude_default).
-CLAUDE_ROUTES = {"tiny": CLAUDE_HAIKU, "small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
+CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
 CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
                     "that edit, write your plan as a message: the files, the steps, how you will test it, so the rest "
                     "of the work follows it.)")
