@@ -4291,7 +4291,8 @@ def _trunk_merge_request(words: list[str], raw: str = "") -> bool:
     `gh pr comment` or the REST comments API, whose body has a `/trunk merge` line (`--direct` too). It is the same
     merge step as `gh pr merge --admin` (merge-pr and skip-checks): Trunk lands the pull request past the review the
     branch requires, by its own squash (22 Dec: an agent whose admin merge was held posted `/trunk merge` instead, and
-    the queue landed the pull request outside the board's merge path)."""
+    the queue landed the pull request outside the board's merge path). Only the board submits to Trunk
+    (mergequeue.land); an agent's request is refused (AGENT_TRUNK_REFUSED)."""
     if _prog(words) != "gh" or len(words) < 3:
         return False
     if words[1] == "api" and raw:                 # a field is written `-f body="..."`: read it as the shell does
@@ -4318,21 +4319,19 @@ def _trunk_merge_request(words: list[str], raw: str = "") -> bool:
     return any(_has_trunk_merge_line(b) for b in bodies)
 
 
-def _trunk_rule_repo(command: str, cwd: str, pol: dict[str, Any]) -> str:
-    """The repository whose admin-merge rule lets this command through: it is nothing but one agent's `gh pr comment
-    <n> --body "/trunk merge"` on a pull request of the folder's own repository, which has that rule. Its checks and
-    its attribution were read already (_trunk_refusal). '' when the command is not that step."""
-    steps = [part for _plain, part, _whole in _parts(_without_output_filters(command or "")) if part.strip()]
-    if len(steps) != 1 or FILLED_IN.search(command or "") or os.getenv("GH_REPO") or os.getenv("GH_HOST"):
-        return ""
-    words = _words(_bare(steps[0]))
-    if words[:3] != ["gh", "pr", "comment"] or not _trunk_merge_request(words) or not any(w.isdecimal() for w in words[3:4]):
-        return ""
-    named = [words[i + 1] for i in range(len(words) - 1) if words[i] in ("-R", "--repo")]
-    repo = (named[0] if named else "") or repo_identity(cwd)
-    if not repo or repo.lower() != repo_identity(cwd):
-        return ""
-    return repo if any("admin-merge" in r["allow"] for r in rules_for(cwd, repo, pol)) else ""
+AGENT_TRUNK_REFUSED = (
+    "The board refuses this: only the board submits a pull request to Trunk's queue, an agent never does. A "
+    "`/trunk merge` comment is the same merge step as `gh pr merge --admin`, so use the board's merge path instead: a "
+    "cloud thread ends its reply with a MERGE REQUEST line; on this PC, `gh pr merge <n> --admin --merge "
+    "--match-head-commit <sha>` where the repository's admin-merge rule allows it. After a refused or held merge step "
+    "there is no other route: it waits for its go-ahead.")
+
+
+def _agent_trunk_request(command: str) -> bool:
+    """Some part of the command is an agent's own merge request to the Trunk queue (_trunk_merge_request)."""
+    if "trunk" not in (command or "").lower():
+        return False
+    return any(_trunk_merge_request(_words(_bare(part)), _bare(part)) for _plain, part, _whole in _parts(command))
 
 
 def _trunk_refusal(command: str, cwd: str) -> str:
@@ -4378,10 +4377,6 @@ def _trunk_refusal(command: str, cwd: str) -> str:
             state, base = pr_check(selector, repo, cwd, head)
             if state != "green":
                 return MERGE_REFUSED.get(state, unknown).format(base=base or "main")
-            # Trunk squashes: the pull request's description becomes the commit message (attribution_check)
-            why = _attribution_refusal(repo, int(selector), head, cwd, base)
-            if why:
-                return why
     return ""
 
 
@@ -4531,6 +4526,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
+    if _agent_trunk_request(command):
+        return Verdict("refuse", ["merge-pr", "skip-checks"], AGENT_TRUNK_REFUSED, True)
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
@@ -4553,10 +4550,6 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         if repo and state == "attribution":
             # attribution lines bound for a public repository's history (attribution_check)
             return Verdict("refuse", ids, base, True)
-        if (not repo and (repo := _trunk_rule_repo(command, cwd, pol)) and not names_keys(command)
-                and not spelled_commands(command)):       # one plain `gh pr comment` and nothing beside it (_trunk_rule_repo)
-            # the queue's merge of a green head in the rule's repository: what the same rule lets gh pr merge --admin do
-            return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)
         # the rule read the merge without `2>&1` and its output filters; they are the only thing it took off
         if repo and clean(_without_output_filters(command), hits, granted, cwd):
             return Verdict("allow", ids, f"your rule for {repo}: " + REPO_STEPS["admin-merge"]["title"], True)

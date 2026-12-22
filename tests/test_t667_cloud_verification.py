@@ -272,16 +272,15 @@ else:
         assert own.of("T667") == {branch}
         assert policy.head_branch(str(repo)) == "local/unrelated"
         assert subprocess.check_output([*local_git, "rev-parse", "HEAD"], text=True).strip() == local_head
-        # Pi's initial command check has no thread context. Board evaluates the
-        # same request with the saved branch set before making its decision.
+        # The board itself posted the queue request. The same comment as an agent's own command is refused, with or
+        # without the thread's saved branches: only the board submits to Trunk's queue.
         monkeypatch.delenv("GH_REPO", raising=False)
         monkeypatch.delenv("GH_HOST", raising=False)
         comment, = [args for args in received if args[:2] == ["pr", "comment"]]
         command = shlex.join(["gh", *comment])
         assert policy.command_verdict(command, str(repo)).action == "refuse"
         verified = policy.command_verdict(command, str(repo), own_branches=own.of("T667"))
-        assert verified.action != "refuse", verified
-        assert policy.command_verdict(command, str(repo)).action == "refuse"
+        assert verified.action == "refuse" and "only the board submits" in verified.why, verified
         assert info["comments"][0]["body"] == "/trunk merge"
         assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, head, result)
         assert cloudmerge.request("T667", "org/repo", 12, head)["already"]

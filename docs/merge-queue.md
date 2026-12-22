@@ -15,7 +15,7 @@ the old one, without a force-push. A squash merge (Trunk's queue, GitHub's auto-
 and description the commit message, so Board also refuses while either carries such a line; the thread removes it from
 the description and asks again. A squash also adds a `Co-authored-by:` trailer for every commit whose author is not the
 pull request's author, so on a squash route Board refuses such commits too; the thread rebuilds them, authored as the
-account that opens the pull request. A direct merge keeps the commits and their authors as they are. The same check covers an agent's own `/trunk merge` comment and `gh pr merge --admin`.
+account that opens the pull request. A direct merge keeps the commits and their authors as they are. The same check covers an agent's own `gh pr merge --admin`.
 Private and internal repositories are not checked. When the repository's visibility, the commit list or the
 description cannot be read, or the list does not end at the requested head, nothing merges and Board looks again by
 itself. Each refused head is logged once as `cloud-merge-attribution-refused`, with `where` naming the commits, the
@@ -68,12 +68,13 @@ All of these forms enable `/trunk merge --direct` for Trunk-queued repositories:
 
 Use `"merge_queue": "trunk"` (or `"trunk-direct"`) globally once all repositories are ready. `github` requests GitHub auto-merge with squash. `auto` chooses Trunk when the PR has a `trunk-merge` check or status, or the top-level `trunk` setting is enabled (and upgrades to `trunk-direct` when `trunk_direct` is enabled for that repository). Otherwise it uses `direct`. `BOARD_MERGE_QUEUE` overrides the mode selection. Board records verifiable head-SHA receipts under `BOARD_DATA` (`trunk-queue-receipts.json`) bound to the exact submitted comment ID/URL and checks active `trunk-merge` status so `already_queued_trunk()` recognizes both `/trunk merge` and `/trunk merge --direct` for the same head SHA without relying on commit/comment timestamps or unauthenticated comment SHA markers. Failed queue requests never fall back to `gh pr merge --admin`.
 
-An agent's own `/trunk merge` or `/trunk merge --direct` comment (`gh pr comment`, or a comment through the REST API) is
-the same merge step as `gh pr merge --admin` for the policy: classes merge-pr and skip-checks, and the same verdict. It
-goes through only where the repository's admin-merge rule lets the admin merge through and the head is green (a comment
-through the REST API stays with the user). When the board held back or refused a merge step, the decision engine never
-names another merge route (a queue comment, auto-merge, an API merge) as the way on. Board's own Trunk submission
-(above) is not an agent's command and keeps working.
+Only the board submits a pull request to Trunk's queue (as above, after its own checks). An agent never does: an
+agent's `/trunk merge` or `/trunk merge --direct` comment, through `gh pr comment` or the REST comments API, is the same
+merge step as `gh pr merge --admin`, and the board refuses it. An agent lands its pull request through the board's merge
+path: a cloud thread ends its reply with a `MERGE REQUEST` line; a thread on the PC runs the pinned `gh pr merge <n>
+--admin --merge --match-head-commit <sha>` where the repository's admin-merge rule allows it. After a refused or held
+merge step there is no other route: no queue comment, auto-merge or API merge. The step waits for its go-ahead, and the
+decision engine never names another merge route as the way on.
 
 ## Recover a red main
 
