@@ -2314,8 +2314,10 @@ def can_steer(tid, t, m=None):
     return steer.can_steer(tid, t, m)
 
 
-def stop_run(tid):
-    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree."""
+def stop_run(tid, by="user"):
+    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree. A
+    Claude cloud thread's turn runs on in its claude.ai session after the watcher here ends, so the stop goes into the
+    session at once as well (cloud.stop_session), never queued behind the turn it stops."""
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -2337,6 +2339,8 @@ def stop_run(tid):
                 rhand = (parent, s, t.get("reviewKind") or q.get("review") or "review", q.get("answer") or "")
         if p or m or t.get("run") == "running":
             t["stopping"] = True
+        cloud_sid = (str(t.get("cloudSid") or "") if t.get("cloud") and (p or m or t.get("run") == "running")
+                     and cloud.provider(t) == engines.CLAUDE else "")
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2344,6 +2348,9 @@ def stop_run(tid):
         store.save_and_push()
         if rhand[0]:
             reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
+    if cloud_sid:
+        threading.Thread(target=cloud.stop_session, args=(tid, cloud_sid, by), daemon=True,
+                         name=f"cloud-stop-{tid}").start()
     if stop_file and p:
         pid = p.pid
 
