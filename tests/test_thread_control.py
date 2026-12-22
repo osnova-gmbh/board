@@ -67,6 +67,8 @@ while not (control / "stop").exists():
     time.sleep(0.5)
 server.shutdown()
 store.flush()
+from board import peers
+peers.detach_for_restart()    # as the board's own restart does: on Windows the runs' jobs would end them with this process
 '''
 
 
@@ -124,6 +126,15 @@ class StandInCloud(unittest.TestCase):
     def cleanup(self):
         self.stop_board()
         # the runs outlive the board on purpose: end them, and the stand-in processes they started
+        if os.name == "nt":                     # no pgrep there: the processes whose command line names this folder
+            query = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:BOARD_TC_DIR) }"
+                     " | ForEach-Object { $_.ProcessId }")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True,
+                                 text=True, timeout=120, env={**os.environ, "BOARD_TC_DIR": str(self.dir)}).stdout.split()
+            for pid in out:
+                if pid.isdigit() and int(pid) != os.getpid():
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", pid], capture_output=True, timeout=30)
+            return
         out = subprocess.run(["pgrep", "-f", str(self.dir)], capture_output=True, text=True).stdout.split()
         for pid in out:
             try:
