@@ -291,6 +291,9 @@ class Red(Base):
         g = ["git", *config.GIT_SAFE, "-C", str(d)]
         before = subprocess.check_output([*g, "rev-parse", "HEAD"])
         subprocess.run([*g, "config", "commit.gpgSign", "true"], check=True)
+        # the missing program signs in the OpenPGP format: a machine whose own git config signs with ssh keys
+        # (gpg.format=ssh and a working gpg.ssh.program) would otherwise sign, and the commit would not fail
+        subprocess.run([*g, "config", "gpg.format", "openpgp"], check=True)
         subprocess.run([*g, "config", "gpg.program", str(d / "missing-signing-program")], check=True)
         ownbranches.record("T50", "git checkout -b work")
         quota.see("claude", claude_line(0.97))
