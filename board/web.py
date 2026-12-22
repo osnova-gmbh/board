@@ -2700,7 +2700,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
             by = self._creator() if self._relayed else "user"
-            runs.stop_run(thread_id, by=by)
+            runs.stop_run(thread_id, by=by) if self._relayed else runs.stop_run(thread_id)
             with store.lock:
                 t = store.state["threads"].get(thread_id)
                 if t is not None and thread_id != "ORCH" and t.get("status") != "done":
