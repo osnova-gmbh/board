@@ -672,7 +672,7 @@ class CloudMerge(BoardCase):
         pushed = datetime.datetime.fromtimestamp(started, datetime.UTC).isoformat()
         self.store.state["threads"][tid]["created"] = datetime.datetime.fromtimestamp(started - 3600, datetime.UTC).isoformat()
         self.pr.update(createdAt=pushed, author={"login": "test-user"}, commits=[{"oid": self.sha, "committedDate": pushed}])
-        self.responses = [{"match": "repos/osnova-gmbh/board/activity?ref=refs%2Fheads%2Ffeat%2Fmine", "data": [
+        self.responses = [{"match": "repos/osnova-gmbh/board/activity -f ref=refs/heads/feat/mine ", "data": [
             {"activity_type": "push", "actor": {"login": "test-user"}, "ref": "refs/heads/feat/mine",
              "after": self.sha, "timestamp": pushed}]}]
         self.publish_github_state()

@@ -147,7 +147,7 @@ def github(world, monkeypatch):
                 result = info
             elif args[1] == "user":
                 result = {"login": "owner"}
-            elif args[1].startswith(f"repos/{REPO}/activity?"):
+            elif f"repos/{REPO}/activity" in args:
                 result = [state["activity"]]
             elif "/compare/" in args[1]:
                 result = {"behind_by": 0}

@@ -134,8 +134,9 @@ def _native_owner(tid: str, thread: dict, repo: str, pr: int, info: dict, target
             or policy.repo_identity(cwd) != repo.lower() or ownbranches.claimed_elsewhere(tid, branch)):
         return False
     user = VIEW(["api", "user"], cwd)
-    ref = quote("refs/heads/" + branch, safe="")
-    changes = VIEW(["api", f"repos/{repo}/activity?ref={ref}&per_page=1"], cwd)
+    # Query fields as gh's own -f pairs: no `&` or `%` in an argument a Windows shell wrapper could split or expand.
+    changes = VIEW(["api", "-X", "GET", f"repos/{repo}/activity", "-f", "ref=refs/heads/" + branch,
+                    "-f", "per_page=1"], cwd)
     if not isinstance(user, dict) or not isinstance(changes, list) or not changes or not isinstance(changes[0], dict):
         return False
     return ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""),

@@ -212,7 +212,7 @@ else:
                 result = {}
             elif args[0] == "pr":
                 result = info
-            elif args[1].startswith("repos/org/repo/activity?"):
+            elif "repos/org/repo/activity" in args:
                 result = [activity]
             elif args[1] == "user":
                 result = {"login": "owner"}
