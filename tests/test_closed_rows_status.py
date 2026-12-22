@@ -2,6 +2,7 @@
 import json
 import time
 
+from http_board import ROOT
 from test_server_restart_http import FullBoard
 
 OLD = '2026-12-18T02:00:00Z'
@@ -82,3 +83,58 @@ class ClosedRows(FullBoard):
         tabs = self.until(self.tabs, lambda t: t['D2'] != 'working')
         self.assertEqual(tabs['T5'], 'done')
         self.assertEqual(self.counts()['working'], sum(1 for v in tabs.values() if v == 'working'))
+
+
+class RelayReopenOnAClosedBoard(FullBoard):
+    """A signed relay reopen on the whole Board: one card moves, the owner's hold stays, no work starts."""
+
+    def prepare_seed(self, seed):
+        th = seed['threads']
+        th['T5'].pop('hold')
+        th['T5'].update(status='done', updated=OLD)
+        th['T6'] = dict(th['T5'], id='T6', title='T6', hold={'by': 'user', 'why': 'owner holds it', 'stop': True})
+        th['T7'] = dict(th['T5'], id='T7', title='T7')
+        seed['messages'] += [
+            {'id': 'old6', 'thread': 'T6', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD},
+            {'id': 'old7', 'thread': 'T7', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD}]
+
+    extra_env = {'BOARD_SWEEP_AFTER_S': '1'}      # the queue sweep looks after a second of quiet, not twenty
+
+    def relay(self, tid):
+        import subprocess
+        import sys
+        argv = [sys.executable, '-B', '-I', str(ROOT / 'scripts' / 'relay.py'), '--port', str(self.port),
+                '--data', str(self.data), '--via', 'codex', 'reopen', tid]
+        result = subprocess.run(argv, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def provider_started(self):
+        return (self.data / 'provider' / 'calls.jsonl').exists()
+
+    def test_reopening_one_closed_card_leaves_its_neighbours_and_the_hold_alone_and_starts_nothing(self):
+        before = self.snapshot()
+        self.relay('T5')
+        time.sleep(4)              # past the start-up sweep and the first sweep after the reopen
+        saved = self.snapshot()
+        self.assertEqual(saved['threads']['T5']['status'], 'need')
+        for tid in ('T6', 'T7'):
+            self.assertEqual(saved['threads'][tid]['status'], 'done')
+        self.assertEqual(saved['threads']['T6']['hold'], before['threads']['T6']['hold'])
+        by_id = {m['id']: m for m in saved['messages']}
+        self.assertEqual((by_id['old6']['state'], by_id['old7']['state']), ('queued', 'queued'))
+        self.assertFalse(self.provider_started())
+        tabs = {tid: t['tab'] for tid, t in json.loads(self.request('/api/state')[1])['threads'].items()}
+        self.assertEqual((tabs['T6'], tabs['T7']), ('done', 'done'))
+
+    def test_reopening_a_held_closed_card_keeps_the_owners_hold_and_its_queue_waiting(self):
+        self.relay('T6')
+        time.sleep(4)
+        saved = self.snapshot()
+        self.assertEqual(saved['threads']['T6']['hold']['by'], 'user')
+        self.assertEqual(saved['threads']['T6']['status'], 'need')
+        self.assertEqual(saved['threads']['T7']['status'], 'done')
+        by_id = {m['id']: m for m in saved['messages']}
+        self.assertEqual((by_id['old6']['state'], by_id['old7']['state']), ('queued', 'queued'))
+        tabs = {tid: t['tab'] for tid, t in json.loads(self.request('/api/state')[1])['threads'].items()}
+        self.assertEqual((tabs['T6'], tabs['T7']), ('paused', 'done'))
+        self.assertFalse(self.provider_started())

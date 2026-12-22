@@ -83,7 +83,8 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / 'settings.json'),
                         BOARD_AUTHORITY=str(self.data / 'authority.md'), BOARD_PORT=str(self.port),
                         BOARD_POLICY='strict', BOARD_PAGE_FROM_DISK='1', BOARD_NO_BROWSER='1', BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0',
-                        BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control), BOARD_MOBILE_BEARER_TOKEN=self.bearer)
+                        BOARD_CLAUDE=cli, FAKE_CLAUDE_CTL=str(control), BOARD_MOBILE_BEARER_TOKEN=self.bearer,
+                        **getattr(self, 'extra_env', {}))
         (self.data / 'settings.json').write_text(json.dumps({'ci_watch': False, 'agents': 'claude'}), encoding='utf-8')
         seed = {
             'threads': {tid: {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data),
