@@ -1397,8 +1397,38 @@ def _has_incomplete_fraction(clause: str) -> bool:
     return False
 
 
-def has_live_verification_proof(answer: str, note: str = "") -> bool:
-    """Hard guard 2a: True only when the report provides concrete execution/verification proof with no failure or gap."""
+# A thread that changed no files has no test suite, server or browser to run: its proof is the read-only commands
+# it ran and what they printed.
+READ_ONLY_COMMAND = re.compile(
+    r"(?i)\b(?:gh\s+api|git\s+(?:ls-remote|ls-tree|rev-parse|rev-list|status|log|show|branch|diff|cat-file|describe)|"
+    r"curl|wc\s+-l|find|ls)\b[^\n]{0,200}?(?:->|→|=>|\breturned\b|\bprinted\b|\boutput\b|\bgave\b|\bshowed\b|\bgives\b)\s*\S")
+READ_ONLY_EDIT_CLAIM = re.compile(
+    r"(?i)\b(?:added|wrote|updated|edited|created|changed|modified|fixed|implemented|committed|pushed|patched)\s+"
+    r"(?:a\s+|an\s+|the\s+|new\s+)?(?:\w+\s+)?(?:test|tests|spec|specs|handler|endpoint|route|script|file|files|code|function|fix|patch|commit|branch)\b"
+    r"|\b(?:added|wrote|updated|edited|created|changed|modified|fixed|patched)\s+[\w./-]+\.(?:py|js|ts|tsx|json|toml|ya?ml|css|html|sh|go|rs)\b")
+READ_ONLY_NOT_APPLICABLE = re.compile(
+    r"(?i)\b(?:did\s+not|didn't|have\s+not|haven't|no|not|n/a)\b[^\n.;]{0,60}\b(?:test\s+suites?|tests?|servers?|browsers?|e2e|build|ci)\b")
+READ_ONLY_REAL_FAILURE = re.compile(r"(?i)\b(?:fail(?:ed|s|ing|ure)?|errors?|blocked|could\s+not|couldn't|unable|denied|refused|timed?\s*out)\b")
+
+
+def read_only_answer(text: str) -> str:
+    """For a thread that changed no files: drop the sentences that only say tests, servers or browsers do not apply."""
+    parts = re.split(r"(?<=[.!?])\s+|\n", text or "")
+    keep = [p for p in parts if not (READ_ONLY_NOT_APPLICABLE.search(p) and not READ_ONLY_REAL_FAILURE.search(p))]
+    return "\n".join(keep)
+
+
+def has_live_verification_proof(answer: str, note: str = "", read_only: bool = False) -> bool:
+    """Hard guard 2a: True only when the report provides concrete execution/verification proof with no failure or gap.
+
+    read_only: the thread changed no files. Concrete read-only commands (gh api, git ls-remote, ...) with their output
+    are proof; saying tests/servers do not apply is no unrun check. A report that claims edits never gets this way."""
+    if read_only:
+        answer, note = read_only_answer(answer), read_only_answer(note)
+        if not READ_ONLY_EDIT_CLAIM.search(f"{answer}\n{note}") and READ_ONLY_COMMAND.search(f"{answer}\n{note}"):
+            return not (textrules.verification_gap(answer, note) or textrules.unrun_check(answer, note)
+                        or READ_ONLY_REAL_FAILURE.search(f"{answer}\n{note}")
+                        or any(VERIFICATION_HARD_FAILURE.search(c) for c in VERIFICATION_CLAUSE_SPLIT.split(f"{answer}\n{note}")))
     if textrules.verification_gap(answer, note) or textrules.unrun_check(answer, note):
         return False
     combined = f"{answer or ''}\n{note or ''}"
@@ -1563,15 +1593,16 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     assessment = assessments.delivered(tid, answer, note)
-    measured_operations = False
-    if assessment:
-        # This guard is called outside store.lock (like the PR check below).
-        # A read-only brief or empty ownership record cannot erase actual edits.
-        measure = reviewgate.work_of(tid, t)
-        paths = measure.get("paths") or []
-        measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
-                                   or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
-        assessment = not measured_operations
+    # This guard is called outside store.lock (like the PR check below).
+    # A read-only brief or empty ownership record cannot erase actual edits.
+    measure = reviewgate.work_of(tid, t)
+    paths = measure.get("paths") or []
+    measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
+                               or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+    assessment = bool(assessment) and not measured_operations
+    read_only = not (measure.get("files") or paths) and not (measure.get("ci") and measure.get("ci") != "green")
+    if read_only and not assessment and READ_ONLY_COMMAND.search(f"{answer}\n{note}") and not READ_ONLY_EDIT_CLAIM.search(f"{answer}\n{note}"):
+        answer, note = read_only_answer(answer), read_only_answer(note)
     gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
@@ -1585,14 +1616,29 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
         if pr_code:
             return pr_code, pr_why
-    if not assessment and not has_live_verification_proof(answer, note):
+    if not assessment and not has_live_verification_proof(answer, note, read_only=read_only):
         return "unverified", "report does not prove live execution or verification"
     return "", ""
 
 
-def auto_accept_bounce_message(why: str, stamp: str = "") -> str:
+def thread_changed_no_files(tid: str, t: Thread) -> bool:
+    """True when the thread's measured work has no files and no red CI (a read-only report). Runs git/gh: not under the lock."""
+    try:
+        m = reviewgate.work_of(tid, t)
+    except Exception:
+        return False
+    return not (m.get("files") or m.get("paths")) and not (m.get("ci") and m.get("ci") != "green")
+
+
+def auto_accept_bounce_message(why: str, stamp: str = "", read_only: bool = False) -> str:
     """Instruction sent back to a thread immediately when guarded auto-accept rejects premature completion."""
     at = f" ({stamp})" if stamp else ""
+    if read_only:
+        return (f"Finish remaining work and show your proof before completion{at}. "
+                f"Guarded auto-accept blocked completion: {why}. "
+                "You changed no files, so no tests, servers, browser checks or PR merges are needed. Finish every remaining "
+                "item in LEFT, and report the concrete read-only commands you ran (gh api, git ls-remote, git ls-tree, "
+                "git rev-parse, curl to a read endpoint) with their outputs, with LEFT: nothing and GOAL REACHED: yes.")
     return (f"Run live verification and finish remaining work before completion{at}. "
             f"Guarded auto-accept blocked completion: {why}. "
             "Finish every remaining item in LEFT, execute real live verification (tests, server/browser checks, "
@@ -1746,7 +1792,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             # Guarded auto-accept hard guard 1: non-empty LEFT bounces straight back to continue before ORCH sees it.
             kind = "continue"
             reason = f"guarded auto-accept refused (left): LEFT is non-empty ({textrules.short(left_open, 160)})"
-            message = auto_accept_bounce_message(f"LEFT is non-empty: {textrules.short(left_open, 200)}", stamp)
+            message = auto_accept_bounce_message(f"LEFT is non-empty: {textrules.short(left_open, 200)}", stamp, read_only=thread_changed_no_files(tid, t))
             d["unparked"], d["options"] = True, []
         elif ask_line and not theirs:
             # the agent still asks something the policy does not keep for the user: it is told to decide it itself
@@ -1811,7 +1857,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
-            message = auto_accept_bounce_message(guard_why, stamp)
+            message = auto_accept_bounce_message(guard_why, stamp, read_only=thread_changed_no_files(tid, t))
             d["unparked"], d["options"] = True, []
     # before "accept as done" the board decides by itself whether an independent review is due (reviewgate.py): small
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
@@ -2485,7 +2531,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         from . import orch
         orch.user_answered(tid, "auto-accepted as done", by_board=True)
     for tid, guard_code, guard_why, head in bounced:
-        threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp),
+        threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp, read_only=thread_changed_no_files(tid, store.state["threads"].get(tid) or {})),
                         by_orch=True, orch_kind="continue", continueHead=head,
                         orch_reason=f"guarded auto-accept refused ({guard_code}): {guard_why}")
     return accepted
