@@ -240,7 +240,7 @@ The board restarts itself from its menu or a self-update: it starts a fresh proc
 service's main process before it ends (`board/systemd.py`, `NotifyAccess=main`). Agent runs outlive a restart of the
 board (`KillMode=process`), and the fresh board takes them up again.
 
-Delete a VPS from the owner's PC (where the provider token is) with `hcloud server delete <name>`. Billing stops at the hour.
+Delete a VPS from the owner's PC (where the provider token is) with the provider CLI's `server delete <name>`. Billing stops at the hour.
 
 ## Data
 

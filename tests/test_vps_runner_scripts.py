@@ -847,14 +847,17 @@ def test_provision_script_firewall_fail_closed_and_console_bootstrap(tmp_path: P
 
     shim_bin = tmp_path / "bin"
     shim_bin.mkdir()
-    _write_exec(shim_bin / "az", "#!/usr/bin/env bash\necho fake-hcloud-token\n")
+    _write_exec(shim_bin / "az", "#!/usr/bin/env bash\necho fake-api-token\n")
     _write_exec(
-        shim_bin / "hcloud",
+        shim_bin / "vps-cli",
         textwrap.dedent(
             """\
             #!/usr/bin/env python3
             import json, os, sys
             fw_path = os.environ["FAKE_FW_STATE"]
+            if os.environ.get("VPS_API_TOKEN") != "fake-api-token":
+                sys.stderr.write("token not exported to the CLI\\n")
+                sys.exit(3)
             args = sys.argv[1:]
             if args[:2] == ["firewall", "describe"]:
                 print(open(fw_path, encoding="utf-8").read())
@@ -884,7 +887,9 @@ def test_provision_script_firewall_fail_closed_and_console_bootstrap(tmp_path: P
         "PATH": f"{shim_bin}:{os.environ['PATH']}",
         "FAKE_FW_STATE": str(fw_state),
         "AZURE_KEYVAULT_NAME": "kv-test",
-        "HCLOUD_SSH_KEY": "owner-key",
+        "VPS_SSH_KEY": "owner-key",
+        "VPS_CLI": "vps-cli",
+        "VPS_TOKEN_VAR": "VPS_API_TOKEN",
     }
 
     r_drift = subprocess.run(

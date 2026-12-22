@@ -10,23 +10,26 @@ import shutil
 import subprocess
 import tempfile
 
+CLI = "hcloud"  # the provider CLI that scripts outside this file take from VPS_CLI
+CLI_PATH_ENV = "HCLOUD"  # names a CLI file to use instead of the one on PATH
+TOKEN_ENV = "HCLOUD_TOKEN"  # the CLI reads its API token from this variable
 DEFAULT_SIZE = "cx23"  # the smallest that runs a board and an agent
 DEFAULT_LOCATIONS = "fsn1,nbg1,hel1"  # tried in order
 
-SIGN_IN_HINT = "set HCLOUD_TOKEN in the environment, or sign hcloud in (hcloud context create <name>)"
+SIGN_IN_HINT = f"set {TOKEN_ENV} in the environment, or sign {CLI} in ({CLI} context create <name>)"
 
 
 def hc(*args: str, want_json: bool = False):
-    exe = os.environ.get("HCLOUD") or shutil.which("hcloud") or "hcloud"
+    exe = os.environ.get(CLI_PATH_ENV) or shutil.which(CLI) or CLI
     cmd = [exe, *args, *(["-o", "json"] if want_json else [])]
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if done.returncode != 0:
-        raise RuntimeError(f"hcloud {' '.join(args[:3])}: {done.stderr.strip() or done.stdout.strip()}")
+        raise RuntimeError(f"{CLI} {' '.join(args[:3])}: {done.stderr.strip() or done.stdout.strip()}")
     return json.loads(done.stdout) if want_json else done.stdout.strip()
 
 
 def credentials_ready() -> bool:
-    if os.environ.get("HCLOUD_TOKEN"):
+    if os.environ.get(TOKEN_ENV):
         return True
     try:
         return bool(hc("context", "active"))
