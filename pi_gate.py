@@ -101,7 +101,7 @@ def load(name: str, sha: str):
 
 def norm(raw: object, cwd: str) -> str:
     """An absolute path in one spelling (forward slashes, lowercase on Windows), '' when there is none. Resolved as far
-    as it exists: a short name (C:/Users/person), a link or a junction names the same file as its long path."""
+    as it exists: a short (8.3) folder name (such as RUNNER~1), a link or a junction names the same file as its long path."""
     s = str(raw or "").strip().strip("\"'")
     if not s:
         return ""

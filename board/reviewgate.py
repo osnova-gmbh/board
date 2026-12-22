@@ -433,7 +433,7 @@ def linked_worktree(cwd: str) -> bool:
         return False
     git_dir, common = out[0].strip(), out[1].strip()
     try:
-        # the same folder, however it is written: a Windows short (8.3) name such as C:\Users\person, case, slashes
+        # the same folder, however it is written: a Windows short (8.3) name such as RUNNER~1, case, slashes
         return not os.path.samefile(git_dir, common)
     except OSError:
         return os.path.normcase(git_dir.replace("\\", "/")) != os.path.normcase(common.replace("\\", "/"))
