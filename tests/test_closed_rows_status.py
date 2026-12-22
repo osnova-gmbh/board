@@ -1,6 +1,7 @@
 """Closed rows stay Done and consistent across a real Board restart; open work keeps its own tab."""
 import json
 import time
+from typing import ClassVar
 
 from http_board import ROOT
 from test_server_restart_http import FullBoard
@@ -98,7 +99,7 @@ class RelayReopenOnAClosedBoard(FullBoard):
             {'id': 'old6', 'thread': 'T6', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD},
             {'id': 'old7', 'thread': 'T7', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD}]
 
-    extra_env = {'BOARD_SWEEP_AFTER_S': '1'}      # the queue sweep looks after a second of quiet, not twenty
+    extra_env: ClassVar[dict[str, str]] = {'BOARD_SWEEP_AFTER_S': '1'}      # the queue sweep looks after a second of quiet, not twenty
 
     def relay(self, tid):
         import subprocess
