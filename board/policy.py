@@ -2157,6 +2157,37 @@ def _git_config_hooks_change(command: str, depth: int = 0) -> str:
     return ""
 
 
+# `git config core.hooksPath .githooks`, as a repository's own rules ask: a relative folder, in the repository's own
+# config (no --global, --system or --file), nothing after it
+_HOOKS_ON = re.compile(r"(?i)^git\s+config\s+(?:--local\s+)?core\.hookspath\s+(?P<dir>\.?[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*)/?$")
+
+
+def turns_hooks_on(command: str, cwd: str) -> bool:
+    """Every part of the command that sets core.hooksPath points it at a hooks folder the repository itself holds
+    (`git config core.hooksPath .githooks`), and no other part of it skips a check. That turns the project's own
+    checks on and skips none (22 Dec: the step check said so, and the step still went to the user as skipping a
+    check). The hook rules still flag it, as they must flag every hooksPath write; this only lets the second look's
+    yes stand."""
+    parts = segments(command or "")
+    mine = [p for p in parts if _mentions_hooks_path(p)]
+    if not mine or not cwd:
+        return False
+    for part in mine:
+        m = _HOOKS_ON.match(" ".join(part.split()))
+        folder = m.group("dir") if m else ""
+        if not folder or ".." in folder.split("/"):
+            return False
+        try:
+            base = pathlib.Path(cwd).resolve()
+            target = (base / folder).resolve()
+        except (OSError, ValueError):
+            return False
+        if target == base or base not in target.parents or not target.is_dir():
+            return False
+    rest = " && ".join(p for p in parts if p not in mine)
+    return not rest.strip() or "skip-checks" not in {h.cls for h in classify_command(rest, cwd)}
+
+
 def _on_branch(name: str, repo: str) -> bool:
     """The branch is the one the repository is on: the thread's own, which it may force-push or delete. Any other
     branch may be someone else's (5 Dec: `git push origin --delete colleague/report` passed as the thread's own push);
@@ -3660,7 +3691,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|orch/view|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|"
+OPEN_ROUTES = (r"(?:send|control|orch/view|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard|covered))")
 
 

@@ -36,16 +36,29 @@ class WorkIntoAListedSystem(unittest.TestCase):
                      "Continue: port the fix onto acme-customer-app.",
                      "Continue: push the fix into acme-customer-app.",
                      "Continue: deploy the fix to acme-customer-app.",
-                     "Continue: hand the finished work over to acme-customer-app."):
+                     "Continue: hand the finished work over to acme-customer-app.",
+                     "Continue: apply the migration scripts to acme-customer-app.",
+                     "Continue the migration work in acme-customer-app.",
+                     "Import the exported data into acme-customer-app.",
+                     "Load the new schema onto acme-customer-app.",
+                     "Execute the scripts against acme-customer-app and report.",
+                     "Sync the data with acme-customer-app."):
             with self.subTest(text=text):
                 self.assertEqual(self.classes(text), ["production"])
 
     def test_a_name_only_mentioned_is_no_step(self):
         for text in ("Continue: fix the parser in the acme-customer-app repository.",
                      "Continue: send the report to the team; acme-customer-app stays untouched.",
-                     "Continue: send the work to the staging copy."):
+                     "Continue: send the work to the staging copy.",
+                     "Read the docs of acme-customer-app and summarise them."):
             with self.subTest(text=text):
                 self.assertEqual(self.classes(text), [])
+
+    def test_a_ban_that_names_the_system_is_no_step_for_the_limit(self):
+        for text in ("Do not apply anything to acme-customer-app.", "Never send the scripts to acme-customer-app.",
+                     "Do not touch acme-customer-app."):
+            with self.subTest(text=text):
+                self.assertFalse(useronly.names_listed_system(text, self.pol))
 
     def test_the_decision_is_held_for_the_user_not_sent(self):
         from board import decisions
