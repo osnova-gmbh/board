@@ -27,6 +27,10 @@ How (the route a board thread proved on 11 Dec 2026):
           slower, until one gets through. A read through the board's helper costs no model call and still works at
           the limit, so it no longer tells: a session with nothing new for PROBE_QUIET has the helper ask the account
           (one small model call for all runs together), and a limit notice there is told the same way.
+  answer  a result is the task's only when the log shows it after the task's own user event (class Turns), never by its
+          time alone: the PC's clock may be seconds off the cloud's, and after a board restart the log is read from
+          before the opener. (20 Dec 2026: 9 of 67 new Opus sessions came back with "ready." as the answer.) A task whose
+          own turn says only "ready." goes in once more; the second time the run fails.
   launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
           once got 429 for half of them (Dec 2026). A run waiting for its slot says so every WAIT_REPORT seconds
@@ -129,6 +133,8 @@ CREATE_TRIES = 6                          # creates refused with HTTP 429 before
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run waiting for its launch slot says so this often
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
+OPENER = ("This cloud session is a thread of the user's board. The task arrives as the next message: wait for it. "
+          "Until then reply with exactly: ready.")
 SKILL_OPENER = ("Call the Skill tool once with skill {skill}, use no other tool, then reply with the first sentence "
                 "of its body.")
 # what the helper says when the account can't make the call: a usage limit, a spent quota, a sign-in that no longer
@@ -141,6 +147,7 @@ ACCOUNT_OUT = re.compile(r"(?i)(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,
 # session_... is archived and cannot accept new messages"} and "Error: failed to send message to cloud session ..."
 ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept new messages", re.I)
 ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # quiet this long: not working any more
+ATTACH_READS = 4                          # tries to read the log after a restart before the continue goes in unseen
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 helper_file = ""                          # run.json's helper_file: the board's shared helper; '' = every call the old way
@@ -151,8 +158,11 @@ usage_seen: dict | None = None              # the session's last BOARD_USAGE lin
 usage_nonce = ""                           # this run's own usage command carries it: only its output is read
 MAX_TOKENS = 10 ** 12                       # a count at or above this is not a real one and is dropped
 # $ per million tokens: input, output, cache write (5 min), cache read. A model not listed is counted in tokens, at no cost.
-PRICES = {"claude-fable-5-2": (8.0, 40.0, 10.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
-          "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.10), "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01)}
+# (platform.claude.com/docs/en/about-claude/pricing, read on 22 Dec 2026)
+PRICES = {"claude-fable-5-2": (8.0, 40.0, 10.0, 0.20),
+          "claude-opus-5-6": (4.0, 20.0, 5.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
+          "claude-sonnet-5-6": (2.0, 10.0, 2.5, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.10),
+          "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01)}
 USAGE_MARK = "BOARD_USAGE "
 USAGE_SCRIPT = r"""python3 - '{since}' '{nonce}' <<'EOF'
 import json,glob,os,sys
@@ -238,6 +248,12 @@ PART_KEEP = ("(board: this message is too long to go in at once, so it comes in 
 PART_LAST = ("(board: this is part {n} of {n}, the last. The message is parts 1 to {n} together, in order, with "
              "nothing between them: now work on the whole of it.)\n\n")
 PART_WAIT = float(os.environ.get("BOARD_CLOUD_PART_WAIT_S") or 10 * 60)   # longest wait for "part k kept"
+READY = re.compile(r"\W*ready\W*", re.I)    # an answer that says nothing but the opener's "ready."
+# the runner's own messages, by their first words: none of them is the task, so no result of theirs is its answer
+BOARD_MESSAGES = {"opener": re.compile(r"This cloud session is a thread of the user's board\."),
+                  "skills": re.compile(r"Call the Skill tool once with skill \S+, use no other tool, then reply "),
+                  "part": re.compile(r"\(board: this message is too long to go in at once, so it comes in "),
+                  "relay": re.compile(r"\(board relay: ")}
 brief_cut: dict | None = None               # a message that reached the session shorter than it went: {got, sent}
 
 
@@ -614,8 +630,7 @@ def start(cfg):
     if check and not str(check.get("expect") or "").strip():
         say("· " + skills_loaded(check, []))
         finish("core skills did not load", error=True)
-    opener = ("This cloud session is a thread of the user's board. The task arrives as the next message: wait for it. "
-              "Until then reply with exactly: ready.")
+    opener = OPENER
     tools = ["Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite"]
     if check:
         opener = SKILL_OPENER.format(skill=check["skill"])
@@ -738,6 +753,59 @@ def same_message(text, sent):
     return n > 0 and shown[:n] == want[:n]
 
 
+def board_message(text):
+    """Which of the runner's own messages a user event is (BOARD_MESSAGES), or "" for any other."""
+    return next((k for k, words in BOARD_MESSAGES.items() if words.match(flat(text))), "")
+
+
+class Turns:
+    """Whose turn the session's log is in, by the last user event before each line. `whose` is one of:
+      "task"     this run's message (`sent`, or after a restart the message of the run that was cut)
+      "likely"   that message as far as the log tells: its event is not later than `since` (the clocks differ, or after
+                 a restart the message went in before the run that was cut), or the turn before ended and none is shown
+      "earlier"  a message before this run's
+      a key of BOARD_MESSAGES  one of the runner's own messages
+      ""         no user event seen yet"""
+
+    def __init__(self, since, sent):
+        self.since, self.sent = since, sent
+        self.whose = "" if sent else "likely"
+        self.at = ""                             # the last user event's time
+        self.ended = False                       # another message's turn ended with the line before
+        self.opening = False                     # the opener's turn goes on
+        self.owed = False                        # the task went in before the opener's turn ended: its reply comes first
+
+    def last_ask(self, lines):
+        """Where in `lines` this run's message last went in, or -1."""
+        return max((i for i, (at, kind, text) in enumerate(lines)
+                    if kind == "user" and at > self.since and not board_message(text)), default=-1)
+
+    def take(self, at, kind, text):
+        if self.ended:
+            self.whose, self.ended = "likely", False
+        if kind == "result":
+            self.opening, self.ended = False, self.whose in ("", "earlier", "opener", "skills")
+        elif kind == "user" and at >= self.at:   # an older event that shows up late changes nothing
+            own = board_message(text)
+            if not own and self.opening and self.whose == "skills":
+                return                           # the skill's own text: the task only goes in after that turn
+            self.at = at
+            if own:
+                self.whose, self.opening = own, own in ("opener", "skills")
+                return
+            self.whose = ("task" if at > self.since else
+                          "likely" if not self.sent or same_message(text, self.sent) else "earlier")
+            self.owed, self.opening = self.opening, False
+
+    def board(self):
+        """The turn is one of the runner's own messages: nothing in it belongs to the task."""
+        return self.whose in BOARD_MESSAGES
+
+    def ours(self, asked_later):
+        """The turn is the task's. `asked_later`: this run's message went in after this line."""
+        return self.whose == "task" or (self.whose == "likely" and not asked_later)
+
+
 def got_short(got, sent):
     """A message that arrived shorter than it went: a real cut, not a counting difference (an emoji counted twice)."""
     return got < sent - max(20, sent // 50)
@@ -845,6 +913,12 @@ def deliver_whole(cfg, sid, text, tail=""):
     return send(cfg, sid, last), last
 
 
+def with_handover(cfg, text):
+    """`text` with the thread's handover (cfg["handover"]) in front, once."""
+    lead = cfg.get("handover") or ""
+    return text if text.startswith(lead) else lead + text
+
+
 def deliver(cfg, sid, text, since):
     """Put `text` (with the usage step) into the thread's session `sid`, whole (deliver_whole). When the cloud says that
     session is archived (it never takes a message again), a fresh session is started instead and gets the thread's
@@ -863,7 +937,7 @@ def deliver(cfg, sid, text, since):
           "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
     say(f"· the cloud session started: {url}")
     since = stamp()
-    at, sent = deliver_whole(cfg, new_sid, cfg["handover"] + text, with_usage_step("", since))
+    at, sent = deliver_whole(cfg, new_sid, with_handover(cfg, text), with_usage_step("", since))
     return new_sid, at, sent, since, True
 
 
@@ -903,11 +977,14 @@ def fetch_full(cfg, sid, shown):
                 emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": str(e)[:300]})
                 why = "the session could not be read (" + (getattr(e, "said", "") or str(e))[:200] + ")"
                 continue
+            asked = "relay"                       # whose turn it is: the answer's own result doesn't end this one
             for at, kind, text in lines:
+                if kind == "user":
+                    asked = board_message(text)
                 if at <= since:
                     continue
                 if kind == "result":
-                    ended = True
+                    ended = ended or asked == "relay"
                 elif kind.startswith("env[error]"):       # the cloud refused the ask (sandbox): the session never ran it
                     refused = text[:120]
                 elif kind.startswith("tool_result"):
@@ -1005,9 +1082,11 @@ def working(since, lines, idle=None):
 def watch(cfg, sid, since, sent="", usage_since=""):
     """Write out the session's replies after `since` until its turn ends. A successful poll before IDLE
     emits board.alive to clear read failures. Only provider events count as progress. Failed reads retry
-    with backoff and report board.unread so the board can wait for an account reset."""
+    with backoff and report board.unread so the board can wait for an account reset. Only a result of the task's own
+    turn ends the run (Turns); a task answered with nothing but "ready." goes in once more."""
     global usage_seen
     seen: set[tuple[str, str]] = set()
+    turns, readies = Turns(since, sent), resumed_attempts(cfg, "ready")
     last, failed = "", resumed_attempts(cfg, "read")
     # the calls still waiting for their result, oldest first: True for this run's own usage command. The log names no
     # call ids, and a turn's results come back in the order its calls were made, so each result belongs to the oldest
@@ -1018,6 +1097,15 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     started, busy = False, resumed_attempts(cfg, "task-refused")                     # the task began (the session answered or called a tool); refusals
     checked = not sent                          # the message's own user event: how much of it the session got
     quiet_from = time.time()                    # when the session last showed something new
+
+    def again():
+        """The task goes into the session once more: it is watched from there."""
+        nonlocal since, usage_since, sent, checked, turns, last
+        usage_since = stamp()
+        since, sent = deliver_whole(cfg, sid, cfg["text"], with_usage_step("", usage_since))
+        checked, turns, last = False, Turns(since, sent), ""
+        say("· the message went to the cloud session again")
+
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -1040,13 +1128,22 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             continue
         failed = 0
         fresh = False
-        for at, kind, text in lines:
-            if at <= since or (at, kind) in seen:
+        last_ask = turns.last_ask(lines)
+        for i, (at, kind, text) in enumerate(lines):
+            if (at, kind) in seen:
                 continue
             seen.add((at, kind))
+            turns.take(at, kind, text)              # lines before `since` too: they tell whose turn is under way
+            if at <= since:
+                continue
             fresh = True
-            if kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result")):
+            if turns.board():                       # the opener's "ready.", "part 1 kept": not the task's
+                continue
+            task = turns.ours(last_ask > i)
+            if task and (kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result"))):
                 started = True
+            if kind.startswith("env[error]") and last_ask > i:
+                continue                            # the message went in again after that (before a board restart)
             if kind.startswith("env[error]") and BUSY.search(text) and not started:
                 busy += 1
                 if cfg.get("overflow"):
@@ -1061,10 +1158,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 while (left := until - clock()) > 0:     # reported, so the board never takes this wait for silence
                     emit({"type": "board.waiting", "for": "cloud", "until": round(until, 3), "why": "too many tasks"})
                     nap(min(left, WAIT_REPORT))
-                since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
-                at, sent = deliver_whole(cfg, sid, cfg["text"], with_usage_step("", since))
-                checked = False
-                say("· the message went to the cloud session again")
+                again()
                 break
             if kind.startswith("env[error]"):
                 finish(text or "the cloud session failed", error=True)
@@ -1099,10 +1193,27 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                     shown = {"command": text[:200]}
                 emit({"type": "assistant", "message": {"role": "assistant", "content": [
                     {"type": "tool_use", "id": call_id, "name": kind.split(" ", 1)[-1], "input": shown}]}})
+            elif kind == "result" and not task:
+                last = ""                           # the answer to an earlier message
             elif kind == "result":
                 header, _, detail = text.partition(" — ")
                 if re.match(r"(?i)^error(?:\b|_)", header) or "is_error=true" in header.lower():
                     finish(detail or text, error=True)
+                if READY.fullmatch(last or detail or text):
+                    last = ""
+                    if turns.owed:                  # the opener's reply, after the task had gone in
+                        turns.owed = False
+                        continue
+                    readies += 1
+                    if last_ask > i:
+                        continue                    # it went in again already, before a board restart
+                    if readies > 1:
+                        finish("the cloud session answered the task only with \"ready.\", also when it was sent again: "
+                               "nothing was done", error=True)
+                    say("· the session answered the task only with \"ready.\"; sending the task again")
+                    again()
+                    retry("ready", readies, 0)
+                    break
                 answer, incomplete = complete(cfg, sid, last or detail or text)
                 finish(answer, incomplete=incomplete)
         if fresh:
@@ -1121,28 +1232,56 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             emit({"type": "board.alive", "session": sid})
 
 
-def attach_point(cfg, sid):
-    """After a restart (cfg["attach_since"]: when the cut-off run began): the time to watch the session from when it
-    worked on meanwhile, and still does or finished then; "" when it stands still (no event of its own since, or none
-    for ATTACH_IDLE seconds and no result) or can't be read, so the continue goes in as before."""
-    since = str(cfg["attach_since"]).rstrip("Z")
-    try:
-        lines = [x for x in read_since(cfg, sid, since) if x[0] > since]
-    except (RuntimeError, subprocess.TimeoutExpired, OSError):
-        return ""
-    own = [x for x in lines if not x[1].startswith(("env[", "user"))]
-    if any(k == "result" for _, k, _ in own):
-        return since                                 # it finished while the board was down: its answer is read
-    if any(k.startswith("env[error]") for _, k, _ in lines):
-        return ""
-    if own:
+def attach_lines(cfg, sid, since):
+    """The session's log after a board restart, or None when it stays unreadable: a read that fails is tried again
+    before anything goes into the session, which may still be at work."""
+    poll = cfg.get("poll", 45)
+    for n in range(1, ATTACH_READS + 1):
         try:
-            newest = datetime.datetime.fromisoformat(own[-1][0]).replace(tzinfo=datetime.UTC)
+            return read_since(cfg, sid, since)
+        except SessionArchived:
+            return None                              # it takes no message either: deliver() starts a new session
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+            said = (getattr(e, "said", "") or str(e))[:300]
+            emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": said})
+            if cfg.get("end_on_limit") and ACCOUNT_OUT.search(said):
+                finish(said, error=True)             # as in watch(): the board moves the thread on
+        if n < ATTACH_READS:
+            time.sleep(min(SLOW_POLL, poll * 2 ** (n - 1)))
+    say("· couldn't read the cloud session after the restart; sending the continue")
+    return None
+
+
+def attach_point(cfg, sid):
+    """After a restart (cfg["attach_since"]: when the cut-off run began): (the time to watch the session from, whether
+    it has its task). The time is there when the session finished the task meanwhile or still works on it; "" when it
+    stands still (nothing on the task for ATTACH_IDLE seconds and no result) or can't be read: then a message goes in."""
+    since = str(cfg["attach_since"]).rstrip("Z")
+    lines = attach_lines(cfg, sid, since)
+    if lines is None:
+        return "", True
+    turns, told, begun, failed, newest = Turns(since, ""), True, False, False, ""
+    last_ask = turns.last_ask(lines)
+    for i, (at, kind, text) in enumerate(lines):
+        turns.take(at, kind, text)
+        if kind == "user" and turns.whose != "relay":
+            told, begun, failed, newest = not turns.board(), False, False, at     # the opener alone gave it no task
+        if turns.board() or kind == "user" or at <= since:
+            continue
+        if kind == "result" and turns.ours(last_ask > i):
+            return since, True                       # it finished while the board was down: its answer is read
+        if kind.startswith("env[error]"):
+            told, failed = told and begun, True      # refused before it began: it goes in whole again
+        elif not kind.startswith("env["):
+            told, begun, newest = True, True, at
+    if told and not failed and newest > since:
+        try:
+            t = datetime.datetime.fromisoformat(newest).replace(tzinfo=datetime.UTC)
         except ValueError:
-            return ""
-        if (datetime.datetime.now(datetime.UTC) - newest).total_seconds() < ATTACH_IDLE:
-            return since                             # it still works: watched, nothing sent
-    return ""
+            return "", told
+        if (datetime.datetime.now(datetime.UTC) - t).total_seconds() < ATTACH_IDLE:
+            return since, True                       # it still works: watched, nothing sent
+    return "", told
 
 
 def main():
@@ -1158,14 +1297,21 @@ def main():
             emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
                   "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
-        if cfg.get("attach_since") and cfg.get("session"):
-            since = attach_point(cfg, sid)
+        text, attached = cfg["text"], bool(cfg.get("attach_since") and cfg.get("session"))
+        if attached:
+            # this run's text is only the "continue": the task itself, should the session need it, is in the handover
+            since, told = attach_point(cfg, sid)
+            cfg["text"] = with_handover(cfg, text)
             if since:
                 say("· the board restarted while the cloud session worked; it is watched again, nothing was sent")
                 watch(cfg, sid, since)
                 return
+            if not told:
+                text = cfg["text"]
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
-        sid, at, sent, since, _ = deliver(cfg, sid, cfg["text"], since)
+        sid, at, sent, since, new = deliver(cfg, sid, text, since)
+        if new:
+            cfg["text"] = with_handover(cfg, text)
         say("· the message went to the cloud session; its replies show here as they come")
         watch(cfg, sid, at, sent, since)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
