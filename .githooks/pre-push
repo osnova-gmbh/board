@@ -55,5 +55,6 @@ fi
 
 if ! "$PY" "$CHECK_SCRIPT" --from-hook; then
     echo "[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: uv run python -I scripts/pre_pr_check.py" >&2
+    echo "[pre-push] Selection and result of this run: $(git rev-parse --git-dir 2>/dev/null || echo .git)/pre-pr-evidence.json" >&2
     exit 1
 fi

@@ -47,6 +47,15 @@ jobs:
           elif grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload|senders|buttons|filelinks|relay|local_worktree|statsview)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
+          # Selection evidence for the reviewer, read from the same discovery the local check uses: nothing is re-run.
+          if [ -f scripts/pre_pr_check.py ]; then
+            {
+              echo '### Pre-PR evidence (selection only; the jobs below are the proof)'
+              echo '```'
+              python3 -I scripts/pre_pr_check.py --base HEAD^1 --list || echo "evidence unavailable"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py|tests/test_cloud_merge(_repeated_[a-z]+)?\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
           fi
