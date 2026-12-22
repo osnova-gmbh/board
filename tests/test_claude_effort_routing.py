@@ -7,6 +7,7 @@ No agent runs: the command line is built as the board builds it, the thread is m
 the cloud session's request is the runner's own (cloud_runner.start), stopped where it would go out.
 Run:  uv run pytest -q tests/test_claude_effort_routing.py
 """
+import http.client
 import importlib.util
 import json
 import os
@@ -15,7 +16,6 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.request
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-effort-routing-"))
@@ -51,13 +51,15 @@ def argv_of(t, version=(2, 1, 400)):
         return agents.claude_args(t["id"], t, "go", "r1", resume=False)
 
 
+DEFAULTS = {"tiny": (HAIKU, "low"), "small": (SONNET, "medium"), "medium": (SONNET, "high"),
+            "large": (OPUS, "high"), "hierarchical": (OPUS, "xhigh")}
+
+
 class BySize(unittest.TestCase):
-    DEFAULTS = {"tiny": (HAIKU, "low"), "small": (SONNET, "medium"), "medium": (SONNET, "high"),
-                "large": (OPUS, "high"), "hierarchical": (OPUS, "xhigh")}
 
     def test_each_size_picks_its_model_and_effort(self):
         with settings():
-            for size, (model, effort) in self.DEFAULTS.items():
+            for size, (model, effort) in DEFAULTS.items():
                 argv = argv_of(thread(size=size))
                 self.assertEqual((flag(argv, "--model"), flag(argv, "--effort")), (model, effort), size)
                 s = json.loads(flag(argv, "--settings"))
@@ -94,7 +96,7 @@ class BySize(unittest.TestCase):
     def test_the_settings_sheet_has_the_rows(self):
         keys = {s["key"]: s for s in runsettings.catalog()}
         self.assertEqual(keys["models.tiny"]["default"], HAIKU)
-        for size, (_, effort) in self.DEFAULTS.items():
+        for size, (_, effort) in DEFAULTS.items():
             self.assertEqual(keys[f"effort.{size}"]["default"], effort, size)
             self.assertEqual(keys[f"effort.{size}"]["options"], list(agents.CLAUDE_EFFORTS))
 
@@ -154,14 +156,14 @@ class Route(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def post(self, body):
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/threads/new", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json",
-                                              "Origin": "http://" + self.host}, method="POST")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                return r.status, json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b"{}")
+            conn.request("POST", "/api/threads/new", body=json.dumps(body).encode(),
+                         headers={"Content-Type": "application/json", "Origin": "http://" + self.host})
+            r = conn.getresponse()
+            return r.status, json.loads(r.read() or b"{}")
+        finally:
+            conn.close()
 
     def test_the_brief_s_fields_reach_the_thread(self):
         code, out = self.post({"first_message": "fix the label", "cwd": str(TMP), "size": "tiny", "engine": "claude"})
