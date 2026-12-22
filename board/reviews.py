@@ -347,18 +347,20 @@ def spawn_review(tid, msg, kind):
     with _created:
         _created.wait_for(lambda: key not in _creating)
         claims = store.state.setdefault("reviewClaims", {})
-        child = claims.get(key)
-        rt = store.state["threads"].get(child)
-        if not rt or rt.get("reviewClaim") != key:
-            # Also recognize a review started before claims were introduced.
-            child = None if msg.get("recoveryHead") else next((k for k, v in store.state["threads"].items()
-                          if v.get("reviewOf") == tid and v.get("reviewKind") == kind
-                          and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
-            rt = store.state["threads"].get(child)
+        # never two reviews of one kind running for one thread: a request joins the one that runs, before any saved
+        # claim is looked at. A thread restored to an earlier snapshot finds that snapshot's finished claim, and taking
+        # it first started a second reviewer beside the running one.
+        child = running_review(tid, kind)
+        rt = store.state["threads"].get(child) if child else None
         if not rt:
-            # never two reviews of one kind running for one thread: a second request joins the one that runs
-            child = running_review(tid, kind)
-            rt = store.state["threads"].get(child) if child else None
+            child = claims.get(key)
+            rt = store.state["threads"].get(child)
+            if not rt or rt.get("reviewClaim") != key:
+                # Also recognize a review started before claims were introduced.
+                child = None if msg.get("recoveryHead") else next((k for k, v in store.state["threads"].items()
+                              if v.get("reviewOf") == tid and v.get("reviewKind") == kind
+                              and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
+                rt = store.state["threads"].get(child)
         if rt and rt.get("reviewExhausted") and reviewgate.empty_key(kind, rt.get("reviewSeen")) != empty:
             rt = None
         if rt and not rt.get("reviewExhausted") and local and (rt.get("cloud") or rt.get("cwd", local) != local):

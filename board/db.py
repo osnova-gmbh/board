@@ -1318,6 +1318,26 @@ class SqliteBoardStore:
                      provider, stamp, stamp, stamp, tombstone),
                 )
 
+    def staged_cloud_abandons(self, thread_hash: str | None = None, run_hash: str | None = None) -> list[dict[str, Any]]:
+        """Abandonments whose audit and tombstones were saved but whose guard was not released yet (state
+        'abandoning'), optionally of one thread's guard and one run."""
+        query = "SELECT id, thread_id, thread_hash, run_id, payload_json FROM runs WHERE kind='run' AND state='abandoning'"
+        args: tuple[str, ...] = ()
+        if thread_hash is not None and run_hash is not None:
+            query += " AND id=?"
+            args = (f"run:{thread_hash}-{run_hash}",)
+        with self._connection() as con:
+            rows = con.execute(query + " ORDER BY created_at, id", args).fetchall()
+        out = []
+        for row in rows:
+            try:
+                record = json.loads(row[4])
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                out.append({"id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3], "record": record})
+        return out
+
     def finish_abandon_cloud_guard(self, thread_hash: str, expected_run: str, run_hash: str) -> str:
         with self._transaction() as con:
             guard_row = con.execute(
