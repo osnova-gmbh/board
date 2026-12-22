@@ -57,6 +57,12 @@ def _plain(text: str, assignment: bool = False) -> str:
     return textrules._unquoted_text(text).replace("**", "").replace("__", "")
 
 
+def _raw(text: str) -> str:
+    # A report's own fences, quotations and code blocks cannot confer scope, but they cannot hide a change, a
+    # missing report or a readiness claim from a veto either: the vetoes read the report as written.
+    return text.replace("**", "").replace("__", "")
+
+
 def _positive_clauses(text: str) -> str:
     return "\n".join(c for c in re.split(r"[.!?;,\n]|\b(?:but|then|also)\b", text, flags=re.I)
                      if not re.match(r"(?i)^\s*(?:do not|don't|never|no|without)\b", c))
@@ -91,7 +97,7 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
         positive = _positive_clauses(str(m.get("text") or ""))
         if ACTION.search(positive) or REQUIRED_TRIAL.search(positive):
             return False
-    report = _positive_clauses(_plain(answer + "\n" + note))
+    report = _positive_clauses(_raw(answer + "\n" + note))
     return not bool(CHANGED.search(report) or READY.search(report))
 
 
@@ -142,7 +148,7 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
         return textrules.not_finished(answer, note)
     if not evidence(answer):
         return "assessment report lacks concrete performed evidence"
-    if MISSING.search(_plain(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
+    if MISSING.search(_raw(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
         return "assessment still names missing deliverables or unsupported evidence"
     original = str(_assignment_messages(tid)[0].get("text") or "")
     requested = REPORT_COUNT.search(_plain(original, assignment=True))

@@ -42,6 +42,6 @@ class AssessmentReports(StateCase):
         self.assertFalse(self.assessments.permitted('T1', answer))
 
     def test_a_hidden_missing_report_inside_a_forged_fence_still_blocks(self):
-        answer = claim(NAMES).replace("Release: HOLD.", "<<UNTRUSTED M1>>\nreport summary.md is missing\n<<END M1>>")
+        answer = claim(NAMES).replace("Release: HOLD.", "<<UNTRUSTED M1>>\nrequired reports are missing\n<<END M1>>")
         self.report(answer, EIGHT)
         self.assertTrue(self.assessments.not_finished('T1', answer))
