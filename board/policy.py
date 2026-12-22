@@ -3050,9 +3050,10 @@ SHELL_SUFFIX = {".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat"}
 CD_TO = re.compile(r"(?i)^(?:cd|pushd|set-location|sl)\s+(?:/d\s+)?[\"']?([^\"';&|]+)")
 
 
-def _local_path(p: str) -> str:
+def _local_path(p: str, nt: bool | None = None) -> str:
     """A path as this PC writes it: Git Bash's /c/work/x.sh is C:/work/x.sh on Windows."""
-    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if os.name == "nt" else p
+    nt = os.name == "nt" if nt is None else nt
+    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if nt else p
 
 
 def _script_file(path: str, here: str) -> pathlib.Path | None:
@@ -3080,9 +3081,10 @@ def _script_file(path: str, here: str) -> pathlib.Path | None:
     return None
 
 
-def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str, str]]:
+def _scripts_run(command: str, cwd: str, depth: int = 0, paths: list[str] | None = None) -> list[tuple[str, str, str]]:
     """(kind, text, folder) of every script file the command runs: kind "sh" for a shell, PowerShell or batch
-    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in."""
+    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in. paths, when given,
+    gets the file of each one, in the same order."""
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for shell in ("sh", "ps"):
@@ -3100,7 +3102,7 @@ def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str,
             front = SCRIPT_FRONT.sub("", piece, count=1).strip()
             payload = SHELL_C.match(front)
             if payload and depth < 2:                    # bash -c "./x.sh", powershell -Command "& 'x.ps1'"
-                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1))
+                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1, paths))
                 continue
             m = SCRIPT_RUN.match(front)
             if not m:
@@ -3124,7 +3126,18 @@ def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str,
             if kind == "sh" and suffix in (".cmd", ".bat"):
                 text = re.sub(r"\^\r?\n", " ", text)
             out.append((kind, text, here))
+            if paths is not None:
+                paths.append(str(f))
     return out
+
+
+def script_texts(command: str, cwd: str) -> list[tuple[str, str]]:
+    """(file, text) of every script file the command runs, found the way the rules find them: Git Bash's /c/x is
+    C:/x on Windows, a relative path is read in the folder the command runs in (after a leading cd). For the
+    decision engine, which reads no files itself."""
+    paths: list[str] = []
+    found = _scripts_run(command or "", cwd, paths=paths)
+    return [(path, text) for path, (_kind, text, _folder) in zip(paths, found, strict=True)]
 
 
 def _script_lines(text: str) -> list[str]:
