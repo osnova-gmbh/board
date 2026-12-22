@@ -472,8 +472,9 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
             and not t.get("slotWait") and not cloud_blocked(t)):
         runnable.add("queued")
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
-            or any(m.get("thread") == tid and m.get("state") in runnable for m in messages)):
-        return "working"
+            or any(m.get("thread") == tid and m.get("state") in runnable
+                   and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in messages)):
+        return "working"                   # (a message from another board that waits for the owner's click is no work)
     if t.get("status") == "done":
         return "done"
     if snoozed:

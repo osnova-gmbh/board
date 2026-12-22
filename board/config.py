@@ -180,8 +180,8 @@ def setting(name: str, default: Any = None) -> Any:
       codex_model      the last-resort model Codex threads use ("" or missing: CODEX_MODEL)
       codex_model_large, codex_effort_large, codex_model_small   Codex's model by the work's size (codex_pick)
       claude_routing   false: Claude work threads default to Opus (a thread's own model still wins); true or missing: its model by its size (agents.CLAUDE_ROUTES)
-      models           {"tiny", "small", "medium", "large", "hierarchical"}: Claude's model by the work's size; "large" also for the orchestrator, reviews, probes and threads without a size
-      effort           {"tiny", ..., "hierarchical"}: Claude's effort by the work's size (agents.thread_effort); "orch", "work" (threads without a size), "decider", "summary"
+      models           {"small", "medium", "large", "hierarchical"}: Claude's model by the work's size; "large" also for the orchestrator, reviews, probes and threads without a size
+      effort           {"opus", "sonnet", "haiku"}: Claude's effort by the model a work thread runs on (agents.thread_effort); "orch" (the orchestrator), "work" (probes, and any run whose model is none of these), "decider", "summary"
       cloud_ultracode  true: a brief's ultracode also goes into the cloud session's context (else the session runs at xhigh)
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)

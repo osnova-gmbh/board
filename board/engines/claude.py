@@ -188,8 +188,9 @@ class Claude:
 
 
     def settings(self, hook: bool = True, cwd: str = "", tid: str = "", run: str = "", go_aheads: list[dict[str, Any]] | None = None,
-                 ultracode: bool = False) -> str:
-        """--settings for every Claude run the board starts: never fast mode, and a question before reading secret files
+                 ultracode: bool = False, fast: bool = False) -> str:
+        """--settings for every Claude run the board starts: fast mode only when the thread's brief asked for it
+        (fast=True, "speed": "fast"), and a question before reading secret files
         (an "ask" rule wins over the CLI's free reads inside the folder and over allowed tools). For runs that have a
         shell (hook=True): the board's command hook, which checks every shell command against the user's policy before
         it runs (policy_hook.py), and what the policy leaves to the agent, told to Claude's own safety check.
@@ -198,7 +199,7 @@ class Claude:
         the run (grants.describe), told to that safety check too. ultracode: the thread's brief asked for it ("ultracode":
         true here works on every CLI that knows it; an older one ignores it and runs at the --effort it is given)."""
         own = agents.edit_rules()
-        s: dict[str, Any] = {"fastMode": False, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
+        s: dict[str, Any] = {"fastMode": fast, "permissions": {"ask": [*permissions.ASK_RULES, *own["ask"]], "deny": own["deny"]}}
         if ultracode:
             s["ultracode"] = True
         if hook:
@@ -228,7 +229,8 @@ class Claude:
             go_aheads = grants.describe(t)                 # what holds for this run: told to Claude's own safety check
         ultra = agents.thread_ultracode(t)
         args = [config.CLAUDE, "-p", "--settings", self.settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
-                                                                   go_aheads=go_aheads, ultracode=ultra)]
+                                                                   go_aheads=go_aheads, ultracode=ultra,
+                                                                   fast=t.get("speed") == "fast")]
         if resume and not fork_from and t.get("ccid") and not agents.claude_transcript(t["ccid"]):
             # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
             # the run starts a fresh one instead, and the old id stays on record

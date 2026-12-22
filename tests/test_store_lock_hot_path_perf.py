@@ -562,6 +562,8 @@ class HotPathScaleLatencyTests(unittest.TestCase):
                                 "cwd": str(TMP),
                                 "first_message": f"hello perf {idx}",
                                 "size": "small",
+                                "engine": "codex",
+                                "cloud": False,
                             },
                             authed=True,
                         )

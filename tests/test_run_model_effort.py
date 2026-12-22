@@ -99,7 +99,7 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(facts, {"engine": "claude", "model": "claude-sonnet-5-5", "effort": "unknown (cloud)"})
         self.assertEqual(usage.header(facts)["effort"], "unknown (cloud)")
         self.assertNotIn("missing", usage.header(facts))
-        self.assertEqual(usage.effort_of({"cloud": True}), "high")
+        self.assertEqual(usage.effort_of({"cloud": True}), "medium")     # on Opus: Opus's default effort
 
 
 class LogHeader(unittest.TestCase):

@@ -1,6 +1,7 @@
 """New threads run in the cloud by default (board-settings.json "default_where"), unless the work needs this PC: an
 engine other than Claude, a folder that is no git repository with a GitHub remote, or the board's own folder or data.
-The request's own "cloud" wins. No model and no cloud are called. Run:  python -I tests\\test_cloud_default.py
+The request's own "cloud" wins. A brief (an agent's, the orchestrator's) always says "cloud" (board/brief.py): the
+default is for the page's own form, which sends only the user's message. No model and no cloud are called. Run:  python -I tests\\test_cloud_default.py
 """
 import os
 import pathlib
@@ -36,9 +37,9 @@ _post = real_post.poster(web)
 
 
 def new(body, engine="claude", setting=None, **kw):
-    """POST /api/threads/new as the orchestrator (or as kw says); the thread it made, and the answer."""
+    """POST /api/threads/new from the page's form (or as kw says); the thread it made, and the answer."""
     settings = {} if setting is None else {"default_where": setting}
-    opts = {"agent": "ORCH"} | kw
+    opts = {"agent": "", "signed": True} | kw
     with mock.patch.object(runs, "start_run"), mock.patch.object(cloud, "_git", fake_git), \
             mock.patch.object(web.agents, "pick_engine", return_value=(engine, "", "")), \
             mock.patch.object(config, "setting", lambda name, default=None: settings.get(name, default)), \
@@ -84,10 +85,15 @@ class TheDefault(unittest.TestCase):
         t, _ = new({"cwd": str(REPO), "size": "large", "cloud": True})
         self.assertEqual(cloud.model(t), "claude-opus-5-5")
 
-    def test_the_user_form_and_another_agent_get_the_default_too(self):
+    def test_the_user_form_gets_the_default_and_a_brief_must_say(self):
         t, _ = new({"cwd": str(REPO), "via": "typed"}, signed=True, agent="")
         self.assertTrue(t.get("cloud"))
-        t, _ = new({"cwd": str(REPO)}, agent="T07")
+        brief = {"title": "build it", "first_message": "build it", "engine": "claude", "size": "small", "cwd": str(REPO)}
+        with mock.patch.object(runs, "start_run"), mock.patch.object(store, "save_and_push"):
+            code, out = _post("/api/threads/new", brief, cookie=False, agent="T07", brief=False)
+        self.assertEqual(code, 400, out)
+        self.assertIn("cloud is required", out["error"])
+        t, _ = new({"cwd": str(REPO), "cloud": True}, agent="ORCH", signed=False)
         self.assertTrue(t.get("cloud"))
 
 

@@ -63,7 +63,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(usage.kind_of("T1", {}), "work")
         # a local Claude run is started with the thread's effort and a model: the ledger says both, never "default"
         self.assertEqual(usage.effort_of({"engine": "claude", "effort": "xhigh"}), "xhigh")
-        self.assertEqual(usage.effort_of({"engine": "claude"}), "high")
+        self.assertEqual(usage.effort_of({"engine": "claude"}), "medium")       # on Opus: Opus's default effort
         self.assertEqual(usage.effort_of({"engine": "claude", "effort": "ultra"}), "max")
         self.assertEqual(usage.effort_of({"engine": "pi", "effort": "low"}), "low")
         self.assertEqual(usage.model_of({"engine": "claude", "model": "gpt-6-astra"}), "claude-opus-5-5")
@@ -271,10 +271,10 @@ class Hooks(unittest.TestCase):
         self.assertEqual((start["thread"], start["engine"], start["kind"], start["where"], start["msg"]),
                          ("T7", "claude", "work", "local", "m7"))
         # the model and effort it was started with, from its own command line
-        self.assertEqual((start["model"], start["effort"]), ("claude-opus-5-5", "high"))
+        self.assertEqual((start["model"], start["effort"]), ("claude-opus-5-5", "medium"))   # Opus's default effort
         argv = json.loads((config.DATA / "runs" / f"T7-{rid}" / "run.json").read_text(encoding="utf-8"))["argv"]
         self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
-        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(argv[argv.index("--effort") + 1], "medium")
         lines = [{"type": "system", "subtype": "init", "model": "claude-opus-5-5", "cwd": str(TMP)},
                  {"type": "result", "is_error": False, "result": "all done", "total_cost_usd": 0.03}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(runs.buttons, "match_decision_buttons"):
