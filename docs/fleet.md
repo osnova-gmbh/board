@@ -4,8 +4,9 @@ The board's own servers, kept in a registry and run by hand with `scripts/fleet.
 
 ## The registry
 
-`board/fleet.py` adds a `fleet_machines` table to `BOARD_DATA/board.db` the first time the tool opens it (an
-idempotent `CREATE TABLE IF NOT EXISTS`, like the `runs` table; no schema version changes). One row per machine:
+The board's database adapter (`SqliteBoardStore` in `board/db.py`) adds a `fleet_machines` table to
+`BOARD_DATA/board.db` whenever the board or the fleet tool opens a database that lacks it (like the `runs` table; no
+schema version changes), and `board/fleet.py` reads and writes it through that adapter. One row per machine:
 its name, state (`created`, `provisioned`, `healthy`, `unhealthy`, `deleted`), the address SSH reaches it on, its
 tailnet name, the pinned board commit, its labels and the last health answer.
 
@@ -30,7 +31,11 @@ uv run python -I scripts/fleet.py delete board-2
 
 - **create** runs the deployment folder's create script (`deploy/vps/create_board_server.py`, one constant in
   `board/fleet.py`) with the name, key and admin address, plus anything after `--`, and records the address it
-  prints. Then run [Set it up](vps.md#set-it-up) and `deploy/linux/enable-tailnet.sh` as `docs/vps.md` describes.
+  prints. It works once that path exists (it does since the deployment folder became `deploy/vps`); without it,
+  `create` stops with "no create script at deploy/vps/...". Then run [Set it up](vps.md#set-it-up) and
+  `deploy/linux/enable-tailnet.sh` as `docs/vps.md` describes. `create` always passes `--admin-ip`, and `provision`
+  and `delete` reach the machine over SSH at the address `create` recorded, so the create script's tailnet-only mode
+  (`--no-public-ssh`) is not supported by the fleet tool yet.
 - **provision** pins the board's checkout on the machine to one full commit (`git checkout --detach`), runs
   `uv sync --no-dev` as the `board` user and restarts the service over SSH as root. A board that updates itself
   moves off its pin; `status` then says "not on its pin".
@@ -38,13 +43,17 @@ uv run python -I scripts/fleet.py delete board-2
   pinned commit.
 - **delete** asks the machine over SSH which threads have a live run (`scripts/running_threads.py`) and which git
   folders in the board user's home hold uncommitted changes or commits on no remote. It refuses while there is any,
-  and when it can't ask. Otherwise it retires the machine in the registry; remove the server itself with the
-  deployment folder's tools.
+  and when it can't ask. Otherwise plain `delete` only marks the machine's registry entry as deleted: it runs no
+  delete script, so the server itself keeps running (and billing). To remove the server too, use `delete --server`
+  after a drain and a snapshot ([below](#drain-snapshot-delete-recreate)), which runs
+  `deploy/vps/server_lifecycle.py delete`.
 
 ## Drain, snapshot, delete, recreate
 
 The deployment scripts name no default provider: set `BOARD_VPS_PROVIDER` to the adapter's file name (without `.py`) in
 `deploy/vps/` before `create`, `snapshot`, `delete --server` or `recreate`; unset, they stop with an error.
+The adapter snapshots or deletes only a server that carries both labels its create sets (`managed-by=board-deploy`
+and `role=board`); a server of the same name without them is refused, whoever made it.
 
 A stopped VPS still bills at this provider, so "shut down" means a snapshot and then deleting the server. The steps are in
 `board/fleet_lifecycle.py` and enforce their own order:

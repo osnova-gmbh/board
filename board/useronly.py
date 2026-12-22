@@ -932,6 +932,19 @@ def _part_of_a_name(s: str, m: re.Match) -> bool:
     return one_word and bool(re.match(r"-[A-Za-z]", s[m.end():]))
 
 
+def names_listed_system(text: str, pol: dict) -> bool:
+    """The text asks for work on a system named in the policy's production list (production_names): an acting verb
+    ("deploy to", "send ... into", "migrate", "restart") in front of the name, read like any step: a ban ("do not touch
+    X") or a name only mentioned is none. A name the user opened to the orchestrator on purpose (name_deciders) is not
+    counted."""
+    opened = pol.get("name_deciders") or {}
+    names = [n for n in pol.get("production_names") or [] if n not in opened]
+    if not names or not text:
+        return False
+    with_names, without = {**pol, "production_names": names}, {**pol, "production_names": []}
+    return "production" in affirmed(text, with_names) and "production" not in affirmed(text, without)
+
+
 def _step_matches(s: str, pol: dict | None = None) -> list[re.Match]:
     """Every phrase in a sentence that names a step: the old list's, then the newer ones and the user's own production
     names where no earlier one stands. A phrase whose action word is a piece of a name is none."""

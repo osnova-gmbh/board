@@ -24,12 +24,10 @@ import json
 import os
 import re
 import shlex
-import sqlite3
 import subprocess
 import sys
 import time
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -41,19 +39,6 @@ LIFECYCLE_SCRIPT = "deploy/vps/server_lifecycle.py"
 DECISIONS_FILE = "fleet-decisions.jsonl"
 DRAIN_MARKER = "board-data/drain"      # in the board user's home: the file that says "take no new threads"
 
-MIGRATION = (
-    """CREATE TABLE IF NOT EXISTS fleet_drains (
-        name TEXT PRIMARY KEY,
-        started_at TEXT NOT NULL,
-        settled_at TEXT NOT NULL DEFAULT '')""",
-    """CREATE TABLE IF NOT EXISTS fleet_snapshots (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        image TEXT NOT NULL,
-        pinned_commit TEXT NOT NULL DEFAULT '',
-        taken_at TEXT NOT NULL)""",
-    "CREATE INDEX IF NOT EXISTS fleet_snapshots_name ON fleet_snapshots(name, id)",
-)
 _IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -62,48 +47,26 @@ class Lifecycle:
 
     def __init__(self, reg: fleet.Registry):
         self.reg = reg
-        with closing(self._connect()) as con, con:
-            for statement in MIGRATION:      # all IF NOT EXISTS: safe to repeat
-                con.execute(statement)
+        self.store = reg.store          # board/db.py adds the lifecycle tables (fleet_drains, fleet_snapshots)
 
     @property
     def data_dir(self) -> Path:
         return self.reg.path.parent
 
-    def _connect(self) -> sqlite3.Connection:
-        return self.reg._connect()
-
     def drain_row(self, name: str) -> dict[str, str] | None:
-        with closing(self._connect()) as con:
-            con.row_factory = sqlite3.Row
-            row = con.execute("SELECT * FROM fleet_drains WHERE name=?", (name,)).fetchone()
-        return dict(row) if row else None
+        return self.store.fleet_drain(name)
 
     def set_drain(self, name: str, *, settled: bool) -> None:
-        now = fleet._now()
-        with closing(self._connect()) as con, con:
-            con.execute("INSERT OR IGNORE INTO fleet_drains(name, started_at) VALUES (?, ?)", (name, now))
-            if settled:
-                con.execute("UPDATE fleet_drains SET settled_at=? WHERE name=? AND settled_at=''", (now, name))
+        self.store.put_fleet_drain(name, fleet._now(), settled=settled)
 
     def clear_drain(self, name: str) -> None:
-        with closing(self._connect()) as con, con:
-            con.execute("DELETE FROM fleet_drains WHERE name=?", (name,))
+        self.store.clear_fleet_drain(name)
 
     def add_snapshot(self, name: str, image: str, pinned_commit: str) -> dict[str, Any]:
-        with closing(self._connect()) as con, con:
-            cur = con.execute("INSERT INTO fleet_snapshots(name, image, pinned_commit, taken_at) VALUES (?, ?, ?, ?)",
-                              (name, image, pinned_commit, fleet._now()))
-            row_id = cur.lastrowid
-        with closing(self._connect()) as con:
-            con.row_factory = sqlite3.Row
-            return dict(con.execute("SELECT * FROM fleet_snapshots WHERE id=?", (row_id,)).fetchone())
+        return self.store.add_fleet_snapshot(name, image, pinned_commit, fleet._now())
 
     def latest_snapshot(self, name: str) -> dict[str, Any] | None:
-        with closing(self._connect()) as con:
-            con.row_factory = sqlite3.Row
-            row = con.execute("SELECT * FROM fleet_snapshots WHERE name=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
-        return dict(row) if row else None
+        return self.store.latest_fleet_snapshot(name)
 
     def decide(self, step: str, name: str, outcome: str, why: str = "", **extra: Any) -> None:
         """One line in fleet-decisions.jsonl. outcome: done, waiting, refused or failed."""

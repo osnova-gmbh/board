@@ -147,8 +147,16 @@ class ServerRestart(FullBoard):
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'durable after restart'})
         self.until(self.snapshot, lambda state: state['threads']['T5']['title'] == 'durable after restart')
         self.assertFalse(list((self.data / 'runtime').glob('session-*')), 'session handoff was not consumed')
-        self.assertFalse(self.evaluate('from board import peers; '
-                                      'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid))
+        # The old process frees the port and the data-folder lock, then exits: the new server can answer while the
+        # old one is still being torn down (Windows ends a process asynchronously), so wait for its end, bounded.
+        handed_over = time.monotonic()
+        alive = lambda: self.evaluate('from board import peers; '
+                                      'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid)
+        deadline = handed_over + 30
+        while alive() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertFalse(alive(), f'old server {before_pid} still running {time.monotonic() - handed_over:.1f} s '
+                                  'after the new one took writes')
 
         self.request('/api/threads/release', {'thread': 'T5'})
         self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})

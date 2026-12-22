@@ -1,6 +1,7 @@
 """The fleet scaling rules against stand-in signals and a stand-in fleet: a real registry and ledger in a throwaway
 board.db, `create` and `retire` callables that only record. No real server, no provider API."""
 import json
+from contextlib import closing
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from board import fleet, fleet_autoscale as fa
+from board.db import SqliteBoardStore
 
 T0 = 1_800_000_000.0   # a fixed "now", mid-month
 MIN = 60.0
@@ -327,16 +329,16 @@ def test_dry_run_flag_in_settings(fl):
 # ---- real signals ------------------------------------------------------------------------------------------------------
 
 def make_main_db(path: Path, threads: list[dict], messages: list[tuple[str, dict]], digest: dict | None = None):
-    with sqlite3.connect(path) as con:
-        con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, body_json TEXT NOT NULL)")
-        con.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, state TEXT, body_json TEXT NOT NULL)")
-        con.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)")
+    SqliteBoardStore(path)  # the board's real schema, the one Main's board.db has
+    with closing(sqlite3.connect(path)) as con, con:
         for i, t in enumerate(threads):
-            con.execute("INSERT INTO threads VALUES (?, ?)", (f"t{i}", json.dumps(t)))
+            con.execute("INSERT INTO threads(id, display_id, rev, body_json) VALUES (?, ?, 1, ?)",
+                        (f"t{i}", f"T{i}", json.dumps(t)))
         for i, (state, m) in enumerate(messages):
-            con.execute("INSERT INTO messages VALUES (?, ?, ?)", (f"m{i}", state, json.dumps(m)))
+            con.execute("INSERT INTO messages(id, seq, state, body_json) VALUES (?, ?, ?, ?)",
+                        (f"m{i}", i, state, json.dumps(m)))
         if digest is not None:
-            con.execute("INSERT INTO kv VALUES ('@fed:quota_local', ?)", (json.dumps(digest),))
+            con.execute("INSERT INTO kv(key, rev, value_json) VALUES ('@fed:quota_local', 1, ?)", (json.dumps(digest),))
 
 
 def test_main_demand_and_quota_are_read_from_the_database(tmp_path):
