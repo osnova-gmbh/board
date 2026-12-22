@@ -1,4 +1,5 @@
 """The decision engine: exactly one decision for every finished run, checked against the hard rules and carried out."""
+import difflib
 import logging
 import re
 import threading
@@ -9,7 +10,7 @@ from . import fence
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
                store, textrules, threads, useronly)
 from . import holds, pr_replacements, startwhen
-from . import assessments, classifier
+from . import assessments, classifier, followups
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -54,7 +55,8 @@ def board_check_lines(open_now: str) -> list[str]:
                 "FOR, and the user closes the thread when they agree."]
     return [*head, "When you find nothing really left and only the agent's wording keeps it open, that is a continue, never a",
             "park: tell the agent which sentence of its report reads as open and why you judge it done or not needed for",
-            "the goal, and have it check that and report again what is really left."]
+            "the goal, and have it check that and report again what is really left. Once: a reason that says the task",
+            "is met is no continue, and the board does not send the same continue again to an answer it did not change."]
 
 
 def own_report(tid: str, msg: Message) -> tuple[str, str]:
@@ -67,6 +69,16 @@ def own_report(tid: str, msg: Message) -> tuple[str, str]:
             return work.get("answer") or "", textrules.note_of(work)
     return msg.get("answer") or "", textrules.note_of(msg)
 
+
+# what the engine is told about a thread that only reports (22 Dec: a read-only research thread was sent six continues
+# to restate its scope notes, another was ordered a live end-to-end verification of a change it could not make)
+REPORT_ONLY = ("REPORT-ONLY THREAD: the board keeps this thread read-only, so it delivers a report or research and changes "
+               "nothing. Judge the report against the task. Its scope notes ('not applicable', 'out of scope', 'optional') "
+               "and its 'could not check' disclosures are no open work: never send it back to restate them. A live "
+               "end-to-end, queue or runtime verification is for code and config changes only: never order one here. "
+               "When the report meets the task, decide complete; the board's accept path does the rest.")
+RESEARCH = ("RESEARCH THREAD: a live end-to-end verification is owed only for a code or config change this thread itself "
+            "made; for its research or report, never order one.")
 
 PAST_HOURS = 24            # the engine is shown its earlier decisions for the thread from this far back, not older ones
 PAST_KINDS = {*brakes.ENGINE_KINDS, *brakes.LEGACY_KINDS, "park-returned", "hold-returned", "ask-returned"}
@@ -219,7 +231,8 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         *fence.lines("The agent's last answer", [body], mk), "",
         *(["THE BOARD'S OWN CHECK: the required assessment delivery has no reported unfinished obligation."]
           if assessment_scope and not open_now else board_check_lines(open_now)),
-        *([assessments.CONTEXT] if assessment_scope else []), "",
+        *([assessments.CONTEXT] if assessment_scope else []),
+        *([REPORT_ONLY] if assessments.report_only(t) else [RESEARCH] if followups.is_research(t) else []), "",
         f"Other threads (for NOTIFY): {others}", "",
         "Reply with ONLY these lines:",
         "DECISION: " + " | ".join(kinds),
@@ -901,6 +914,42 @@ def refused_again(tid: str, t: Thread, msg: Message, msgs: list[Message]) -> str
     return ""
 
 
+REPEATED = "the same continue with the same reason was already sent and the answer came back unchanged"
+
+
+def _similar(a: Any, b: Any) -> float:
+    x, y = norm_item(str(a or "")), norm_item(str(b or ""))
+    return difflib.SequenceMatcher(None, x, y).ratio() if x or y else 1.0
+
+
+def repeated_continue(tid: str, msg: Message, summ: Summary, reason: str, message: str) -> str:
+    """REPEATED when the engine's last continue for this thread since the user last wrote gave the same reason and the
+    same instruction, and the answer it brought back is the same as the one it decided on: the same goal line, the same LEFT and NEEDS YOU, and
+    no new fact (a commit, a test count, an evidence line). '' otherwise: a new answer may get the same instruction."""
+    with store.lock:
+        msgs = list(store.state["messages"])
+    decs = store.recent_decisions(tid, n=60)
+    user = store.last_user_message(tid, msgs)
+    prior = [x for x in decs if x.get("decision") == "continue" and x.get("source") == "engine" and brakes.after_user(x, user)]
+    if not prior:
+        return ""
+    last = prior[-1]
+    run = str((last.get("inputs") or {}).get("run") or "")
+    before = next((m for m in msgs if run and m.get("id") == run and m.get("thread") == tid), None)
+    if not before or before is msg or run == msg.get("id"):
+        return ""
+    # the board's own additions to a logged reason (" · ...") are not the engine's words
+    if _similar(str(last.get("reason") or "").split(" · ")[0], reason.split(" · ")[0]) < 0.8 \
+            or _similar(last.get("message"), message) < 0.8:
+        return ""      # a new reason or a new step (another deploy, the next fix) is a new decision
+    then = textrules.parse_summary(before.get("answer") or "")
+    goal = [str(x.get("goal_reached") or "").strip().lower()[:3] for x in (then, summ)]
+    if goal[0] != goal[1] or _similar(then.get("left"), summ.get("left")) < 0.75 \
+            or _similar(then.get("needs"), summ.get("needs")) < 0.75 or report_facts(msg) - report_facts(before):
+        return ""
+    return REPEATED
+
+
 def norm_item(s: str) -> str:
     return " ".join(re.sub(r"[^\w ]+", " ", (s or "").lower()).split())
 
@@ -1370,8 +1419,10 @@ def _non_empty_left_value(val: Any) -> str:
 def has_non_empty_left(t: Thread, answer: str, summ: Summary | None = None) -> str:
     """Hard guard 1: return remaining LEFT text, or '' only when LEFT is empty/nothing."""
     parsed = textrules.parse_summary(answer or "")
+    report = assessments.report_only(t)
     for candidate in (parsed.get("left"), (summ or {}).get("left"), t.get("left")):
-        left = _non_empty_left_value(candidate)
+        # a read-only report thread's scope notes and could-not-check disclosures name no open work
+        left = _non_empty_left_value(textrules.left_without_scope_notes(str(candidate or "")) if report else candidate)
         if left:
             return left
     return ""
@@ -1600,6 +1651,15 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     return "", ""
 
 
+def changed_code(tid: str, t: Thread) -> bool:
+    """The thread measurably changed something that is not documentation (its worktree or pull requests). Not under
+    the lock: it runs git and gh."""
+    measure = reviewgate.work_of(tid, t)
+    paths = measure.get("paths") or []
+    return bool((measure.get("files") and not paths)
+                or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+
+
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
                                 summ: Summary | None = None, *, pr_merged_ref: str = "", check_pr: bool = True) -> tuple[str, str]:
     """Check all hard guards outside store.lock; return ('', '') when safe to accept."""
@@ -1615,15 +1675,17 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     assessment = assessments.delivered(tid, answer, note)
+    report = assessments.report_only(t)
     measured_operations = False
-    if assessment:
+    if assessment or report:
         # This guard is called outside store.lock (like the PR check below).
         # A read-only brief or empty ownership record cannot erase actual edits.
         measure = reviewgate.work_of(tid, t)
         paths = measure.get("paths") or []
         measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
                                    or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
-        assessment = not measured_operations
+        assessment = assessment and not measured_operations
+        report = report and not measured_operations
     gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
@@ -1637,7 +1699,8 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
         if pr_code:
             return pr_code, pr_why
-    if not assessment and not has_live_verification_proof(answer, note):
+    # live proof is owed for operational changes; a read-only report thread that measurably changed nothing makes none
+    if not assessment and not report and not has_live_verification_proof(answer, note):
         if not measured_operations and changed_no_files(tid, t, answer):
             if has_readonly_proof(answer, note):
                 return "", ""
@@ -1647,14 +1710,20 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     return "", ""
 
 
-def auto_accept_bounce_message(why: str, stamp: str = "") -> str:
-    """Instruction sent back to a thread immediately when guarded auto-accept rejects premature completion."""
+def auto_accept_bounce_message(why: str, stamp: str = "", report: bool = False) -> str:
+    """Instruction sent back to a thread immediately when guarded auto-accept rejects premature completion. A read-only
+    report thread (report=True) is never told to run a live verification: that demand is for operational changes."""
     at = f" ({stamp})" if stamp else ""
     if why == READONLY_UNPROVEN:
         return (f"Cite the evidence for your read-only report{at}. Guarded auto-accept blocked completion: {why}. "
                 "This task changed no files, so no tests, server/browser checks or PR merges are due. Report the "
                 "concrete read-only commands you ran (gh api, git ls-remote, git ls-tree, git rev-parse, curl to a read "
                 "endpoint) with their outputs, then LEFT: nothing and GOAL REACHED: yes.")
+    if report:
+        return (f"Finish the report's remaining work before completion{at}. Completion was blocked: {why}. Do what is "
+                "really left of the task, read-only. Scope notes and 'could not check' disclosures are no open work: "
+                "leave them as they are, don't restate them. Report with LEFT naming only real open work, or nothing, "
+                "and GOAL REACHED: yes when the report meets the task.")
     return (f"Run live verification and finish remaining work before completion{at}. "
             f"Guarded auto-accept blocked completion: {why}. "
             "Finish every remaining item in LEFT, execute real live verification (tests, server/browser checks, "
@@ -1721,6 +1790,28 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         by_default(f"the engine asked for an unknown review kind '{rv}'")
     elif kind == "continue" and (not message or GENERIC.match(message)):
         by_default("the engine gave no concrete next step")
+    # A continue whose own reason says the task is met is no continue, and the same continue is not sent again to an
+    # answer it did not change (22 Dec: a read-only research thread got six continues in eleven minutes, each reason
+    # saying "the report meets the task", until the no-progress rule started a review). The board's own check of the
+    # report decides what follows: nothing open in it, and the decision takes the accept path below (its checks, the
+    # reviews it needs, the user's accept button); something open, and a repeat goes to the report's open item instead
+    # of the same instruction again. A first continue toward real open work is sent as the engine wrote it.
+    if kind == "continue" and source == "engine" and not defaulted:
+        met = textrules.says_task_met(reason)
+        again = repeated_continue(tid, msg, summ, reason, message)
+        if met or again:
+            own_answer, own_note = own_report(tid, msg)
+            open_now = assessments.not_finished(tid, own_answer, own_note)
+            if not open_now:
+                kind, message = "complete", ""
+                reason += (" · its own reason says the task is met and the board's check finds nothing open: the accept "
+                           "path, not another continue" if met else
+                           " · " + again + ", and the board's check finds nothing open: the accept path")
+            elif again:
+                kind = "park"
+                reason += " · " + again + ": not sent again; what the report still lists stays open"
+                d["ground"], d["options"] = ON_REPORT, []
+                d["waits_for"] = textrules.short(textrules.waits_note(own_answer, open_now), 300)
     # a continue that only sends the agent to look at the pull request's checks again is no step: the board waits for
     # the checks itself and wakes the thread once (finding H3). Only where the pull request is known and gh knows it.
     if kind == "continue" and message and not GENERIC.match(message) and not defaulted:
@@ -1808,7 +1899,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             # Guarded auto-accept hard guard 1: non-empty LEFT bounces straight back to continue before ORCH sees it.
             kind = "continue"
             reason = f"guarded auto-accept refused (left): LEFT is non-empty ({textrules.short(left_open, 160)})"
-            message = auto_accept_bounce_message(f"LEFT is non-empty: {textrules.short(left_open, 200)}", stamp)
+            message = auto_accept_bounce_message(f"LEFT is non-empty: {textrules.short(left_open, 200)}", stamp,
+                                                 report=assessments.report_only(t))
             d["unparked"], d["options"] = True, []
         elif ask_line and not theirs:
             # the agent still asks something the policy does not keep for the user: it is told to decide it itself
@@ -1855,6 +1947,10 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                            "run, say why and what you tried instead.")
                 d["unparked"], d["options"] = True, []
     gap = assessments.verification_gap(tid, answer, note) if t.get("kind") not in ("probe", "review") else ""
+    if gap and followups.is_research(t) and not changed_code(tid, t):
+        # a research thread is ordered a live end-to-end trial only for a code or config change it measurably made:
+        # the gap stays what its report admits (complete stays refused for it above), never an operational order
+        gap = ""
     with store.lock:
         dependency = wait_conds(tid, d) if kind == "park" and gap else []
     if gap and kind in ("complete", "park", "continue") and not dependency:
@@ -1873,7 +1969,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
-            message = auto_accept_bounce_message(guard_why, stamp)
+            message = auto_accept_bounce_message(guard_why, stamp, report=assessments.report_only(t))
             d["unparked"], d["options"] = True, []
     # before "accept as done" the board decides by itself whether an independent review is due (reviewgate.py): small
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
@@ -2477,7 +2573,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
     if not candidates:
         return []
     accepted: list[str] = []
-    bounced: list[tuple[str, str, str, str]] = []
+    bounced: list[tuple[str, str, str, str, bool]] = []
     handed: list[str] = []
     stamp = time.strftime("%H:%M")
     for tid, t_snap, last_msg, expected_updated in candidates:
@@ -2517,7 +2613,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             store.log_decision({"thread": tid, "decision": "auto-accept-refused", "source": "rule",
                                 "code": guard_code, "reason": guard_why,
                                 "inputs": {"run": (last_msg or {}).get("id")}})
-            bounced.append((tid, guard_code, guard_why, checkout_head(t_snap)))
+            bounced.append((tid, guard_code, guard_why, checkout_head(t_snap), assessments.report_only(t_snap)))
             continue
         with store.lock:
             cur = store.state["threads"].get(tid)
@@ -2546,8 +2642,8 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
     for tid in accepted:
         from . import orch
         orch.user_answered(tid, "auto-accepted as done", by_board=True)
-    for tid, guard_code, guard_why, head in bounced:
-        threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp),
+    for tid, guard_code, guard_why, head, report in bounced:
+        threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp, report=report),
                         by_orch=True, orch_kind="continue", continueHead=head,
                         orch_reason=f"guarded auto-accept refused ({guard_code}): {guard_why}")
     return accepted

@@ -841,6 +841,100 @@ def not_finished(answer: str, summary: str = "") -> str:
     return "" if found and not _open_items(without_restart(answer), without_restart(summary)) else found
 
 
+# What a read-only report thread's LEFT line may hold without naming open work: its scope notes ("Not applicable: a
+# live run", "Out of scope: the deploy", "Optional: a chart") and its "could not check" disclosures ("Could not check
+# the Windows host: no access"). Such a thread changes nothing, so these are limits of its report, not work it can do
+# (22 Dec: six continues in eleven minutes told a read-only research thread to restate exactly these lines). Only a
+# whole item counts: "not applicable: X; write section 3" still leaves "write section 3".
+SCOPE_NOTE = re.compile(
+    r"(?i)^[\W_]*(?:(?:scope|report) notes?\b[^:]{0,60}:\s*)?(?:"
+    r"scope notes?\b|not applicable\b|n/a\b|out of (?:the |this |its )?scope\b|not in (?:the |this )?scope\b|"
+    r"outside (?:the |this |its )?(?:task|scope|assignment)\b|beyond (?:the |this |its )?(?:task|scope)\b|"
+    r"optional(?:ly)?\b|nice[- ]to[- ]have\b|"
+    r"(?:i |we )?(?:could ?not|couldn'?t|can ?not|can'?t|was unable to|were unable to|unable to)\s+"
+    r"(?:be\s+)?(?:check|verif|confirm|test|access|reach|inspect|see|read|reproduce)\w*|"
+    r"no access\b|not (?:checkable|verifiable|accessible|reachable)\b)")
+# A live, end-to-end or runtime trial that did not happen: due for an operational change only, never for a report.
+LIVE_NOTE = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration)\b")
+REPORT_ITEM_SPLIT = re.compile(r"\s*;\s*|\n+|(?<=[.!?])\s+(?=[A-Z])")
+
+
+def scope_note(item: str) -> bool:
+    """True when an item of a report is only a scope note or a could-not-check disclosure (SCOPE_NOTE), or a live
+    trial it says did not happen (no work of a thread that changes nothing)."""
+    item = (item or "").strip()
+    if not item:
+        return True
+    if SCOPE_NOTE.match(item):
+        return True
+    return bool(LIVE_NOTE.search(item) and (verification_gap(item) or UNRUN.search(item) or labelled(item) == "proof"))
+
+
+def left_without_scope_notes(left: str) -> str:
+    """A LEFT value without the items that are only scope notes or disclosures; '' when nothing else is in it."""
+    items = [x.strip(" -*•") for x in REPORT_ITEM_SPLIT.split(left or "")]
+    kept = [x for x in items if x.strip(" .") and not scope_note(x)]
+    return "; ".join(kept)
+
+
+def without_scope_notes(text: str) -> str:
+    """A report-only thread's answer or note without its scope notes: the sentences that are only a scope note or a
+    disclosure go, and its LEFT line keeps only what still names work (or says nothing). Other lines stay as written."""
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        if SUMMARY_LINE.match(line):
+            out.append(line)
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        kept = [p for p in parts if not scope_note(p.strip(" -*•"))]
+        if kept or not line.strip():
+            out.append(" ".join(kept) if len(kept) != len(parts) else line)
+    rest = "\n".join(out)
+    summ = parse_summary(text or "")
+    if summ.get("left"):
+        # the last LEFT line is the one parse_summary reads: the filtered value takes its place
+        rest += "\nLEFT: " + (left_without_scope_notes(summ["left"]) or "nothing")
+    return rest
+
+
+def report_not_finished(answer: str, summary: str = "") -> str:
+    """not_finished for a thread that changes nothing (a read-only research or report thread): its closing lines and
+    its text still have to say the report is finished, but its scope notes, its could-not-check disclosures and a
+    live trial it did not run are no open work, and putting something outside its task is a scope note, not work it
+    put off. Real open work ("LEFT: section 3 is not written") still counts."""
+    found = _report_items(answer, summary)
+    return "" if found and not _report_items(without_restart(answer), without_restart(summary)) else found
+
+
+def _report_items(answer: str, summary: str = "") -> str:
+    a, s = without_scope_notes(answer), without_scope_notes(summary)
+    return lines_say_open(a) or " ".join(says_open(a, asks=False)[:2]) or note_says_open(a, s)
+
+
+# A decision's own reason that says the task is met ("The report meets the task", "the goal is reached", "nothing is
+# really left"): such a decision is no continue (decisions.apply_decision). Not when the same clause says otherwise
+# ("not met", "met except the merge", "reached once the checks pass").
+TASK_MET = re.compile(
+    r"(?i)\b(?:(?:the |its |this )?(?:report|work|answer|deliverable|result|delivery)s? (?:already )?"
+    r"(?:meets|fulfil+s|satisfies|covers|completes) (?:the |its |this )?(?:task|goal|assignment|brief)|"
+    r"(?:the |its |this )?(?:task|goal|assignment)(?: is| has been| was)? (?:met|reached|fulfil+ed|satisfied|achieved)|"
+    r"nothing (?:real(?:ly)? )?(?:is )?(?:left|open)|no (?:real )?open work (?:is )?(?:left|remains))\b")
+MET_NEGATED = re.compile(r"(?i)\b(?:not|n't|never|no longer|fails? to|yet to|partly|partially|almost|nearly|would|will|"
+                         r"once|when|after|if|until|unless|as soon as)\b")
+MET_EXCEPT = re.compile(r"(?i)^\W*(?:\w+\W+){0,3}?(?:except|but|other than|apart from|besides|save for|only after|once|"
+                        r"when|if|until|yet)\b")
+
+
+def says_task_met(reason: str) -> bool:
+    """True when a decision's reason itself says the task is met, in a clause that neither negates nor limits it."""
+    for clause in re.split(r"[.;!?\n]+|\s[-—]\s", reason or ""):
+        for m in TASK_MET.finditer(clause):
+            if MET_NEGATED.search(clause[:m.start()]) or MET_EXCEPT.match(clause[m.end():]):
+                continue
+            return True
+    return False
+
+
 def only_restart_left(answer: str, summary: str = "") -> bool:
     """True when the answer and its note list something open, and all of it is a board restart."""
     return bool(_open_items(answer, summary)) and not _open_items(without_restart(answer), without_restart(summary))
