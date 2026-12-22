@@ -3651,7 +3651,9 @@ def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[st
 
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
-    port = re.escape(os.environ.get("BOARD_PORT") or "7820")
+    named_port = (os.environ.get("BOARD_PORT") or "").strip()
+    # BOARD_PORT=0 names no port (a board not started yet, a test): then the board's own default stands
+    port = re.escape(named_port if named_port.isdigit() and int(named_port) > 0 else "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
     # names are read without them. The open calls and the Origin header they need are taken out; whatever else
@@ -3660,7 +3662,8 @@ def board_own(command: str) -> list[tuple[str, str]]:
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
     scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
-    if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
+    # the port as a word of its own: `0a1b...`, a commit sha that starts with the port's digits, does not name it
+    if re.search(rf"(?<![\w.-]){port}(?![\w])", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
     if rights_changed(command):
