@@ -53,6 +53,7 @@ KINDS = ("limit", "quota", "auth", "model", "capacity")   # what ends a run on a
 SESSION = "session"
 # a handoff the orchestrator left unresolved for three rounds: the thread's engine could not take it further
 GAVE_UP = "handoff"
+THREAD_SCOPE = "thread"             # a signal's "scope": the failure is the thread's own, the account is not marked out
 THREAD_KINDS = (SESSION, GAVE_UP)   # the thread's own, never the account's: nothing is marked out for other threads
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
        "capacity": "running-environment limit", SESSION: "session lost", GAVE_UP: "handoff left unresolved"}
@@ -211,7 +212,10 @@ def repeated_failure(tid: str, t: Thread, engine: str, run: str = "") -> dict[st
     store.log_decision({"thread": tid, "decision": "engine-failing", "engine": engine, "fails": n, "source": "rule",
                         "reason": f"{engine} failed {n} runs in a row with an ending the board does not know: "
                                   f"it counts as out for {OUT_SECS['capacity'] // 60} min and the next engine takes over"})
-    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"])}
+    # Only the orchestrator's failures count against the engine for everyone (it must always have an engine to run on).
+    # A work thread's own unknown endings are that thread's: it moves on, no other thread is held back for them.
+    return {"engine": engine, "kind": "capacity", "when": "", "until": _stamp(time.time() + OUT_SECS["capacity"]),
+            **({} if tid == "ORCH" else {"scope": THREAD_SCOPE})}
 
 
 def note_unclassified(tid: str, engine: str, text: str) -> None:
@@ -994,7 +998,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
         return False                       # before a start, on an old mark: the probe answers first whether it still holds
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
-    if sig["kind"] not in ("observation", *THREAD_KINDS):  # a lost session or a given-up handoff is the thread's
+    if sig["kind"] not in ("observation", *THREAD_KINDS) and sig.get("scope") != THREAD_SCOPE:  # a lost session or a given-up handoff is the thread's
         mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
     if chain_spent(t, kind):

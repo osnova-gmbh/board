@@ -139,3 +139,30 @@ class RelaunchGently(unittest.TestCase):
         self.assertFalse(set(first) & set(second))
         left = [tid for tid, t in store.state["threads"].items() if tid.startswith("TR") and t.get("cutOff")]
         self.assertEqual(len(left), 36, "the rest keep their marker and go on in later rounds")
+
+
+class SecondRestartInARow(unittest.TestCase):
+    setUp = RelaunchGently.setUp
+    restore = RelaunchGently.restore
+
+    def test_the_second_continue_looks_from_the_first_runs_start(self):
+        """The run that only looked at the session was cut off again: its own start is later than an answer that came
+        in between, so the next look goes back to where the task began."""
+        store.state["threads"]["TS"] = {"id": "TS", "title": "s", "status": "working", "run": "idle", "engine": "claude",
+                                        "cloud": True, "driver": "board", "cwd": "."}
+        store.state["messages"].append({"id": "ms1", "thread": "TS", "text": "go", "state": "stopped", "at": "2026-12-09T13:00:00Z",
+                                        "startedAt": "2026-12-09T13:00:00Z", "answer": store.CUT_OFF_ANSWER})
+        self.addCleanup(lambda: store.state.__setitem__("messages", [m for m in store.state["messages"] if m["thread"] != "TS"]))
+        store.state["threads"]["TS"]["cutOff"] = "ms1"
+        app.RELAUNCH_PER_ROUND, app.RELAUNCH_GAP, app._relaunched_at = 50, 0, 0.0
+        self.assertIn("TS", app.continue_cut_off())
+        first = next(m for m in store.state["messages"] if m["thread"] == "TS" and m.get("resumed"))
+        self.assertEqual(first["attachSince"], "2026-12-09T13:00:00Z")
+        # that continue ran at 14:00 and was cut off too
+        first.update(state="stopped", startedAt="2026-12-09T14:00:00Z", answer=store.CUT_OFF_ANSWER)
+        store.state["threads"]["TS"].update(cutOff=first["id"], run="idle")
+        app._relaunched_at = 0.0
+        self.assertIn("TS", app.continue_cut_off())
+        second = [m for m in store.state["messages"] if m["thread"] == "TS" and m.get("resumed")][-1]
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual(second["attachSince"], "2026-12-09T13:00:00Z")

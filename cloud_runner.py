@@ -444,6 +444,15 @@ def api_json(body):
     return json.JSONDecoder().raw_decode(body[body.index("{"):])[0]
 
 
+def read_log(body):
+    """get_run_log's lines from an answer that says it worked. An answer that does not start with a 2xx status (HTTP 500,
+    a refusal, text with no status) is no log: it is never an empty one, and never a sign that the session is alive."""
+    status = re.match(r"\s*HTTP (\d{3})\b", body)
+    if not status or not status[1].startswith("2"):
+        raise RuntimeError(status[0].strip() if status else "no HTTP status in the answer: " + body[:100])
+    return log_lines(body)
+
+
 def log_lines(body):
     """get_run_log's condensed lines: (time, kind, text), oldest first."""
     out = []
@@ -662,14 +671,23 @@ def start(cfg):
         sid = "session_" + found["id"].split("_", 1)[1]
         url = found.get("url") or f"https://claude.ai/code/{sid}"
         lines: list[tuple[str, str, str]] = []
+        unread = ""
         for _ in range(30):                       # its "ready" first, so it is never taken for the task's answer
-            lines = log_lines(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+            try:
+                lines = read_log(remote(cfg["claude"], {"action": "get_run_log", "session_id": sid}))
+            except RuntimeError as e:             # a log that can't be read is not an empty one: ask again
+                unread, lines = str(e)[:200], []
+                time.sleep(READY_POLL)
+                continue
+            unread = ""
             # a sandbox the cloud refused ("env[error] Too many tasks at once"): the session never runs and is
             # archived, so nothing may go into it
             refused = next((t for _, k, t in lines if k.startswith("env[error]") and BUSY.search(t)), "")
             if refused or any(k == "result" for _, k, _ in lines):
                 break
             time.sleep(READY_POLL)
+        if unread:                                # the last read failed: nothing is known of the session's opening
+            raise RuntimeError(f"the new cloud session {sid} could not be read ({unread})")
         if not refused:
             if check:
                 why = skills_loaded(check, lines)
@@ -714,10 +732,7 @@ def read_since(cfg, sid, since):
         if body.startswith(("HTTP 4", "HTTP 5")) and re.search(rf"cloud session {re.escape(sid)} is archived\b", body[:500], re.I):
             raise SessionArchived(f"cloud session {sid} is archived")
         # A failed page is not an empty log. Retry the whole read without relaying the error body.
-        status = re.match(r"HTTP (\d{3})\b", body)
-        if status and not status[1].startswith("2"):
-            raise RuntimeError(status[0])
-        page = log_lines(body)
+        page = read_log(body)
         lines = page + lines
         try:
             cursor = api_json(body).get("next_cursor")
