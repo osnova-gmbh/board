@@ -97,11 +97,16 @@ def test_federated_send_queues_but_starts_nothing_until_the_owner_clicks(node):
     assert msg["state"] == "queued" and not msg.get("sweepTries")
     assert len(_decisions("federation-run-held")) == 1   # logged once, not on every sweep
 
+    from board import status
+    assert store.state["threads"]["T-here"]["federationHeld"] is True     # the page shows "run it here" from this
+    assert status.board_tab(store.state["threads"]["T-here"], store.state["messages"], []) == "need"   # not "working"
+
     post = real_post.poster(web)
     code, body = post("/api/threads/federation-run", {"thread": "T-here"})
     assert code == 200 and body["released"] == 1
     assert started == [("T-here", "build it")]
     assert len(_decisions("federation-run-released")) == 1
+    assert not store.state["threads"]["T-here"].get("federationHeld")
     code, _ = post("/api/threads/federation-run", {"thread": "T-here"})
     assert code == 409                                   # nothing left to release
 

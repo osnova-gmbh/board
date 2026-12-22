@@ -39,6 +39,7 @@ def hold(tid: str, msg: dict[str, Any]) -> bool:
                        answeredAt=store.now())
         else:
             msg["federationHeld"] = True
+            t["federationHeld"] = True                # the page shows "run it here" on the thread's card
             if first and not t.get("needs"):
                 t["needs"] = "a message from another board waits: click to run it on this machine"
     if first:
@@ -61,6 +62,8 @@ def release(tid: str) -> list[dict[str, Any]]:
         for m in held:
             m["federationReleasedBy"] = "user"
             m.pop("federationHeld", None)
+        if held:
+            t.pop("federationHeld", None)
         if held and str(t.get("needs") or "").startswith("a message from another board waits"):
             t["needs"] = ""
     for m in held:
