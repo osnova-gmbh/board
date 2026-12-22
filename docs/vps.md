@@ -44,7 +44,7 @@ never give it sudo.
 
 ## Cost
 
-Hetzner bills by the hour, at most the monthly price. The prices below were read from Hetzner's API on 20 Dec 2026
+The VPS provider bills by the hour, at most the monthly price. The prices below were read from the provider's API on 20 Dec 2026
 (EUR, Germany and Finland, excluding VAT). A primary IPv4 address adds €0.50 a month.
 
 | Type | vCPU | RAM | Disk | €/month | |
@@ -53,8 +53,8 @@ Hetzner bills by the hour, at most the monthly price. The prices below were read
 | CX33 | 4 (shared) | 8 GB | 80 GB | 8.49 | |
 | CCX33 | 8 (dedicated) | 32 GB | 240 GB | 138.49 | many agent runs at once |
 
-`hcloud server change-type <name> <type>` resizes a server in a few minutes and keeps its disk (stop it first). Move to
-a bigger type only when the small one is shown to be too small. Run `hcloud server-type list` for today's types.
+Resizing a VPS takes a few minutes and keeps its disk (stop it first; with the current provider: `hcloud server change-type <name> <type>`). Move to a
+bigger type only when the small one is shown to be too small. Today's types: `hcloud server-type list`.
 
 ## Create a server
 
@@ -240,7 +240,7 @@ The board restarts itself from its menu or a self-update: it starts a fresh proc
 service's main process before it ends (`board/systemd.py`, `NotifyAccess=main`). Agent runs outlive a restart of the
 board (`KillMode=process`), and the fresh board takes them up again.
 
-Delete a server from the owner's PC (where the provider token is) with `hcloud server delete <name>`. Billing stops at the hour.
+Delete a VPS from the owner's PC (where the provider token is) with `hcloud server delete <name>`. Billing stops at the hour.
 
 ## Data
 
