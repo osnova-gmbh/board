@@ -902,20 +902,34 @@ OBJECT_NEXT = re.compile(r"(?i)\s+(?:the|a|an|it|its|this|that|these|those|them|
                          r"prs?|pull\s+requests?|#\d+)\b")
 
 
+# action words that, joined to a step by a slash, make it "this or that" ("deploy/restart the service"), not a path
+SLASH_ACTION = re.compile(r"(?i)(?:re)?(?:start|deploy|publish|release|launch)(?:ed|s|ing)?|stop|kill|pause|resume|restart|"
+                          r"roll(?:back|out)?|migrate|merge|push|delete|remove|drop|wipe|purge|send|post|rotate|revoke|"
+                          r"upgrade|update|install|uninstall|apply|destroy|reboot|shutdown")
+
+
 def _part_of_a_name(s: str, m: re.Match) -> bool:
     """The phrase is no step because its action word is a piece of a name. Its first word is the tail of a hyphenated
     or underscored name ("shop-saas-migrate or the live invoice processor" is no migration, "the post-deploy check" no
     deploy), or the phrase is one word that heads such a compound ("the deploy-tools folder", "a merge-commit"). A
     prefix that belongs to the action is no name ("force-push", "re-deploy", "auto-merge"), and neither is one plain
-    word in front of a verb with its object ("self-merge the PR", "un-publish it"). (5 Dec: "Do not touch shop_org,
-    shop-saas-migrate or the live Invoice processor" was read as a migration of the live system.)"""
+    word in front of a verb with its object ("self-merge the PR", "un-publish it"). One word that is a folder of a
+    path is a name too ("the adapter in deploy/vps": 22 Dec, an edit of AGENTS.md was held back as changing
+    production). (5 Dec: "Do not touch shop_org, shop-saas-migrate or the live Invoice processor" was read as a
+    migration of the live system.)"""
     pre = GLUED_BEFORE.search(s[:m.start()])
     if pre and not ACTION_PREFIX.fullmatch(pre.group(1)):
         word = re.match(r"[A-Za-z]+", s[m.start():])
         one_plain_word = pre.group(2) == "-" and not re.search(r"[-_\d]", pre.group(1))
         if not (one_plain_word and word and OBJECT_NEXT.match(s[m.start() + word.end():])):
             return True
-    return not re.search(r"\s", m.group(0).strip()) and bool(re.match(r"-[A-Za-z]", s[m.end():]))
+    one_word = not re.search(r"\s", m.group(0).strip())
+    before = re.search(r"([\w.-]+)[/\\]$", s[:m.start()])
+    after = re.match(r"[/\\]([\w.-]+)", s[m.end():])
+    if one_word and (before or after) and not any(SLASH_ACTION.fullmatch(x.group(1)) or USER_ONLY.search(x.group(1))
+                                                  or MORE.search(x.group(1)) for x in (before, after) if x):
+        return True                                  # a folder of a path: "the adapter in deploy/vps", "scripts/release"
+    return one_word and bool(re.match(r"-[A-Za-z]", s[m.end():]))
 
 
 def _step_matches(s: str, pol: dict | None = None) -> list[re.Match]:

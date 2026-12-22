@@ -22,11 +22,14 @@ import re
 import sys
 import time
 
-PROVIDER = os.environ.get("BOARD_VPS_PROVIDER", "hetzner")
+PROVIDER = os.environ.get("BOARD_VPS_PROVIDER", "")
 
 
 def load_provider():
-    """The adapter file next to this script (python -I leaves the script's folder off sys.path)."""
+    """The adapter file next to this script, named by BOARD_VPS_PROVIDER (no default: python -I leaves the script's
+    folder off sys.path, so it is loaded by path)."""
+    if not PROVIDER:
+        raise SystemExit("BOARD_VPS_PROVIDER is not set: name the adapter file next to this script, without .py (docs/vps.md)")
     path = pathlib.Path(__file__).with_name(f"{PROVIDER}.py")
     spec = importlib.util.spec_from_file_location(f"vps_{PROVIDER}", path) if re.fullmatch(r"[a-z0-9_]+", PROVIDER) else None
     if spec is None or spec.loader is None or not path.is_file():
@@ -58,6 +61,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--admin-ip", help="the IPv4 address SSH may come from (not with --no-public-ssh)")
     ap.add_argument("--no-public-ssh", action="store_true",
                     help="no SSH rule at all: SSH reaches the machine over the tailnet only (needs --user-data)")
+    ap.add_argument("--image", help="a snapshot id taken by server_lifecycle.py (default: the stock Ubuntu image)")
     ap.add_argument("--user-data", help="a filled cloud-init file (deploy/vps/render_cloud_init.py) run on first boot")
     a = ap.parse_args(argv)
     if not vps.credentials_ready():
@@ -104,7 +108,7 @@ def main(argv: list[str]) -> int:
         for loc in [x.strip() for x in a.location.split(",") if x.strip()]:
             print(f"creating {a.name} ({a.type} in {loc}) ...")
             try:
-                vps.create_server(a.name, a.type, loc, key, fw, user_data)
+                vps.create_server(a.name, a.type, loc, key, fw, user_data, *([a.image] if a.image else []))
                 break
             except RuntimeError as e:
                 print(f"  not in {loc}: {e}", file=sys.stderr)
