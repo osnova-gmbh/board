@@ -271,6 +271,102 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(t["retry"]["lastFailure"], "merge-refused")
         self.assertEqual(sum(e["decision"] == "handoff" for e in self.store.state["orchEvents"]["pending"]), 1)
 
+    def test_a_repeated_refusal_reaches_the_orchestrator_once_per_head_across_runs_that_clear_the_mark(self):
+        """Each new run of the thread takes its handoff mark off and the orchestrator consumes the event; the same
+        refusal of the same head still reaches the orchestrator once, however many runs repeat the request."""
+        from board import events, limits
+        self.pr["headRefOid"] = "b" * 40          # the request names an older head: the same refusal every time
+        self.publish_github_state()
+        t = self.store.state["threads"]["T9"]
+        delivered = []
+        for i in range(12):
+            msg = {"id": str(i), "thread": "T9", "state": "answered", "at": self.store.now(), "text": "merge"}
+            self.store.state["messages"].append(msg)
+            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)], msg)
+            for m in self.store.state["messages"]:
+                m["state"] = "answered"
+            limits.flush_rest_events()
+            delivered += self.pending_handoffs()
+            events.events_box()["pending"].clear()   # the orchestrator took them
+            t.pop("handoff", None)                   # the next run of the thread: runs.py takes the mark off
+        self.assertFalse(self.mutations)
+        self.assertEqual(len(delivered), 1, delivered)
+
+    REPO = "osnova-gmbh/board"
+
+    def bind_open_pr(self, number=956, head=None):
+        from board import status
+        with self.store.lock:
+            status.bind_pr(self.store.state["threads"]["T9"], self.REPO, number, branch="feat/mine",
+                           head=head or self.sha, state="OPEN", verified=True)
+
+    def test_a_pull_request_that_closed_on_github_is_not_shown_open_on_its_thread(self):
+        """Record of #956: closed without a merge two days before the board still showed it open."""
+        from board import pr_sweep
+        self.bind_open_pr()
+        self.pr.update(state="CLOSED", baseRefName="staging", mergeCommit=None)
+        self.publish_github_state()
+        t = self.store.state["threads"]["T9"]
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {12}), 1)     # GitHub's open list has no #956
+        self.assertEqual(t["pr"]["state"], "CLOSED")
+        self.assertEqual(t["pr"]["number"], 956)
+        self.assertTrue(t["pr"]["verified"])
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {12}), 0)     # settled: not read again
+        self.assertEqual(len([c for c in self.gh_calls() if c[:3] == ["pr", "view", "956"]]), 1)
+
+    def test_a_merged_pull_request_is_saved_as_merged_and_an_open_one_is_left_alone(self):
+        from board import pr_sweep
+        self.bind_open_pr(956)
+        self.bind_open_pr(957)                              # the thread holds one binding: the latest
+        t = self.store.state["threads"]["T9"]
+        self.pr.update(state="MERGED", mergedAt="2026-12-20T01:30:28Z")
+        self.publish_github_state()
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, set()), 1)
+        self.assertEqual((t["pr"]["number"], t["pr"]["state"], t["pr"]["mergeCommit"]), (957, "MERGED", self.sha))
+        self.bind_open_pr(958)
+        self.pr.update(state="OPEN")
+        self.publish_github_state()
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, set()), 0)    # gh says open: the list was cut short
+        self.assertEqual(t["pr"]["state"], "OPEN")
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {958}), 0)    # in the open list: no read at all
+        self.assertEqual(pr_sweep.refresh_bindings("osnova-gmbh/other", set()), 0)
+
+    def sweep_one(self, number, branch, base, owner="T9"):
+        from board import pr_sweep
+        raw = {"number": number, "headRefName": branch, "headRefOid": str(number % 10) * 40, "baseRefName": base,
+               "isDraft": False, "isCrossRepository": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+               "updatedAt": "2026-12-22T09:00:00Z", "statusCheckRollup": []}
+        pr = {"raw": raw, "number": number, "branch": branch, "draft": False, "fork": False, "head": raw["headRefOid"],
+              "url": f"https://github.com/{self.REPO}/pull/{number}", "checks": []}
+        w = {"threads": [owner] if owner else [], "prs": {}, "branches": {branch: owner} if owner else {},
+             "cwd": str(self.repo), "sweep": True}
+        policy = json.loads(self.policy_path.read_text(encoding="utf-8"))
+        self.policy_path.write_text(json.dumps({**policy, "own_orgs": ["osnova-gmbh"]}), encoding="utf-8")
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+
+    def test_every_open_pull_request_has_an_owner_and_a_next_step_and_a_stuck_one_is_told_once(self):
+        from board import ciwatch, events, pr_sweep
+        self.enterContext(patch.dict(os.environ, BOARD_TARGET_BRANCH="staging"))
+        pending = events.events_box()["pending"]
+        for _ in range(3):                                   # three looks at a pull request into the wrong branch
+            self.sweep_one(20, "feat/x", "main")
+        steps = pr_sweep.next_steps()
+        self.assertEqual(steps[f"{self.REPO}#20"]["owner"], "T9")
+        self.assertIn("retarget", steps[f"{self.REPO}#20"]["next"])
+        self.assertTrue(steps[f"{self.REPO}#20"]["stuck"])
+        self.assertEqual([(e["thread"], e["decision"]) for e in pending], [("T9", "pr-recovery")])
+        self.assertIn(f"{self.REPO}#20", [i["key"] for i in ciwatch.open_items()])
+        pending.clear()
+        self.sweep_one(20, "feat/x", "main")              # nothing changed since it was told
+        self.assertFalse(pending)
+        self.sweep_one(20, "feat/x", "staging")              # retargeted: it has a next step and no open item
+        self.assertFalse(pr_sweep.next_steps()[f"{self.REPO}#20"]["stuck"])
+        self.assertNotIn(f"{self.REPO}#20", [i["key"] for i in ciwatch.open_items()])
+        self.sweep_one(21, "feat/y", "release", owner="")    # a person's pull request: a step, no owner, no noise
+        self.assertEqual(pr_sweep.next_steps()[f"{self.REPO}#21"]["owner"], "")
+        self.assertFalse(pending)
+        self.assertNotIn(f"{self.REPO}#20", pr_sweep.next_steps())   # not open any more: its step goes
+
     def test_sweep_admits_one_review_per_pr_head_and_kind(self):
         from board import pr_sweep, quiet, reviewgate
         # Keep admitted messages queued without launching an external agent.
@@ -830,3 +926,15 @@ class Parse(unittest.TestCase):
                      f"I would end with {req}",
                      f"GOAL REACHED: not yet {req}"):
             self.assertEqual(cloudmerge.parse(text), [], text)
+
+
+class CiWaitBrief(unittest.TestCase):
+    def test_a_cloud_thread_hands_its_ci_wait_to_the_board_and_a_local_thread_still_waits_in_the_foreground(self):
+        from board import prompts
+        cloud_text = prompts.prompt_for("T5", {"engine": "claude", "cloud": True, "cwd": ""})
+        self.assertIn("don't keep this cloud session open", cloud_text)
+        self.assertIn("LEFT: waiting for the checks of <owner/repo>#<number> at <full head sha>", cloud_text)
+        self.assertIn("CI watch", cloud_text)
+        for t in ({"engine": "claude", "cwd": ""}, {"engine": "claude", "cloud": True, "kind": "review", "cwd": ""}):
+            self.assertNotIn("CI wait (cloud)", prompts.prompt_for("T5", t))
+        self.assertIn("gh run watch", prompts.rules())                 # on this PC the wait stays in the foreground
