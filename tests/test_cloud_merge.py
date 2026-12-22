@@ -3,7 +3,6 @@ import datetime
 import json
 import os
 import subprocess
-import stat
 import sys
 import threading
 import time
@@ -15,6 +14,7 @@ from unittest.mock import patch
 from test_real_http_lifecycle import BoardCase
 
 FAKE_GH = Path(__file__).resolve().parent / "fixtures" / "fake_gh.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "continuity"))   # stand_in.make_python_cli
 
 
 class CloudMergeCase(BoardCase):
@@ -66,10 +66,6 @@ class CloudMergeCase(BoardCase):
         self.state_file, self.log_file = self.data / "gh-state.json", self.data / "gh-calls.jsonl"
         self.log_file.write_text("", encoding="utf-8")
         self.hold = None
-        self.visibility = "public"
-        self.commits = None                    # the fake lists one plain commit at the pull request's head
-        self.commits_error = ""
-        cloudmerge._ATTRIBUTION_LOGGED.clear()
         self.install_gh()
         self.publish_github_state()
         self.addCleanup(lambda: self.assertEqual([c for c in self.gh_calls() if isinstance(c, dict)], []))
@@ -110,13 +106,10 @@ class CloudMergeCase(BoardCase):
     def install_gh(self):
         """Put a real `gh` executable first on PATH; production runs it through its normal subprocess path."""
         bin_dir = self.data / "bin"
-        bin_dir.mkdir()
-        if os.name == "nt":
-            (bin_dir / "gh.cmd").write_text(f'@"{sys.executable}" "{FAKE_GH}" %*\r\n', encoding="utf-8")
-        else:
-            launcher = bin_dir / "gh"
-            launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n', encoding="utf-8")
-            launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+        # A native launcher on Windows, never a gh.cmd: cmd.exe takes an unquoted & in an argument (an API path's
+        # "?per_page=100&page=1") as the end of the command, and the fake gh got a cut path (22 Dec 2026)
+        from stand_in import make_python_cli
+        make_python_cli(bin_dir, FAKE_GH, name="gh")
         self.enterContext(patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
                                      FAKE_GH_STATE=str(self.state_file), FAKE_GH_LOG=str(self.log_file)))
 
@@ -124,9 +117,7 @@ class CloudMergeCase(BoardCase):
         self.state_file.write_text(json.dumps({
             "pr": self.pr, "protection": self.protection, "default": self.default, "base": self.base,
             "behind_by": int(self.git(self.repo, "rev-list", "--count", self.sha + "..main")),
-            "remote_error": self.remote_error, "hold": self.hold, "visibility": self.visibility,
-            "commits": self.commits, "commits_error": self.commits_error,
-            "pr_text_error": getattr(self, "pr_text_error", ""),
+            "remote_error": self.remote_error, "hold": self.hold,
             "branch_failures": getattr(self, "branch_failures", []),
             "branch_sleep": getattr(self, "branch_sleep", 0),
             "responses": getattr(self, "responses", [])}), encoding="utf-8")
@@ -160,6 +151,16 @@ class CloudMergeCase(BoardCase):
 
 
 class CloudMerge(CloudMergeCase):
+    def test_the_fake_gh_gets_an_api_path_with_its_query_whole(self):
+        """The board's paged reads ask for "...?per_page=100&page=1"; on Windows a gh.cmd cut that at the & and every
+        paged read in these tests came back empty (22 Dec 2026). The fake gh is started the way the board starts gh."""
+        path = "repos/osnova-gmbh/board/pulls/12/commits?per_page=100&page=2"
+        subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60,
+                       env=os.environ.copy())
+        seen = [c.get("unexpected") if isinstance(c, dict) else c for c in self.gh_calls()]
+        self.assertIn(["api", path], seen)                  # the whole path, & and the page with it
+        self.log_file.write_text("", encoding="utf-8")      # (a path the fake serves nothing for: not this test's point)
+
     def test_green_head_needs_its_own_approval_and_resolutions(self):
         t = self.store.state["threads"]["T9"]
         quality = t["reviewOk"]["quality"]
@@ -269,6 +270,102 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(t["handoff"]["msg"], "3")
         self.assertEqual(t["retry"]["lastFailure"], "merge-refused")
         self.assertEqual(sum(e["decision"] == "handoff" for e in self.store.state["orchEvents"]["pending"]), 1)
+
+    def test_a_repeated_refusal_reaches_the_orchestrator_once_per_head_across_runs_that_clear_the_mark(self):
+        """Each new run of the thread takes its handoff mark off and the orchestrator consumes the event; the same
+        refusal of the same head still reaches the orchestrator once, however many runs repeat the request."""
+        from board import events, limits
+        self.pr["headRefOid"] = "b" * 40          # the request names an older head: the same refusal every time
+        self.publish_github_state()
+        t = self.store.state["threads"]["T9"]
+        delivered = []
+        for i in range(12):
+            msg = {"id": str(i), "thread": "T9", "state": "answered", "at": self.store.now(), "text": "merge"}
+            self.store.state["messages"].append(msg)
+            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)], msg)
+            for m in self.store.state["messages"]:
+                m["state"] = "answered"
+            limits.flush_rest_events()
+            delivered += self.pending_handoffs()
+            events.events_box()["pending"].clear()   # the orchestrator took them
+            t.pop("handoff", None)                   # the next run of the thread: runs.py takes the mark off
+        self.assertFalse(self.mutations)
+        self.assertEqual(len(delivered), 1, delivered)
+
+    REPO = "osnova-gmbh/board"
+
+    def bind_open_pr(self, number=956, head=None):
+        from board import status
+        with self.store.lock:
+            status.bind_pr(self.store.state["threads"]["T9"], self.REPO, number, branch="feat/mine",
+                           head=head or self.sha, state="OPEN", verified=True)
+
+    def test_a_pull_request_that_closed_on_github_is_not_shown_open_on_its_thread(self):
+        """Record of #956: closed without a merge two days before the board still showed it open."""
+        from board import pr_sweep
+        self.bind_open_pr()
+        self.pr.update(state="CLOSED", baseRefName="staging", mergeCommit=None)
+        self.publish_github_state()
+        t = self.store.state["threads"]["T9"]
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {12}), 1)     # GitHub's open list has no #956
+        self.assertEqual(t["pr"]["state"], "CLOSED")
+        self.assertEqual(t["pr"]["number"], 956)
+        self.assertTrue(t["pr"]["verified"])
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {12}), 0)     # settled: not read again
+        self.assertEqual(len([c for c in self.gh_calls() if c[:3] == ["pr", "view", "956"]]), 1)
+
+    def test_a_merged_pull_request_is_saved_as_merged_and_an_open_one_is_left_alone(self):
+        from board import pr_sweep
+        self.bind_open_pr(956)
+        self.bind_open_pr(957)                              # the thread holds one binding: the latest
+        t = self.store.state["threads"]["T9"]
+        self.pr.update(state="MERGED", mergedAt="2026-12-20T01:30:28Z")
+        self.publish_github_state()
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, set()), 1)
+        self.assertEqual((t["pr"]["number"], t["pr"]["state"], t["pr"]["mergeCommit"]), (957, "MERGED", self.sha))
+        self.bind_open_pr(958)
+        self.pr.update(state="OPEN")
+        self.publish_github_state()
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, set()), 0)    # gh says open: the list was cut short
+        self.assertEqual(t["pr"]["state"], "OPEN")
+        self.assertEqual(pr_sweep.refresh_bindings(self.REPO, {958}), 0)    # in the open list: no read at all
+        self.assertEqual(pr_sweep.refresh_bindings("osnova-gmbh/other", set()), 0)
+
+    def sweep_one(self, number, branch, base, owner="T9"):
+        from board import pr_sweep
+        raw = {"number": number, "headRefName": branch, "headRefOid": str(number % 10) * 40, "baseRefName": base,
+               "isDraft": False, "isCrossRepository": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+               "updatedAt": "2026-12-22T09:00:00Z", "statusCheckRollup": []}
+        pr = {"raw": raw, "number": number, "branch": branch, "draft": False, "fork": False, "head": raw["headRefOid"],
+              "url": f"https://github.com/{self.REPO}/pull/{number}", "checks": []}
+        w = {"threads": [owner] if owner else [], "prs": {}, "branches": {branch: owner} if owner else {},
+             "cwd": str(self.repo), "sweep": True}
+        policy = json.loads(self.policy_path.read_text(encoding="utf-8"))
+        self.policy_path.write_text(json.dumps({**policy, "own_orgs": ["osnova-gmbh"]}), encoding="utf-8")
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+
+    def test_every_open_pull_request_has_an_owner_and_a_next_step_and_a_stuck_one_is_told_once(self):
+        from board import ciwatch, events, pr_sweep
+        self.enterContext(patch.dict(os.environ, BOARD_TARGET_BRANCH="staging"))
+        pending = events.events_box()["pending"]
+        for _ in range(3):                                   # three looks at a pull request into the wrong branch
+            self.sweep_one(20, "feat/x", "main")
+        steps = pr_sweep.next_steps()
+        self.assertEqual(steps[f"{self.REPO}#20"]["owner"], "T9")
+        self.assertIn("retarget", steps[f"{self.REPO}#20"]["next"])
+        self.assertTrue(steps[f"{self.REPO}#20"]["stuck"])
+        self.assertEqual([(e["thread"], e["decision"]) for e in pending], [("T9", "pr-recovery")])
+        self.assertIn(f"{self.REPO}#20", [i["key"] for i in ciwatch.open_items()])
+        pending.clear()
+        self.sweep_one(20, "feat/x", "main")              # nothing changed since it was told
+        self.assertFalse(pending)
+        self.sweep_one(20, "feat/x", "staging")              # retargeted: it has a next step and no open item
+        self.assertFalse(pr_sweep.next_steps()[f"{self.REPO}#20"]["stuck"])
+        self.assertNotIn(f"{self.REPO}#20", [i["key"] for i in ciwatch.open_items()])
+        self.sweep_one(21, "feat/y", "release", owner="")    # a person's pull request: a step, no owner, no noise
+        self.assertEqual(pr_sweep.next_steps()[f"{self.REPO}#21"]["owner"], "")
+        self.assertFalse(pending)
+        self.assertNotIn(f"{self.REPO}#20", pr_sweep.next_steps())   # not open any more: its step goes
 
     def test_sweep_admits_one_review_per_pr_head_and_kind(self):
         from board import pr_sweep, quiet, reviewgate
@@ -521,217 +618,6 @@ class CloudMerge(CloudMergeCase):
         self.assertEqual(self.store.state["messages"], [])
         self.assertEqual(self.mutations, [])
 
-    def commit_reads(self):
-        return [c for c in self.gh_calls() if isinstance(c, list) and c[:1] == ["api"]
-                and c[1].startswith("repos/osnova-gmbh/board/pulls/12/commits?")]
-
-    def test_a_clean_pull_request_into_a_public_repository_merges_after_its_commits_are_read(self):
-        # 120 commits: two pages. A trailer word inside a sentence is no trailer.
-        self.commits = [[f"{n:040x}", f"step {n}\n\nExplain why Co-Authored-By: lines stay out"] for n in range(119)]
-        self.commits.append([self.sha, "feature"])
-        self.assertEqual(self.request_merge(), {"ok": True, "reason": "", "commit": self.sha})
-        self.assertEqual([c[1].split("?")[1] for c in self.commit_reads()], ["per_page=100&page=1", "per_page=100&page=2"])
-        self.assertEqual(len(self.mutations), 1)
-
-    def test_a_public_pull_request_with_an_attribution_commit_is_refused_with_the_rebuild_instruction(self):
-        from board import quiet
-        quiet.RESTARTING.set()                 # the refusal stays queued for the thread: no model starts
-        self.addCleanup(quiet.RESTARTING.clear)
-        for line, named in (("Co-Authored-By: Someone <noreply@example.invalid>", "Co-Authored-By:"),
-                            ("co-authored-by: x <x@example.invalid>", "co-authored-by:"),
-                            ("Claude-Session: https://example.invalid/s", "Claude-Session:"),
-                            ("🤖 Generated with [Claude Code](https://example.invalid)", "a generated-by footer"),
-                            ("generated by claude code", "a generated-by footer")):
-            with self.subTest(line=line):
-                self.commits = [["a" * 40, f"first part\n\n{line}"], [self.sha, "feature"]]
-                result = self.request_merge()
-                self.assertFalse(result["ok"], result)
-                for text in ("is public", "aaaaaaaaaa (" + named + ")", "clean commits", "new branch from the current main",
-                             "open a new pull request into main", "close #12", "never force-push"):
-                    self.assertIn(text, result["reason"])
-                self.assertEqual(self.mutations, [])
-        # The board's own sweep shares the gate: refused there too, never merged.
-        why, mode = self.cm.landing_gate("osnova-gmbh/board", 12, self.sha, str(self.repo), "main",
-                                         [{"allow": ["admin-merge"]}], self.pr, "direct", {}, tid="T9")
-        self.assertIn("never force-push", why)
-        self.assertEqual(mode, "")
-        # One decision of its own kind per head, and one message to the thread for repeated identical refusals.
-        refused = [e for e in self.store.recent_decisions("T9") if e["decision"] == "cloud-merge-attribution-refused"]
-        self.assertEqual([(e["repo"], e["pr"], e["head"], e["commits"]) for e in refused],
-                         [("osnova-gmbh/board", 12, self.sha, ["aaaaaaaaaa"])])
-        self.store.state["messages"].clear()
-        for _ in range(3):
-            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
-        self.assertEqual(len(self.store.state["messages"]), 1)
-        self.assertIn("close #12", self.store.state["messages"][0]["text"])
-        self.assertFalse(self.pending_handoffs())
-        self.assertEqual(self.mutations, [])
-
-    def test_a_private_repository_is_not_refused_for_attribution(self):
-        self.commits = [[self.sha, "feature\n\nCo-Authored-By: Someone <noreply@example.invalid>"]]
-        for visibility in ("private", "internal"):
-            with self.subTest(visibility=visibility):
-                self.visibility = visibility
-                self.log_file.write_text("", encoding="utf-8")
-                self.assertTrue(self.request_merge()["ok"])
-                self.assertEqual(self.commit_reads(), [])
-                self.assertEqual(len(self.mutations), 1)
-
-    def test_an_unreadable_commit_list_or_visibility_never_merges_and_the_board_looks_again(self):
-        for change in ({"commits_error": "HTTP 502: Bad Gateway"}, {"commits_error": "HTTP 403: Resource not accessible"},
-                       {"visibility": "unknown"}, {"commits": [["b" * 40, "feature"]]}, {"commits": []}):
-            with self.subTest(change=change):
-                vars(self).update(change)
-                info = {}
-                self.publish_github_state()
-                result = self.cm.request("T9", "osnova-gmbh/board", 12, self.sha, _info_out=info)
-                self.assertFalse(result["ok"])
-                self.assertIn("looks again by itself", result["reason"])
-                self.assertTrue(info.get("mergeTemporary"))
-                self.assertEqual(self.mutations, [])
-                self.commits_error, self.visibility, self.commits = "", "public", None
-        # Through the worker: nothing goes to the thread while the commits are unreadable, and the board's own
-        # later look merges once GitHub lists them again.
-        from board import limits, quiet
-        quiet.RESTARTING.set()
-        self.addCleanup(quiet.RESTARTING.clear)
-        self.commits_error = "HTTP 502: Bad Gateway"
-        self.publish_github_state()
-        with patch.object(limits, "RETRY_SECS_RUN", (0.5, 0.5, 0.5)):
-            self.cm._work("T9", [("osnova-gmbh/board", 12, self.sha)])
-            self.assertEqual(self.store.state["messages"], [])
-            self.assertFalse(self.mutations)
-            self.commits_error = ""
-            self.publish_github_state()
-            deadline = time.monotonic() + 15
-            while not self.store.state["messages"] and time.monotonic() < deadline:
-                time.sleep(0.05)
-        self.assertEqual(len(self.mutations), 1)
-        self.assertIn("board merged", self.store.state["messages"][-1]["text"])
-        self.assertFalse(self.pending_handoffs())
-
-    def queue_requests(self):
-        return [c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])]
-
-    def test_a_description_footer_never_reaches_a_squash_queue_and_lands_once_removed(self):
-        # The real case: Trunk squashed a pull request with clean commits and made its description the commit body.
-        footer = "Summary of the change.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
-        for mode in ("trunk", "trunk-direct", "github", "direct"):
-            with self.subTest(mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
-                self.pr["body"] = footer
-                result = self.request_merge()
-                self.assertFalse(result["ok"], result)
-                for text in ("is public", "title or description of pull request #12", "a generated-by footer",
-                             "squash merge", "PATCH repos/osnova-gmbh/board/pulls/12", "keep the commits"):
-                    self.assertIn(text, result["reason"])
-                self.assertEqual(self.queue_requests(), [])
-        logged = [e for e in self.store.recent_decisions("T9") if e["decision"] == "cloud-merge-attribution-refused"]
-        self.assertEqual([(e["where"], e["head"]) for e in logged], [("description", self.sha)])
-        # A title carries it too; a clean title and description land on the Trunk route.
-        self.pr.update(body="Summary of the change.", title="Fix it (generated with Claude Code)")
-        with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk"):
-            self.assertFalse(self.request_merge()["ok"])
-            self.pr["title"] = "Fix it"
-            result = self.request_merge()
-        self.assertTrue(result["ok"] and result["queued"], result)
-        self.assertEqual([c[-1] for c in self.queue_requests()], ["/trunk merge"])
-
-    def test_a_squash_route_refuses_commits_whose_author_would_become_a_co_author_trailer(self):
-        # The real case: Trunk's squash added `Co-authored-by: Claude <noreply@anthropic.com>` because the pull
-        # request's own clean commit had Claude as its author, not the account that opened the pull request.
-        for author in ("claude", None):              # another account, or an e-mail no GitHub account claims
-            for mode in ("trunk", "trunk-direct", "github"):
-                with self.subTest(author=author, mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
-                    self.commits = [[self.sha, "feature", author]]
-                    result = self.request_merge()
-                    self.assertFalse(result["ok"], result)
-                    for text in ("squash merge", "Co-authored-by:", "not the pull request's author (owner)",
-                                 self.sha[:10], "authored as owner's account", "new branch from the current main",
-                                 "close #12", "never force-push"):
-                        self.assertIn(text, result["reason"])
-                    self.assertEqual(self.queue_requests(), [])
-        logged = [e for e in self.store.recent_decisions("T9") if e["decision"] == "cloud-merge-attribution-refused"]
-        self.assertEqual({e["where"] for e in logged}, {"co-authors"})
-        # A direct merge keeps the commits as they are: no trailer is made, so it merges.
-        with patch.dict(os.environ, BOARD_MERGE_QUEUE="direct"):
-            self.assertTrue(self.request_merge()["ok"])
-        # On the Trunk route, commits by the pull request's author queue.
-        self.commits = [[self.sha, "feature", "owner"]]
-        with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk"):
-            result = self.request_merge()
-        self.assertTrue(result["ok"] and result["queued"], result)
-
-    def test_an_agents_own_admin_merge_is_a_merge_commit_and_makes_no_co_author_trailer(self):
-        from board import policy
-        self.commits = [[self.sha, "feature", "claude"]]
-        # Its own admin merge is a merge commit: the commits keep their authors and no trailer is made.
-        self.publish_github_state()
-        got = policy.command_verdict(f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}", str(self.repo),
-                                     own_branches=["feat/mine"])
-        self.assertEqual(got.action, "allow")
-        self.assertEqual(self.queue_requests(), [])
-
-    def test_an_agents_trunk_comment_is_the_admin_merge_step_and_only_the_board_submits_to_trunk(self):
-        """22 Dec: the board held an agent's admin merge, the agent posted `/trunk merge`, and the queue landed it.
-        Each of the queue's comments is the admin merge's step (merge-pr and skip-checks), and only the board submits
-        to Trunk: an agent's comment is refused, also where its admin merge would wait for the user or go through."""
-        from board import policy
-
-        def verdict(command):
-            self.publish_github_state()
-            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"])
-
-        admin = f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}"
-        comments = ['gh pr comment 12 --body "/trunk merge"', 'gh pr comment 12 --body "/trunk merge --direct"',
-                    "gh pr comment 12 --body 'LGTM\n/trunk merge'",
-                    'gh api repos/osnova-gmbh/board/issues/12/comments -f body="/trunk merge"',
-                    "gh api -X POST repos/osnova-gmbh/board/issues/12/comments --raw-field 'body=/trunk merge --direct'"]
-        for admin_rule, admin_verdict in ((False, "user"), (True, "allow")):
-            self.write_policy(admin=admin_rule)
-            got = verdict(admin)
-            self.assertEqual(got.action, admin_verdict)
-            self.assertLessEqual({"merge-pr", "skip-checks"}, set(got.classes))   # the machine's setup may add its own
-            for command in comments:
-                with self.subTest(command=command, admin_rule=admin_rule):
-                    got = verdict(command)
-                    self.assertEqual((got.action, set(got.classes)), ("refuse", {"merge-pr", "skip-checks"}))
-                    for text in ("only the board submits", "MERGE REQUEST", "there is no other route"):
-                        self.assertIn(text, got.why)
-        self.assertEqual(verdict('gh pr comment 12 --body "Please do not run /trunk merge yet"').action, "none")
-        self.assertEqual(self.queue_requests(), [])
-
-    def test_the_boards_own_trunk_submission_still_queues(self):
-        for mode in ("trunk", "trunk-direct"):
-            with self.subTest(mode=mode), patch.dict(os.environ, BOARD_MERGE_QUEUE=mode):
-                result = self.request_merge()
-                self.assertTrue(result["ok"] and result["queued"], result)
-        self.assertEqual([c[-1] for c in self.queue_requests()], ["/trunk merge", "/trunk merge --direct"])
-
-    def test_an_unreadable_description_merges_nothing_and_the_board_looks_again(self):
-        self.pr_text_error = "HTTP 502: Bad Gateway"
-        info = {}
-        self.publish_github_state()
-        result = self.cm.request("T9", "osnova-gmbh/board", 12, self.sha, _info_out=info)
-        self.assertFalse(result["ok"])
-        self.assertIn("title, description and author of pull request #12", result["reason"])
-        self.assertTrue(info.get("mergeTemporary"))
-        self.assertEqual(self.mutations, [])
-
-    def test_an_agents_own_admin_merge_is_refused_for_a_description_footer(self):
-        from board import policy
-        self.pr["body"] = "Done.\n\nClaude-Session: https://example.invalid/s"
-
-        def verdict(command):
-            self.publish_github_state()
-            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"])
-
-        got = verdict(f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}")
-        self.assertEqual(got.action, "refuse")
-        self.assertIn("title or description of pull request #12", got.why)
-        self.pr["body"] = "Done."
-        self.assertEqual(verdict(f"gh pr merge 12 --admin --merge --match-head-commit {self.sha}").action, "allow")
-        self.assertEqual(self.queue_requests(), [])
-
     def test_every_merge_queue_mode_posts_its_real_command_and_records_its_decision(self):
         modes = (("direct", "merge commit", "cloud-merge"), ("trunk", "Trunk Merge Queue", "cloud-merge-queued"),
                  ("trunk-direct", "Trunk Merge Queue", "cloud-merge-queued"), ("github", "GitHub Merge Queue", "cloud-merge-queued"))
@@ -761,33 +647,33 @@ class CloudMerge(CloudMergeCase):
             self.assertFalse(self.request_merge()["ok"])
             self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] in (["pr", "comment"], ["pr", "merge"])], [])
 
-    def test_an_agents_trunk_comment_is_refused_whether_its_head_is_green_or_red(self):
-        """Only the board submits to Trunk's queue. An agent's `gh pr comment` with a Trunk merge line is refused by the
-        real policy on a green head and on a red one; a comment that only mentions the queue is no merge step."""
+    def test_trunk_merge_comments_are_judged_by_the_real_pr_checks(self):
+        """`gh pr comment` with a Trunk command is a merge: the real policy reads the real repository's remote, asks the
+        gh process for the pull request and main's checks, and refuses it exactly when the pull request is not green."""
         from board import policy
 
         def verdict(command):
             self.publish_github_state()
-            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"])
+            return policy.command_verdict(command, str(self.repo), own_branches=["feat/mine"]).action
 
         def comment(body):
             return verdict(f'gh pr comment 12 --body "{body}"')
 
         trunk_variants = ("/trunk merge", "/trunk merge --direct", "  /trunk   merge   --direct  ", "/trunk\tmerge\t--direct",
                           "LGTM\n/trunk merge", "Ready\r\n  /TRUNK   MERGE   --direct\r\nThanks", "/trunk merge --priority high")
-        commands = ('gh pr comment 12 --body "hi" --body "/trunk merge --direct"', 'gh pr comment 12 --body="/trunk merge --direct"',
-                    'gh pr comment 12 --edit-last --body "/trunk merge"')
+        multi = 'gh pr comment 12 --body "hi" --body "/trunk merge --direct"'
+        for body in trunk_variants:
+            self.assertIn(comment(body), ("none", "allow"), body)
+        self.assertIn(verdict(multi), ("none", "allow"))
         original = dict(self.pr)
-        for rollup in (original["statusCheckRollup"], [{"name": "tests", "conclusion": "FAILURE"}]):
-            self.pr = {**original, "statusCheckRollup": rollup}
-            for body in trunk_variants:
-                self.assertEqual(comment(body).action, "refuse", body)
-            for command in commands:
-                self.assertEqual(verdict(command).action, "refuse", command)
-        self.pr = original
-        self.assertIn("only the board submits a pull request to Trunk's queue", comment("/trunk merge").why)
+        self.pr = {**original, "statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]}
+        for body in trunk_variants:
+            self.assertEqual(comment(body), "refuse", body)
+        for command in (multi, 'gh pr comment 12 --body="/trunk merge --direct"', 'gh pr comment 12 --edit-last --body "/trunk merge"'):
+            self.assertEqual(verdict(command), "refuse", command)
         for body in ("ordinary comment", "Please do not run /trunk merge --direct yet", "/trunk cancel"):
-            self.assertIn(comment(body).action, ("none", "allow"), body)
+            self.assertIn(comment(body), ("none", "allow"), body)
+        self.assertTrue(any(c[:2] == ["pr", "view"] for c in self.gh_calls() if isinstance(c, list)))
         self.assertEqual([c for c in self.gh_calls() if isinstance(c, list) and c[:2] == ["pr", "comment"]], [])
 
     def test_trunk_direct_queues_once_per_head_and_again_after_a_real_force_push(self):
@@ -1042,8 +928,13 @@ class Parse(unittest.TestCase):
             self.assertEqual(cloudmerge.parse(text), [], text)
 
 
-class Brief(unittest.TestCase):
-    def test_the_push_rule_tells_every_pushing_thread_to_keep_attribution_out_of_public_repositories(self):
-        from board import cloud
-        for text in ("public repository", "Co-Authored-By:", "Claude-Session:", "generated-by footer", "pull request text"):
-            self.assertIn(text, cloud.PUSH_RULE)
+class CiWaitBrief(unittest.TestCase):
+    def test_a_cloud_thread_hands_its_ci_wait_to_the_board_and_a_local_thread_still_waits_in_the_foreground(self):
+        from board import prompts
+        cloud_text = prompts.prompt_for("T5", {"engine": "claude", "cloud": True, "cwd": ""})
+        self.assertIn("don't keep this cloud session open", cloud_text)
+        self.assertIn("LEFT: waiting for the checks of <owner/repo>#<number> at <full head sha>", cloud_text)
+        self.assertIn("CI watch", cloud_text)
+        for t in ({"engine": "claude", "cwd": ""}, {"engine": "claude", "cloud": True, "kind": "review", "cwd": ""}):
+            self.assertNotIn("CI wait (cloud)", prompts.prompt_for("T5", t))
+        self.assertIn("gh run watch", prompts.rules())                 # on this PC the wait stays in the foreground

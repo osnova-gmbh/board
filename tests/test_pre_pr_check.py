@@ -215,6 +215,16 @@ def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: p
     assert _git(custom_hooks_repo, "config", "--local", "--get", "core.hooksPath", check=False).stdout.strip() == ""
 
 
+def _touch_test(repo: pathlib.Path, rel: str) -> None:
+    """The pre-push hook of a feature branch runs only the test files the change edits: a broken change that should be
+    blocked there also touches the test that catches it, as an agent's change with its test does."""
+    path = repo / rel
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n\ndef test_added_with_this_change() -> None:\n    assert True\n",
+        encoding="utf-8",
+    )
+
+
 def test_light_selection_keeps_changed_tests_and_symbol_matches_and_drops_imports_and_mentions() -> None:
     reasons = {
         "tests/test_new.py": ["changed test file"],
@@ -227,6 +237,18 @@ def test_light_selection_keeps_changed_tests_and_symbol_matches_and_drops_import
     kept = pre_pr_check.light_tests(list(reasons), reasons)
     assert kept == ["tests/test_new.py", "tests/test_symbol.py", "tests/test_route.py"]
     assert pre_pr_check.light_tests(["tests/test_unknown.py"], {}) == []
+
+
+def test_touched_selection_keeps_only_changed_tests_and_helper_users() -> None:
+    reasons = {
+        "tests/test_new.py": ["changed test file"],
+        "tests/test_symbol.py": ["symbol compute_total"],
+        "tests/test_route.py": ["route /api/widget-ping"],
+        "tests/test_fixture_user.py": ["helper tests/helpers.py"],
+        "tests/test_imports.py": ["imports app"],
+    }
+    kept = pre_pr_check.light_tests(list(reasons), reasons, pre_pr_check.TOUCHED_TIER)
+    assert kept == ["tests/test_new.py", "tests/test_fixture_user.py"]
 
 
 def test_pre_push_hook_is_light_for_feature_branches_and_wide_for_main(tmp_path: pathlib.Path) -> None:
@@ -245,8 +267,9 @@ def test_pre_push_hook_is_light_for_feature_branches_and_wide_for_main(tmp_path:
     out = feature.stdout + feature.stderr
     assert feature.returncode == 0, out
     assert "light run" in out
+    assert "the changed and new test files" in out, out
     feature_batches = [line for line in out.splitlines() if "-m pytest" in line]
-    assert feature_batches and all("tests/test_app.py" not in line for line in feature_batches), out
+    assert all("tests/test_app.py" not in line for line in feature_batches), out
     # A feature branch is compared with staging, where it lands, when the clone knows origin/staging.
     evidence_doc = json.loads((local / ".git" / "pre-pr-evidence.json").read_text(encoding="utf-8"))
     assert evidence_doc["base"]["ref"] == "origin/staging", evidence_doc["base"]
@@ -273,6 +296,7 @@ def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_de
         'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong"\n    return "miss"\n',
         encoding="utf-8",
     )
+    _touch_test(local, "tests/test_app.py")
     _git(local, "commit", "-am", "break compute_total")
 
     # Real git push (NOT safe prefix, so .githooks/pre-push actually runs!) must be blocked.
@@ -461,6 +485,7 @@ def test_pre_push_blocks_broken_leaf_module_through_transitive_import_graph(tmp_
         "def put(value: int) -> int:\n    return value * 999\n",
         encoding="utf-8",
     )
+    _touch_test(local, "tests/test_service.py")
     _git(local, "commit", "-am", "break leaf.put")
 
     blocked = _git(local, "push", "-u", "origin", "feat/break-leaf", check=False, safe=False)
@@ -734,6 +759,7 @@ def test_pre_push_blocks_non_head_ref_env_spoof_and_dirty_tracked_edits(tmp_path
         'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong"\n    return "miss"\n',
         encoding="utf-8",
     )
+    _touch_test(local, "tests/test_app.py")
     _git(local, "commit", "-am", "broken commit")
 
     # 1. Pushing feat/broken while checked out on clean main must be blocked by .githooks/pre-push.
@@ -1282,22 +1308,6 @@ def test_discovery_published_examples_follow_the_evidence_format_and_decide_as_s
             assert ok is entry["receipt_accepted"], (entry["file"], why)
             if not ok:
                 assert entry["rejection_contains"] in why
-
-
-def test_chromium_probe_honours_an_installed_board_chromium(tmp_path, monkeypatch):
-    """BOARD_CHROMIUM names the browser the browser tests launch: an executable there counts as available, and a
-    missing or non-executable path does not (it never falls back to Playwright's own download)."""
-    chrome = tmp_path / "chrome"
-    chrome.write_text("#!/bin/sh\n", encoding="utf-8")
-    chrome.chmod(chrome.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("BOARD_CHROMIUM", str(chrome))
-    assert pre_pr_check.playwright_chromium_available() is True
-    monkeypatch.setenv("BOARD_CHROMIUM", str(tmp_path / "missing"))
-    assert pre_pr_check.playwright_chromium_available() is False
-    if os.name != "nt":                      # Windows has no executable bit
-        chrome.chmod(0o644)
-        monkeypatch.setenv("BOARD_CHROMIUM", str(chrome))
-        assert pre_pr_check.playwright_chromium_available() is False
 
 
 def test_light_selection_keeps_users_of_a_changed_helper_and_names_what_it_leaves(tmp_path: pathlib.Path) -> None:

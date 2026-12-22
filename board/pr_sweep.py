@@ -381,7 +381,7 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
         if mode == "direct" and not rules and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
             return False
-        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info, tid=tid)
+        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info)
     if why:
         if "does not contain the current" in why:
             repair(repo, cwd, p, "behind base with overlapping changes", key, tid)
@@ -420,10 +420,94 @@ def _target_branch(repo, cwd, default_branch, prs):
     return mergequeue.target_branch_for(repo, settings, default_branch=default_branch, cwd=cwd, origin_staging=origin_staging)
 
 
+REFRESH_PER_SWEEP = 5                # bound: threads' pull requests re-read from GitHub in one sweep of a repository
+
+
+def refresh_bindings(repo, open_numbers):
+    """A thread's saved pull request still says OPEN, but GitHub's list of open pull requests no longer holds it: read
+    it and save what it is now (merged or closed), so the board never shows a closed pull request as open. Reads at
+    most REFRESH_PER_SWEEP per call, the rest on the next sweep. No lock is held during gh."""
+    want = repo.lower()
+    with store.lock:
+        stale = [(tid, int(t["pr"].get("number") or 0)) for tid, t in store.state["threads"].items()
+                 if isinstance(t, dict) and isinstance(t.get("pr"), dict)
+                 and str(t["pr"].get("repo") or "").lower() == want
+                 and str(t["pr"].get("state") or "").upper() == "OPEN"
+                 and int(t["pr"].get("number") or 0) > 0 and int(t["pr"].get("number") or 0) not in open_numbers]
+    done = 0
+    for tid, number in stale[:REFRESH_PER_SWEEP]:
+        if ghcalls.low("core") or ghcalls.low("graphql"):
+            break
+        info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
+                                             "state,headRefOid,headRefName,mergeCommit,mergedAt,url"])
+        state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
+        if state not in ("MERGED", "CLOSED"):
+            continue                                   # still open (the list was cut short) or unreadable: leave it
+        mc = info.get("mergeCommit")
+        with store.lock:
+            live = store.state["threads"].get(tid)
+            if isinstance(live, dict):
+                status.bind_pr(live, repo, number, head=str(info.get("headRefOid") or ""), state=state,
+                               merge_commit=str(mc.get("oid") or "") if isinstance(mc, dict) else "",
+                               merged_at=str(info.get("mergedAt") or ""), url=str(info.get("url") or ""), verified=True)
+        done += 1
+        if state == "MERGED":
+            from . import decisions
+            decisions.mark_complete_if_ready(tid, reason=f"PR {repo}#{number} merged", source="pr_sweep",
+                                             pr_merged=True, pr_ref=f"{repo}#{number}", pr_verified=True)
+    if done:
+        store.save_and_push()
+    return done
+
+
+def _note(steps, key, owner, text, *, stuck=False):
+    """What happens next to a pull request and who has it. stuck: nobody can act on it (it needs a person or a fix of
+    the board's setup), so it stays an open item and the orchestrator hears of it once per head and step."""
+    steps[key] = {"owner": owner or "", "next": text, "stuck": bool(stuck)}
+
+
+def next_steps():
+    """Every open pull request the last sweeps looked at: {"repo#n": {"owner", "next", "stuck", "head", "at"}}."""
+    from . import ciwatch
+    with store.lock:
+        return {k: dict(v) for k, v in ciwatch.box().get("prNext", {}).items()}
+
+
+def _record_steps(repo, steps, prs, now):
+    """Save the step of every pull request this sweep looked at (those it did not reach keep their earlier step),
+    drop the ones that are no longer open, and tell the orchestrator once per head and step about a stuck one: it is
+    also an open item of the review round, so it is not forgotten."""
+    from . import ciwatch
+    heads = {f"{repo}#{pr['number']}": pr["head"] for pr in prs}
+    told = []
+    with store.lock:
+        box = ciwatch.box()
+        ledger = box.setdefault("prNext", {})
+        hanging = box.setdefault("hanging", {})
+        for key in [k for k in ledger if k.startswith(repo + "#") and k not in heads]:
+            del ledger[key]
+        for key, step in steps.items():
+            sig = heads.get(key, "") + step["next"]
+            prev = ledger.get(key) or {}
+            ledger[key] = {**step, "head": heads.get(key, ""), "at": now,
+                           "told": prev.get("told") if prev.get("told") == sig else ""}
+            if not step["stuck"] and (hanging.get(key) or {}).get("stuck"):
+                del hanging[key]                          # it moved on: no longer an open item of ours
+            if step["stuck"] and enabled():
+                hanging[key] = {"line": f"{key} {step['next']}", "sig": sig, "owner": step["owner"], "sweep": True,
+                                "stuck": True}
+                if ledger[key]["told"] != sig:
+                    ledger[key]["told"] = sig
+                    told.append((step["owner"], f"{key} {step['next']}"))
+    for owner, line in told:
+        events.record_event(owner, "pr-recovery", line, "soon")
+
+
 def sweep(repo, w, prs, now):
     from . import ciwatch
     if not enabled() or not own(repo):
         return
+    refresh_bindings(repo, {int(pr.get("number") or 0) for pr in prs})
     meta = ghcalls.rest("ciwatch", f"repos/{repo}") if prs else None
     if prs and (not isinstance(meta, dict) or not meta.get("default_branch")):
         return
@@ -435,6 +519,7 @@ def sweep(repo, w, prs, now):
         sent_at = ciwatch.box().setdefault("landedAt", {})
         tracked = dict(store.state.get("trunkWebhooks", {}).get("tracked", {}))
     seen = set()
+    steps: dict[str, dict] = {}                           # key: who has the pull request and what happens next
     budget = pr_recovery.BATCH
     recheck_s = max(mergequeue.TRUNK_RECEIPT_STALE_S, 2.0 * 60.0 * threshold("pr_unqueued_minutes", 10))
     with store.lock:
@@ -442,11 +527,21 @@ def sweep(repo, w, prs, now):
         start = turns.get(repo, 0) % len(prs) if prs else 0
     for i, pr in enumerate(prs[start:] + prs[:start]):
         p = pr.get("raw")
-        if not p or pr["fork"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
-            continue
         key = f"{repo}#{pr['number']}"
-        if (not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"])
-                or p.get("baseRefName") != target_branch):
+        if not p or pr["fork"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
+            if p:
+                seen.add(key)
+                _note(steps, key, "", "left to its author: a fork, an experiment or a merge-queue branch")
+            continue
+        if not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"]):
+            seen.add(key)
+            _note(steps, key, "", "not a feature-branch pull request: the board leaves it to its author")
+            continue
+        if p.get("baseRefName") != target_branch:
+            seen.add(key)
+            tid = ciwatch._owner(w, pr["number"], pr["branch"])
+            _note(steps, key, tid, f"goes into {p.get('baseRefName') or '(unknown)'}, not into {target_branch}: "
+                  f"retarget it to {target_branch} or close it", stuck=bool(tid))
             continue
         seen.add(key)
         tid = ciwatch._owner(w, pr["number"], pr["branch"])
@@ -467,6 +562,7 @@ def sweep(repo, w, prs, now):
                 draft_stale = age >= 3600 * threshold("pr_stale_hours", 24) or (dirty and status.cloud_blocked(owner_t))
                 if not draft_stale:
                     hanging.pop(key, None)
+                    _note(steps, key, tid, f"draft: the board reports it if it stays idle for {int(threshold('pr_stale_hours', 24))} h")
                     continue
                 sig = pr["head"] + "stale-draft"
                 line = f"{key} stale draft ({'conflicting, ' if dirty else ''}owner {tid or 'none'}), inactive {int(age/60)} min"
@@ -475,6 +571,7 @@ def sweep(repo, w, prs, now):
                 if notified != sig and enabled():
                     events.record_event(tid or "", "pr-recovery", line, "now")
                     hanging[key]["notified"] = sig
+            _note(steps, key, tid, "stale draft reported to the orchestrator: mark it ready or close it")
             continue
         reason, age = classify(p, now, tracked.get(key, {}))
         cloud_stuck_eng = ""
@@ -486,6 +583,7 @@ def sweep(repo, w, prs, now):
             )
             if not reason or (reason == "green and unqueued" and recently_sent):
                 hanging.pop(key, None)
+                _note(steps, key, tid, "waiting for its checks or its merge queue; the sweep acts again if it stalls")
                 continue
             sig = pr["head"] + reason
             notified = hanging.get(key, {}).get("notified")
@@ -507,10 +605,13 @@ def sweep(repo, w, prs, now):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"] + f" ({tid} stuck/waiting)", "now")
                     hanging[key]["notified"] = sig
                 if not cloud_stuck_eng:
+                    _note(steps, key, tid, f"{reason}: its owner {tid or 'none'} is busy or waiting, the sweep acts when it is idle")
                     continue
             elif not budget:
+                _note(steps, key, tid, f"{reason}: the sweep's batch for this look is used up, next look")
                 continue
             if not cloud_stuck_eng and reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
+                _note(steps, key, tid, f"{reason}: {tid} repairs it")
                 continue
             turns[repo] = start + i + 1
         if not own(repo):
@@ -518,10 +619,13 @@ def sweep(repo, w, prs, now):
         if not w["cwd"]:
             w["cwd"] = cloud_folder(repo)
         if policy.repo_identity(w["cwd"]) != repo:
+            _note(steps, key, tid, f"{reason}: the board has no checkout of {repo} to act from", stuck=True)
             continue
         if not enabled() or ghcalls.low("core") or ghcalls.low("graphql"):
+            _note(steps, key, tid, f"{reason}: GitHub's rate limit is low, the sweep acts again at the next look")
             continue
         if not tid and not cloud_stuck_eng and ownbranches.claimed_elsewhere("", pr["branch"]):
+            _note(steps, key, "", f"{reason}: its branch is claimed by another thread, which repairs it", )
             continue
         budget -= 1
         if reason == "green and unqueued":
@@ -530,6 +634,9 @@ def sweep(repo, w, prs, now):
                     sent[key] = pr["head"]
                     sent_at[key] = now
                     hanging.pop(key, None)
+                _note(steps, key, tid, "queued to merge; the sweep checks the queue")
+            else:
+                _note(steps, key, tid, "green: waiting for a gate (review, base, merge rule); the sweep looks again")
         else:
             target_tid = "" if cloud_stuck_eng else tid
             why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason
@@ -537,11 +644,15 @@ def sweep(repo, w, prs, now):
             with store.lock:
                 if not owner:
                     hanging.pop(key, None)  # No lease or admission. Do not ask ORCH to duplicate it in the review round.
+                    _note(steps, key, tid, f"{reason}: no repair could start (a claim is held or no engine can run a cloud "
+                          "thread); the sweep tries again at the next look", stuck=not tid)
                     continue
+                _note(steps, key, owner, f"{reason}: {owner} repairs it")
                 hanging[key]["owner"] = owner
                 if not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
                     hanging[key]["notified"] = sig
+    _record_steps(repo, steps, prs, now)
     with store.lock:
         for items in (hanging, sent, sent_at):
             for key in list(items):

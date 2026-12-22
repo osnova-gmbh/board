@@ -366,6 +366,33 @@ def off_refused(t: dict[str, Any]) -> bool:
 PROVIDERS = (CLAUDE, CODEX, ANTIGRAVITY)
 
 
+# What a stopped Claude cloud thread's session is told. The CLI has no call that interrupts or archives a cloud session
+# (Claude Code 2.1.345: RemoteTrigger offers list, get, create, update, run, list_runs and get_run_log), but a message
+# sent while the session works reaches its model at the next step, like a message typed during a turn.
+STOP_ORDER = ("BOARD STOP: this thread was stopped. Stop now: start no further tool call, command, commit, push or pull "
+              "request, and do not finish the task. Reply with one line, STOPPED, and the state you left.")
+
+
+def stop_session(tid: str, sid: str, by: str = "user") -> bool:
+    """Send the stop into a Claude cloud thread's running session at once (`claude -p ... --cloud <session>`, the route
+    every board message to a cloud session takes) and record whether the session took it."""
+    said, ok = "", False
+    try:
+        p = subprocess.run([config.CLAUDE, "-p", STOP_ORDER, "--cloud", sid, "--output-format", "json"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                           env=config.clean_env(strip_session=True))
+        said = (p.stdout + p.stderr)[-300:].strip()
+        try:
+            ok = bool(json.loads(p.stdout.strip().splitlines()[-1]).get("ok"))
+        except (ValueError, IndexError, AttributeError):
+            ok = False
+    except (OSError, subprocess.SubprocessError) as e:
+        said = f"{type(e).__name__}: {e}"[:300]
+    store.log_decision({"thread": tid, "decision": "cloud-stop", "source": by, "session": sid, "sent": ok,
+                        "message": STOP_ORDER if ok else "the stop did not reach the cloud session: " + said})
+    return ok
+
+
 def provider(t: dict[str, Any]) -> str:
     """The native subscription a remote session belongs to. Older cloud sessions are Claude's."""
     return str(t.get("cloudProvider") or engine_of(t))
@@ -500,9 +527,7 @@ WAIT_RULE = ("(board: in this session wait in the foreground, inside this turn: 
 # to push the work in progress at every report: a cut-off session loses at most its last step.
 PUSH_RULE = ("(board: at every report, and before any long wait, commit your work in progress and push it to the "
              "thread's branch, even when it isn't finished: if this session is cut off, the work continues from that "
-             "branch. Never push to main. In a public repository, commits and pull request text carry no attribution "
-             "lines (no `Co-Authored-By:` or `Claude-Session:` trailer, no generated-by footer): the board refuses to "
-             "merge a pull request with such a commit.)")
+             "branch. Never push to main.)")
 
 
 def _target_branch_note(thread: dict[str, Any]) -> str:

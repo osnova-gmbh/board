@@ -374,15 +374,18 @@ def waits_for_slot(tid, msg) -> bool:
 
 
 def free_slots() -> list[str]:
-    """Start the threads that wait for a local slot, longest waiting first, while slots are free. Returns them."""
+    """Start the threads that wait for a local or cloud slot, longest waiting first, while slots are free. Returns
+    them. A pool that fills on the way (another run took its slot) is skipped from then on: the other pools' waiting
+    threads still start."""
     started: list[str] = []
+    blocked: set[str] = set()                    # pools found full in this pass
     for _ in range(len(store.state["threads"]) + 1):
         with store.lock:
             waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
                              if isinstance(t.get("slotWait"), dict) and tid not in store.procs and tid not in _starting)
             if not waiting:
                 break
-            blocked: set[str] = set()
+            pool = ""
             for _, tid in waiting:
                 candidate = store.state["threads"][tid]
                 if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
@@ -404,7 +407,8 @@ def free_slots() -> list[str]:
         start_run(tid, m)
         with store.lock:
             if store.state["threads"][tid].get("slotWait"):
-                break                            # it waits again (another run took the slot meanwhile)
+                blocked.add(pool)                # it waits again (another run took the slot meanwhile): its pool is
+                continue                         # full, the other pools' waiting threads may still start
         started.append(tid)
     return started
 
@@ -1097,6 +1101,8 @@ def slot_clock(at: float) -> str:
 
 
 def slot_note(act: "RunActivity") -> str:
+    if act.slot_why == "task start":            # the session is made; the cloud runs its task at that time
+        return f"· waiting for the cloud task to start until {slot_clock(act.slot_until)}"
     if act.slot_why == "too many tasks":        # held in the board's launch queue (cloud_runner.py, queue): no end time
         return "· waiting for a cloud slot: the cloud runs too many tasks at once" + (
             f" ({act.slot_ahead} launch{'es' if act.slot_ahead != 1 else ''} ahead)" if act.slot_ahead else "")
@@ -1606,7 +1612,8 @@ def _read_run(
         elif ev.get("type") == "board.waiting":            # cloud_runner.py: no session yet, its launch slot is ahead
             note = slot_note(act) if act.slot_until else ""
             if note and (not live or live[-1] != note):
-                if live and live[-1].startswith(("· waiting for a cloud launch slot", "· waiting for a cloud slot")):
+                slot_lines = ("· waiting for a cloud launch slot", "· waiting for a cloud slot")
+                if live and live[-1].startswith(slot_lines) and note.startswith(slot_lines):
                     live[-1] = note                      # the slot moved (another rate limit): said once, as it is now
                 else:
                     live.append(note)
@@ -1615,6 +1622,9 @@ def _read_run(
                         msg["live"] = "\n".join(live)[-4000:]
                         keep_place()
                     store.save_soon(tid)
+        elif ev.get("type") == "board.refusal" and not quiet:   # cloud_runner.py: what held the account's cloud tasks
+            from . import cloudcensus
+            cloudcensus.record(tid, ev)
         elif ev.get("type") == "board.cloud-stopped":
             with store.lock:
                 msg["remoteCancelConfirmed"] = ev.get("remote_cancel_confirmed") is True
@@ -2320,8 +2330,10 @@ def can_steer(tid, t, m=None):
     return steer.can_steer(tid, t, m)
 
 
-def stop_run(tid):
-    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree."""
+def stop_run(tid, by="user"):
+    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree. A
+    Claude cloud thread's turn runs on in its claude.ai session after the watcher here ends, so the stop goes into the
+    session at once as well (cloud.stop_session), never queued behind the turn it stops."""
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -2343,6 +2355,8 @@ def stop_run(tid):
                 rhand = (parent, s, t.get("reviewKind") or q.get("review") or "review", q.get("answer") or "")
         if p or m or t.get("run") == "running":
             t["stopping"] = True
+        cloud_sid = (str(t.get("cloudSid") or "") if t.get("cloud") and (p or m or t.get("run") == "running")
+                     and cloud.provider(t) == engines.CLAUDE else "")
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2350,6 +2364,9 @@ def stop_run(tid):
         store.save_and_push()
         if rhand[0]:
             reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
+    if cloud_sid:
+        threading.Thread(target=cloud.stop_session, args=(tid, cloud_sid, by), daemon=True,
+                         name=f"cloud-stop-{tid}").start()
     if stop_file and p:
         pid = p.pid
 
@@ -2604,8 +2621,9 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
-        if t.get("status") == "done":        # a closed thread is reopened by its owner, never by an old automatic notice
-            queued = [m for m in queued if m.get("principal") == "user"]
+        if t.get("status") == "done":        # a closed thread is reopened by its owner or by a relayed supervisor order,
+                                             # never by an old automatic notice
+            queued = [m for m in queued if _orders_a_closed_thread(m)]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
         if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
@@ -2615,6 +2633,12 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
                 and float(nxt.get("sweepNext") or 0) <= now_s:
             out.append((tid, nxt))
     return out
+
+
+def _orders_a_closed_thread(m: dict) -> bool:
+    """Only an order may start queued work in a Done thread: the user's own message or a relayed supervisor order."""
+    p = str(m.get("principal") or "")
+    return p == "user" or p.startswith("supervisor:")
 
 
 SWEEP_TRIES = 3                              # starts the sweep tries for one queued message before it asks the user
