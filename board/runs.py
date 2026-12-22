@@ -1615,6 +1615,9 @@ def _read_run(
                         msg["live"] = "\n".join(live)[-4000:]
                         keep_place()
                     store.save_soon(tid)
+        elif ev.get("type") == "board.refusal" and not quiet:   # cloud_runner.py: what held the account's cloud tasks
+            from . import cloudcensus
+            cloudcensus.record(tid, ev)
         elif ev.get("type") == "board.cloud-stopped":
             with store.lock:
                 msg["remoteCancelConfirmed"] = ev.get("remote_cancel_confirmed") is True
