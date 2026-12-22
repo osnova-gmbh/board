@@ -295,6 +295,8 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
     ORCH, reviews and probes are left out: their own fallbacks run on the failed run."""
     with store.lock:
         t = store.state["threads"].get(tid)
+        if t and tid == "ORCH" and tid not in store.procs and t.get("run") != "running":
+            continuity.orch_realign(t)           # an engine the settings left out is not started
         if t and tid == "ORCH" and not t.get("cloud") and continuity.enabled() \
                 and continuity.is_out(continuity.engine_of(t)):
             # the orchestrator on an engine known to be out moves by its own order before the start, not after a

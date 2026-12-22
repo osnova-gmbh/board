@@ -1058,6 +1058,30 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     return True
 
 
+def orch_realign(t: Thread) -> bool:
+    """The orchestrator's engine is not one the settings name (agents, continuity.order): it moves to the first engine
+    of the configured list that is in and installed (else the first that is in; else it stays). True when moved. Under
+    the lock, between runs."""
+    from . import threads
+    listed = agents.orch_engines()
+    cur = engine_of(t)
+    if not listed or t.get("orchListed") == listed or t.get("cloud"):
+        return False                     # nothing is named, or the settings are as when this engine was chosen
+    t["orchListed"] = listed
+    if cur in listed:
+        return False
+    pick = next((e for e in listed if not is_out(e) and not agents.engine_missing(e)), "") \
+        or next((e for e in listed if not is_out(e)), "")
+    if not pick:
+        return False
+    engine, model, bad = agents.pick_engine(pick, None)
+    if bad or threads.change_engine("ORCH", engine, model, source="rule"):
+        return False
+    store.log_decision({"thread": "ORCH", "decision": "orch-engine", "from": cur, "to": engine, "source": "rule",
+                        "reason": f"the settings do not list {cur} for the orchestrator: it runs on {engine}"})
+    return True
+
+
 def decider_chain(failed: str) -> list[str]:
     """The engines the decision engine asks after `failed` ended at its limit: the user's "decider" order as written,
     without the one that failed (so its last engine is asked last, whichever one ran out), skipping engines that are

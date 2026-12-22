@@ -59,8 +59,11 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
     can't move between engines: the next run starts a fresh one on the new engine, which is handed where the thread
     stands and where the earlier agent's history is (runs.start_run). Returns '' when changed, else why not. Under the lock."""
     t = store.state["threads"].get(tid)
-    if not t or tid == "ORCH":
+    if not t:
         return "unknown thread"
+    if tid == "ORCH" and (t.get("cloud") or engine not in agents.OWN_RUNS):
+        return ("the orchestrator runs on this PC, on " + ", ".join(agents.OWN_RUNS)
+                + (": a cloud orchestrator is moved with its cloud setting" if t.get("cloud") else f" (not {engine})"))
     if t.get("kind") == "probe":
         return "a probe runs on the board's probe engine"
     if tid in store.procs or t.get("run") == "running":
@@ -80,6 +83,8 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
         if sid_field:
             t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
+    if tid == "ORCH":
+        t["orchListed"] = agents.orch_engines()       # a choice made now holds until the settings change
     _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
         from . import cloud
@@ -403,7 +408,7 @@ def ensure_orch() -> bool:
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
         "model": "", "effort": "high", "tier": "ultrafast",
-        "steering": True, "created": store.now(),
+        "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
     }
     from . import cloud
     if cloud.orch_where() == "cloud":
