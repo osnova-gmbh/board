@@ -128,7 +128,10 @@ def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[s
     return loaded
 
 
-load_dotenv()
+# BOARD_DOTENV=0: the folder's .env is not read (the test suite sets it, so a live board's own .env in the checkout,
+# such as Staging's BOARD_PAGE_FROM_DISK=1, never changes a test's result; 22 Dec: four page tests failed there only)
+if os.environ.get("BOARD_DOTENV") != "0":
+    load_dotenv()
 
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _FOLDER / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.

@@ -46,6 +46,16 @@ import time
 
 TOOL = "RemoteTrigger"
 ACTIONS = ("create", "list_runs", "get_run_log")
+
+
+def allowed(inp) -> bool:
+    """A call the helper makes: create, the two reads, and switching one trigger off (cloud_runner.switch_off). Any
+    other update (a prompt, a schedule, a repository) never goes through it."""
+    if not isinstance(inp, dict):
+        return False
+    if inp.get("action") == "update":
+        return set(inp) == {"action", "trigger_id", "body"} and inp["body"] == {"enabled": False}
+    return inp.get("action") in ACTIONS
 MODEL = "claude-haiku-5-5"                # the account probe's: the smallest call that still meets the limit
 PROBE = "Reply with the single word ok."
 CALL_TIMEOUT = float(os.environ.get("BOARD_CLOUD_HELPER_CALL_S") or 120)     # one call inside `claude mcp serve`
@@ -413,8 +423,9 @@ def handle(sock, key, tool, acct, gate):
             answer = {"ok": False, "sent": False, "why": "this caller does not have the helper's key"}
         elif request.get("op") == "call":
             inp = request.get("input")
-            if not isinstance(inp, dict) or inp.get("action") not in ACTIONS:
-                answer = {"ok": False, "sent": False, "why": "only " + ", ".join(ACTIONS) + " go through the helper"}
+            if not allowed(inp):
+                answer = {"ok": False, "sent": False,
+                          "why": "only " + ", ".join(ACTIONS) + " and switching a trigger off go through the helper"}
             elif not (entered := gate.enter()):
                 answer = {"ok": False, "sent": False, "why": "the helper is ending with its board"}
             else:
