@@ -71,11 +71,14 @@ class Claude:
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
             summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's): read-only tools, no saved session, no MCP servers. Returns (final
-        text, info): info has secs, cost_usd, and usage_limit and error when it failed."""
-        from .. import limits, usage      # (here: these import the board's runs, which import the drivers)
+        text, info): info has secs, cost_usd, and usage_limit and error when it failed. A model the account refuses is
+        asked for once: the same call goes to the one before it (config.claude_in)."""
+        from .. import continuity, limits, usage      # (here: these import the board's runs, which import the drivers)
         # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
         if summary_thread is not None:
             model = agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5"
+        model = config.claude_in(model)
+        if summary_thread is not None:
             args = self.summary_args(model, config.per_kind("effort", "summary", "low"))
         else:
             args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
@@ -87,7 +90,7 @@ class Claude:
         call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
         env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
-        recorded_use = False
+        recorded_use = refused = False
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -104,6 +107,10 @@ class Claude:
                 recorded_use = True
             if not out.get("is_error"):
                 final = (out.get("result") or "").strip()
+            elif continuity.classify("claude", str(out.get("result") or "")).get("kind") == "model":
+                refused = True
+                with store.lock:
+                    continuity.refuse_claude(model)
             if out.get("total_cost_usd") is not None:
                 info["cost_usd"] = out["total_cost_usd"]
             # the account's usage limit comes as the reply itself ("You've hit your 5-hour limit · resets 4:30am"): it is
@@ -123,6 +130,8 @@ class Claude:
         if not recorded_use:
             outcome = "limit" if info.get("usage_limit") else ("error" if info.get("error") else "empty")
             usage.record_call_end(call_id, kind, facts, outcome=outcome, reason=str(info.get("error") or ""), thread=summary_thread or "")
+        if refused and config.claude_in(model) != model:
+            return self.ask(prompt, cwd, effort=effort, model=model, summary_thread=summary_thread)
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

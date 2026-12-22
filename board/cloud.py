@@ -30,7 +30,7 @@ SKILL_PLUGINS: dict[str, dict[str, str]] = {
     "board": {"marketplace": "board-skills", "check": "board:audit-board", "env": "BOARD_BOARD_PLUGIN"},
 }
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
-KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
+KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudNamed", "cloudEnv", "cloudSkills",
         "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills", "cloudEffort")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
@@ -303,6 +303,8 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             return "not a GitHub repository: " + ", ".join(bad[:3])
         t["cloudRepos"] = [github_url(u) for u in extra]
     if on:
+        if pick:
+            t["cloudNamed"] = True             # somebody's choice, not the board's: it is kept (continuity.keep_named)
         if not pick and not t.get("cloud") and not t.get("cloudPick"):
             # no model named: the one a local run would take by the thread's size (agents.claude_route; small and
             # medium Sonnet, the rest Opus: a session keeps its model, so "Opus plans, Sonnet executes" is Opus here),
@@ -339,14 +341,26 @@ def spelled(m: Any) -> str:
 
 
 def model(t: dict[str, Any]) -> str:
-    """The model of the thread's cloud session: the one the user picked for the cloud, else the thread's own, else Opus."""
+    """The model of the thread's cloud session: the one the user picked for the cloud, else the thread's own, else the
+    board's (agents.claude_default)."""
     if provider(t) == CODEX:
         from .engines import codex_cloud
         return codex_cloud.model(t)
     if provider(t) == ANTIGRAVITY:
         from .engines import antigravity_cloud
         return antigravity_cloud.model(t)
-    return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
+    from . import agents
+    return spelled(t.get("cloudPick")) or spelled(t.get("model")) or agents.claude_default()
+
+
+def off_refused(t: dict[str, Any]) -> bool:
+    """The account refuses the thread's Claude model: its next session gets the one before it (config.claude_in). A
+    session keeps its model, so the thread keeps this one too, as its pick. True when it changed."""
+    now = config.claude_in(model(t))
+    if now == model(t):
+        return False
+    t["cloudPick"] = now
+    return True
 
 
 PROVIDERS = (CLAUDE, CODEX, ANTIGRAVITY)

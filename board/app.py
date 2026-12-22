@@ -393,7 +393,8 @@ def main() -> None:
             store.log_decision({"thread": _tid, "decision": "go-ahead-taken-back", "source": "rule", "classes": _gone,
                                 "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
                                           "it out or ask about it"})
-    from . import parked
+    from . import comeback, parked
+    comeback.begin()                             # an engine marked out before this start keeps its threads until it is probed
     parked.recover(probe=False, start=False)     # before the watches: the parked threads' old endings, today's handling
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
     for _tid, _m, _pid, _log in store.REATTACH:  # runs an older board started: their bridge still writes request files
@@ -410,7 +411,7 @@ def main() -> None:
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
-    from . import comeback, quota
+    from . import quota
     orch.WATCHES.append(quota.tick)
     orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again

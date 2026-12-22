@@ -333,8 +333,11 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
             moved_on = True
         if moved_on:
             t.pop("limit", None)
-        elif tid not in store.procs and (str(lim.get("until") or "") <= now or continuity.outage_back(lim, now)):
-            out.append((tid, dict(lim)))        # (an outage wait also ends once an engine of its order is in again)
+        elif tid not in store.procs and (str(lim.get("until") or "") <= now or continuity.outage_back(lim, now)
+                                         or (lim.get("prestart") and continuity.proven_in(str(lim.get("engine") or "")))):
+            # an outage wait also ends once an engine of its order is in again; a wait for one engine's reset once a run
+            # or a probe on it worked
+            out.append((tid, dict(lim)))
     return out
 
 

@@ -46,7 +46,7 @@ class Cloud:
         """The user's "run in the cloud": cloud_runner.py puts the message into the thread's cloud session (a new one, told
         where the thread stands, on its first cloud run) and writes its replies out as Claude's lines. Raises RuntimeError
         when the thread's folder has no GitHub repository to clone into the session."""
-        from .. import cloud
+        from .. import cloud, store
         tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
         if cloud.provider(t) == "codex":
             from . import codex_cloud
@@ -55,6 +55,10 @@ class Cloud:
             from . import antigravity_cloud
             return antigravity_cloud.plan_run(ctx)
         known = cloud.session(t)
+        if not known and cloud.off_refused(t):         # (t is this run's copy: the thread keeps the model too)
+            with store.lock:
+                cloud.off_refused(store.state["threads"][tid])
+            known = cloud.session(t)
         start = self.handover(t, tid) + MESSAGE_MARK
         if not known:
             text = start + text
