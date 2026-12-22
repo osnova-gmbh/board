@@ -50,13 +50,41 @@ def attach(stage, sid, now, since=70):
     return stage.run(text="Continue where you stopped.", session=sid, attach_since=iso(now - since))
 
 
+def replace_session(stage, sid, evs):
+    """Rewrite a session while runs read it: a reader sees the old file or the new one, never half of one. Windows
+    refuses the replace while a reader has the file open for a moment."""
+    target = stage.dir / "fake"
+    fake_claude.save_session({"dir": str(target)}, sid + ".next", {"events": evs})
+    source = fake_claude.session_file({"dir": str(target)}, sid + ".next")
+    end = time.monotonic() + 10
+    while True:
+        try:
+            os.replace(source, fake_claude.session_file({"dir": str(target)}, sid))
+            return
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.05)
+
+
 def test_one_server_serves_every_run_and_each_gets_only_its_own_session(stage):
     stage.helper()
     now = time.time()
     sids = [f"session_many{k}" for k in range(6)]
-    for k, sid in enumerate(sids):
-        session(stage, sid, working_session(sid, now, 8 + k))
+    # Each session finishes only once its run reads it. Six runners and the helper took 15 s to start on the Windows
+    # nightly (22 Dec 2026): sessions timed from the test's start were over before the first read, and each run saw its
+    # answer at once (2 reads a run instead of a read every round).
+    for sid in sids:
+        session(stage, sid, working_session(sid, now, 3600)[:2])
     runs = [attach(stage, sid, now) for sid in sids]
+
+    def read_once():
+        return {json.loads(r["text"])["session_id"] for r in stage.records("mcp-call") if r["action"] == "get_run_log"}
+
+    wait_for(lambda: read_once() >= set(sids), 120, "every run reading its session")
+    first = time.time()
+    for k, sid in enumerate(sids):
+        replace_session(stage, sid, working_session(sid, now, first - now + 3 + k))
     for sid, p in zip(sids, runs, strict=True):
         seen = events(p, 180)
         assert seen[-1]["type"] == "result", said(p)[-2000:]
