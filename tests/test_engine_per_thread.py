@@ -288,8 +288,13 @@ class NewThreadDefaults(Base):
         t = self.thread(post("/api/threads/new", {"first_message": "Do it."}))
         self.assertEqual(t["cwd"], str(b))
 
-    def test_an_agent_still_names_its_folder(self):
-        code, out = post("/api/threads/new", {"first_message": "Do it."}, user=False)
+    def test_an_agent_naming_no_folder_gets_its_own_scratch_folder(self):
+        t = self.thread(post("/api/threads/new", {"first_message": "Do it."}, user=False))
+        self.assertEqual(t["cwd"], str(config.DATA / "scratch" / t["id"]))
+        self.assertTrue(pathlib.Path(t["cwd"]).is_dir())
+
+    def test_an_agent_naming_a_missing_folder_is_refused(self):
+        code, out = post("/api/threads/new", {"first_message": "Do it.", "cwd": str(TMP / "nowhere")}, user=False)
         self.assertEqual(code, 400)
         self.assertIn("cwd", out["error"])
 
