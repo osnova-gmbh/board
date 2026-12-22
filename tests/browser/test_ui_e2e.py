@@ -523,8 +523,8 @@ def test_board(tmp_path):
     threads = state["threads"]
     work = tmp_path / "work"
     work.mkdir()
-    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True)
-    threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
+    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True, title="Validate migration 512 against the archived reports")
+    threads["T512"]["hold"] = {"by": "orchestrator", "why": "waits for the judge"}      # a flow hold: bulk resume lifts it
     threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     threads["T514"]["waitFor"] = {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": "2099-01-01T00:00:00Z"}],
                                   "set": threads["T514"]["updated"]}

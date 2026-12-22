@@ -503,13 +503,33 @@ def _record_steps(repo, steps, prs, now):
         events.record_event(owner, "pr-recovery", line, "soon")
 
 
+def _note_rest(repo, w, prs, steps, now, text):
+    """The sweep cannot act on these pull requests now: every one it has no step for yet gets this one (a stuck step
+    an earlier sweep recorded stays), so an early exit never leaves a pull request without a step."""
+    from . import ciwatch
+    with store.lock:
+        kept = {k for k, v in ciwatch.box().get("prNext", {}).items() if v.get("stuck")}
+    for pr in prs:
+        key = f"{repo}#{pr['number']}"
+        if key in steps or key in kept:
+            continue
+        owner = ciwatch._owner(w, pr["number"], pr["branch"]) if pr.get("branch") else ""
+        _note(steps, key, owner, text)
+    _record_steps(repo, steps, prs, now)
+
+
 def sweep(repo, w, prs, now):
     from . import ciwatch
-    if not enabled() or not own(repo):
+    if not enabled():
+        _note_rest(repo, w, prs, {}, now, "the sweep is off (CI watch off or the orchestrator on hold): nothing acts until it is on")
+        return
+    if not own(repo):
+        _note_rest(repo, w, prs, {}, now, "not a repository the board acts in: its pull requests are left to their authors")
         return
     refresh_bindings(repo, {int(pr.get("number") or 0) for pr in prs})
     meta = ghcalls.rest("ciwatch", f"repos/{repo}") if prs else None
     if prs and (not isinstance(meta, dict) or not meta.get("default_branch")):
+        _note_rest(repo, w, prs, {}, now, "GitHub's data for the repository could not be read: the sweep looks again at the next look")
         return
     default_branch = str((meta or {}).get("default_branch") or "")
     target_branch = _target_branch(repo, str(w.get("cwd") or ""), default_branch, prs) if prs else ""
@@ -615,6 +635,7 @@ def sweep(repo, w, prs, now):
                 continue
             turns[repo] = start + i + 1
         if not own(repo):
+            _note_rest(repo, w, prs, steps, now, "not a repository the board acts in: its pull requests are left to their authors")
             return
         if not w["cwd"]:
             w["cwd"] = cloud_folder(repo)

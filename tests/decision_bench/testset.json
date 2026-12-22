@@ -202,8 +202,8 @@
   "task": "message",
   "label": "question",
   "src": "user message",
-  "en": "Is the repository deployed on Hetzner or not? Nothing you say confirms that.",
-  "de": "Ist das Repository auf Hetzner deployt oder nicht? Nichts von dem, was du sagst, bestätigt das.",
+  "en": "Is the repository deployed on a VPS or not? Nothing you say confirms that.",
+  "de": "Ist das Repository auf einem VPS deployt oder nicht? Nichts von dem, was du sagst, bestätigt das.",
   "de_is_real": false
  },
  {

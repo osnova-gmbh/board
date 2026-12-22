@@ -260,9 +260,14 @@ def test_pinned_checkout_fragment_lands_on_exactly_the_commit(tmp_path):
 
 def test_provider_calls_live_in_one_adapter_file():
     folder = ROOT / "deploy/vps"
-    assert not (ROOT / "deploy/hetzner").exists()
-    assert (folder / "hetzner.py").is_file() and "hcloud" in (folder / "hetzner.py").read_text()
+    files = [path for path in folder.iterdir() if path.is_file() and path.suffix == ".py"]
+    adapters = [path for path in files if "hcloud" in path.read_text()]
+    assert len(adapters) == 1, [path.name for path in adapters]
+    adapter = adapters[0]
+    name = adapter.stem
+    assert not (ROOT / "deploy" / name).exists()
     for path in folder.iterdir():
-        if path.name != "hetzner.py" and path.is_file():
-            assert "hcloud" not in path.read_text().lower().replace("hcloud-use-token", ""), path.name
-            assert "hetzner" not in path.read_text().lower().replace("hetzner.py", "").replace('"hetzner"', ""), path.name
+        if path != adapter and path.is_file():
+            text = path.read_text().lower()
+            assert "hcloud" not in text.replace("hcloud-use-token", ""), path.name
+            assert name not in text.replace(adapter.name, "").replace(f'"{name}"', ""), path.name
