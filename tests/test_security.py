@@ -24,6 +24,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import agents, app, config, permissions, runs, store, threads, web
+sys.path.insert(0, str(HERE / "tests"))
+import brief_fill  # noqa: E402
 assert config.DATA == TMP, "tests must never touch the real data folder"
 from http.server import ThreadingHTTPServer
 
@@ -266,7 +268,8 @@ class HeldThreads(Server):
     Its first message stays marked as an agent's. Only the user's click starts or discards a thread an older board held."""
 
     def new(self, cookie=None, **kw):
-        body = {"title": "fix the parser", "goal": "parser tests pass", "cwd": str(TMP), "first_message": "Fix it.", **kw}
+        body = brief_fill.fill({"title": "fix the parser", "goal": "parser tests pass", "cwd": str(TMP),
+                                "first_message": "Fix it.", **kw})
         st, out, _ = self.req("POST", "/api/threads/new", body, cookie=cookie)
         return st, json.loads(out)
 

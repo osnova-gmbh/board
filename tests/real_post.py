@@ -23,6 +23,9 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import brief_fill  # noqa: E402
+
 _CLIENT = r"""
 import json, sys
 from http.client import HTTPConnection
@@ -117,7 +120,12 @@ def poster(web, *, cookie=True, origin=True):
 
     session["cookie"] = (request("/login")[2].get("Set-Cookie") or "").split(";", 1)[0]
 
-    def post(path, body, **kw):
+    def post(path, body, brief=True, **kw):
+        # an agent's (or any non-page) /api/threads/new body is a brief: what the test leaves out is filled in
+        # (tests/brief_fill.py); brief=False sends it as it is, for a test about the brief itself
+        page = kw.get("cookie", not kw.get("agent")) and not kw.get("agent")
+        if brief and not page:
+            body = brief_fill.fill_if_new(path, body)
         code, obj, _ = request(path, body, **kw)
         return code, obj
 

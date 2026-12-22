@@ -48,8 +48,7 @@ A brief is a typed object (board/brief.py): `title`, `first_message`, `engine`, 
 hierarchical) and `cloud` (true/false) are required; optional are `model`, `effort` (low, medium, high, xhigh, max),
 `ultracode` (true/false), `speed` (normal, fast), `goal`, `cwd`, `research`, `repos`, `start_when` and the board's other
 dispatch fields (`local_why`, `cloud_model`, `cloud_env`, `skills`, `pi_model`, `topic`, `follow_up_of`, `otherwise`,
-`where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it; `"cloud": true` for work
-the cloud can't do (no GitHub remote, an engine without a cloud runner) is refused with the reason.
+`where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it.
 
 A Claude thread's model follows its size (`models.<size>`: small and medium Sonnet, large and hierarchical Opus) and
 its effort the model (`effort.<opus|sonnet|haiku>`: Opus medium, Sonnet high, Haiku high). Haiku is never chosen by

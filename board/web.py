@@ -2548,12 +2548,12 @@ class H(BaseHTTPRequestHandler):
             # a brief (the orchestrator's, a supervisor's through the relay, any agent's) is a typed object with title,
             # first_message, engine, size and cloud (board/brief.py); the page's own form sends the user's message and
             # the board fills in the rest
+            if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
+                return (403, {"error": "only the orchestrator and the user create cloud threads"})
             if not self._authed:
                 why = brief.check(body)
                 if why:
                     return (400, {"error": why})
-            if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
-                return (403, {"error": "only the orchestrator and the user create cloud threads"})
             # The page's form needs only the first message: the title comes from its first line, the goal from its words, and the
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
@@ -2572,17 +2572,16 @@ class H(BaseHTTPRequestHandler):
             asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
             if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):
                 return (400, {"error": "pi_model is for engine pi"})
-            engine, model, why = agents.pick_engine(body.get("engine"), asked)
+            # a brief names its engine; the board's own default is run as before when named (its start reports a
+            # missing program), any other must be on this PC
+            named = body.get("engine")
+            named = None if str(named or "").strip().lower() == agents.threads_engine() else named
+            engine, model, why = agents.pick_engine(named, asked)
             if why:
                 return (400, {"error": why})
             in_cloud = None
             # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
             # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
-            if body.get("cloud") is True and not self._authed:
-                # a brief that says the cloud for work the cloud can't do is told why, not sent there
-                why = cloud.needs_this_pc(cwd, engine)
-                if why:
-                    return (400, {"error": f"cloud is true, but {why}: give \"cloud\": false with \"local_why\""})
             to_cloud, local_why = cloud.place(body.get("cloud"), cwd, engine, body.get("local_why"))
             if to_cloud:
                 # a cloud thread from the start (the form's "runs on", the orchestrator, or the default): set before

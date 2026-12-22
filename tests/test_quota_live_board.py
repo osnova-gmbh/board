@@ -109,7 +109,7 @@ class LiveYellowRed(unittest.TestCase):
         return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if f'"{kind}"' in x]
 
     def test_a_red_run_hands_over_at_its_turn_boundary_and_new_work_goes_to_the_next_engine(self):
-        code, made = self.req("/api/threads/new", {"title": "red live", "goal": "two parts", "cwd": str(self.work),
+        code, made = self.req("/api/threads/new", {"size": "small", "cloud": False, "title": "red live", "goal": "two parts", "cwd": str(self.work),
                                                     "engine": ENGINE, "where": "local",
                                                     "first_message": "Do the first part."})
         self.assertEqual(code, 200, made)
@@ -131,7 +131,7 @@ class LiveYellowRed(unittest.TestCase):
         t = st["threads"][tid]
         self.assertEqual(t["failovers"][0]["kind"], "red")
         # a new thread asked for on the Red engine starts on the next engine of the order
-        code, made2 = self.req("/api/threads/new", {"title": "yellow route", "goal": "g", "cwd": str(self.work),
+        code, made2 = self.req("/api/threads/new", {"size": "small", "cloud": False, "title": "yellow route", "goal": "g", "cwd": str(self.work),
                                                      "engine": ENGINE, "where": "local", "first_message": "hi"})
         self.assertEqual(code, 200, made2)
         _, st = self.req("/api/state")

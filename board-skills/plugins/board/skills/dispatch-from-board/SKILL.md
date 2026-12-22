@@ -61,9 +61,7 @@ Send `POST <base_url>/api/threads/new` with:
   - `Origin: <base_url>` (required on every `POST`; Board rejects mismatches)
   - `Content-Type: application/json`
   - Signed `X-Board-Relay` header for the exact body and path
-- JSON payload, a typed brief: `title`, `first_message`, `engine`, `size` and
-  `cloud` are required; a missing, unknown or wrong-typed field gets a 400 that
-  names it.
+- JSON payload, a typed brief (a missing, unknown or wrong-typed field gets a 400 naming it):
   - `first_message` (required): complete, self-contained task prompt. Require
     real live verification (observable HTTP, disk, CLI, or browser checks rather
     than mock-only sign-off). For code-change tasks, instruct the worker to run
@@ -74,22 +72,14 @@ Send `POST <base_url>/api/threads/new` with:
   - `goal` (optional): concise success summary (inferred if omitted).
   - `cwd` (optional with signed relay; defaults to Board's default folder):
     existing folder path on the Board host when targeting a specific repo.
-  - `cloud` (required): `true` (run in the cloud; supported on `claude`, `codex`,
-    `antigravity`) unless the task requires local PC access: then `false` with
-    `local_why`. Board refuses `true` for work the cloud can't do and says why.
-  - `engine` (required): `"claude"`, `"codex"`, `"antigravity"` or `"pi"` (select an
-    installed cloud-capable engine for cloud work).
-  - `size` (required): `"small"`, `"medium"`, `"large"`, or `"hierarchical"`. For
-    Claude it picks the model: small and medium Sonnet, large and hierarchical Opus.
-  - `model`: optional model identifier for that engine (or `cloud_model` for a
-    cloud-specific override). Haiku (`"haiku"`) is enough for really small work with
-    nothing to get wrong (a status text, a label, a one-line doc fix); it is never
-    picked by size.
-  - `effort`: optional `"low"`, `"medium"`, `"high"`, `"xhigh"` or `"max"`; by
-    default it follows the model (Opus medium, Sonnet high, Haiku high).
-  - `ultracode`: optional boolean, only when the brief asks for it.
-  - `speed`: optional `"normal"` or `"fast"` (Claude's fast mode on local runs).
-    An engine without ultracode or fast mode runs without it; the decision log says so.
+  - `cloud` (required): `true` unless the task needs the PC (`false` + `local_why`).
+  - `engine` (required): `"claude"`, `"codex"`, `"antigravity"` or `"pi"`.
+  - `size` (required): `"small"`, `"medium"`, `"large"`, `"hierarchical"` (Claude:
+    small/medium Sonnet, large/hierarchical Opus).
+  - `model`: optional (or `cloud_model`); `"haiku"` only for really small work with
+    nothing to get wrong (a status text, a label, a one-line doc fix).
+  - `effort` (`low`..`max`), `ultracode` (bool), `speed` (`normal`/`fast`): optional;
+    effort follows the model by default (Opus medium, Sonnet high, Haiku high).
   - `research`: optional boolean (`true` for research/report/review threads so
     Board extracts a digest and recommended follow-up actions).
   - `start_when`: optional list of conditions for deferred dispatch, e.g.:

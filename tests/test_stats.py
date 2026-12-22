@@ -293,6 +293,10 @@ class WhatReachedTheUser(unittest.TestCase):
         self.assertEqual((n["prsOpened"], n["prsMerged"]), (2, 1))
 
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import brief_fill  # noqa: E402
+
+
 class TriageSize(unittest.TestCase):
     class Req(web.H):
         def __init__(self, body):
@@ -311,31 +315,34 @@ class TriageSize(unittest.TestCase):
 
     def test_the_orchestrators_size_is_kept_on_the_thread(self):
         with mock.patch.object(threads.runs, "start_run"), mock.patch.object(store, "save_and_push"):
-            r = self.Req({"first_message": "do it", "cwd": str(TMP), "size": "Medium"})
+            r = self.Req(brief_fill.fill({"first_message": "do it", "cwd": str(TMP), "size": "Medium"}))
             r.do_POST()
             self.assertEqual(r.out[0], 200)
             self.assertEqual(store.state["threads"][r.out[1]["thread"]]["size"], "medium")
-            bad = self.Req({"first_message": "do it", "cwd": str(TMP), "size": "huge"})
+            bad = self.Req(brief_fill.fill({"first_message": "do it", "cwd": str(TMP), "size": "huge"}))
             bad.do_POST()
             self.assertEqual(bad.out[0], 400)
-            none = self.Req({"first_message": "do it", "cwd": str(TMP)})
+            # a brief always gives its size: one without is refused, naming the field, and nothing is made
+            none = self.Req({k: v for k, v in brief_fill.fill({"first_message": "do it", "cwd": str(TMP)}).items()
+                             if k != "size"})
             none.do_POST()
-            self.assertNotIn("size", store.state["threads"][none.out[1]["thread"]])
+            self.assertEqual(none.out[0], 400)
+            self.assertIn("size is required", none.out[1]["error"])
+            self.assertEqual(len(store.state["threads"]), 1)
 
     def test_every_new_work_thread_has_a_size_recorded_or_estimated(self):
         # 13 Dec: 102 of the 135 work threads of the week had no size at all; the stats guessed it on every read
         with mock.patch.object(threads.runs, "start_run"), mock.patch.object(store, "save_and_push"):
-            sized = self.Req({"first_message": "do it", "cwd": str(TMP), "size": "large"})
+            sized = self.Req(brief_fill.fill({"first_message": "do it", "cwd": str(TMP), "size": "large"}))
             sized.do_POST()
             t = store.state["threads"][sized.out[1]["thread"]]
             self.assertEqual((t["size"], "sizeEstimate" in t), ("large", False))
             self.assertNotIn("sizeEstimate", sized.out[1])
-            bare = self.Req({"first_message": "## Task 1\nbuild the parser", "cwd": str(TMP)})
-            bare.do_POST()
-            t = store.state["threads"][bare.out[1]["thread"]]
-            self.assertEqual((t.get("size"), t["sizeEstimate"]), (None, "large"))     # the review gate still sees no size
-            self.assertEqual(bare.out[1]["sizeEstimate"], "large")
-            self.assertIn('give "size"', bare.out[1]["note"])
+            # a thread made without a triage size (the page's form, other routes) gets an estimate; the review gate
+            # still sees no size
+            tid = threads.new_thread("p", "q", str(TMP), "## Task 1\nbuild the parser")
+            t = store.state["threads"][tid]
+            self.assertEqual((t.get("size"), t["sizeEstimate"]), (None, "large"))
             # any other route: a thread made from selected text; reviews and probes are no work threads
             tid = threads.new_thread("x", "y", str(TMP), "rename the button")
             self.assertEqual(store.state["threads"][tid]["sizeEstimate"], "small")

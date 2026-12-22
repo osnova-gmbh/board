@@ -30,7 +30,7 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "cwd": (str, False, None, "an existing folder"),
     "research": (bool, False, None, "true or false"),
     "repos": (list, False, None, "a list of GitHub repositories"),
-    "start_when": (list, False, None, "a list of start conditions"),
+    "start_when": ((list, dict), False, None, "a start condition or a list of them"),
     # the board's other dispatch fields (orchestrator prompt): where it runs, batches, follow-ups, Pi's model
     "local_why": (str, False, None, "why it needs this PC"),
     "cloud_model": (str, False, None, "the cloud session's model"),
@@ -41,6 +41,7 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "follow_up_of": (dict, False, None, "{\"thread\", \"action\"}"),
     "otherwise": (str, False, ("ask", "discard"), "ask or discard"),
     "where": (str, False, None, "where, in plain words"),
+    "via": (str, False, None, "how the message came in"),
 }
 REQUIRED = tuple(k for k, v in FIELDS.items() if v[1])
 
@@ -57,7 +58,8 @@ ENGINE_FEATURES: dict[str, dict[str, Any]] = {
 
 
 def _type_name(kind: Any) -> str:
-    return {str: "a string", bool: "true or false", list: "a list", dict: "an object"}[kind]
+    names = {str: "a string", bool: "true or false", list: "a list", dict: "an object"}
+    return " or ".join(names[k] for k in kind) if isinstance(kind, tuple) else names[kind]
 
 
 def check(body: Any) -> str:

@@ -244,12 +244,6 @@ class Route(unittest.TestCase):
         self.assertEqual(self.post(good_brief(cloud="no"))[0], 400)
         self.assertEqual(store.state["threads"], {})                                  # nothing was made
 
-    def test_cloud_true_for_work_the_cloud_can_t_do_is_refused_with_the_reason(self):
-        code, out = self.post(good_brief(cloud=True))           # TMP has no GitHub remote
-        self.assertEqual(code, 400)
-        self.assertIn("cloud is true, but", out["error"])
-        self.assertIn("local_why", out["error"])
-
     def test_an_engine_without_ultracode_or_fast_mode_runs_without_them_and_says_so(self):
         code, out = self.post(good_brief(engine="codex", ultracode=True, speed="fast"))
         self.assertEqual(code, 200, out)
