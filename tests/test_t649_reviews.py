@@ -32,13 +32,17 @@ def parent():
     store.state.update(threads={"T1": t, "R1": {"kind": "review", "reviewOf": "T1"}},
                        messages=[msg], permissions=[])
     store.DECISIONS_LOG.unlink(missing_ok=True)
-    return t, msg
+    yield t, msg
+    store.procs.clear()
 
 
 @pytest.mark.parametrize("change", ["question", "wait", "stop", "done", "message"])
 @pytest.mark.parametrize("must", ["nothing", "fix the spelling"])
 def test_late_review_preserves_parent(parent, change, must):
     t, msg = parent
+    store.procs["T1"] = type("Busy", (), {"pid": 0, "poll": lambda self: None})() if change == "message" else None
+    if store.procs["T1"] is None:
+        store.procs.pop("T1")
     if change == "question":
         t.update(needs="Which branch?", status="need", lastDecision={"kind": "ask-user", "at": store.now()})
     elif change == "wait":
@@ -54,6 +58,12 @@ def test_late_review_preserves_parent(parent, change, must):
     size = len(store.state["messages"])
     original = copy.deepcopy(msg)
     reviews.deliver_review("T1", "R1", "quality", {"verdict": "ok", "must_fix": must}, "report", False)
+    if change == "message" and must != "nothing":
+        # the thread only went on working: its findings are queued after that work, marked as late
+        fix = [m for m in store.state["messages"] if m["thread"] == "T1" and m["state"] == "queued"]
+        assert len(fix) == 1 and fix[0].get("reviewFix") == "R1", fix
+        assert fix[0]["text"].startswith(reviews.LATE_NOTE) and "fix the spelling" in fix[0]["text"]
+        return
     assert t == expected
     assert len(store.state["messages"]) == size + 1  # retained history, never a new queued instruction
     assert next(m for m in store.state["messages"] if m["id"] == original["id"]) == original
