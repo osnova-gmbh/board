@@ -266,7 +266,7 @@ class Claude:
             args += ["--max-turns", "1"]
         else:
             args += ["--allowedTools", ",".join(tools)]
-        return args + ["--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+        return [*args, "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
 
     def summary_args(self, model: str, effort: str) -> list[str]:
         """The summary call (one turn, no tools, no saved session). The text goes on stdin."""
