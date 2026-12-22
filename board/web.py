@@ -2873,8 +2873,8 @@ class H(BaseHTTPRequestHandler):
                     h = holds.hold_of(t)
                     if not h and not t.get("held"):
                         continue
-                    if wanted_set is None and not (h and h.get("by") == "user"):
-                        continue    # Settings' "Resume all held" (no list) keeps system holds; the Paused tab names its rows
+                    if h and holds.hard_reason(t):
+                        continue    # owner holds, stop orders, customer, production and website threads stay held
                     if not h:
                         # Legacy held proposal (no hold record): release it the way the Waiting tab used to.
                         kind, item = self._prepare_waiting_held_resume(tid, t)

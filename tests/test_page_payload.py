@@ -306,7 +306,7 @@ class Server(unittest.TestCase):
         try:
             with store.lock:
                 store.state["threads"]["T_DONE"] = {"id": "T_DONE", "title": "done", "status": "done", "driver": "board"}
-                store.state["threads"]["T1"]["hold"] = {"by": "user", "why": "stopped", "stop": True}
+                store.state["threads"]["T1"]["hold"] = {"by": "board", "why": "paused by the board"}
             st, done_page = self.req("GET", "/api/threads?tab=done")
             self.assertEqual(st, 200)
             self.assertIn("T_DONE", done_page["threads"])
@@ -328,7 +328,7 @@ class Server(unittest.TestCase):
         runs.start_run = lambda tid, m: started.append(tid)
         try:
             with store.lock:
-                store.state["threads"]["T1"]["hold"] = {"by": "user", "why": "stopped", "stop": True}
+                store.state["threads"]["T1"]["hold"] = {"by": "supervisor:desk", "why": "stopped"}
                 store.state["threads"]["T2"]["hold"] = {"by": "orchestrator", "why": "waits for the judge"}
                 store.state["threads"]["T3"]["hold"] = {"by": "board", "why": "paused by the board"}
             st, res = self.req("POST", "/api/resume-held", {"threads": ["T1", "T2", "T3"]})
