@@ -50,12 +50,15 @@ CONTEXT = ("ASSESSMENT CONTRACT: The recorded user assignment explicitly request
            "completion. Do not prescribe remediation or operational trials merely to turn an adverse finding green.")
 
 
-def _plain(text: str, assignment: bool = False) -> str:
-    # Markdown examples and quotations cannot confer scope. Fenced outside text is dropped only from the user's
-    # assignment: in a report a forged fence would hide a change, a missing report or a readiness claim from every check.
-    if assignment:
-        text = re.sub(r"(?s)<<UNTRUSTED\b[^\n]*>>.*?<<END\b[^\n]*>>", "", text)
+def _plain(text: str) -> str:
+    # Markdown examples and quotations cannot confer scope.
     return textrules._unquoted_text(text).replace("**", "").replace("__", "")
+
+
+def _assignment_text(text: str) -> str:
+    # Fenced outside text is dropped only from the user's assignment: in a report a forged fence would hide a change,
+    # a missing report or a readiness claim from every check.
+    return _plain(re.sub(r"(?s)<<UNTRUSTED\b[^\n]*>>.*?<<END\b[^\n]*>>", "", text))
 
 
 def _raw(text: str) -> str:
@@ -89,7 +92,7 @@ def permitted(tid: str, answer: str = "", note: str = "") -> bool:
     for m in messages:
         if not grants._mine(m):
             continue
-        task = _plain(str(m.get("text") or ""), assignment=True)
+        task = _assignment_text(str(m.get("text") or ""))
         if m is not messages[0] and re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", task):
             continue
         if not READ_ONLY.search(task) or not ADVERSE_ALLOWED.search(task):
@@ -173,7 +176,7 @@ def not_finished(tid: str, answer: str, note: str = "") -> str:
     if MISSING.search(_raw(answer + "\n" + note)) or MISSING_EVIDENCE.search(_delivery_text(answer + "\n" + note)):
         return "assessment still names missing deliverables or unsupported evidence"
     original = str(_assignment_messages(tid)[0].get("text") or "")
-    assignment = _plain(original, assignment=True)
+    assignment = _assignment_text(original)
     requested = REPORT_COUNT.search(assignment)
     if requested:
         def count(match: re.Match[str]) -> int:

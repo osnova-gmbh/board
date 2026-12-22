@@ -62,3 +62,26 @@ class AssessmentReports(StateCase):
         self.report(long, EIGHT)
         self.assertEqual(self.assessments.not_finished('T1', long), "")
         self.assertGreater(len(long), 20000)
+
+    def test_eight_of_eight_reports_settle_once_and_stay_settled_after_a_reload(self):
+        answer = claim(NAMES)
+        self.report(answer, EIGHT)
+        t = self.store.state['threads']['T1']
+        msg = self.store.state['messages'][-1]
+        first = self.assessments.not_finished('T1', answer)
+        self.assertEqual(first, "")
+        self.assertEqual(self.assessments.not_finished('T1', answer), first)  # a second check counts nothing again
+        result = self.engine_decisions.apply_decision('T1', t, msg, self.textrules.parse_summary(answer),
+            self.textrules.parse_decision('DECISION: complete\nREASON: eight reports delivered'), self.store.now())
+        self.assertEqual(result, 'complete', t.get('lastDecision'))
+        self.store.save_and_push()
+        self.store.flush()
+        saved = self.db.SqliteBoardStore(self.data / 'board.db').read_state()
+        self.assertTrue(saved['threads']['T1']['complete'])
+        self.assertEqual(len(saved['messages']), 1)
+        self.store.state.clear()
+        self.store.state.update(saved)  # the check now reads only what was saved
+        self.assertEqual(self.assessments.not_finished('T1', saved['messages'][0]['answer']), "")
+        self.assertTrue(self.assessments.delivered('T1', answer))
+        self.assertEqual(sum(1 for d in self.decisions() if d.get('decision') == 'complete'), 1)
+        self.assertFalse(any(d.get('decision') == 'continue' for d in self.decisions()))
