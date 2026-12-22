@@ -256,10 +256,30 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     return eng, m, ""
 
 
+SPEEDS = ("normal", "fast")
+# Claude's fast mode (--settings "fastMode"): Claude Code runs it on these models only; any other runs at normal speed
+CLAUDE_FAST_MODELS = ("claude-opus-5-5", "claude-fable-5-2")
+
+
+def thread_speed(t: dict[str, Any]) -> str:
+    """normal or fast: the brief's "speed", else normal on every engine (the owner's decision, 22 Dec: fast only when a
+    brief asks for it; it replaces the 3 Dec "every Codex agent on ultrafast"). New threads get no "tier"; an older
+    Codex thread keeps the "ultrafast" (or "fast") it has saved. "tier" was only ever Codex's: on another engine it
+    never turns fast on (Claude's fast mode costs usage credits)."""
+    speed = str(t.get("speed") or "").strip().lower()
+    if speed in SPEEDS:
+        return speed
+    saved = str(t.get("tier") or "").strip().lower()
+    return "fast" if t.get("engine") == engines.CODEX and saved in ("ultrafast", "fast") else "normal"
+
+
 def tier_of(t):
-    """Codex speed tier: every Codex agent runs on ultrafast (the user's choice, 3 Dec); "fast" means ultrafast now."""
-    tier = t.get("tier") or "ultrafast"
-    return "ultrafast" if tier == "fast" else tier
+    """Codex's service_tier for the thread's run: ultrafast while it runs fast (thread_speed), '' (none sent) at
+    normal speed. Which models take ultrafast is read from Codex's own model list (config.codex_tiers)."""
+    if thread_speed(t) != "fast":
+        return ""
+    tiers = config.codex_tiers(str(config.codex_model(t) or ""))
+    return "ultrafast" if tiers is None or "ultrafast" in tiers else "priority"
 
 
 _SID: list[str] = []
@@ -620,10 +640,9 @@ def default_effort(tid: str, t: dict[str, Any]) -> str:
 
 
 def triage_size(t: dict[str, Any]) -> str:
-    """The thread's triage size as the routes name it ('' when it has none: an estimate is no triage size). "tiny"
-    (briefly a size of its own) is small."""
+    """The thread's triage size as the routes name it ('' when it has none: an estimate is no triage size)."""
     size = str(t.get("size") or "").strip().lower()
-    return {"normal": "medium", "complex": "hierarchical", "tiny": "small"}.get(size, size)
+    return {"normal": "medium", "complex": "hierarchical"}.get(size, size)
 
 
 def model_family(model: str) -> str:
@@ -653,18 +672,28 @@ def thread_effort(tid: str, t: dict[str, Any]) -> str:
 
 
 def thread_codex_effort(t: dict[str, Any], model: str = "") -> Any:
-    """The effort of a Codex run: codex_effort_large when the model is the one chosen by the work's size for Opus-style
-    work, else the thread's own."""
+    """The effort of a Codex run: the brief's own (ultracode: "ultra", which the brief's check allowed only on a model
+    that advertises it; "briefEffort" marks an effort a brief named, as older threads all carry a written "high"),
+    else codex_effort_large when the model is the one chosen by the work's size for Opus-style work, else the
+    thread's effort or the board's default (high)."""
+    if thread_ultracode(t):
+        return "ultra"
+    if t.get("briefEffort") and t.get("effort"):
+        return t["effort"]
     pick_model, pick_effort = config.codex_pick(t)
     if pick_effort and model == pick_model:
         return pick_effort
     return t.get("effort") or default_effort('', t)
 
 
+CODEX_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")   # model_reasoning_effort
+
+
 def codex_effort(effort: Any) -> str:
-    """An effort as codex model_reasoning_effort takes it (max is Claude's word for Codex's xhigh)."""
+    """An effort as codex model_reasoning_effort takes it: passed through (today's models take max, most take ultra;
+    the model clamps what it lacks), "high" for anything else."""
     e = str(effort or "").strip().lower()
-    return {"max": "xhigh", "ultra": "xhigh"}.get(e, e) or "high"
+    return e if e in CODEX_EFFORTS else "high"
 
 
 def claude_effort(effort: Any) -> str:
@@ -694,7 +723,7 @@ SHELL_WRITES_RAW = r"""\bopen\s*\([^)]*['"][wax]b?\+?['"]|\.write_(text|bytes)\s
 # for really small work. Behind the setting "claude_routing" (false: Opus by default; a
 # thread's own model still wins).
 # A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus (claude_default).
-CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
+CLAUDE_ROUTES = {"tiny": CLAUDE_SONNET, "small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
 CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
                     "that edit, write your plan as a message: the files, the steps, how you will test it, so the rest "
                     "of the work follows it.)")

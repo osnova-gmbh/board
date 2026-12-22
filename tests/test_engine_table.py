@@ -267,7 +267,7 @@ class CodexDriver(unittest.TestCase):
         self.assertTrue(cfg["text"].endswith("\n\nThe user's message:\ndo the thing"))
         self.assertTrue(any(a.startswith("hooks.PreToolUse=") for a in cfg["gate"]))
         self.assertTrue(cfg["alive"].endswith("codex-gate-alive"))
-        self.assertEqual((cfg["tier"], cfg["effort"]), ("ultrafast", "medium"))   # no size: Opus-style work
+        self.assertEqual((cfg["tier"], cfg["effort"]), ("", "medium"))   # no size: Opus-style work; no speed asked: no service tier
 
     def test_a_read_only_thread_is_never_steerable_and_runs_in_the_read_only_sandbox(self):
         plan = self.plan(self.ctx(steering=True, mode="plan"))

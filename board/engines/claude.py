@@ -175,6 +175,11 @@ class Claude:
         return _version[exe][1]
 
 
+    def fast(self, tid: str, t: dict[str, Any]) -> bool:
+        """The run gets Claude's fast mode: its brief asked for speed fast and its model has one (CLAUDE_FAST_MODELS);
+        on any other model it runs at normal speed and its ledger row says so (args: runNotes)."""
+        return agents.thread_speed(t) == "fast" and agents.claude_model(tid, t) in agents.CLAUDE_FAST_MODELS
+
     def knows_ultracode(self) -> bool:
         """The installed Claude Code takes --effort ultracode; else the run gets xhigh and "ultracode" in --settings."""
         v = self.version()
@@ -230,7 +235,7 @@ class Claude:
         ultra = agents.thread_ultracode(t)
         args = [config.CLAUDE, "-p", "--settings", self.settings(cwd=str(t.get("cwd") or ""), tid=str(tid), run=str(run_id),
                                                                    go_aheads=go_aheads, ultracode=ultra,
-                                                                   fast=t.get("speed") == "fast")]
+                                                                   fast=self.fast(tid, t))]
         if resume and not fork_from and t.get("ccid") and not agents.claude_transcript(t["ccid"]):
             # its conversation was never saved (older review runs) or is gone: resuming it ends the run at once, every time;
             # the run starts a fresh one instead, and the old id stays on record
@@ -244,8 +249,10 @@ class Claude:
         model, effort = agents.claude_model(tid, t), agents.thread_effort(tid, t)
         if ultra and self.knows_ultracode():
             effort = agents.ULTRACODE                # xhigh with ultracode on, and the run's ledger row says so
+        notes = [] if self.fast(tid, t) or agents.thread_speed(t) != "fast" else \
+            [f"speed fast ran as normal: {model} has no fast mode (Claude Code runs it on {', '.join(agents.CLAUDE_FAST_MODELS)})"]
         with store.lock:                             # what the thread's row shows: what its latest run asks for
-            t["runModel"], t["runEffort"] = model, effort
+            t["runModel"], t["runEffort"], t["runNotes"] = model, effort, notes
         args += ["--model", model, "--effort", effort]
         args += ["--output-format", "stream-json", "--verbose",
                  "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",

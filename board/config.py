@@ -242,6 +242,33 @@ def codex_catalog() -> list[str]:
     return [str(m["slug"]) for m in models if isinstance(m, dict) and m.get("slug") and m["slug"] not in CODEX_NOT_WORK]
 
 
+def _codex_model_info(model: str) -> dict[str, Any] | None:
+    """The entry of Codex's own model list (~/.codex/models_cache.json) for one model, or None."""
+    try:
+        models = json.loads((pathlib.Path.home() / ".codex" / "models_cache.json").read_text(encoding="utf-8")).get("models")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return next((m for m in models or [] if isinstance(m, dict) and m.get("slug") == model), None)
+
+
+def _ids(items: Any, key: str) -> set[str] | None:
+    if not isinstance(items, list):
+        return None
+    return {str(x.get(key) if isinstance(x, dict) else x).lower() for x in items if x}
+
+
+def codex_efforts(model: str) -> set[str] | None:
+    """The reasoning efforts the model advertises (its "supported_reasoning_levels"); None when the list doesn't say."""
+    info = _codex_model_info(model)
+    return _ids(info.get("supported_reasoning_levels"), "effort") if info else None
+
+
+def codex_tiers(model: str) -> set[str] | None:
+    """The service tiers the model advertises (its "service_tiers" ids); None when the list doesn't say."""
+    info = _codex_model_info(model)
+    return _ids(info.get("service_tiers"), "id") if info and "service_tiers" in info else None
+
+
 CODEX_MODEL_LARGE = "gpt-6.3-astra"     # Codex's counterpart of Opus work (the orchestrator, reviews, large and hierarchical threads)
 CODEX_EFFORT_LARGE = "medium"
 CODEX_MODEL_SMALL = "gpt-6.1-sol"       # ... and of Sonnet work (small and medium threads)
