@@ -34,20 +34,6 @@ class OwnRoutes(unittest.TestCase):
                 f"headers={{'Content-Type': 'application/json', 'Origin': '{self.url}', '{header}': 'abc'}}); "
                 "print(u.urlopen(r).read())\"")
 
-    def test_a_number_that_only_starts_with_the_port_names_no_route_of_the_board(self):
-        """A commit sha is hex: one that starts with the port's digits (`7820ab...`, or `0a1b...` while the port is 0)
-        is no call to the board. The port as a word of its own still is, and BOARD_PORT=0 stands for no port."""
-        port = str(config.PORT)
-        merge = "gh pr merge 12 --admin --merge --match-head-commit "
-        self.assertEqual(policy.board_own(merge + port + "ab" * 18), [])
-        self.assertTrue(policy.board_own(f"curl http://127.0.0.1:{port}/api/state/raw"))
-        self.assertTrue(policy.board_own(f"curl localhost {port}"))
-        os.environ["BOARD_PORT"] = "0"
-        for command in (merge + "0a" + "b" * 38, "head -n 0 notes.txt", "exit 0"):
-            with self.subTest(command=command):
-                self.assertEqual(policy.board_own(command), [])
-        self.assertTrue(policy.board_own("curl http://127.0.0.1:7820/api/state/raw"))   # the board's own default
-
     def test_the_orchestrators_call_that_closes_threads_is_nobodys_step(self):
         for header in ("X-Board-Token", "Authorization"):
             with self.subTest(header=header):

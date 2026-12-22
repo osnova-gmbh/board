@@ -2,7 +2,6 @@
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 import threading
@@ -122,13 +121,8 @@ def test_standing_sweep(tmp_path):
                 data = "FAILED tests/test_lint.py" if "--log-failed" in args else {"jobs": [{"name": "lint", "conclusion": "failure"}]}
             elif f"repos/{OTHER}/branches/main" in args:
                 data = {"protected": False}
-            elif any(re.fullmatch(r"repos/[\w.-]+/[\w.-]+/pulls/\d+", a) for a in args):
-                data = {"title": "work", "body": "A clean description.", "user": {"login": "owner"}}
-            elif "/commits?" in str(args):
-                listed = direct if other else pulls[int(str(args).split("/pulls/")[1].split("/")[0]) - 1]
-                data = [{"sha": listed["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "work"}}]
             elif f"repos/{REPO}" in args or f"repos/{OTHER}" in args:
-                data = {"default_branch": "main", "visibility": "public"}
+                data = {"default_branch": "main"}
             elif "/compare/" in str(args):
                 data = {"behind_by": 0}
             elif "/files?" in str(args):
@@ -221,14 +215,8 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
                 data = {"protected": True}
             elif f"repos/{REPO}/branches/main" in args:
                 data = {"protected": True}
-            elif any(re.fullmatch(r"repos/[\w.-]+/[\w.-]+/pulls/\d+", a) for a in args):
-                data = {"title": "work", "body": "A clean description.", "user": {"login": "owner"}}
-            elif "/commits?" in str(args):
-                path = next(a for a in args if "/commits?" in a).split("/")
-                listed = next(p for p in pulls_by_repo["/".join(path[1:3])] if p["number"] == int(path[4]))
-                data = [{"sha": listed["headRefOid"], "author": {"login": "owner"}, "commit": {"message": "work"}}]
             elif f"repos/{REPO}" in args or f"repos/{protected_other}" in args:
-                data = {"default_branch": "main", "visibility": "public"}
+                data = {"default_branch": "main"}
             elif "/compare/" in str(args):
                 data = {"behind_by": 0}
             elif "/commits/main/check-runs" in str(args):

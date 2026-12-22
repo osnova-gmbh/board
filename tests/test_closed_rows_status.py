@@ -12,10 +12,10 @@ OLD = '2026-12-18T02:00:00Z'
 class ClosedRows(FullBoard):
     def prepare_seed(self, seed):
         th, msgs = seed['threads'], seed['messages']
-        for tid in ('D1', 'D2', 'D3', 'U', 'H', 'Q', 'P'):
+        for tid in ('D1', 'D2', 'D3', 'D4', 'U', 'H', 'Q', 'P'):
             th[tid] = {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data), 'status': 'need',
                        'run': 'idle', 'updated': OLD}
-        for tid in ('D1', 'D2', 'D3'):
+        for tid in ('D1', 'D2', 'D3', 'D4'):
             th[tid]['status'] = 'done'
         th['T5'].pop('hold')
         th['T5']['status'] = 'done'
@@ -23,6 +23,7 @@ class ClosedRows(FullBoard):
         msgs.append({'id': 'old', 'thread': 'D1', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD})
         msgs.append({'id': 'held1', 'thread': 'D3', 'state': 'held', 'principal': 'board', 'text': 'held notice', 'at': OLD})
         msgs.append({'id': 'del1', 'thread': 'D3', 'state': 'deleted', 'principal': 'board', 'text': 'deleted notice', 'at': OLD})
+        msgs.append({'id': 'order', 'thread': 'D4', 'state': 'queued', 'principal': 'supervisor:claude-desktop', 'text': 'relayed supervisor order', 'at': OLD})
         msgs.append({'id': 'own', 'thread': 'U', 'state': 'queued', 'principal': 'user', 'text': 'owner input', 'at': OLD})
         msgs.append({'id': 'rev', 'thread': 'H', 'state': 'queued', 'principal': 'board', 'text': 'held review', 'at': OLD})
         seed['permissions'].append({'id': 'perm1', 'thread': 'P', 'state': 'waiting', 'tool': 'Bash', 'step': 'ls', 'at': OLD})
@@ -68,6 +69,12 @@ class ClosedRows(FullBoard):
         self.settle()
         self.until(self.snapshot, lambda snap: {m['id']: m for m in snap['messages']}['own']['state'] != 'queued')
         self.assertNotEqual(self.tab_of('U'), 'done')
+
+    def test_a_relayed_supervisor_order_starts_in_a_closed_row_and_a_board_notice_starts_nothing(self):
+        self.settle()
+        self.until(self.snapshot, lambda snap: {m['id']: m for m in snap['messages']}['order']['state'] != 'queued')
+        by_id = {m['id']: m for m in self.snapshot()['messages']}
+        self.assertEqual(by_id['old']['state'], 'queued')            # the old notice in a closed row never started
 
     def test_closed_idle_rows_hold_and_permission_stay_put_across_restart(self):
         self.settle()
