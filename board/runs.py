@@ -1877,6 +1877,9 @@ def _read_run(
                 else:
                     # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
+        # a stop that landed after the reviewer's whole verdict was read (the run's end not yet saved) does not undo
+        # it: the findings are saved and handed back once, as if the stop had come just after (it overwrote them before)
+        kept = not unresolved and reviews.verdict_before_stop(msg, final, errored)
         at_limit = "" if unresolved or msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         src_cloud = cloud.provider(t) if t.get("cloud") else ""
@@ -1905,7 +1908,10 @@ def _read_run(
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         # Pop toCloud BEFORE marking msg finished so a committed finished row is never mutated later.
         to_cloud = bool(msg.pop("toCloud", None) if not store.message_finished(msg) else msg.get("toCloud"))
-        if msg.get("state") == "stopped":
+        if kept:
+            msg["state"], msg["stoppedAfterVerdict"] = "answered", True
+            msg["answer"] = textrules.split_closing(final)
+        elif msg.get("state") == "stopped":
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
                     "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
             msg["answer"] = msg.get("answer") or note
