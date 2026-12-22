@@ -3661,7 +3661,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
 OPEN_ROUTES = (r"(?:send|orch/view|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
-               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard))")
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard|covered))")
 
 
 # What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
