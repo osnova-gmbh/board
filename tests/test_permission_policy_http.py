@@ -7,12 +7,16 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
 
 from fixtures.continuity.stand_in import FAKE, make_python_cli
 from http_board import HTTPBoard, scratch_dir
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from board.policy import PROVIDER_CLI  # noqa: E402  (the VPS provider's CLI, named only in the adapter in deploy/vps)
 
 
 def working_bash():
@@ -564,7 +568,7 @@ print(subprocess.check_output([sys.argv[3], "-c", sys.argv[1]], cwd=sys.argv[2],
 
     def test_model_can_raise_a_user_class_but_cannot_invent_user_authority(self):
         self.reply('STEP: user\nCLASS: spend-big\nREASON: this server costs far more than the limit per step')
-        rid = self.ask('hcloud server create --name big --type ccx63 --image ubuntu-24.04')
+        rid = self.ask(f'{PROVIDER_CLI} server create --name big --type huge --image ubuntu-24.04')
         card = self.settled(rid, 'waiting')
         self.assertEqual(card['policy']['classes'], ['spend-big'])
         self.assertIn('passed this to you', card['policy']['why'])
@@ -608,7 +612,7 @@ class Strict(PermissionBoard):
     preset = 'strict'
 
     def test_strict_keeps_every_step_as_a_user_card(self):
-        for command in (MERGE, OPENAI, 'hcloud server create --name t --type cx22 --image ubuntu-24.04', 'npm run build -- --force'):
+        for command in (MERGE, OPENAI, f'{PROVIDER_CLI} server create --name t --type small --image ubuntu-24.04', 'npm run build -- --force'):
             rid = self.ask(command)
             self.settled(rid, 'waiting')
             self.assertFalse(self.answer(rid)['answered'])

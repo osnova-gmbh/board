@@ -70,7 +70,7 @@ NOT_SETUP = [                        # text, reads, and work on another machine
     "systemctl status docker",
     'ssh root@1.2.3.4 "sudo apt-get install -y docker.io"',
     "ssh root@1.2.3.4 'cd x && sudo systemctl enable docker'",
-    'hcloud server ssh box "sudo systemctl enable docker"',
+    f'{policy.PROVIDER_CLI} server ssh box "sudo systemctl enable docker"',
     "echo '$(sudo apt install x)'",                       # single quotes: only text
     'Get-Content (Join-Path $l "x.log") | Select-String -Pattern "shutdown|(restart)"',
     "ssh root@1.2.3.4 'echo $(sudo apt install x)'",      # runs on that machine
