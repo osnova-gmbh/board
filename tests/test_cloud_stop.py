@@ -61,10 +61,13 @@ class CloudStop(unittest.TestCase):
         self.assertTrue(self.calls.exists(), "the stop never reached a claude process")
         return json.loads(self.calls.read_text(encoding="utf-8"))
 
-    def decisions(self):
-        deadline = time.time() + 10
+    def decisions(self, session):
+        """The cloud-stop lines of this test's session: the stop is logged by its own thread after the send, and
+        earlier tests of this file log lines for other sessions in the same decision log."""
+        deadline = time.time() + 30
         while time.time() < deadline:
-            rows = [d for d in store.recent_decisions("T1", n=50) if d.get("decision") == "cloud-stop"]
+            rows = [d for d in store.recent_decisions("T1", n=50)
+                    if d.get("decision") == "cloud-stop" and d.get("session") == session]
             if rows:
                 return rows
             time.sleep(0.1)
@@ -77,7 +80,7 @@ class CloudStop(unittest.TestCase):
         self.assertEqual(args[0], "-p")
         self.assertEqual(args[1], cloud.STOP_ORDER)
         self.assertEqual(args[2:4], ["--cloud", "session_01TESTSTOP"])
-        rows = self.decisions()
+        rows = self.decisions("session_01TESTSTOP")
         self.assertTrue(rows and rows[-1]["sent"], rows)
         self.assertEqual(rows[-1]["source"], "supervisor:claude-desktop")
         self.assertEqual(store.state["messages"][0]["state"], "stopped")
@@ -95,7 +98,7 @@ class CloudStop(unittest.TestCase):
         (self.dir / "fake_claude.py").write_text(
             'import json, sys\nprint(json.dumps({"ok": False, "error": "cloud session is archived"}))\n', encoding="utf-8")
         self.assertFalse(cloud.stop_session("T1", "session_01GONE", "user"))
-        rows = self.decisions()
+        rows = self.decisions("session_01GONE")
         self.assertTrue(rows and not rows[-1]["sent"], rows)
         self.assertIn("did not reach", rows[-1]["message"])
 
