@@ -2968,7 +2968,7 @@ def thread_of(t: Thread | dict[str, Any] | None) -> str:
     tid = t.get("id")
     if isinstance(tid, str) and tid:
         return tid
-    return next((k for k, v in store.state["threads"].items() if v is t), "")
+    return next((k for k, v in (store.state.get("threads") or {}).items() if v is t), "")
 
 
 def step_resource(req: dict[str, Any], t: Thread | dict[str, Any] | None = None) -> list[str]:
@@ -3004,13 +3004,14 @@ def step_kinds(classes: list[str] | tuple[str, ...] | None, req: dict[str, Any],
 
 
 def _who(req: dict[str, Any]) -> str:
-    """Whose answer a card's record is: "user" (the owner's click or own words), "supervisor:<via>", or "" for the
+    """Whose answer a card's record is: "user" (the owner's click), "supervisor:<via>", or "" for the
     policy's, a rule's and the orchestrator's own (those are no standing decision)."""
     by = str(req.get("by") or "")
     if by.startswith("supervisor:"):
         return by
-    if by == "user-words" or (by in ("", "user") and not req.get("auto")):
-        return "user"
+    if by in ("", "user") and not req.get("auto"):
+        return "user"                                # their click on the card ("user-words" is the engine's reading
+    #                                                  of their words: it carries one run, as before)
     return ""
 
 
@@ -3024,9 +3025,9 @@ def recorded_decisions(t: Thread | dict[str, Any] | None, kinds: list[str] | Non
     if not tid or not t:
         return []
     since = store.ts(t.get(RECORDS_FROM))
-    wrote = store.ts(store.last_user_message(tid, store.state["messages"]).get("at"))
+    wrote = store.ts(store.last_user_message(tid, store.state.get("messages") or []).get("at"))
     out: list[dict[str, Any]] = []
-    for p in store.state["permissions"]:
+    for p in store.state.get("permissions") or []:
         if p.get("thread") != tid or p.get("state") not in ("allowed", "denied") or not (who := _who(p)):
             continue
         at = str(p.get("decidedAt") or p.get("at") or "")
