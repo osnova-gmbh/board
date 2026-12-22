@@ -129,12 +129,18 @@ def _explicit_branch(cfg: dict[str, Any] | None = None) -> str:
     return _valid_branch(settings.get("branch")) if isinstance(settings, dict) else ""
 
 
-def mismatch_text(branch: str, commit: str, tracked: str) -> str:
-    """What the board says when its folder holds another branch than the one it is set to run."""
+def mismatch_text(branch: str, commit: str, tracked: str, running: bool = False) -> str:
+    """What the board says when its folder holds another branch than the one it is set to run: at start (it starts
+    nothing) or, with ``running``, in GET /api/health (the board already runs and keeps serving the code it loaded)."""
     held = f"{branch} ({commit[:7]})" if branch not in ("", "HEAD") else f"no branch, a detached commit ({commit[:7]})"
-    return (f"The board's folder {REPO} holds {held}, but this board is set to run {tracked}: the folder and the "
-            f"code it would serve are not the same branch. Nothing was started. Switch the folder back "
-            f"(git -C {REPO} switch {tracked}) or change the board's branch setting, then start it again.")
+    head = f"The board's folder {REPO} holds {held}, but this board is set to run {tracked}"
+    back = f"git -C {REPO} switch {tracked}"
+    if running:
+        return (f"{head}: the folder and the code this board loaded are not the same branch. It keeps serving the code "
+                f"it started with and will not update. Switch the folder back ({back}) or change the board's branch "
+                f"setting, then restart it.")
+    return (f"{head}: the folder and the code it would serve are not the same branch. Nothing was started. Switch the "
+            f"folder back ({back}) or change the board's branch setting, then start it again.")
 
 
 def folder_mismatch() -> str:
@@ -1030,7 +1036,7 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "folder": folder[:7],
         "github": remote[:7],
         "branch": branch,
-        "branchMismatch": mismatch_text(branch, folder, tracked) if wrong else "",
+        "branchMismatch": mismatch_text(branch, folder, tracked, running=True) if wrong else "",
         "dirty": dirty,
         "selfUpdateMode": effective_mode,
         "selfUpdateBranch": tracked,
