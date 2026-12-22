@@ -655,7 +655,7 @@ def docker_leftovers(ctx: Ctx, dry: bool) -> dict[str, Any]:
     cache = next((r for r in _json_lines(text) if r.get("Type") == "Build Cache"), None) if code == 0 else None
     reclaim = size_bytes(str((cache or {}).get("Reclaimable") or "0"))
     if reclaim >= 100 * MB:
-        item = {"do": "prune unused build cache", "target": f"unused for {BUILD_CACHE_UNTIL}",
+        item = {"do": "prune unused build cache", "target": f"unused for {BUILD_CACHE_UNTIL}", "bytes": reclaim,
                 "why": f"{reclaim / GB:.1f} GB of build cache no build uses (some of it may be newer than a day and stays)"}
         act(ctx, res, dry, item, functools.partial(_docker_prune, host))
     return res
