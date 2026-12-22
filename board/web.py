@@ -23,7 +23,7 @@ from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
@@ -169,10 +169,10 @@ VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/control"}
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
-              "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, /api/control, "
+              "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, /api/control, "
               "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
@@ -2169,7 +2169,10 @@ class H(BaseHTTPRequestHandler):
         if isinstance(admission, dict):
             return self._json(409 if admission.get("error") else 200, admission)
         try:
-            code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
+            try:
+                code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
+            except threads.Draining as exc:      # the fleet tool drained this board: no new thread (docs/fleet.md)
+                code, result = 409, {"error": str(exc)}
             repository.finish(admission, result if code == 200 else None)
         except OSError:
             return self._json(503, {"error": "capacity_unavailable"})
@@ -2626,7 +2629,15 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return (400, {"error": "size is small, medium, large or hierarchical"})
+                return (400, {"error": "size is tiny, small, medium, large or hierarchical"})
+            # the brief's own reasoning effort and ultracode (missing: the size's, from the settings; agents.thread_effort)
+            teffort = str(body.get("effort") or "").strip().lower()
+            if teffort and teffort not in (*agents.CLAUDE_EFFORTS, agents.ULTRACODE):
+                return (400, {"error": "effort is low, medium, high, xhigh, max or ultracode"})
+            if body.get("ultracode") not in (None, True, False):
+                return (400, {"error": "ultracode is true or false"})
+            ultracode = body.get("ultracode") is True or teffort == agents.ULTRACODE
+            teffort = "" if teffort == agents.ULTRACODE else teffort
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -2656,6 +2667,12 @@ class H(BaseHTTPRequestHandler):
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
             fup = body.get("follow_up_of")
+            if fup and isinstance(first, str):
+                # a follow-up's pull request goes to the repository's integration branch (staging, where it has one),
+                # never straight into main (board/openwork.py)
+                base_line = openwork.follow_up_line(cwd)
+                if base_line and base_line not in first:
+                    first = first.rstrip() + "\n\n" + base_line
             if batch or fup:
                 def made(new: str) -> None:              # under the lock, before the first run: a batch with no topic
                     if batch:
@@ -2666,6 +2683,7 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     effort=teffort, **({"ultracode": True} if ultracode else {}),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
@@ -2684,8 +2702,8 @@ class H(BaseHTTPRequestHandler):
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
                 return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
-                                        "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
-                                                "or hierarchical) with every new thread"})
+                                        "note": f"no size given: estimated as {est}; give \"size\" (tiny, small, medium, "
+                                                "large or hierarchical) with every new thread"})
             return (200, {"ok": True, "thread": tid, **placed})
         raise ValueError("unknown inbox operation")
 
@@ -2695,6 +2713,14 @@ class H(BaseHTTPRequestHandler):
             # anyone may record it the first time, the user and the orchestrator may change one
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
                                          replace=self._page_or_supervisor() or self._agent() == "ORCH")
+            return self._json(code, out)
+        if self.path == "/api/threads/covered":
+            # an open item of a thread's report that an open thread or pull request already does: no follow-up thread
+            # is made, its owner hears of it (board/openwork.py)
+            if not self._may_orchestrate("hand a covered item to its owner at"):
+                return self._json(403, {"error": "only the orchestrator and the user hand items to their owner"})
+            code, out = openwork.cover(str(body.get("thread") or ""), str(body.get("item") or ""),
+                                       str(body.get("owner") or ""), str(body.get("why") or ""), self._creator())
             return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the

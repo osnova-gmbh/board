@@ -992,6 +992,8 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     # not done is not asked for), and the classes the engine itself named for it
     text = ". ".join([d.get("ask_user") or "", *[str(o.get("text") or "") for o in d.get("options") or []]])
     theirs = [c for c in dict.fromkeys([*declared, *useronly.affirmed(text, pol, declared)]) if policy.tier(c, pol) == policy.U]
+    if not theirs and useronly.names_listed_system(text, pol):
+        return ""         # work into a system on the production list is always the user's to send: the question goes to them (T1853)
     if not theirs:
         return "it names no step or choice the policy keeps for the user" + (
             f" (its class: {', '.join(declared)}, which the policy gives to the orchestrator or the agent)" if declared else "")
@@ -1863,6 +1865,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if kind == "continue":
         with store.lock:
             need = {} if not message or GENERIC.match(message) else grants.missing(preview, message, declared)
+        if not need and message and not GENERIC.match(message) and useronly.names_listed_system(message, policy.load()):
+            need = {"production": "a system on the production list"}        # the one hard limit, whatever the preset (T1853)
+            reason += " · it sends work into a system on the production list"
         if need:
             # B8: send the thread the part it may do; the step only the user may approve becomes a precise question
             with store.lock:

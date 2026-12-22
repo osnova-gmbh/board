@@ -6,6 +6,7 @@ argument or a file in the repository."""
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -73,9 +74,23 @@ def server_exists(name: str) -> bool:
     return name in {s["name"] for s in hc("server", "list", want_json=True) or []}
 
 
-def create_server(name: str, size: str, location: str, ssh_key: str, firewall: str, user_data: str | None) -> None:
-    """Raises RuntimeError when this location cannot take the machine (the caller tries the next one)."""
-    hc("server", "create", "--name", name, "--type", size, "--image", "ubuntu-24.04", "--location", location,
+MANAGED_SELECTOR = "managed-by=board-deploy,role=board"   # the labels create_server puts on every machine it makes
+
+
+def _require_managed(name: str) -> None:
+    """Refuse to snapshot or delete a server this deployment did not make: the name alone could match any server in the
+    project, so it must also carry both labels create_server sets."""
+    managed = {s["name"] for s in hc("server", "list", "--selector", MANAGED_SELECTOR, want_json=True) or []}
+    if name not in managed:
+        raise RuntimeError(f"server {name} lacks the labels {MANAGED_SELECTOR}: not made by the board's deployment, "
+                           "refusing to touch it")
+
+
+def create_server(name: str, size: str, location: str, ssh_key: str, firewall: str, user_data: str | None,
+                  image: str | None = None) -> None:
+    """Raises RuntimeError when this location cannot take the machine (the caller tries the next one). image: a
+    snapshot id from snapshot_server(); the stock Ubuntu image when empty."""
+    hc("server", "create", "--name", name, "--type", size, "--image", image or "ubuntu-24.04", "--location", location,
        "--ssh-key", ssh_key, "--firewall", firewall, *(["--user-data-from-file", user_data] if user_data else []),
        "--label", "role=board", "--label", "managed-by=board-deploy")
 
@@ -88,3 +103,37 @@ def firewall_applied(name: str, firewall_id: int) -> bool:
 
 def server_ip(name: str) -> str:
     return hc("server", "ip", name)
+
+
+def _snapshot_ids(name: str) -> set[int]:
+    images = hc("image", "list", "--type", "snapshot", "--selector", f"snapshot-of={name}", want_json=True) or []
+    return {int(i["id"]) for i in images if "id" in i}
+
+
+def snapshot_server(name: str, description: str) -> str:
+    """Take a snapshot image of the server and return its id. The snapshot carries the label snapshot-of=<name>: when the
+    CLI's text names no id, the snapshot with that label that was not there before is the one (so none is left unrecorded). Raises
+    RuntimeError when there is no such server or the provider refuses."""
+    if not server_exists(name):
+        raise RuntimeError(f"no server named {name}")
+    _require_managed(name)
+    before = _snapshot_ids(name)
+    out = hc("server", "create-image", "--type", "snapshot", "--description", description,
+             "--label", f"snapshot-of={name}", "--label", "managed-by=board-deploy", name)
+    found = re.search(r"Image (\d+)", out)
+    if found:
+        return found.group(1)
+    ids = sorted(_snapshot_ids(name) - before)
+    if not ids:
+        raise RuntimeError(f"snapshot of {name}: the provider reported no image id and none is labelled")
+    return str(ids[-1])
+
+
+def delete_server(name: str) -> bool:
+    """Delete the server (it stops billing only when deleted, not when shut down). False when there was none. Raises
+    RuntimeError for a server without the board's labels."""
+    if not server_exists(name):
+        return False
+    _require_managed(name)
+    hc("server", "delete", name)
+    return True

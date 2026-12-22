@@ -14,6 +14,12 @@ LINUX = ROOT / "deploy/linux"
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux deployment tools")
 
 
+@pytest.fixture(autouse=True)
+def adapter_file(monkeypatch):
+    """The scripts name no default adapter: these tests run the one adapter file the repository ships."""
+    monkeypatch.setenv("BOARD_VPS_PROVIDER", "hetzner")
+
+
 def test_deployment_sources():
     setup = (LINUX / "setup-server.sh").read_text()
     for path in (LINUX / "setup-server.sh", LINUX / "enable-tailnet.sh"):
@@ -79,7 +85,7 @@ ONE_OFF_KEY = "tskey-auth-kAbC123CNTRL-0123456789abcdefghijklmnop"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
-def fake_cli(tmp_path):
+def fake_cli(tmp_path, servers=()):
     """An hcloud stand-in on disk: records every argument list and the firewall rules it was given."""
     key = tmp_path / "key.pub"
     key.write_text("ssh-ed25519 YWJj test")
@@ -97,18 +103,18 @@ responses = {
     ("ssh-key", "list"): [],
     ("firewall", "list"): [],
     ("firewall", "describe"): {"id": 7},
-    ("server", "list"): [],
+    ("server", "list"): SERVERS,
     ("server", "describe"): {"public_net": {"firewalls": [{"id": 7, "status": "applied"}]}},
     ("server", "ip"): "192.0.2.1",
 }
 print(json.dumps(responses.get(tuple(args[:2]))))
-""")
+""".replace("SERVERS", json.dumps([{"name": n} for n in servers])))
     cli.chmod(0o700)
     return key, cli
 
 
-def run_create(tmp_path, *args):
-    key, cli = fake_cli(tmp_path)
+def run_create(tmp_path, *args, servers=()):
+    key, cli = fake_cli(tmp_path, servers)
     env = dict(os.environ, HCLOUD=str(cli), HCLOUD_TOKEN="offline")
     result = subprocess.run([sys.executable, "-I", str(CREATE), "--ssh-key", str(key), *args],
                             cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30)
@@ -151,11 +157,27 @@ def test_admin_ip_still_opens_ssh_to_that_address_only(tmp_path):
     ["--no-public-ssh", "--admin-ip", "8.8.8.8", "--user-data", "x"],
     [],                                                     # neither SSH route
     ["--admin-ip", "10.0.0.1"],
+    ["--admin-ip", "not-an-address"],
 ])
 def test_create_refuses_unreachable_or_contradicting_arguments(tmp_path, args):
     result, calls = run_create(tmp_path, *args)
     assert result.returncode == 2
     assert not any(c[0] in {"server", "firewall"} for c in calls)
+
+
+def test_no_public_ssh_refuses_to_close_ssh_on_an_existing_server(tmp_path):
+    rendered, user_data = render(tmp_path)
+    assert rendered.returncode == 0, rendered.stderr
+    result, calls = run_create(tmp_path, "--no-public-ssh", "--user-data", str(user_data), servers=["board-1"])
+    assert result.returncode == 2
+    assert "already exists" in result.stderr and "--force-close-ssh" in result.stderr
+    assert not any(c[0] == "firewall" or c[:2] == ["server", "create"] for c in calls)
+    (tmp_path / "calls.jsonl").unlink()
+    result, calls = run_create(tmp_path, "--no-public-ssh", "--user-data", str(user_data), "--force-close-ssh",
+                               servers=["board-1"])
+    assert result.returncode == 0, result.stderr
+    assert not any(r.get("port") == "22" for r in json.loads((tmp_path / "rules.json").read_text()))
+    assert not any(c[:2] == ["server", "create"] for c in calls)
 
 
 def test_create_refuses_user_data_that_is_not_filled_in(tmp_path):

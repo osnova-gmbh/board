@@ -16,13 +16,11 @@ import json
 import os
 import re
 import shlex
-import sqlite3
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -39,22 +37,6 @@ _PLACE = re.compile(r"^[a-z]{2,4}\d{1,2}$|^[a-z]{2}-[a-z]+-\d+$|^[a-z]+-dc\d+$")
 _VALUE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
-
-MIGRATION = (
-    """CREATE TABLE IF NOT EXISTS fleet_machines (
-        name TEXT PRIMARY KEY,
-        state TEXT NOT NULL,
-        address TEXT NOT NULL DEFAULT '',
-        tailnet_host TEXT NOT NULL DEFAULT '',
-        labels_json TEXT NOT NULL DEFAULT '{}',
-        pinned_commit TEXT NOT NULL DEFAULT '',
-        health_json TEXT NOT NULL DEFAULT '{}',
-        checked_at TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL)""",
-    "CREATE INDEX IF NOT EXISTS fleet_machines_state ON fleet_machines(state)",
-)
-
 
 class FleetError(Exception):
     """A refusal or failure the tool reports to the person running it."""
@@ -97,30 +79,20 @@ def parse_labels(items: list[str]) -> dict[str, str]:
 
 
 class Registry:
-    """The fleet_machines table. Each call opens its own short connection: no lock is held across SSH or HTTP."""
+    """The fleet_machines table of board.db, through the board's database adapter (board/db.py), which adds the table
+    when it is missing. Each call opens its own short connection: nothing is held across SSH or HTTP."""
 
     def __init__(self, db_path: Path):
+        from .db import SqliteBoardStore
         self.path = Path(db_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as con:
-            migrate(con)
-
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.path, timeout=5)
-        con.execute("PRAGMA busy_timeout=5000")
-        return con
+        self.store = SqliteBoardStore(self.path)
 
     def get(self, name: str) -> dict[str, Any] | None:
-        with closing(self._connect()) as con:
-            con.row_factory = sqlite3.Row
-            row = con.execute("SELECT * FROM fleet_machines WHERE name=?", (name,)).fetchone()
-        return _row(row) if row else None
+        rows = self.store.fleet_machines(name)
+        return _row(rows[0]) if rows else None
 
     def all(self, *, include_deleted: bool = False) -> list[dict[str, Any]]:
-        with closing(self._connect()) as con:
-            con.row_factory = sqlite3.Row
-            rows = con.execute("SELECT * FROM fleet_machines ORDER BY name").fetchall()
-        machines = [_row(r) for r in rows]
+        machines = [_row(r) for r in self.store.fleet_machines()]
         return [m for m in machines if include_deleted or m["state"] != "deleted"]
 
     def put(self, name: str, **fields: Any) -> dict[str, Any]:
@@ -130,38 +102,14 @@ class Registry:
             fields["labels_json"] = json.dumps(clean_labels(fields.pop("labels")), sort_keys=True)
         if "health" in fields:
             fields["health_json"] = json.dumps(fields.pop("health"), sort_keys=True)
-        now = _now()
-        with closing(self._connect()) as con, con:
-            con.execute("BEGIN IMMEDIATE")
-            if con.execute("SELECT 1 FROM fleet_machines WHERE name=?", (name,)).fetchone() is None:
-                con.execute("INSERT INTO fleet_machines(name, state, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                            (name, fields.get("state", "created"), now, now))
-            cols = sorted(fields)
-            if cols:
-                assignments = ", ".join(f"{c}=?" for c in cols)
-                con.execute(f"UPDATE fleet_machines SET {assignments}, updated_at=? WHERE name=?",  # noqa: S608
-                            (*(fields[c] for c in cols), now, name))
+        self.store.put_fleet_machine(name, fields, _now())
         machine = self.get(name)
         if machine is None:
             raise FleetError(f"{name} vanished from the registry")
         return machine
 
 
-def migrate(con: sqlite3.Connection) -> None:
-    """Add the fleet table to board.db. Idempotent, like the runs table: no schema version to bump."""
-    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fleet_machines'").fetchone():
-        return
-    con.execute("BEGIN IMMEDIATE")
-    try:
-        for statement in MIGRATION:
-            con.execute(statement)
-        con.commit()
-    except BaseException:
-        con.rollback()
-        raise
-
-
-def _row(row: sqlite3.Row) -> dict[str, Any]:
+def _row(row: dict[str, Any]) -> dict[str, Any]:
     m = dict(row)
     m["labels"] = json.loads(m.pop("labels_json") or "{}")
     m["health"] = json.loads(m.pop("health_json") or "{}")
@@ -284,7 +232,7 @@ def health(reg: Registry, name: str, *, timeout: float = 10) -> dict[str, Any]:
 
 BUSY_SCRIPT = r"""set -u
 running=$(sudo -u board -H bash -lc 'cd ~/board && .venv/bin/python -I scripts/running_threads.py --json --data ~/board-data' 2>/dev/null) || running='"unreadable"'
-unpushed=$(sudo -u board -H bash -lc 'for g in $(find ~ -maxdepth 5 -name .git -prune 2>/dev/null); do d=${g%/.git}; if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ] || [ -n "$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null | head -1)" ]; then echo "$d"; fi; done')
+unpushed=$(sudo -u board -H bash -lc 'for g in $(find ~ -maxdepth 8 -name .git -prune 2>/dev/null); do d=${g%/.git}; if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ] || [ -n "$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null | head -1)" ]; then echo "$d"; fi; done')
 printf '{"running": %s, "unpushed": [' "$running"
 sep=''; for d in $unpushed; do printf '%s"%s"' "$sep" "${d##*/}"; sep=', '; done
 printf ']}\n'

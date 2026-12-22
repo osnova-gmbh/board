@@ -1,6 +1,7 @@
 """The fleet scaling rules against stand-in signals and a stand-in fleet: a real registry and ledger in a throwaway
 board.db, `create` and `retire` callables that only record. No real server, no provider API."""
 import json
+from contextlib import closing
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from board import fleet, fleet_autoscale as fa
+from board.db import SqliteBoardStore
 
 T0 = 1_800_000_000.0   # a fixed "now", mid-month
 MIN = 60.0
@@ -327,16 +329,16 @@ def test_dry_run_flag_in_settings(fl):
 # ---- real signals ------------------------------------------------------------------------------------------------------
 
 def make_main_db(path: Path, threads: list[dict], messages: list[tuple[str, dict]], digest: dict | None = None):
-    with sqlite3.connect(path) as con:
-        con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, body_json TEXT NOT NULL)")
-        con.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, state TEXT, body_json TEXT NOT NULL)")
-        con.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)")
+    SqliteBoardStore(path)  # the board's real schema, the one Main's board.db has
+    with closing(sqlite3.connect(path)) as con, con:
         for i, t in enumerate(threads):
-            con.execute("INSERT INTO threads VALUES (?, ?)", (f"t{i}", json.dumps(t)))
+            con.execute("INSERT INTO threads(id, display_id, rev, body_json) VALUES (?, ?, 1, ?)",
+                        (f"t{i}", f"T{i}", json.dumps(t)))
         for i, (state, m) in enumerate(messages):
-            con.execute("INSERT INTO messages VALUES (?, ?, ?)", (f"m{i}", state, json.dumps(m)))
+            con.execute("INSERT INTO messages(id, seq, state, body_json) VALUES (?, ?, ?, ?)",
+                        (f"m{i}", i, state, json.dumps(m)))
         if digest is not None:
-            con.execute("INSERT INTO kv VALUES ('@fed:quota_local', ?)", (json.dumps(digest),))
+            con.execute("INSERT INTO kv(key, rev, value_json) VALUES ('@fed:quota_local', 1, ?)", (json.dumps(digest),))
 
 
 def test_main_demand_and_quota_are_read_from_the_database(tmp_path):
@@ -405,3 +407,65 @@ def test_cli_autoscale_is_off_without_the_setting_and_dry_run_only_logs(tmp_path
     assert reg.get("m1")["state"] == "healthy"
     with sqlite3.connect(data / "board.db") as con:
         assert con.execute("SELECT COUNT(*) FROM fleet_decisions WHERE dry_run=0").fetchone()[0] == 0
+
+
+# ---- the health answer and the start -----------------------------------------------------------------------------------
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no load average on Windows")
+def test_health_reports_what_the_controller_reads():
+    from board import selfupdate
+    h = selfupdate.health_info()
+    assert h["ok"] is True
+    assert isinstance(h["open_runs"], int) and h["open_runs"] >= 0
+    assert isinstance(h["runs_max"], int) and h["runs_max"] > 0
+    assert isinstance(h["load_per_core"], float) and h["load_per_core"] >= 0
+    m = fa.machine_signal({"name": "m1", "state": "healthy", "labels": {"pool": "auto"}, "health": {}}, h)
+    assert (m.open_runs, m.runs_cap, m.load_per_core) == (h["open_runs"], h["runs_max"], h["load_per_core"])
+    assert m.queued == h.get("queued")
+
+
+def test_health_leaves_queued_out_while_the_store_lock_is_held():
+    import threading
+    from board import selfupdate, store
+    held, release, out = threading.Event(), threading.Event(), {}
+
+    def hold():
+        with store.lock:
+            held.set()
+            release.wait(30)
+
+    t = threading.Thread(target=hold, daemon=True)
+    t.start()
+    assert held.wait(5)
+    try:
+        worker = threading.Thread(target=lambda: out.update(selfupdate.load_info({"local_runs_max": 6})), daemon=True)
+        worker.start()
+        worker.join(10)
+        assert not worker.is_alive()
+    finally:
+        release.set()
+        t.join(5)
+    assert "queued" not in out and out["runs_max"] == 6 and "open_runs" in out
+
+
+def threads_named_autoscale():
+    import threading
+    return [t for t in threading.enumerate() if t.name == "fleet-autoscale"]
+
+
+def test_the_loop_does_not_start_by_default(tmp_path):
+    assert fa.start_if_enabled(tmp_path, {}) is None
+    assert fa.start_if_enabled(tmp_path, {"autoscale": False, "dry_run": True}) is None
+    assert threads_named_autoscale() == [] and not (tmp_path / "board.db").exists()
+
+
+def test_the_loop_starts_only_with_autoscale_true_and_stops(tmp_path):
+    stop = fa.start_if_enabled(tmp_path, {"autoscale": True})
+    try:
+        assert stop is not None and len(threads_named_autoscale()) == 1
+        assert (tmp_path / "board.db").exists()
+    finally:
+        stop.set()
+        for t in threads_named_autoscale():
+            t.join(10)
+    assert threads_named_autoscale() == []
