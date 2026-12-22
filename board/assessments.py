@@ -107,7 +107,9 @@ def report_only(t: dict | None) -> bool:
     change. Its mode is the board's enforcement, not a label: a research flag, a title or the report's own scope
     assertion grants nothing here. The board's own review and probe threads have their own paths."""
     from . import agents
-    return bool(t) and t.get("kind") not in ("review", "probe") and agents.read_only(t)
+    if not t:
+        return False
+    return t.get("kind") not in ("review", "probe") and bool(agents.read_only(t))
 
 
 def report_thread(tid: str) -> bool:
