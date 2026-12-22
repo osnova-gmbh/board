@@ -45,6 +45,16 @@ else:
 time.sleep(120)
 """
 
+# A board whose data-folder lock outlives its process: a helper shares the lock and lets go of it a moment after the
+# board is gone. Windows does that by itself: it releases a dead process's file locks some time after the process ends
+# (LockFileEx), so the board's folder still reads as in use when the stop has already taken.
+LINGERING = STAND_IN.replace("time.sleep(120)\n", """import subprocess
+subprocess.Popen([sys.executable, "-I", "-c", "import os, sys, time\\nend = time.monotonic() + 120\\n"
+                  "while os.getppid() == int(sys.argv[1]) and time.monotonic() < end: time.sleep(0.02)\\ntime.sleep(1.0)",
+                  str(os.getpid())], pass_fds=(f.fileno(),))
+time.sleep(120)
+""")
+
 
 def folder(root, name, age_s, size=1000):
     p = root / name
@@ -285,10 +295,10 @@ class TestBoards(unittest.TestCase):
     def restore(self):
         store.state["threads"], cleanup.LOG = self.saved
 
-    def board(self, name, thread, age_s=0):
+    def board(self, name, thread, age_s=0, script=STAND_IN):
         data = self.root / name
         data.mkdir()
-        (data / "server.py").write_text(STAND_IN, encoding="utf-8")       # holds its data folder's lock, as a board
+        (data / "server.py").write_text(script, encoding="utf-8")       # holds its data folder's lock, as a board
         p = subprocess.Popen([sys.executable, "-I", str(data / "server.py")])
         self.addCleanup(self.end, p)
         (data / cleanup.MARKER).write_text(json.dumps({"pid": p.pid, "started": peers.started(p.pid), "port": 1,
@@ -306,7 +316,7 @@ class TestBoards(unittest.TestCase):
             time.sleep(0.1)
         if age_s:
             old = time.time() - age_s
-            for q in (data / "server.py", data / cleanup.MARKER, data):
+            for q in (data / "server.py", data / cleanup.MARKER, data / "board.lock", data):
                 os.utime(q, (old, old))
         return p, data
 
@@ -361,6 +371,16 @@ class TestBoards(unittest.TestCase):
                 break
             time.sleep(0.1)
         return p
+
+    @unittest.skipIf(os.name == "nt", "Windows lets go of a dead board's lock late by itself: the launcher test shows it there")
+    def test_a_stopped_boards_folder_goes_in_the_same_round_once_its_lock_is_let_go(self):
+        store.state["threads"] = {"T1": {"status": "done"}}
+        p, data = self.board(own("linger"), "T1", age_s=3 * DAY, script=LINGERING)
+        got = cleanup.run_once(root=self.root)
+        self.assertTrue(self.gone(p))
+        self.assertEqual([(s["thread"], s["stop"]) for s in got["stopped"]], [("T1", "its thread is done")])
+        self.assertFalse(data.exists())
+        self.assertEqual(got["names"], [own("linger")])
 
     def test_a_forged_marker_stops_nothing(self):
         # T534's review: a board-test.json anyone wrote, naming another process's number, is not believed
