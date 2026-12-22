@@ -296,6 +296,8 @@ def test_the_command_line_runs_the_whole_cycle_and_refuses_a_busy_delete(fleetbo
 FAKE_PROVIDER = '''
 import json, os
 SIGN_IN_HINT = "sign in"
+DEFAULT_SIZE = "small"
+DEFAULT_LOCATIONS = "zone1"
 def _log(*a):
     with open(os.environ["PROVIDER_LOG"], "a") as f:
         f.write(json.dumps(a) + "\\n")
