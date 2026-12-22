@@ -24,7 +24,6 @@ import json
 import os
 import pathlib
 import re
-import sqlite3
 import sys
 import threading
 import time
@@ -32,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import config, memjobs
+from . import config, db as boarddb, memjobs
 
 LOG_NAME = "housekeeping.jsonl"
 CHECK_EVERY_S = 60
@@ -113,15 +112,9 @@ def read_threads(data: pathlib.Path) -> dict[str, dict[str, Any]] | None:
     None when neither can be read (then no owner counts as proven)."""
     db = data / "board.db"
     if db.is_file():
-        try:
-            con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=5)
-            try:
-                rows = con.execute("SELECT display_id, body_json FROM threads").fetchall()
-            finally:
-                con.close()
-            return {str(code): json.loads(body) for code, body in rows}
-        except (sqlite3.Error, ValueError):
-            pass
+        got = boarddb.read_thread_bodies(db)
+        if got is not None:
+            return got
     try:
         got = json.loads((data / "state.json").read_text(encoding="utf-8"))
         threads = got.get("threads") if isinstance(got, dict) else None
