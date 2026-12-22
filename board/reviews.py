@@ -183,6 +183,15 @@ def reviewer_engine(t=None, visual=False):
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
 
 
+def verdict_before_stop(msg: Message, final: str | None, errored: bool) -> bool:
+    """A review run that was stopped after its reviewer's whole report had been read, before the board saved the run's
+    end: the report closes with a valid VERDICT block, so the review is over and the stop only came during publication.
+    Its report is kept as the answer and handed back once; the stop still ends everything after it. A report that was
+    cut, ended in an error or has no valid verdict stays a stopped run. Under the lock."""
+    return (msg.get("state") == "stopped" and bool(msg.get("review")) and not errored and not msg.get("incomplete")
+            and bool(final) and bool(verdict_block(textrules.split_closing(final))))
+
+
 def broke_off(msg):
     """The review's run ended without a verdict by itself: failed (a limit, a sign-in, a crash) or an empty answer. A run
     the user stopped is theirs, not an engine's error."""
