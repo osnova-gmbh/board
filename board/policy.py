@@ -249,8 +249,12 @@ def load() -> dict[str, Any]:
         else:
             problems.append(f"limits: {k!r} must be one of {', '.join(LIMITS)} and a number")
     lists = {}
+    name_deciders, why = _name_deciders(raw.get("production_names"))
+    problems.extend(why)
     for k, default in LISTS.items():
         v = raw.get(k)
+        if k == "production_names" and isinstance(v, list):
+            v = [x.get("name") if isinstance(x, dict) else x for x in v]
         extra = [str(x).strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
         if v is not None and not isinstance(v, list):
             problems.append(f"{k} must be a list of names")
@@ -270,13 +274,52 @@ def load() -> dict[str, Any]:
     never, why = never_parse(raw.get("never_touch"))
     problems.extend(why)
     protected = raw.get("protected_setup")
-    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "commands": commands, "repo_rules": repo_rules,
+    pol = {"preset": preset, "tiers": tiers, "limits": limits, **lists, "name_deciders": name_deciders,
+           "commands": commands, "repo_rules": repo_rules,
            "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
     if not fixed:
         _cache["built"] = pol
     return pol
+
+
+NAME_DECIDERS = (O, U)        # who may decide the production steps of one name of its own
+
+
+def _name_deciders(v: Any) -> tuple[dict[str, str], list[str]]:
+    """production_names entries that carry their own decider ({"name": "invoice processor", "decider":
+    "orchestrator"}): the steps on that system are decided by it, while plain names keep the class's decider. One
+    system can be opened that way without opening the others. name (casefolded, spaces as one) -> tier."""
+    out: dict[str, str] = {}
+    problems: list[str] = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        name = " ".join(str(x.get("name") or "").split())
+        decider = x.get("decider")
+        if not name:
+            problems.append(f"production_names: {x!r} needs a name")
+        elif decider not in NAME_DECIDERS:
+            problems.append(f"production_names: {name!r}: decider {decider!r} must be one of {', '.join(NAME_DECIDERS)}")
+        else:
+            out[name.casefold()] = decider
+    return out, problems
+
+
+def name_tier(cid: str, text: str, pol: dict[str, Any]) -> str:
+    """Who decides a production step whose words are text: the decider of the production names it names when every
+    one of them carries its own (the strictest of them), else the class's own. A step that also says production,
+    prod or prd in its own words, or names none of the names, keeps the class's decider."""
+    base = pol["tiers"].get(cid, U)
+    deciders = pol.get("name_deciders") or {}
+    if cid not in ("production", "production-read") or not deciders or re.search(r"(?i)" + PROD, text or ""):
+        return base
+    named = prod_names_in(text, pol)
+    if not named or any(n.casefold() not in deciders for n in named):
+        return base
+    order = {T: 0, O: 1, U: 2}
+    return max((deciders[n.casefold()] for n in named), key=lambda tr: order.get(tr, 2))
 
 
 def tier(cid: str, pol: dict[str, Any] | None = None) -> str:
@@ -398,7 +441,9 @@ def save(change: dict[str, Any]) -> str:
             name = " ".join(x.split())
             if name:
                 kept.setdefault(name.casefold(), name)
-        raw["production_names"] = list(kept.values())[:50]
+        # a name that carries its own decider in the file keeps it (the page lists names only)
+        own, _ = _name_deciders(raw.get("production_names"))
+        raw["production_names"] = [{"name": n, "decider": own[k]} if k in own else n for k, n in kept.items()][:50]
     if "never_touch" in change:
         listed = change["never_touch"]
         if not isinstance(listed, list) or len(listed) > 50:
@@ -1539,6 +1584,12 @@ def _prod(text: str, pol: dict[str, Any]) -> bool:
 def prod_name(text: str, pol: dict[str, Any]) -> bool:
     """The text names one of the user's own production names. A name that stands inside the name of a test
     environment (shop-org-staging-secure, invoice_processor_test) is that test environment, not production."""
+    return bool(prod_names_in(text, pol, first=True))
+
+
+def prod_names_in(text: str, pol: dict[str, Any], first: bool = False) -> list[str]:
+    """The user's own production names the text names, read like prod_name (first: stop at the first one)."""
+    found: list[str] = []
     for name in pol["production_names"]:
         parts = [re.escape(w) for w in re.findall(r"[A-Za-z0-9]+", name)]
         if not parts:
@@ -1548,8 +1599,11 @@ def prod_name(text: str, pol: dict[str, Any]) -> bool:
             after = re.match(r"[\w.-]*", text[m.end():])
             whole = (before.group(0) if before else "") + m.group(0) + (after.group(0) if after else "")
             if not re.search(r"(?i)" + TEST, whole.replace("_", "-")):
-                return True
-    return False
+                found.append(name)
+                break
+        if found and first:
+            break
+    return found
 
 
 def is_production_repo(repo: str, pol: dict[str, Any] | None = None) -> bool:
@@ -2859,6 +2913,9 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
         front = WRAPPER.match(plain)
         if _hooks_off(words, f"{before} {front.group(0) if front else ''}"):
             add("skip-checks", True, shown)
+        if _trunk_merge_request(_words(raw), raw):   # the Trunk queue's merge: the same step as gh pr merge --admin
+            add("merge-pr", True, shown)
+            add("skip-checks", True, shown)
         issue = ISSUE_REPO.match(seg)
         if issue and not _own_repo(issue.group(1), issue.group(2), here, pol):
             add("real-people", True, shown)
@@ -3050,9 +3107,10 @@ SHELL_SUFFIX = {".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat"}
 CD_TO = re.compile(r"(?i)^(?:cd|pushd|set-location|sl)\s+(?:/d\s+)?[\"']?([^\"';&|]+)")
 
 
-def _local_path(p: str) -> str:
+def _local_path(p: str, nt: bool | None = None) -> str:
     """A path as this PC writes it: Git Bash's /c/work/x.sh is C:/work/x.sh on Windows."""
-    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if os.name == "nt" else p
+    nt = os.name == "nt" if nt is None else nt
+    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", p) if nt else p
 
 
 def _script_file(path: str, here: str) -> pathlib.Path | None:
@@ -3080,9 +3138,10 @@ def _script_file(path: str, here: str) -> pathlib.Path | None:
     return None
 
 
-def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str, str]]:
+def _scripts_run(command: str, cwd: str, depth: int = 0, paths: list[str] | None = None) -> list[tuple[str, str, str]]:
     """(kind, text, folder) of every script file the command runs: kind "sh" for a shell, PowerShell or batch
-    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in."""
+    script, "py" and "js" for code. A leading cd moves the folder relative paths are read in. paths, when given,
+    gets the file of each one, in the same order."""
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for shell in ("sh", "ps"):
@@ -3100,7 +3159,7 @@ def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str,
             front = SCRIPT_FRONT.sub("", piece, count=1).strip()
             payload = SHELL_C.match(front)
             if payload and depth < 2:                    # bash -c "./x.sh", powershell -Command "& 'x.ps1'"
-                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1))
+                out.extend(_scripts_run(_unquote(payload.group("payload")), here, depth + 1, paths))
                 continue
             m = SCRIPT_RUN.match(front)
             if not m:
@@ -3124,7 +3183,18 @@ def _scripts_run(command: str, cwd: str, depth: int = 0) -> list[tuple[str, str,
             if kind == "sh" and suffix in (".cmd", ".bat"):
                 text = re.sub(r"\^\r?\n", " ", text)
             out.append((kind, text, here))
+            if paths is not None:
+                paths.append(str(f))
     return out
+
+
+def script_texts(command: str, cwd: str) -> list[tuple[str, str]]:
+    """(file, text) of every script file the command runs, found the way the rules find them: Git Bash's /c/x is
+    C:/x on Windows, a relative path is read in the folder the command runs in (after a leading cd). For the
+    decision engine, which reads no files itself."""
+    paths: list[str] = []
+    found = _scripts_run(command or "", cwd, paths=paths)
+    return [(path, text) for path, (_kind, text, _folder) in zip(paths, found, strict=True)]
 
 
 def _script_lines(text: str) -> list[str]:
@@ -3729,7 +3799,9 @@ def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[st
 
 def board_own(command: str) -> list[tuple[str, str]]:
     """(class, why) for a command that reaches into the board's own rights; [] for anything else."""
-    port = re.escape(os.environ.get("BOARD_PORT") or "7820")
+    named_port = (os.environ.get("BOARD_PORT") or "").strip()
+    # BOARD_PORT=0 names no port (a board not started yet, a test): then the board's own default stands
+    port = re.escape(named_port if named_port.isdigit() and int(named_port) > 0 else "7820")
     out: list[tuple[str, str]] = []
     # A speed bump, not a wall (the wall is board/peers.py). Quotes and shell escapes split a name (polic''y.json), so
     # names are read without them. The open calls and the Origin header they need are taken out; whatever else
@@ -3738,7 +3810,8 @@ def board_own(command: str) -> list[tuple[str, str]]:
     bare = re.sub(r"""['"`^]""", "", command)
     scan = re.sub(r"(?i)\borigin:\s*https?://(127\.0\.0\.1|localhost)(:\d+)?", " ", bare)
     scan = re.sub(rf"(?i)https?://(127\.0\.0\.1|localhost):{port}/api/{OPEN_ROUTES}(?![\w/.-])", " ", scan)
-    if re.search(rf"(?<![\w.-]){port}(?!\d)", scan) or re.search(r"(?i)--request-target|board_session", bare):
+    # the port as a word of its own: `0a1b...`, a commit sha that starts with the port's digits, does not name it
+    if re.search(rf"(?<![\w.-]){port}(?![\w])", scan) or re.search(r"(?i)--request-target|board_session", bare):
         out.append(("change-credentials", "the board's own page and routes: the user's, not an agent's"))
     only_reads = ONLY_READS.match(command) and not re.search(r"[>|;&`]|\$\(", command)
     if rights_changed(command):
@@ -4356,10 +4429,60 @@ def unbounded_watch(command: str) -> str:
 
 def _has_trunk_merge_line(body: str) -> bool:
     for line in body.splitlines():
+        # Git Bash rewrites an argument that starts with / ("/trunk merge" -> "C:/Program Files/Git/trunk merge")
+        line = re.sub(r"(?i)^\s*[a-z]:/program files/git(?=/trunk\b)", "", line)
         tokens = line.lower().split()
         if len(tokens) >= 2 and tokens[0] == "/trunk" and tokens[1] == "merge":
             return True
     return False
+
+
+def _trunk_merge_request(words: list[str], raw: str = "") -> bool:
+    """The words of one command are an agent's own merge request to the Trunk queue: a pull request comment, through
+    `gh pr comment` or the REST comments API, whose body has a `/trunk merge` line (`--direct` too). It is the same
+    merge step as `gh pr merge --admin` (merge-pr and skip-checks): Trunk lands the pull request past the review the
+    branch requires, by its own squash (22 Dec: an agent whose admin merge was held posted `/trunk merge` instead, and
+    the queue landed the pull request outside the board's merge path). Only the board submits to Trunk
+    (mergequeue.land); an agent's request is refused (AGENT_TRUNK_REFUSED)."""
+    if _prog(words) != "gh" or len(words) < 3:
+        return False
+    if words[1] == "api" and raw:                 # a field is written `-f body="..."`: read it as the shell does
+        try:
+            split = shlex.split(raw)
+        except ValueError:
+            split = []
+        if split and _prog(split) == "gh":
+            words = split
+    bodies: list[str] = []
+    rest = iter(words[3:] if words[1:3] == ["pr", "comment"] else words[2:])
+    if words[1:3] == ["pr", "comment"]:
+        for w in rest:
+            if w in ("--body", "-b"):
+                bodies.append(next(rest, ""))
+            elif w.startswith("--body="):
+                bodies.append(w.partition("=")[2])
+    elif words[1] == "api" and any(re.search(r"(?:^|/)issues/\d+/comments\b", w) for w in words[2:]):
+        for w in rest:
+            if w in ("-f", "-F", "--field", "--raw-field"):
+                bodies.append(next(rest, "").removeprefix("body="))
+            elif w.startswith(("--field=", "--raw-field=")):
+                bodies.append(w.partition("=")[2].removeprefix("body="))
+    return any(_has_trunk_merge_line(b) for b in bodies)
+
+
+AGENT_TRUNK_REFUSED = (
+    "The board refuses this: only the board submits a pull request to Trunk's queue, an agent never does. A "
+    "`/trunk merge` comment is the same merge step as `gh pr merge --admin`, so use the board's merge path instead: a "
+    "cloud thread ends its reply with a MERGE REQUEST line; on this PC, `gh pr merge <n> --admin --merge "
+    "--match-head-commit <sha>` where the repository's admin-merge rule allows it. After a refused or held merge step "
+    "there is no other route: it waits for its go-ahead.")
+
+
+def _agent_trunk_request(command: str) -> bool:
+    """Some part of the command is an agent's own merge request to the Trunk queue (_trunk_merge_request)."""
+    if "trunk" not in (command or "").lower():
+        return False
+    return any(_trunk_merge_request(_words(_bare(part)), _bare(part)) for _plain, part, _whole in _parts(command))
 
 
 def _trunk_refusal(command: str, cwd: str) -> str:
@@ -4419,6 +4542,8 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
+    if _agent_trunk_request(command):
+        return Verdict("refuse", ["merge-pr", "skip-checks"], AGENT_TRUNK_REFUSED, True)
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
@@ -4444,7 +4569,7 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     need_user: list[str] = []
     need_orch: list[str] = []
     for h in hits:
-        t = pol["tiers"].get(h.cls, U)
+        t = name_tier(h.cls, h.what, pol)
         ok = granted.get(h.cls)
         if not h.explicit and h.cls == "production" and granted.get("deploy-test"):
             # no environment named: a go-ahead for a test deploy covers it (the orchestrator knows where it goes)

@@ -111,7 +111,7 @@ All six are one field, `t.limit`, with `rest` telling them apart (`limits.rest`,
 
 One field, `t.hold = {why, by, at, stop}` (`holds.py`). The user's and the orchestrator's differ only by `by`.
 
-- **What sets it, who.** `POST /api/threads/hold`, an `/api/send` carrying `stop_order`, and the page's "stop all
+- **What sets it, who.** `POST /api/threads/hold`, an `/api/send` carrying `stop_order` (the same stop as `/api/stop`: the run ends, no turn is queued), a group hold (`batch` or `repo` in place of `thread`), and the page's "stop all
   agents" (`web.py:624`, `:1103`, `:1512`). The user (page), the orchestrator, or, because of H7, a caller the board
   can't name, recorded as the orchestrator. `stop: true` also deletes what waits in the queue that is not the user's.
 - **What clears it.** The user's next message in the thread (`_lift_hold`), or a release (`/api/threads/release`, or

@@ -675,7 +675,7 @@ class TokenCount:
     def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None, n_re: int = 0) -> None:
         r = self.use.setdefault(model, _use_row(model, 0, 0, 0, 0, None))
         if usd is None:                              # a CLI that reports tokens but no dollars: the API-equivalent estimate
-            usd = pricing.estimate(model, int(n_in), int(n_cw), int(n_out), int(n_cr))
+            usd, _src = pricing.estimate_for(self.engine(), model, int(n_in), int(n_cw), int(n_out), int(n_cr))
         if n_re:
             r["re"] = r.get("re", 0) + int(n_re)
         r["in"] += int(n_in)
@@ -684,6 +684,13 @@ class TokenCount:
         r["cr"] += int(n_cr)
         if usd is not None:
             r["usd"] = round((r["usd"] or 0.0) + float(usd), 6)
+
+    def engine(self) -> str:
+        """The subscription engine whose default price stands in for a model with none (a resumed Codex run's model
+        key is empty): Codex or Antigravity, else "" (no stand-in)."""
+        if self.provider in (engines.CODEX, engines.ANTIGRAVITY):
+            return self.provider
+        return engines.CODEX if self.resumed_codex else ""
 
     def _add_claude(self, mu: dict[str, Any]) -> None:
         for m, v in mu.items():
@@ -873,8 +880,9 @@ def _primary(use: dict[str, Any]) -> int:
                for u in use.values() if isinstance(u, dict))
 
 
-def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Subtract counters by model, including snapshots whose model was previously unnamed."""
+def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any], engine: str = "") -> dict[str, dict[str, Any]]:
+    """Subtract counters by model, including snapshots whose model was previously unnamed. engine: whose default price
+    stands in for a model with none (pricing.estimate_for)."""
     own_use: dict[str, dict[str, Any]] = {}
     for m, u in raw_use.items():
         if not isinstance(u, dict):
@@ -892,7 +900,7 @@ def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any]) -> dict[str, 
         if u.get("re") or pu.get("re"):
             row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
         if pu and isinstance(u.get("usd"), (int, float)) and (not isinstance(pu.get("usd"), (int, float)) or m not in prev_use):
-            row["usd"] = pricing.estimate(m, row["in"], row["cw"], row["out"], row["cr"])
+            row["usd"] = pricing.estimate_for(engine, m, row["in"], row["cw"], row["out"], row["cr"])[0]
         elif isinstance(u.get("usd"), (int, float)):
             p_usd = float(pu["usd"]) if isinstance(pu.get("usd"), (int, float)) else 0.0
             row["usd"] = round(max(0.0, float(u["usd"]) - p_usd), 6)
@@ -904,7 +912,7 @@ def _session_delta(raw: dict[str, Any], previous: dict[str, Any] | None) -> dict
     """Keep the original counters for the next run, but book only this run's share."""
     baseline = (previous.get("sessionUse") or previous["use"]) if previous else {}
     prior = _primary(baseline)
-    use = _difference(raw["use"], {} if _primary(raw["use"]) < prior * 0.95 else baseline)
+    use = _difference(raw["use"], {} if _primary(raw["use"]) < prior * 0.95 else baseline, raw.get("engine") or "")
     tokens = sum(u["in"] + u["cw"] + u["out"] for u in use.values())
     by = {m: u["usd"] for m, u in use.items() if u.get("usd") is not None}
     delta = dict(sessionUse=raw["use"], use=use, tokens=tokens, cum=False)
@@ -1404,7 +1412,7 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
                 if raw_use is not None:
                     cur_primary = _primary(raw_use)
                     reset = prev_use is None or (prev_primary > 0 and cur_primary < prev_primary * 0.95)
-                    own_use = _difference(raw_use, {} if reset else prev_use or {})
+                    own_use = _difference(raw_use, {} if reset else prev_use or {}, r.get("engine") or "")
                     prev_use = {m: dict(u) for m, u in raw_use.items() if isinstance(u, dict)}
                     prev_primary = cur_primary
                     own_tok = float(sum(u["in"] + u["cw"] + u["out"] for u in own_use.values()))

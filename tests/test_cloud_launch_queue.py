@@ -160,6 +160,24 @@ class RefusalHoldsLaunches(Queue):
         self.assertEqual(self.queue(), {})
 
 
+class BurstRefusal(Queue):
+    def test_launches_refused_together_count_as_one_refusal_for_the_probe_s_wait(self):
+        # a live trial on 22 Dec: five launches refused in one burst counted as five refusals in a row, and the first
+        # probe waited 16 times the first wait (with the real 60 s: the 600 s maximum after every burst)
+        self.control(busy_creates=3)                       # the three launches below are refused together
+        procs = [self.runner(k) for k in ("A", "B", "C")]
+        for p, _ in procs:
+            p.wait(timeout=180)
+        at = self.create_times()
+        burst = sorted(t for k in at for t in at[k][:1])
+        probe = min(t for k in at for t in at[k][1:])
+        # the probe goes after one first wait (3 s here, plus the runs' polling), not after 4 x 3 s
+        self.assertLess(probe - burst[-1], 9, at)
+        for _, log in procs:
+            self.assertFalse(self.events(log)[-1]["is_error"])
+        self.assertEqual(self.queue(), {})
+
+
 class NoCap(Queue):
     def test_launches_go_at_once_beyond_the_account_s_usual_25(self):
         procs = [self.runner(f"N{i}") for i in range(26)]
@@ -276,6 +294,40 @@ class QueuedRunIsWaiting(unittest.TestCase):
         self.assertNotIn("failed", seen["live"])
         self.assertNotIn("stalled", msg, msg.get("live"))
         self.assertEqual(msg["state"], "answered", msg.get("answer"))
+
+
+class WaitingLines(unittest.TestCase):
+    def test_the_queue_s_line_stays_when_the_launch_slot_s_line_follows(self):
+        """A held launch's line ("waiting for a cloud slot") is kept when the spaced launch's own line ("waiting for a
+        cloud launch slot until ...") comes after it: each wait replaces only a line of its own kind (a live trial on
+        22 Dec lost the queue's line once the launch went)."""
+        d = pathlib.Path(tempfile.mkdtemp(prefix="lines-", dir=TMP))
+        now = time.time()
+        script = ("import json\n"
+                  "for ev in json.loads(open(__import__('sys').argv[1]).read()): print(json.dumps(ev), flush=True)\n")
+        evs = [{"type": "board.run", "engine": "claude"},
+               {"type": "board.waiting", "for": "launch", "until": now + 2, "why": "too many tasks", "queue": 2},
+               {"type": "board.waiting", "for": "launch", "until": now + 3, "why": "too many tasks", "queue": 1},
+               {"type": "board.waiting", "for": "launch", "until": now + 1, "why": "queue", "slot": "s", "file": ""},
+               {"type": "board.waiting", "for": "launch", "until": now + 2, "why": "queue", "slot": "s", "file": ""},
+               {"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0}]
+        (d / "evs.json").write_text(json.dumps(evs), encoding="utf-8")
+        store.state["threads"], store.state["messages"] = {}, []
+        store.state["threads"]["T5"] = {"id": "T5", "title": "report", "engine": "claude", "run": "running",
+                                        "status": "working", "cwd": str(TMP), "cloud": True}
+        msg = {"id": "m1", "thread": "T5", "text": "go", "state": "running", "at": store.now(), "mergeAsked": True}
+        store.state["messages"].append(msg)
+        log = d / "T5.jsonl"
+        with open(log, "w", encoding="utf-8") as out:
+            p = subprocess.Popen([sys.executable, "-I", "-c", script, str(d / "evs.json")], stdout=out)
+            p.wait(timeout=30)
+        with mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs.decisions, "decide_next"):
+            runs.read_run("T5", msg, p.pid, log)
+        lines = [x for x in (msg.get("live") or "").splitlines() if "waiting for a cloud" in x]
+        self.assertEqual(len(lines), 2, msg.get("live"))
+        self.assertEqual(lines[0], "· waiting for a cloud slot: the cloud runs too many tasks at once (1 launch ahead)")
+        self.assertTrue(lines[1].startswith("· waiting for a cloud launch slot until "), lines)
 
 
 if __name__ == "__main__":

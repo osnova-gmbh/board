@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from . import generations, quality
+from . import generations, pricing, quality
 
 Row = dict[str, Any]
 DAY = 86400
@@ -226,9 +226,23 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
                 continue
             _, use = resolved.get(rid, (None, None))
             usd: float | None = None
+            source = "usage-ledger"
             if use:
-                priced_vals = [float(u["usd"]) for u in use.values() if isinstance(u.get("usd"), (int, float))]
-                has_unpriced = any(u.get("usd") is None and any(u.get(k) for k in ("in", "cw", "out", "cr")) for u in use.values())
+                # A Codex or Antigravity model with no price of its own (a resumed Codex run's empty model key) is
+                # priced at the engine's default model, so one such run no longer blanks the cohort's cost.
+                priced_vals: list[float] = []
+                has_unpriced = False
+                for m, u in use.items():
+                    if isinstance(u.get("usd"), (int, float)):
+                        priced_vals.append(float(u["usd"]))
+                    elif any(u.get(k) for k in ("in", "cw", "out", "cr")):
+                        est, how = pricing.estimate_for(str(r.get("engine") or ""), str(m), *(int(u.get(k) or 0) for k in ("in", "cw", "out", "cr")))
+                        if est is None:
+                            has_unpriced = True
+                        else:
+                            priced_vals.append(est)
+                            if how == pricing.FALLBACK_SOURCE:
+                                source = "usage-ledger+" + how
                 if priced_vals and not has_unpriced:
                     usd = round(sum(priced_vals), 6)
             elif isinstance(r.get("spend"), (int, float)):
@@ -240,7 +254,7 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
                 "allocation", f"{eid}:run:{rid}", min(r_at, at), "usage-ledger",
                 repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"run:{rid}", weight=1.0,
                 usd=usd, basis="api" if priced else "subscription_unpriced",
-                priceSource="usage-ledger" if priced else "", engine=str(r.get("engine") or ""),
+                priceSource=source if priced else "", engine=str(r.get("engine") or ""),
             )
         _, _, uses = tokenstats._ledger()
         for idx, c in enumerate(uses):
