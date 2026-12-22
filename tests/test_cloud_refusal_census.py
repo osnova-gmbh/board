@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -36,6 +37,12 @@ FAST = {"BOARD_CLOUD_SEND_RETRY_S": "0.2", "BOARD_CLOUD_START_POLL_S": "0.5", "B
 
 def stamp(hours):
     return (datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def stops(calls):
+    """The board's stop orders the stand-in CLI took (the run's own prompt goes into its session the same way)."""
+    rows = [json.loads(x) for x in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+    return [r for r in rows if r["kind"] == "cloud-send" and r["text"].startswith("BOARD STOP: this thread was stopped.")]
 
 
 class RefusalCensus(unittest.TestCase):
@@ -67,6 +74,10 @@ class RefusalCensus(unittest.TestCase):
         for tid, title in (("T5", "report"), ("T6", "six"), ("T7", "seven"), ("T8", "eight")):
             store.state["threads"][tid] = {"id": tid, "title": title, "engine": "claude", "cloud": True, "cwd": str(TMP),
                                            "status": "working" if tid in ("T5", "T6") else "idle"}
+        # T7 was stopped and then marked done while its session went on; T8 is done and its session idle
+        store.state["threads"]["T7"].update(status="done", cloudSid="session_seven")
+        store.state["threads"]["T8"].update(status="done", cloudSid="session_eight")
+        store.state["threads"]["T6"]["cloudSid"] = "session_six"
         t = store.state["threads"]["T5"]
         msg = {"id": "m1", "thread": "T5", "text": "write the report", "state": "running", "at": store.now(),
                "mergeAsked": True}
@@ -88,9 +99,25 @@ class RefusalCensus(unittest.TestCase):
         self.addCleanup(lambda: p.poll() is None and p.kill())
         self.addCleanup(store.procs.clear)
         store.procs.update({"T5": p, "T6": object()})       # the board's runs going: this one and T6's
+        self.addCleanup(setattr, config, "CLAUDE", config.CLAUDE)
+        config.CLAUDE = str(claude)                       # the board's own stop goes through the stand-in CLI too
         with mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
-                mock.patch.object(runs.decisions, "decide_next"):
+                mock.patch.object(runs.decisions, "decide_next"), \
+                mock.patch.dict(os.environ, {"FAKE_CLAUDE_CTL": str(ctl)}):
             runs.read_run("T5", msg, p.pid, log)
+            # the census found T7's session working with its thread done and no run going: the board stopped it,
+            # in that session only (T6's runs, T8's is idle, T40's belongs to another board)
+            calls = d / "fake" / "calls.jsonl"
+            deadline = time.monotonic() + 30
+            sent = []
+            while time.monotonic() < deadline and not sent:
+                sent = stops(calls)
+                time.sleep(0.1)
+            time.sleep(1)
+            sent = stops(calls)
+        self.assertEqual([c["session"] for c in sent], ["session_seven"])
+        outlived = [x for x in store.recent_decisions("T7", 20) if x.get("decision") == "cloud-session-outlived"]
+        self.assertEqual([x["session"] for x in outlived], ["session_seven"])
         self.assertEqual(msg["state"], "answered", msg.get("live"))     # the census never held or ended the run
         events = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.startswith("{")]
         # two refusals within CENSUS_GAP: one census for the board
