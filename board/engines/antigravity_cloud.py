@@ -72,6 +72,9 @@ def plan_run(ctx: RunContext) -> RunPlan:
     cfg = {"agy": config.agy_command(), "cwd": thread["cwd"], "session": session, "model": model(thread),
            "environment": environment(thread), "text": text, "effort": effort(thread),
            "read_only": read_only, "stop_file": str(folder / "stop")}
+    if not read_only:
+        from .. import ownbranches
+        ownbranches.assign_branch(cfg, ctx.tid, ctx.run_id)
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     return RunPlan([sys.executable, "-I", str(config.HERE / "antigravity_cloud_runner.py"), str(folder / "run.json")],
                    exe=cfg["agy"], stop_file=cfg["stop_file"])

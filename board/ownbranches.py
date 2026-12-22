@@ -5,10 +5,12 @@ A thread's branches are read from the commands its agent ran (git checkout -b, s
 <b>: policy.branches_made) and kept in data/own-branches/<thread>.json. A thread with no such file yet (a board that
 ran before this record existed) gets one from its run logs the first time it is asked. main, master, staging,
 release and production names are never anyone's own: the policy decides that from the name (policy._git_push)."""
+import datetime
 import logging
 import json
 import pathlib
 import re
+import secrets
 import threading
 from collections.abc import Iterable
 from typing import Any
@@ -296,13 +298,8 @@ def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
     return [b for b in policy.branches_pushed(command) if b in made]
 
 
-def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
-    """Read trusted Board launch rows and their exact logs, without mutating any registry.
-
-    Launch metadata binds thread/run/repository. Only matching command start and
-    successful completion in that SAME log prove a push; quoted or provider metadata
-    cannot supply either half. Backfilled/guessed launch context is not evidence.
-    """
+def _launches(tid: str) -> dict[str, dict]:
+    """Only unambiguous original launches, paired with the end of that run."""
     if _file(tid) is None:
         return {}
     try:
@@ -310,24 +307,34 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
     except (OSError, UnicodeError):
         return {}
     launches: dict[str, dict] = {}
+    ended: dict[str, Any] = {}
     for line in rows:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if (not isinstance(row, dict) or row.get("ev") != "start" or row.get("thread") != tid
+        if not isinstance(row, dict):
+            continue
+        if row.get("ev") == "end" and not row.get("backfilled") and not row.get("guessed"):
+            ended[str(row.get("run"))] = row.get("end")
+        if (row.get("ev") != "start" or row.get("thread") != tid
                 or row.get("backfilled") or row.get("guessed")):
             continue
         run = str(row.get("run") or "")
         if SAFE_ID.fullmatch(run) and not run.startswith("."):
             # Conflicting launch contexts fail closed, rather than choosing a row.
-            identity = ("thread", "run", "repo", "cwd")
+            identity = ("thread", "run", "repo", "cwd", "engine", "where")
             previous = launches.get(run)
             if run in launches and (not previous or any(previous.get(key) != row.get(key) for key in identity)):
                 launches[run] = {}
-            else:
+            elif run not in launches:
                 launches[run] = row
-    for run, launch in reversed(list(launches.items())):
+    return {run: {**row, "ended": ended.get(run)} for run, row in launches.items() if row}
+
+
+def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
+    """Read matching starts and successful completions without modifying any registry."""
+    for run, launch in reversed(list(_launches(tid).items())):
         if not launch or str(launch.get("repo") or "").lower() != repo.lower():
             continue
         log = config.LOGS / f"{tid}-{run}.jsonl"
@@ -375,7 +382,10 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
                 content = message.get("content") if isinstance(message, dict) else None
                 for block in content if isinstance(content, list) else []:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
-                        completions.append((str(block.get("tool_use_id") or ""), block.get("is_error") is False, {}))
+                        ok = block.get("is_error") is False
+                        if launch.get("engine") == "antigravity" or "exit_code" in block:
+                            ok = ok and type(block.get("exit_code")) is int and block["exit_code"] == 0
+                        completions.append((str(block.get("tool_use_id") or ""), ok, {}))
             for iid, success, completion in completions:
                 matched = pending.pop(iid, None)
                 if not matched or not success:
@@ -391,16 +401,138 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
     return {}
 
 
-def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:
-    """Recover native ownership from successful saved commands, never PR names/authors/dates."""
+def assign_branch(cfg: dict, tid: str, run: str) -> None:
+    """Reserve a unique branch before sending a writable task to a native provider."""
+    repo = policy.repo_identity(cfg["cwd"])
+    if not repo:
+        return
+    # Keep a previously verified assignment for subsequent pushes to the same PR.
+    # A name merely seen in a log or in a provider reply cannot reserve a branch.
+    branch = "feature/" + secrets.token_hex(16)
+    record = _file(tid)
+    if record and record.is_file():
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            attrs = data.get("attributions") if isinstance(data, dict) else None
+            for entry in reversed(attrs if isinstance(attrs, list) else []):
+                if (isinstance(entry, dict) and entry.get("basis") == "assigned-remote-push"
+                        and entry.get("repo") == repo and re.fullmatch(r"feature/[a-f0-9]{32}", str(entry.get("branch")))):
+                    branch = entry["branch"]
+                    break
+        except (OSError, ValueError):
+            pass
+    cfg["branch_assignment"] = {"thread": tid, "run": run, "repo": repo, "branch": branch}
+    cfg["text"] += (
+        f"\n\nFor new work in {repo}, use the assigned fresh feature branch {branch}. "
+        "Keep an existing task branch when updating its pull request. Push with a standalone "
+        "git push origin <full-40-character-commit-sha>:refs/heads/<branch> using the actual values. "
+        "Do not force-push. Report the PR link and exact head after the push.")
+
+
+def _timestamp(value: Any) -> float:
+    if not isinstance(value, str):
+        return 0
+    try:
+        stamp = datetime.datetime.fromisoformat(value)
+        return stamp.timestamp() if stamp.tzinfo else 0
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+def _assigned_run(tid: str, run: str, repo: str, branch: str, provider: str, head: str) -> bool:
+    if not re.fullmatch(r"feature/[a-f0-9]{32}", branch):
+        return False
+    folder = config.DATA / "runs" / f"{tid}-{run}"
+    plan = folder / "run.json"
+    log = config.LOGS / f"{tid}-{run}.jsonl"
+    if folder.is_symlink() or plan.is_symlink() or log.is_symlink():
+        return False
+    try:
+        cfg = json.loads(plan.read_text(encoding="utf-8"))
+        if (not isinstance(cfg, dict) or cfg.get("read_only") or cfg.get("branch_assignment") !=
+                {"thread": tid, "run": run, "repo": repo, "branch": branch}):
+            return False
+        # A plan alone is not a launch. Require the relay's native session and
+        # never substitute this path for a failed or incomplete push.
+        started = False
+        reported = False
+        finished = False
+        with log.open(encoding="utf-8") as lines:
+            for line in lines:
+                event = json.loads(line)
+                if not isinstance(event, dict) or event.get("thread", tid) != tid or event.get("run", run) != run:
+                    return False
+                if event.get("type") == "board.cloud":
+                    if (started or event.get("provider") != provider or not event.get("session")
+                            or (cfg.get("session") and cfg["session"] != event["session"])):
+                        return False
+                    started = event.get("tool_events") is False
+                if event.get("type") in ("turn.failed", "board.cloud-stopped") or event.get("is_error"):
+                    return False
+                if started and not finished:
+                    item = event.get("item")
+                    if (provider == "codex" and event.get("type") == "item.completed"
+                            and isinstance(item, dict) and item.get("type") == "agent_message"):
+                        reported = head in str(item.get("text") or "").lower()
+                    if provider == "codex" and event.get("type") == "turn.completed":
+                        finished = True
+                    if provider == "antigravity" and event.get("type") == "result":
+                        reported = head in str(event.get("result") or "").lower()
+                        finished = event.get("is_error") is False
+                if any(branch in policy.branches_pushed(command) for command in commands_in_event(event)):
+                    return False
+        return started and reported and finished
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _remote_proof(tid: str, thread: dict, repo: str, info: dict, login: str,
+                  activity: dict, provider: str) -> dict:
+    """Match GitHub's actual branch update to the exact native launch and PR head."""
+    branch, head = str(info.get("headRefName")), str(info.get("headRefOid"))
+    created = _timestamp(thread.get("created"))
+    pushed = _timestamp(activity.get("timestamp"))
+    commits = info.get("commits")
+    actor, author = activity.get("actor"), info.get("author")
+    if (not created or not login or not re.fullmatch("[0-9a-f]{40}", head)
+            or not isinstance(actor, dict) or str(actor.get("login")).lower() != login.lower()
+            or not isinstance(author, dict) or str(author.get("login")).lower() != login.lower()
+            or activity.get("activity_type") not in ("push", "branch_creation")
+            or activity.get("ref") != "refs/heads/" + branch or activity.get("after") != head
+            or pushed < created or _timestamp(info.get("createdAt")) < created
+            or not isinstance(commits, list) or not commits
+            or any(not isinstance(c, dict) or _timestamp(c.get("committedDate")) < created for c in commits)
+            or commits[-1].get("oid") != head):
+        return {}
+    proof = saved_push_evidence(tid, repo, branch)
+    for run, launch in reversed(list(_launches(tid).items())):
+        start, end = launch.get("at"), launch.get("ended")
+        if (launch.get("where") != "cloud" or launch.get("engine") != provider
+                or str(launch.get("repo")).lower() != repo or launch.get("cwd") != thread.get("cwd")
+                or type(start) not in (int, float) or type(end) not in (int, float)
+                or not created <= start < float("inf") or not int(start) <= pushed <= end < float("inf")):
+            continue
+        # GitHub's own update (actor, ref, after == head, inside this run) pins the head; the saved command
+        # from the same run proves this thread made that push, in whichever form it named the branch.
+        if proof.get("run") == run:
+            return {**proof, "pushedAt": activity["timestamp"]}
+        if _assigned_run(tid, run, repo, branch, provider, head):
+            return {"basis": "assigned-remote-push", "run": run, "pushedAt": activity["timestamp"]}
+    return {}
+
+
+def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str, *,
+                 activity: dict | None = None, target: str = "") -> bool:
+    """A native PR requires both launch evidence and the authenticated GitHub branch update."""
     from . import cloud, store
     branch = str(info.get("headRefName") or "")
     if (not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity")
             or info.get("isCrossRepository") is not False
             or re.match(r"^(?:main|master|staging|production|prod|release.*)$", branch, re.I)
-            or not branch):
+            or not branch or not target or info.get("baseRefName") != target
+            or policy.repo_identity(str(thread.get("cwd") or "")) != repo.lower()):
         return False
-    proof = saved_push_evidence(tid, repo, branch)
+    proof = _remote_proof(tid, thread, repo.lower(), info, login, activity or {}, cloud.provider(thread))
     f = _file(tid)
     if not proof or f is None:
         return False
