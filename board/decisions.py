@@ -81,6 +81,32 @@ REPORT_ONLY = ("REPORT-ONLY THREAD: the board keeps this thread read-only, so it
 RESEARCH = ("RESEARCH THREAD: a live end-to-end verification is owed only for a code or config change this thread itself "
             "made; for its research or report, never order one.")
 
+# 22 Dec: next steps that were the thread's own local work (editing AGENTS.md as its brief asked, checking a doc's
+# wording, the light pre-PR check) went to the user as "only you may approve"
+LOCAL_WORK = ("LOCAL WORK IS YOURS: reading, checking a doc's wording, editing a file in the thread's own folder that its "
+              "brief asks to change (AGENTS.md too), local tests and the light pre-PR check are local work inside the "
+              "brief: continue with them and name no class of the user's for them. A path or a word in a file's text "
+              "(deploy/vps, a release note) is no step. Turning the project's own hooks on (git config core.hooksPath "
+              ".githooks) skips no check.")
+SHOWN_RELAYED = 4           # a signed supervisor's last messages to the thread the engine sees
+
+
+def relayed_lines(tid: str, msgs: list[Message], mk: str) -> list[str]:
+    """A signed supervisor's last messages to this thread: its answers count as the user's for the thread's own
+    questions and the steps the user keeps for themselves here, except what stays the user's alone (the owner's call,
+    22 Dec). Shown as the supervisor's, never as the user's words."""
+    theirs = [m for m in msgs if m.get("thread") == tid and grants.is_supervisor(m.get("principal"))
+              and m.get("state") != "deleted"][-SHOWN_RELAYED:]
+    if not theirs:
+        return []
+    return [*fence.lines("A signed supervisor's last messages to this thread, relayed for the user (oldest first)",
+                         [f"- {m.get('at')} ({m.get('principal')}): {textrules.short(m.get('text'), 300)}" for m in theirs], mk),
+            "They answer the thread's questions and approve the steps the user keeps for themselves here, as the user's "
+            "own words would: a question one of them answered is answered; never ask it again. Production of the user's "
+            "systems, pushing or merging to the main branch, money and secrets in clear stay the user's alone. Say in "
+            "REASON that the supervisor answered, never that the user did."]
+
+
 PAST_HOURS = 24            # the engine is shown its earlier decisions for the thread from this far back, not older ones
 PAST_KINDS = {*brakes.ENGINE_KINDS, *brakes.LEGACY_KINDS, "park-returned", "hold-returned", "ask-returned"}
 
@@ -221,6 +247,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "The user's own last messages to this thread (oldest first; what they put off stays put off, what they said yes "
         "to stays yes):\n" + (said or "none"),
         *put_off_lines(tid, msgs),
+        *relayed_lines(tid, msgs, mk),
         *from_others_lines(tid, msgs, time.time(), mk),
         *open_items_lines(tid, msgs),
         *fence.lines("Git, read by the board (branch and last commits; no command of yours is needed for these)",
@@ -239,6 +266,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "Reply with ONLY these lines:",
         "DECISION: " + " | ".join(kinds),
         "REASON: <ONE short sentence, at most 25 words: the policy class, the rule or the key evidence>",
+        LOCAL_WORK,
         "CLASS: <the policy class ids this decision is about, comma-separated. For continue: every class your instruction "
         "tells the agent to act on that is not the agent's own. For ask-user: the class that makes it the user's. Leave "
         "the line out when none applies>",

@@ -85,6 +85,7 @@ own principal (`supervisor:<via>`), never as the user:
 | switch its engine | `/api/threads/engine` (already a program route) | `engine` decision with `source` and `by: supervisor:<via>` |
 | stop a run | `/api/stop` | the stop hold carries `by: supervisor:<via>`; a Claude cloud thread's session gets the stop at once, recorded as a `cloud-stop` decision with `sent` |
 | stop by order | `/api/send` with `stop_order: true` | the same stop as `/api/stop` (hold with stop, run ended, a Claude cloud session told); the order's words are only logged, no turn is queued |
+| thread control | `/api/control` | start, stop, hold, release, re-dispatch and report for a group of threads ([thread-control.md](thread-control.md)); each thread's decision is `control-<op>` with `source: supervisor:<via>`; queued turns carry `principal: supervisor:<via>` |
 | stop a group | `/api/threads/hold` with `batch` or `repo` and `stop: true` | every thread of the batch or repository that is not done is held and its run ended once; answers `threads` and `stopped` |
 | retire a stuck cloud request | `/api/threads/cloud-request/abandon` | `cloud-request-abandoned` decision, the run receipt and the stop hold all carry `by: supervisor:<via>` |
 

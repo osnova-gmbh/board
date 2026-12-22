@@ -35,7 +35,10 @@ no result), "lost-always" never answers one, "env-once" answers the first with t
 longer one is answered "part k kept.". Control "send_fail": N makes the first N sends fail on the way ("read
 ECONNRESET"); with "send_fail_arrives": true the message still goes into the session. Control "arrive_cut": N keeps
 only the first N characters of every message that goes into the session. Every message that went into a session is
-in <dir>/inbox-<session>.jsonl, whole.
+in <dir>/inbox-<session>.jsonl, whole. Control "max_working": N refuses a new session (as "busy_creates" does) while N
+sessions still work: made, not refused, not stopped, and not finished (their last turn's result already shown). A
+message that is the board's stop order ("BOARD STOP: ...") ends the session's turn at once: it answers STOPPED and no
+longer works.
 """
 import datetime
 import http.client
@@ -388,6 +391,10 @@ def trigger_answer(c, inp, direct=False):
     action, now = inp.get("action"), time.time()
     if direct and limited(c):
         now = min(now, float(c.get("limit_from") or 0))
+    if action == "create" and c.get("max_working") is not None:
+        with cloud_lock(c):                               # one create at a time: a cap is counted, never raced past
+            locked = {k: v for k, v in c.items() if k != "max_working"}
+            return trigger_answer({**locked, "max_working_locked": c["max_working"]}, inp, direct)
     if action == "create":
         trig = "trig_" + uuid.uuid4().hex[:10]
         sid = "session_" + trig.split("_", 1)[1]
@@ -401,7 +408,7 @@ def trigger_answer(c, inp, direct=False):
         with (made.parent / "triggers.jsonl").open("a", encoding="utf-8") as f:   # ... as "list" shows them
             f.write(json.dumps({"id": trig, "name": body.get("name"), "run_once_at": body.get("run_once_at"),
                                 "enabled": body.get("enabled", True)}) + "\n")
-        if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
+        if n <= int(c.get("busy_creates") or 0) or full(c, now):   # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
@@ -450,6 +457,50 @@ def trigger_answer(c, inp, direct=False):
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
     return 400, json.dumps({"error": f"unknown action {action}"}), None
+
+
+class cloud_lock:
+    """The simulated cloud's own lock (a file made exclusively), so concurrent creates count working sessions in turn."""
+    def __init__(self, c):
+        self.path = pathlib.Path(c["dir"]) / "cloud.lock"
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.time() + 60
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except FileExistsError:
+                if time.time() > deadline:
+                    self.path.unlink(missing_ok=True)
+                time.sleep(0.02)
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+
+
+def working(c, now):
+    """How many simulated sessions still hold a sandbox (control "max_working")."""
+    n = 0
+    for f in pathlib.Path(c["dir"]).glob("cloud-session_*.json"):
+        try:
+            s = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        ev = s.get("events") or []
+        if s.get("archived") or s.get("stopped"):
+            continue
+        last = max(ev, key=lambda e: e[0]) if ev else None
+        if any(e[1] == "user" for e in ev) and last and last[1] == "result" and last[0] <= now:
+            continue                                      # its turn ended: the sandbox is free again
+        n += 1
+    return n
+
+
+def full(c, now):
+    cap = c.get("max_working_locked")
+    return cap is not None and working(c, now) >= int(cap)
 
 
 def mcp_serve():
@@ -551,6 +602,17 @@ def take(c, sid, text):
         text = text[:int(c["arrive_cut"])]
     with open(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"at": time.time(), "text": text}, ensure_ascii=False) + "\n")
+    if text.startswith("BOARD STOP:"):                    # the board's stop order: the turn ends now
+        now = time.time()
+        s = load_session(c, sid)
+        s["events"] = [e for e in s.get("events", []) if e[0] <= now] + [
+            [now, "user", text], [now + 0.5, "assistant", "STOPPED"], [now + 0.6, "result", "success is_error=false — STOPPED"]]
+        s["stopped"] = True
+        save_session(c, sid, s)
+        return
+    s = load_session(c, sid)
+    if s.pop("stopped", None):                            # a new turn after a stop: the session works again
+        save_session(c, sid, s)
     plan_turn(c, sid, text, time.time())
 
 
