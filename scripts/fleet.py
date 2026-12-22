@@ -11,6 +11,7 @@
   uv run python -I scripts/fleet.py snapshot board-2                # an image of the drained machine
   uv run python -I scripts/fleet.py delete board-2 --server         # delete the server (drained, snapshotted, idle)
   uv run python -I scripts/fleet.py recreate board-2 --ssh-key ~/.ssh/id_board.pub --admin-ip 203.0.113.7
+  uv run python -I scripts/fleet.py autoscale [--dry-run] [--loop]
 
 The registry is the fleet_machines table of BOARD_DATA/board.db (--data names another folder). Exit codes: 0 done,
 1 refused or failed (the reason is printed), 2 wrong arguments.
@@ -21,12 +22,13 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from board import fleet, fleet_lifecycle  # noqa: E402
+from board import fleet, fleet_autoscale, fleet_lifecycle  # noqa: E402
 
 
 def _status_line(v: dict) -> str:
@@ -35,6 +37,24 @@ def _status_line(v: dict) -> str:
     running = v["running"] or "-"
     drift = "" if not v["pinned"] or not v["running"] or v["onPin"] else "  (not on its pin)"
     return f"{v['name']:<20} {v['state']:<12} pin {pin:<8} runs {running:<8} {labels}{drift}"
+
+
+def _autoscale(reg: fleet.Registry, db: Path, *, dry_run: bool, loop: bool) -> int:
+    s = fleet_autoscale.settings_from()
+    if not s.autoscale and not dry_run:
+        print('fleet autoscale: off. Set "fleet": {"autoscale": true} in board-settings.json, or pass --dry-run.')
+        return 0
+    ledger = fleet_autoscale.Ledger(db)
+    try:
+        while True:
+            for d in fleet_autoscale.run_loop(reg, ledger, db, once=True, dry_run=dry_run or None):
+                print(f"{'(dry run) ' if d.dry_run else ''}{d.action}{' ' + d.machine if d.machine else ''}: {d.reason}")
+            if not loop:
+                return 0
+            time.sleep(max(1.0, s.interval_minutes * 60))
+            s = fleet_autoscale.settings_from()
+    except KeyboardInterrupt:
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("--ssh-key", required=True)
     rc.add_argument("--admin-ip", required=True)
     rc.add_argument("extra", nargs="*", help="after --: passed on to the create script")
+    au = sub.add_parser("autoscale", help="look at the signals once (or --loop) and scale the fleet by the rules")
+    au.add_argument("--dry-run", action="store_true", help="only log what it would do; create and delete nothing")
+    au.add_argument("--loop", action="store_true", help="repeat every fleet.interval_minutes (default: one look)")
     a = ap.parse_args(argv)
 
     reg = fleet.Registry(Path(a.data) / "board.db")
@@ -103,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(views, indent=2))
             else:
                 print("\n".join(_status_line(v) for v in views) or "no machines in the fleet")
+        elif a.command == "autoscale":
+            return _autoscale(reg, Path(a.data) / "board.db", dry_run=a.dry_run, loop=a.loop)
         elif a.command == "delete" and (a.server or a.without_snapshot):
             if not a.server:
                 ap.error("--without-snapshot goes with --server")

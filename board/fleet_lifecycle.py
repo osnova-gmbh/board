@@ -10,6 +10,8 @@ new server from the latest snapshot. The order is enforced here, not left to who
              provider and the registry row is retired;
   recreate   a retired machine again, from its latest snapshot.
 
+`drain_and_delete` is the one call the scaling rules make (drain, then delete without a snapshot).
+
 The provider is reached only through the deployment folder's scripts, run with this Python as board/fleet.py runs the
 create script: LIFECYCLE_SCRIPT (snapshot, delete) and CREATE_SCRIPT with `--image` (recreate). SSH is board/fleet.py's
 `ssh`. Every step, refusals and failures included, appends one line to `fleet-decisions.jsonl` next to board.db: when,
@@ -272,6 +274,26 @@ def delete_server(life: Lifecycle, name: str, *, root: Path = ROOT, without_snap
                     image=(snap or {}).get("image", ""))
         return done
     return _step(life, "delete", name, body, without_snapshot=without_snapshot)
+
+
+def drain_and_delete(reg: fleet.Registry, name: str, *, root: Path = ROOT) -> dict[str, Any]:
+    """What the scaling rules call for an idle machine they made themselves (board/fleet_autoscale.py): drain it, then
+    delete its server. No snapshot is taken: such a machine holds nothing that is not pushed (the delete checks that),
+    and a new one comes from the create script. A machine that still runs a thread, holds unpushed work or can't be
+    asked is refused, and the drain marker is taken off again so it keeps working."""
+    life = Lifecycle(reg)
+    result = drain(life, name)
+    if not result["settled"]:
+        undrain(life, name)
+        raise FleetError(f"{name} is busy (running threads: {', '.join(result['running'])}): not deleted")
+    try:
+        return delete_server(life, name, root=root, without_snapshot=True)
+    except FleetError:
+        try:
+            undrain(life, name)
+        except FleetError:      # the machine can't be reached: it stays drained, which the refusal already says
+            pass
+        raise
 
 
 # ---- recreate ------------------------------------------------------------------------------------------------------

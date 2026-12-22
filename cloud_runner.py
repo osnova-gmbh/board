@@ -663,7 +663,7 @@ def queue_wait(cfg, since):
                     state["free"] -= 1
                     q[key]["out"] = True
                 elif not any(v.get("out") for k, v in q.items() if k != key) and now >= state["probe_at"]:
-                    q[key]["out"] = True
+                    q[key].update(out=True, probe=True)   # the one probe: only its refusal doubles the wait
             return (bool(q[key]["out"]), ahead)
         go, ahead = _queue_change(path, turn) or (True, 0)
         if go:
@@ -692,9 +692,17 @@ def queue_refused(cfg, since):
     def refuse(state, now):
         mine = state["queue"].get(key) or {}
         state["queue"][key] = {"since": min(float(mine.get("since") or since), since), "seen": now, "out": False}
-        state["refusals"] += 1
+        # the wait doubles with each refused probe, never with each launch of one burst (a live trial on 22 Dec: five
+        # launches refused together counted as five refusals in a row, so the first probe waited 16 times BUSY_FIRST)
+        if not state["paused"]:
+            state["refusals"] = 1                # the first refusal of a wave
+        elif mine.get("probe"):
+            state["refusals"] += 1
+        state["refusals"] = max(state["refusals"], 1)
+        wait = min(BUSY_FIRST * 2 ** (state["refusals"] - 1), BUSY_MAX)
+        # another launch of the burst refused while the wave's wait runs: that wait stands
+        state["probe_at"] = now + wait if (mine.get("probe") or not state["paused"]) else max(state["probe_at"], now + wait)
         state["free"], state["paused"] = 0, True
-        state["probe_at"] = now + min(BUSY_FIRST * 2 ** (state["refusals"] - 1), BUSY_MAX)
         return state["probe_at"] - now
     return _queue_change(path, refuse) or 0.0
 

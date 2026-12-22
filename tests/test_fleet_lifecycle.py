@@ -435,3 +435,26 @@ def test_the_whole_cycle_through_the_real_adapter_and_scripts_against_a_stand_in
     assert [(s["name"], s["image"]) for s in hc_state()["servers"]] == [("board-2", image)]
     shown = json.loads(run("status", "--json").stdout)
     assert [(v["state"], v["pinned"]) for v in shown] == [("provisioned", fleetbox["first"][:7])]
+
+
+def test_drain_and_delete_is_what_the_scaling_rules_call_and_refuses_a_busy_machine(fleetbox):
+    create(fleetbox)
+    reg, root = fleetbox["reg"], fleetbox["root"]
+    running(fleetbox, "T3")
+    with pytest.raises(fleet.FleetError, match=r"busy \(running threads: T3\)"):
+        lc.drain_and_delete(reg, "board-2", root=root)
+    assert not (fleetbox["home"] / lc.DRAIN_MARKER).exists() and calls(fleetbox) == []      # taken off again, nothing deleted
+    sqlite3.connect(fleetbox["data"] / "board.db").execute("DELETE FROM threads").connection.commit()
+    work = fleetbox["home"] / "work/project"
+    work.mkdir(parents=True)
+    git(work, "init", "-q")
+    (work / "a.txt").write_text("a")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "local only")
+    with pytest.raises(fleet.FleetError, match="unpushed work in: project"):
+        lc.drain_and_delete(reg, "board-2", root=root)
+    assert calls(fleetbox) == [] and reg.get("board-2")["state"] == "created"
+    import shutil
+    shutil.rmtree(fleetbox["home"] / "work")
+    assert lc.drain_and_delete(reg, "board-2", root=root)["state"] == "deleted"
+    assert [c[0] for c in calls(fleetbox)] == ["delete"]

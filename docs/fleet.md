@@ -1,6 +1,6 @@
 # Fleet
 
-The board's own servers, kept in a registry and run by hand with `scripts/fleet.py`. Nothing scales by itself yet.
+The board's own servers, kept in a registry and run by hand with `scripts/fleet.py`. Scaling by rules (see [Scaling](#scaling)) is built but off by default.
 
 ## The registry
 
@@ -77,10 +77,51 @@ first use; the registry table is unchanged. Every step, refusals and failures in
 `fleet-delete`, `fleet-recreate`), `machine`, `outcome` (`done`, `waiting`, `refused`, `failed`) and `why`. No address
 or key is written there.
 
+## Scaling
+
+`board/fleet_autoscale.py` decides, every `interval_minutes` (5), whether the fleet grows, shrinks or stays. It is
+**off unless `"fleet": {"autoscale": true}`** is in `board-settings.json`. `uv run python -I scripts/fleet.py autoscale
+--dry-run` evaluates the same rules once and only logs what it would do; it creates and deletes nothing, works with
+autoscale off, and does not start the cool-down. Without `--dry-run`, the command refuses while autoscale is off;
+`--loop` repeats every `interval_minutes`. The server does not start the loop yet: `fleet_autoscale.start_background`
+is the one call that does.
+
+Every change, every would-be change and every scale-up that a limit stopped is one line in the `fleet_decisions` table
+of `board.db` (time, action `up`, `down`, `blocked-up` or `blocked-down`, machine, reason, dry-run or not) and in the
+log. The controller's timers (how long launches have waited, how long each machine has been idle) are in
+`fleet_autoscale_state`. Both tables are created on first use.
+
+Signals: Main's launches waiting for a slot and queued launches the cloud refused (read-only from `board.db`), Main's
+quota digest (`throttle_state` red, or pressure at `quota_red_pct`), and for each live machine its open runs, queued
+launches, run cap and load per core from `/api/health` over the tailnet. An unknown value is never read as idle or
+saturated.
+
+| Rule | Setting (under `fleet`) | Default |
+|---|---|---|
+| minimum / maximum machines | `min`, `max` | 0, 3 |
+| scale up | `queue_minutes` of waiting or refused launches, every healthy machine at its run cap or over `load_per_core`, quota not red | 10 min, 0.8 per core |
+| scale down | `idle_minutes` with no run and no queued launch, then drain and delete | 30 min |
+| cool-down between changes | `cooldown_minutes` | 15 |
+| budget | `budget_eur_month`, with `eur_per_hour` per machine; a new machine only while this month's spend so far plus every live machine (and the new one) until month end stays under it | 40, 0.012 |
+| names | `name_prefix` | `auto-` |
+| create | `ssh_key`, `admin_ip`, `create_args` (the same as `create` takes) | none: no machine is made without them |
+| switches | `autoscale`, `dry_run` | false, false |
+
+Details: below `min` it grows without waiting; it never goes above `max` (hand-made machines count) or while a machine
+is still coming up; the quota being red blocks a scale-up. Only machines it made itself (label `pool=auto`) are ever
+scaled down, never below `min`, longest idle first, one change per look. Scale-down calls `drain_and_delete(reg, name)`
+of `board.fleet_lifecycle`: drain, then delete the server without a snapshot, refusing while a thread runs on the
+machine or work there is unpushed (and then taking the drain marker off again). A refusal is a `blocked-down` line, written once while it stays the same.
+
 ## Tests
 
-`uv run pytest -q tests/test_fleet.py tests/test_fleet_lifecycle.py` runs every command against stand-ins: a create
-script in a throwaway `deploy/vps`, an `ssh` (`BOARD_FLEET_SSH`) that runs the remote script in a local fake machine home, and a local HTTP
-server for `/api/health`. The lifecycle tests add a stand-in for `server_lifecycle.py`, and run the real `server_lifecycle.py` and
-`create_board_server.py` against a stand-in adapter file. No provider API is called and no server is created,
-snapshotted or deleted.
+`uv run pytest -q tests/test_fleet.py tests/test_fleet_lifecycle.py` runs every command against stand-ins: a create script in a throwaway
+`deploy/vps`, an `ssh` (`BOARD_FLEET_SSH`) that runs the remote script in a local fake machine home, and a local HTTP
+server for `/api/health`. The lifecycle tests add a stand-in for `server_lifecycle.py`, and run the real
+`server_lifecycle.py`, `create_board_server.py` and provider adapter against an executable that stands in for the
+provider's CLI. No provider API is called and no server is created, snapshotted or deleted.
+
+`uv run pytest -q tests/test_fleet_autoscale.py` covers the scaling rules with stand-in signals, a real registry and
+ledger in a throwaway `board.db`, and `create` and `retire` stand-ins that only record: scale up under a queue, none
+above the maximum or the budget or with a red quota, scale down after the idle time, and in a dry run nothing but log
+lines.

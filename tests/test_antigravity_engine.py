@@ -523,7 +523,7 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
         tc = usage.TokenCount()
         tc.see(turn)
         got = tc.fields()
-        self.assertEqual((got["tokens"], got["cum"]), (112, False))
+        self.assertEqual((got["tokens"], got["cum"]), (112, True))    # agy reports running session totals
         self.assertEqual(got["use"]["gemini-4-hydrogen-low"], {"in": 100, "cw": 0, "out": 12, "cr": 900, "re": 7,
                                                                "usd": round((100 * 1.25 + 12 * 10 + 900 * 0.31) / 1e6, 6)})
         self.assertEqual(evs[-1]["type"], "board.finished")
