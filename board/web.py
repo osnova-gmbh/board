@@ -2690,22 +2690,23 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return (400, {"error": "size is small, medium, large or hierarchical"})
-            # the brief's own reasoning effort and ultracode (missing: the size's, from the settings; agents.thread_effort)
+                return (400, {"error": "size is tiny, small, medium, large or hierarchical"})
+            # the brief's own reasoning effort and ultracode (missing: the model's, from the settings; agents.thread_effort)
             teffort = str(body.get("effort") or "").strip().lower()
             if teffort and teffort not in (*agents.CLAUDE_EFFORTS, agents.ULTRACODE):
                 return (400, {"error": "effort is low, medium, high, xhigh, max or ultracode"})
             if body.get("ultracode") not in (None, True, False):
                 return (400, {"error": "ultracode is true or false"})
-            ultracode = body.get("ultracode") is True or teffort == agents.ULTRACODE
-            teffort = "" if teffort == agents.ULTRACODE else teffort
-            tspeed = str(body.get("speed") or "").strip().lower()
-            if tspeed not in ("", *brief.SPEEDS):
+            if str(body.get("speed") or "").strip().lower() not in ("", *brief.SPEEDS):
                 return (400, {"error": "speed is normal or fast"})
-            # ultracode and speed are per engine: one the engine lacks is left out, said once in the decision log
-            skipped = brief.ignored(engine, body, cloud=bool(to_cloud))
-            ultracode = ultracode and "ultracode" not in skipped
-            tspeed = "" if "speed" in skipped else tspeed
+            # effort, ultracode and speed per engine (board/brief.py plan): what the engine can't take is refused when
+            # the asker would want to know (ultracode on a model without it), else left out with a note
+            sized = {"id": "", "engine": engine, "model": model, "size": tsize}
+            start_model = (agents.claude_route("", sized) if engine == CLAUDE else
+                           config.codex_model(sized) if engine == CODEX else "")
+            why, tuned, notes = brief.plan(engine, bool(to_cloud), body, start_model)
+            if why:
+                return (400, {"error": why})
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -2751,16 +2752,14 @@ class H(BaseHTTPRequestHandler):
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
-                                     effort=teffort, **({"ultracode": True} if ultracode else {}),
-                                     **({"speed": tspeed} if tspeed == "fast" else {}),
+                                     **tuned, **({"briefNotes": notes} if notes else {}),
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
-            for field in skipped:
+            for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
                 store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board", "held": False,
-                                    "message": f"{field} left out: the {engine} engine has no {field} "
-                                               "(board/brief.py ENGINE_FEATURES); the thread runs without it"})
+                                    "message": note})
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)

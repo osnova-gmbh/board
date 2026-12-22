@@ -482,7 +482,7 @@ def spawn_review(tid, msg, kind):
             reviewLocal=bool(local), reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
             model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),
-            tier=agents.tier_of(t), steering=False, engine=engine, mode="plan")
+            steering=False, engine=engine, mode="plan")      # its speed: its own engine's default (agents.thread_speed)
         with _created:
             if not published:
                 publish(rtid)

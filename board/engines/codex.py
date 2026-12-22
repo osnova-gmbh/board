@@ -124,7 +124,7 @@ class Codex:
     def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
         """The runner's run.json: codex_runner.py reads it."""
         return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
+                "effort": agents.codex_effort(agents.thread_codex_effort(t, config.codex_model(t))), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
@@ -191,7 +191,8 @@ class Codex:
         ro = agents.codex_read_only(t)
         args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
         args += ["--json", *(["-m", model] if model else []),
-                 "-c", f"model_reasoning_effort={agents.codex_effort(agents.thread_codex_effort(t, model))}", "-c", f"service_tier={agents.tier_of(t)}",
+                 "-c", f"model_reasoning_effort={agents.codex_effort(agents.thread_codex_effort(t, model))}",
+                 *(["-c", f"service_tier={tier}"] if (tier := agents.tier_of(t)) else []),
                  "--skip-git-repo-check", *(gate or []), "-c", "approval_policy=never", "--ignore-rules",
                  *(agents.CODEX_READ_ONLY if ro else ["-c", "sandbox_mode=workspace-write"])]
         if not t.get("codex_sid"):
@@ -228,7 +229,8 @@ class Codex:
         thread, t: the reviewed one)."""
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         return [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
-                "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
+                "-c", f"model_reasoning_effort={effort}",
+                *(["-c", f"service_tier={tier}"] if (tier := agents.tier_of(rt)) else []),
                 "--skip-git-repo-check", "-s", "read-only" if agents.read_only(rt) or agents.read_only(t) else "workspace-write", "-C", t["cwd"], prompt]
 
 

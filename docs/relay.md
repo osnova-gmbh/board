@@ -44,20 +44,31 @@ python scripts/relay.py --via codex reopen <thread>
 python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x", "engine": "claude", "size": "small", "cloud": true}'
 ```
 
-A brief is a typed object (board/brief.py): `title`, `first_message`, `engine`, `size` (small, medium, large,
+A brief is a typed object (board/brief.py): `title`, `first_message`, `engine`, `size` (tiny, small, medium, large,
 hierarchical) and `cloud` (true/false) are required; optional are `model`, `effort` (low, medium, high, xhigh, max),
 `ultracode` (true/false), `speed` (normal, fast), `goal`, `cwd`, `research`, `repos`, `start_when` and the board's other
 dispatch fields (`local_why`, `cloud_model`, `cloud_env`, `skills`, `pi_model`, `topic`, `follow_up_of`, `otherwise`,
 `where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it.
 
-A Claude thread's model follows its size (`models.<size>`: small and medium Sonnet, large and hierarchical Opus) and
-its effort the model (`effort.<opus|sonnet|haiku>`: Opus medium, Sonnet high, Haiku high). Haiku is never chosen by
-size: name `"model": "haiku"` for really small work with nothing to get wrong (a status text, a label, a one-line doc
-fix). `effort`, `ultracode` and `speed` override them for that thread. ultracode runs at xhigh with the Workflow tool;
-a cloud session gets the `ultracode` key only with the setting `cloud_ultracode`: true, else it runs at xhigh. `speed`
-fast is Claude's fast mode on local runs. An engine without ultracode or fast mode (Codex, Antigravity, Pi; a cloud
-session for fast mode) runs the thread without it and the decision log says so. The thread's row shows the model and
-effort of its latest run.
+A Claude thread's model follows its size (`models.<size>`: tiny, small and medium Sonnet, large and hierarchical Opus)
+and its effort the model (`effort.<opus|sonnet|haiku>`: Opus medium, Sonnet high, Haiku high). Haiku is never chosen
+by size: name `"model": "haiku"` for really small work with nothing to get wrong (a status text, a label, a one-line
+doc fix). Codex: tiny, small and medium on `codex_model_small` at high, large and hierarchical on `codex_model_large` at
+`codex_effort_large` (medium). Pi and Antigravity: their settings model at high. A brief's `effort`, `ultracode` and
+`speed` override these for that thread, per engine:
+
+| field | Claude | Codex | Pi | Antigravity |
+|---|---|---|---|---|
+| `effort` | `--effort` / `session_context.effort` | `model_reasoning_effort`, max and ultra as they are; Codex Cloud: left out | `--thinking` (Pi clamps it) | `--effort` / ACP `thought_level` |
+| `ultracode` | `--settings` ultracode with the Workflow tool, xhigh in a cloud session; refused on a model without xhigh | effort `ultra` where the model offers it, else refused; cloud: left out | left out | left out |
+| `speed: fast` | fast mode on Opus 5.5 and Fable 5.2, normal on any other model; cloud: left out | `service_tier` ultrafast where the model advertises it, else priority; cloud: left out | left out | left out |
+| `speed: normal` | no fast mode | no `service_tier` sent | – | – |
+| `cloud: true` | cloud session | Codex Cloud | refused | its cloud |
+
+What an engine leaves out or runs weaker is written to the decision log and to each of the thread's runs' ledger rows
+(`notes`). Codex threads without a `speed` run fast, as every Codex agent has since 3 Dec (an older thread's `tier` is
+read as its speed); other engines run at normal speed unless the brief says fast. A cloud session gets the `ultracode`
+key only with the setting `cloud_ultracode`: true. The thread's row shows the model and effort of its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a
 second board.)

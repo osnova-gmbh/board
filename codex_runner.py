@@ -559,8 +559,10 @@ if __name__ == "__main__":
     # --dangerously-bypass-hook-trust is an option of `codex` itself: `codex app-server` refuses it, so it goes in front
     gate = [str(a) for a in cfg.get("gate") or []]
     args = [cfg["codex"], *[a for a in gate if a == BYPASS], "app-server", *[a for a in gate if a != BYPASS],
-            "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
-            "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
+            "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}"]
+    tier = cfg.get("tier", "ultrafast")             # "" (normal speed): no service tier sent, the model's default
+    if tier:
+        args += ["-c", f"service_tier={tier}"]
     for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)
         args += ["-c", str(kv)]
     if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
@@ -591,7 +593,7 @@ if __name__ == "__main__":
         send({"jsonrpc": "2.0", "method": "initialized"})
         send({"jsonrpc": "2.0", "id": "board-quota", "method": "account/rateLimits/read", "params": {}})
         common = {"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write",
-                  **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
+                  **({"model": cfg["model"]} if cfg.get("model") else {}), **({"serviceTier": tier} if tier else {}), "cwd": cfg["cwd"],
                   "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}
         if cfg.get("sid"):
             r = request("thread/resume", dict(common, threadId=cfg["sid"], excludeTurns=True))

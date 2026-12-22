@@ -412,7 +412,7 @@ def ensure_orch() -> bool:
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-        "model": "", "effort": "", "tier": "ultrafast",      # its effort: the setting "effort"."orch" (agents.default_effort)
+        "model": "", "effort": "",      # its effort: the setting "effort"."orch" (agents.default_effort); speed: agents.thread_speed
         "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
     }
     from . import cloud
@@ -487,7 +487,9 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
-SIZES = ("small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+SIZES = ("tiny", "small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
+# tiny: a chore (a status text, a label, a one-line doc fix): Sonnet by default (Haiku when the brief names it), and the
+# review gate treats it as small
 LARGE_RE = re.compile(r"(?i)(##\s*task\s*\d|\btask\s+\d+\s+of\b|tasks\.md|parallel agents|one thread per task)")
 
 
@@ -558,7 +560,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             "mode": "default", "allowed": [],
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
-            "effort": effort, "tier": "ultrafast", "steering": True,
+            "effort": effort, "steering": True,      # (no "tier": its speed is agents.thread_speed)
             "created": store.now(), **extra, "uuid": str(uuid.uuid4()), "displayId": tid,
         }
         if callable(first):
