@@ -94,6 +94,25 @@ import pytest
 # one the file stubbed: test_self_update's restart then reached the real runs.restart_board, which ended the whole
 # run with exit code 0 and no summary. The board each file imported is put back in sys.modules for its own tests.
 _BOARDS: dict[str, dict] = {}
+# The same holds for the environment: many files set BOARD_DATA, BOARD_SETTINGS and more at import, and with
+# --dist loadfile a worker imports all its files before it runs any. One file's BOARD_SETTINGS then reached every file
+# imported after it in that worker: test_cloud_reviews_t625's settings ({"default_where": "cloud"}, no "agents") made
+# test_orch_intake's orchestrator a Codex run, and 36 of its tests failed whenever xdist put the two files on one
+# worker (Windows nightly, 22 Dec 2026). Each file is imported from the environment this conftest set, and its tests
+# run in the environment its own import left; the next file never sees it.
+_BASE_ENV: dict[str, str] = {}
+_ENVS: dict[str, dict[str, str]] = {}
+
+
+_PYTEST_OWN = "PYTEST_CURRENT_TEST"    # pytest sets and removes it around each test itself
+
+
+def _set_environment(env: dict[str, str]) -> None:
+    for key in [k for k in os.environ if k not in env and k != _PYTEST_OWN]:
+        os.environ.pop(key, None)
+    for key, value in env.items():
+        if key != _PYTEST_OWN and os.environ.get(key) != value:
+            os.environ[key] = value
 
 
 def _board_modules() -> dict:
@@ -130,9 +149,16 @@ def pytest_collection_modifyitems(items):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector):
+    module = isinstance(collector, pytest.Module)
+    if module:
+        if not _BASE_ENV:
+            _BASE_ENV.update(os.environ)
+        _set_environment(_BASE_ENV)
     report = yield
-    if isinstance(collector, pytest.Module):
+    if module:
         _BOARDS[str(collector.path)] = _board_modules()
+        _ENVS[str(collector.path)] = dict(os.environ)
+        _set_environment(_BASE_ENV)
     return report
 
 
@@ -164,7 +190,14 @@ def _own_board(request):
             if k not in mods:
                 del sys.modules[k]
         sys.modules.update(mods)
-    yield
+    env = _ENVS.get(str(request.path))
+    if env is not None:
+        _set_environment(env)
+    try:
+        yield
+    finally:
+        if env is not None:
+            _set_environment(_BASE_ENV)
 
 
 @pytest.fixture(autouse=True)
