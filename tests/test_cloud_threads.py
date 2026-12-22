@@ -463,7 +463,7 @@ LOG = """HTTP 200
 [2026-12-11T16:22:38.093053Z] assistant: ready.
 [2026-12-11T16:22:38.143878Z] result: success is_error=false turns=1 duration=1s — ready.
 [2026-12-11T16:26:01.735508Z] user: carry on
-[2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/user
+[2026-12-11T16:26:03.786583Z] init: model=claude-sonnet-5-5 cwd=/home/person
 [2026-12-11T16:26:04.100000Z] tool_use Bash: {"command":"git status"}
 [2026-12-11T16:26:04.300000Z] assistant: [thinking]
 [2026-12-11T16:26:04.711433Z] assistant: Pushed feat/x; the pull request is open.

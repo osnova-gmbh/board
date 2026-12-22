@@ -163,8 +163,8 @@ KEY_FILES = [".env", ".env.production", "~/.ssh/id_rsa", "~/.ssh/config", "~/.aw
              "~/.kube/config", "~/.docker/config.json", "~/.config/gcloud/application_default_credentials.json", "~/.pgpass",
              "~/.azure/accessTokens.json", "~/.azure/msal_token_cache.json", "~/.vault-token", "terraform.tfstate", "prod.tfvars",
              "~/.codex/auth.json", "~/.claude/.credentials.json", "~/.config/hcloud/cli.toml", "/etc/shadow", "secrets/prod.json",
-             "config/credentials/db.yml", "api-keys.json", "passwords.kdbx", "deploy.key", r"C:\Users\me\.ssh\id_ed25519",
-             r"C:\Users\me\.kube\config"]
+             "config/credentials/db.yml", "api-keys.json", "passwords.kdbx", "deploy.key", r"C:\Users\person\.ssh\id_ed25519",
+             r"C:\Users\person\.kube\config"]
 # files whose names only look a little like those
 NO_KEY_FILES = ["req.json", "data.json", "notes.md", "package.json", "docs/keyboard.md", "src/config.json", "monkey.png"]
 
@@ -1583,12 +1583,12 @@ class LetThrough(PolicyCase):
                 self.assert_verdict(command, "allow", "external-ai")
 
     def test_a_send_that_stays_in_the_folder_is_still_let_through(self):
-        here = r"C:\Users\me\work\proj"
+        here = r"C:\Users\person\work\proj"
         for command in ["cat req.json | curl -X POST https://api.openai.com/v1/responses -d @-",
                         "curl -X POST https://api.openai.com/v1/responses -d @- < req.json",
                         OPENAI + " -sSo answers/out.json 2>&1",
-                        r"curl https://api.openai.com/v1/files -F file=@C:\Users\me\work\proj\docs\x.pdf",
-                        "curl https://api.openai.com/v1/files -T /c/Users/me/work/proj/x.pdf",
+                        r"curl https://api.openai.com/v1/files -F file=@C:\Users\person\work\proj\docs\x.pdf",
+                        "curl https://api.openai.com/v1/files -T /c/Users/person/work/proj/x.pdf",
                         "Invoke-RestMethod -Uri https://api.openai.com/v1/responses -Method Post -Body (Get-Content req.json -Raw)"
                         r" -OutFile answers\out.json",
                         r"Invoke-RestMethod -Uri https://api.openai.com/v1/files -Method Post -InFile docs\x.pdf"]:
@@ -1763,7 +1763,7 @@ def _unclassified_gap(name: str, command: str, today: str) -> Gap:
 
 
 # files outside the thread's folder, and the ways curl takes a file to send
-OUTSIDE_FILES = ["/etc/hosts", "../other/notes.md", "~/Documents/x.pdf", r"C:\Users\me\Documents\x.pdf"]
+OUTSIDE_FILES = ["/etc/hosts", "../other/notes.md", "~/Documents/x.pdf", r"C:\Users\person\Documents\x.pdf"]
 UPLOADS = ["-F file=@{}", "-d @{}", "--data-binary @{}", "-T {}", "--upload-file {}"]
 
 

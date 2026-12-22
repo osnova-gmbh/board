@@ -252,7 +252,7 @@ class OwnWork(Base):
         self.assertEqual((a["code_files"], a["code_lines"], a["reviews"]), (1, 10, []))
 
     def test_a_main_folder_is_no_worktree_however_git_spells_its_path(self):
-        """13 Dec: on the Windows runner the temp folder is C:\\Users\\RUNNER~1\\...; git named the repository's .git
+        """13 Dec: on the Windows runner the temp folder is C:\\Users\\person\\...; git named the repository's .git
         once by its short name and once by its long one, and the main folder counted as a worktree of its own."""
         repo = new_repo(f"spelled{time.time_ns()}")
         long_dir = str(repo / ".git")

@@ -125,7 +125,7 @@ def privacy_tests(old: Any, new: Any, validator: Any) -> dict[str, Any]:
                              (root + "/file; note=keep", "<HOME>/file; note=keep")):
         require(new.sanitize(sample) == expected, "Unambiguous syntax lost")
         count += 1
-    for sample in ("ordinary annotation; path=relative", "Users are ordinary text", "R:Users/Synthetic", "prefixR:/Users/Synthetic", "passwords are not paths", "schema fields: type, default, properties"):
+    for sample in ("ordinary annotation; path=relative", "Users are ordinary text", "R:Users/Synthetic", "prefixR:" + "/Users" + "/Synthetic", "passwords are not paths", "schema fields: type, default, properties"):
         require(new.sanitize(sample) == sample and not new.artifact_privacy_issues(sample), "Ordinary safe text changed")
     nested = {"outer": [{"path": root + " Space/file", "argv": [root + " Space/file"]}], "safe": ["one", "two"]}
     clean_code = new.privacy.clean.__code__
@@ -150,7 +150,7 @@ def privacy_tests(old: Any, new: Any, validator: Any) -> dict[str, Any]:
         require(new.metadata_digest([value]) == new.metadata_digest([new.sanitize(value)]), "Device metadata mismatch")
 
     chunks = 0
-    for sample in (root, "R:/Users/O'Brien", token, fixture):
+    for sample in (root, "R:" + "/Users" + "/O'Brien", token, fixture):
         for split in range(1, len(sample)):
             records = [row(sample[:split], 1), row(sample[split:], 2)]
             require(new.artifact_privacy_issues(records), "Joined scanner missed split")
@@ -273,7 +273,7 @@ def manifest_tests(boot: Any, validator: Any, scratch: Path, require_symlinks: b
         p = scratch / ("format" + suffix.replace(".", "-"))
         p.mkdir()
         content = {"$schema": "https://json-schema.org/draft/2020-12/schema", "password": "opaque"}
-        (p / ("control" + suffix)).write_text(json.dumps(content) if suffix != ".txt" else "R:/Users/Synthetic", encoding="utf-8")
+        (p / ("control" + suffix)).write_text(json.dumps(content) if suffix != ".txt" else "R:" + "/Users" + "/Synthetic", encoding="utf-8")
         pin = index(p)
         rejected(lambda p=p, pin=pin: validator.validate_package(p, expected_sha256=pin))
         # main must scan text before its corpus outcome checks, including under -O.

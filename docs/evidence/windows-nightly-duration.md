@@ -39,7 +39,7 @@ receipt, and verify an actual hosted full suite before requesting the
 staging PR merge. Preserve normal checked promotion #1230 and verify the
 promoted main full nightly before claiming completion.
 
-The old provider path /home/board/work/board is absent and /home/board is
+The old provider path /home/person/work/board is absent and /home/person is
 not writable in this cloud environment. The isolated worktree is therefore
 /workspace/osnova-gmbh/board/.worktrees/windows-nightly-duration.
 
@@ -170,20 +170,20 @@ Observed local routing evidence:
   BOARD_STAGING_DIR, BOARD_WIN_VERIFY_ENABLED, BOARD_RELAY_VIA,
   BOARD_RELAY_DRIVER_KEY, BOARD_TOKEN, and SSH_AUTH_SOCK are all absent.
 - Both documented connection files are absent:
-  /home/agent/.config/board/remote.json and /home/agent/.board/remote.json.
+  /home/person/.config/board/remote.json and /home/person/.board/remote.json.
   Neither parent Board configuration directory exists.
 - board-settings.json and data/runtime/port are absent in both the configured
   repository root and this thread's worktree. The repository root has no data
   directory, so no local runtime/relay-key or stored Board connection record
   is available there. Only shipped examples/instructions were found.
-- A filename-only scan of /home/agent and /workspace visited 510 directories
+- A filename-only scan of /home/person and /workspace visited 510 directories
   with no unreadable paths and found no remote.json, board-settings.json,
   .env, SSH config, or known_hosts records. Dependency/cache/Git directories
   were excluded (.cache, .cargo, .git, .local, .mypy_cache, .npm, .ruff_cache,
   .rustup, .venv, __pycache__, node_modules, site-packages); this is a bounded
   configuration search, not a claim about every file on the machine.
-- /home/agent/.ssh, /workspace/osnova-gmbh/board-staging, and the old provider
-  path /home/board/work/board are absent. Shared downloads and the mounted
+- /home/person/.ssh, /workspace/osnova-gmbh/board-staging, and the old provider
+  path /home/person/work/board are absent. Shared downloads and the mounted
   library/scratch directories are empty. ssh is installed but has no local
   SSH config/agent binding; tailscale is not installed.
 - Direct connection checks to the documented local Board ports, 127.0.0.1:7820
@@ -221,7 +221,7 @@ contains a historical report of an online Windows Tailscale peer named
 `laptop`. This is a candidate machine identity, not a configured Board URL,
 SSH mapping, staging path, or authenticated connection in this environment.
 Its current availability was not observed here; no peer IP was inferred or
-probed. /home/agent/.local/share/board is also absent, neither XDG_CONFIG_HOME
+probed. /home/person/.local/share/board is also absent, neither XDG_CONFIG_HOME
 nor XDG_DATA_HOME overrides the normal discovery locations, and this worktree
 has no data directory. These checks cover the Board-specific user-data path
 without searching unrelated cached credentials.

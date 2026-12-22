@@ -117,7 +117,7 @@ EXAMPLE_FILES = [                        # a template or a fixture in a project 
     ("cat deploy/secrets.template.yaml", AGENTS),
     ("cat tests/fixtures/server.key", AGENTS),
     ("cat internal/testdata/client.pem", AGENTS),
-    ('cat "C:/Users/me/.codex/worktrees/proj/examples/credentials.json"', AGENTS),
+    ('cat "C:/Users/person/.codex/worktrees/proj/examples/credentials.json"', AGENTS),
     ("cp .env.example .env.local.example", AGENTS),
 ]
 EXAMPLE_READ_OUTS = [                    # a real key stays one, also on a path that names an example

@@ -191,7 +191,7 @@ class StartingAgy(unittest.TestCase):
             "curl.exe -s http://127.0.0.1:7821/api/health",
             'curl.exe -s "http://127.0.0.1:7821/api/health"',
             'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" -H "Content-Type: application/json" -d "{\\"title\\":\\"x\\"}"',
-            r'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary "@C:\Users\denys\.gemini\antigravity-cli\brain\a7f4a690-eca0-4553-8c0e-110d96eb6c49\scratch\new.json"',
+            r'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary "@C:\Users\person\.gemini\antigravity-cli\brain\a7f4a690-eca0-4553-8c0e-110d96eb6c49\scratch\new.json"',
             "curl -s http://127.0.0.1:7821/api/state",
         ):
             self.assertIsNotNone(re.fullmatch(pattern, good_cmd), good_cmd)

@@ -85,7 +85,7 @@ Sources: [Codex with a ChatGPT plan](https://help.openai.com/en/articles/1136954
 
 Regression coverage uses isolated temporary data and deterministic CLI stand-ins. It checks placement, provider identity, incompatible session changes, launch/resume arguments, large Unicode messages, subscription-only authentication, failure reporting and pre-launch stopping. Live subscription execution requires the user's account and environment; stand-ins do not establish that a particular account currently has provider access.
 
-Live Antigravity verification on Windows on 14 December 2026 established new cloud creation, a returned reply, a follow-up command turn (`/home/antigravity`, `Linux`), and confirmed cancellation. The native history independently confirmed the remote terminal commands and interruption. Disposable Antigravity cloud environments were removed; the two local test records were kept at the user's request.
+Live Antigravity verification on Windows on 14 December 2026 established new cloud creation, a returned reply, a follow-up command turn (`/home/person`, `Linux`), and confirmed cancellation. The native history independently confirmed the remote terminal commands and interruption. Disposable Antigravity cloud environments were removed; the two local test records were kept at the user's request.
 
 Live Codex verification established cloud creation (`BOARD_CODEX_CLOUD_OK`) and a follow-up on the same cloud UUID returning `Linux` and `/workspace/osnova-gmbh/board`. The separate native client built successfully and all three Rust cloud-policy regression tests passed. The local requirements file was verified byte-for-byte unchanged, with `in_app_updates = false` still present. No separately billed API request was used.
 
