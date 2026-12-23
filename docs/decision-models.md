@@ -45,10 +45,10 @@ is, not how often it changed an outcome. The outcomes that matter are the overri
 | which threads does a message talk about, does it ask to drop or close? | `discard.py`, `orch.CLOSES`, `status.CLOSE_LABEL`, `waits.PHRASE` | 11 | **yes** | not logged |
 | is a change risky, large, merged, green, "nothing found"? | `reviews.RISKY/NOTHING_FOUND`, `reviewgate.NOT_GREEN/CHECKS_MENTIONED`, `threads.LARGE_RE`, `stats.MERGED_RE/NOT_MERGED_RE`, `probes.py` | 11 | **yes** | decides whether a review runs |
 | **meaning subtotal** | 15 files | **164** (+ about 97 inline) | | |
-| which command class is a shell line (git, docker, cloud, ssh, scripts, redirects, secrets paths, inline code) | `policy.py` (100), `permissions.py` (10), `pi_gate.py`, `policy_hook.py` | 112 | no | the hook's allow/deny |
+| which command class is a shell line (git, docker, cloud, ssh, scripts, redirects, secrets paths, inline code) | `policy.py` (100), `permissions.py` (10), `board/gates/pi_gate.py`, `board/gates/policy_hook.py` | 112 | no | the hook's allow/deny |
 | paths, hosts, branch names, tags, repo names, PR/run urls, ids, thread numbers | `policy.py`, `startwhen.py`, `batches.py`, `rounds.py`, `stats.py`, `cloud.py`, `ownbranches.py`, `reviewgate.py` path classes | about 45 | no | |
 | fixed-label lines the board itself asked for (`DONE:`, `LEFT:`, `STEP:`, `DECISION:`, `OPTION:` …) | `textrules.py`, `steer.py`, `steps.py`, `runs.py`, `intake.py` | about 20 | no | |
-| the tools' own error and limit messages, reset times | `continuity.py` (18), `limits.py` (7), `cloud_runner.py` | about 28 | no, a closed vocabulary from other programs | |
+| the tools' own error and limit messages, reset times | `continuity.py` (18), `limits.py` (7), `board/runners/cloud_runner.py` | about 28 | no, a closed vocabulary from other programs | |
 | CI and log parsing | `ciwatch.py` | 5 | no | |
 | **deterministic subtotal** | | **191** (+ about 170 inline) | | |
 

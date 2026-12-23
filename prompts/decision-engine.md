@@ -215,7 +215,7 @@ This addition replaces the "user-only list" of the hard rules and the "always pa
   thread's agent, the orchestrator or the user. `policy.json` picks a preset (`hands-off`, `balanced`, `strict`) and
   may move single classes, name the user's production systems and add command patterns. `strict` as shipped is the
   board as it was before this addition.
-- **Commands are checked before they run.** `policy_hook.py` reads every shell command of an agent: a step of the
+- **Commands are checked before they run.** `board/gates/policy_hook.py` reads every shell command of an agent: a step of the
   agent's own passes, anything else comes to the board (`permissions.route`). A step of the orchestrator's is decided
   on the spot by the engine while the command waits (`board/steps.py`); only a step of the user's becomes their card.
 - **Go-aheads.** The user's own message that names a step, their yes to a question about it, or their click on a card

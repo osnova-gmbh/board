@@ -38,7 +38,7 @@ class CloudRunnerAtTheLimit(unittest.TestCase):
         cfg = {"claude": str(self.claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": text, "session": session, "poll": poll, "end_on_limit": True}
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")],
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")],
                            capture_output=True, text=True, timeout=90, env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl)))
         return [json.loads(x) for x in p.stdout.splitlines() if x.startswith("{")]
 

@@ -116,6 +116,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         request_timeout_s: float = 5.0,
         enforce_start_time: bool = True,
         mutation_hook: Callable[[dict[str, Any]], None] | None = None,
+        thread_defaults: Callable[[], dict[str, Any]] | None = None,
         post_commit_hook: Callable[[RemoteFederationHandler, dict[str, Any], bool], None] | None = None,
     ) -> None:
         self.board_id = board_id
@@ -131,6 +132,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         self.replay_cache = ReplayCache()
         self.started_at = time.time() if enforce_start_time else None
         self.mutation_hook = mutation_hook
+        self.thread_defaults = thread_defaults
         self.post_commit_hook = post_commit_hook
         super().__init__(server_address, RemoteFederationHandler)
 
@@ -333,6 +335,8 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 envelope=canonical_envelope,
                 expected_rev=expected_rev,
                 expires_at=expires_at,
+                create_defaults=(self.server.thread_defaults()
+                                 if op == "thread.create" and self.server.thread_defaults is not None else None),
             )
         except db.RevisionConflict as exc:
             return 409, {
@@ -666,6 +670,7 @@ def start_server(
     request_timeout_s: float = 5.0,
     enforce_start_time: bool = True,
     mutation_hook: Callable[[dict[str, Any]], None] | None = None,
+    thread_defaults: Callable[[], dict[str, Any]] | None = None,
     post_commit_hook: Callable[[RemoteFederationHandler, dict[str, Any], bool], None] | None = None,
 ) -> RemoteFederationServer:
     """Start a RemoteFederationServer on a background daemon thread and return it."""
@@ -682,6 +687,7 @@ def start_server(
         request_timeout_s=request_timeout_s,
         enforce_start_time=enforce_start_time,
         mutation_hook=mutation_hook,
+        thread_defaults=thread_defaults,
         post_commit_hook=post_commit_hook,
     )
     threading.Thread(target=srv.serve_forever, daemon=True, name=f"federation-http-{board_id}").start()

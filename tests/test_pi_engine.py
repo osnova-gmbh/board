@@ -140,7 +140,7 @@ class TheGate(unittest.TestCase):
         self.assertEqual(run_gate({"tool": "write", "input": {"path": "notes.md"}, "cwd": str(HERE)}), {"block": False})
 
     def test_the_boards_live_data_is_never_edited(self):
-        for p in (config.STATE_FILE, config.DATA / "runtime" / "x" / "policy_hook.py", config.DATA / "mcp-T1.json",
+        for p in (config.STATE_FILE, config.DATA / "runtime" / "x" / "board" / "gates" / "policy_hook.py", config.DATA / "mcp-T1.json",
                   config.PENDING / "a.json"):
             out = run_gate({"tool": "edit", "input": {"path": str(p)}, "cwd": str(TMP)})
             self.assertTrue(out["block"], p)
@@ -165,7 +165,7 @@ class TheGate(unittest.TestCase):
         out = run_gate({"tool": "bash", "input": {"command": "git status"}, "cwd": str(TMP)}, g)
         self.assertTrue(out["block"])
         g = gate_env()
-        g["rules"]["sha"]["policy_hook.py"] = "0" * 64
+        g["rules"]["sha"]["board/gates/policy_hook.py"] = "0" * 64
         out = run_gate({"tool": "bash", "input": {"command": "git status"}, "cwd": str(TMP)}, g)
         self.assertTrue(out["block"])
         self.assertIn("NEEDS YOU", out["reason"])
@@ -182,7 +182,7 @@ class TheGate(unittest.TestCase):
         folder = agents.runtime()[0]
         sys.path.insert(0, str(folder))
         try:
-            import pi_gate
+            from board.gates import pi_gate
         finally:
             sys.path.remove(str(folder))
         rules = gate_env()["rules"]
@@ -190,7 +190,7 @@ class TheGate(unittest.TestCase):
         real_load = pi_gate.load
 
         def load(name, sha):
-            if name == "perm_mcp.py":
+            if name == "board/gates/perm_mcp.py":
                 return mock.Mock(ask=lambda q: questions.append(q) or answer)
             return real_load(name, sha)
         with mock.patch.object(pi_gate, "load", load), mock.patch.dict(os.environ):
@@ -259,7 +259,7 @@ class TheRunner(unittest.TestCase):
         cfg = {"engine": "pi", "argv": [sys.executable, "-I", str(rdir / "fake_pi.py")], "cwd": str(rdir), "text": "GO",
                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **cfg}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(rdir / "run.json")],
+        out = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "steer_runner.py"), str(rdir / "run.json")],
                              capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
         return [json.loads(x) for x in out.splitlines() if x.strip().startswith("{")]
 

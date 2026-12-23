@@ -470,7 +470,7 @@ class RunnerStopAndAntigravitySteerTests(RealBoardHTTPFixture):
         }
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, "-I", str(ROOT / "steer_runner.py"), str(rdir / "run.json")],
+            [sys.executable, "-I", str(ROOT / "board" / "runners" / "steer_runner.py"), str(rdir / "run.json")],
             capture_output=True, text=True, timeout=15,
         )
         events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip().startswith("{")]

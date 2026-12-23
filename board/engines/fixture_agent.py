@@ -53,7 +53,7 @@ def command() -> list[str]:
         if p.suffix.lower() == ".py":
             return [sys.executable, "-I", str(p)]
         return [override]
-    script = config.HERE / "fixture_agent.py"
+    script = config.RUNNERS / "fixture_agent.py"
     if not script.is_file():
         return []
     return [sys.executable, "-I", str(script)]
@@ -70,7 +70,7 @@ def model_of(t: dict[str, Any] | None = None) -> str:
 
 def _load_cli_module() -> Any:
     """Import standalone fixture_agent.py by path for in-process stub decider mode."""
-    script = config.HERE / "fixture_agent.py"
+    script = config.RUNNERS / "fixture_agent.py"
     spec = importlib.util.spec_from_file_location("board_fixture_agent_cli", script)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"fixture_agent.py not found at {script}")
@@ -83,7 +83,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     """Build subprocess argv for a steerable fixture-agent run."""
     cmd = command()
     if not cmd:
-        raise RuntimeError("fixture_agent.py was not found in the board folder")
+        raise RuntimeError("fixture_agent.py was not found in board/runners")
     cfg = fixture_settings()
     sid = str(t.get("fixture_sid") or f"{tid}-{uuid.uuid4().hex[:8]}")
     t["fixture_sid"] = sid
@@ -163,7 +163,7 @@ class FixtureAgent:
         }
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan(
-            [sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
+            [sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
             exe=argv[0],
             runner_engine="fixture-agent",
             steer_dir=cfg["steer_dir"],

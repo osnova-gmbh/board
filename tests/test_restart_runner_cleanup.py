@@ -130,7 +130,7 @@ def test_repeated_abrupt_crashes_do_not_drain_until_final_cleanup():
                                    "stop_file": str(case.data / "detached-stop")}), encoding="utf-8")
         log = case.data / "detached.jsonl"
         with log.open("wb") as out:
-            runner = subprocess.Popen([sys.executable, "-I", str(restart.HERE / "steer_runner.py"), str(cfg)],
+            runner = subprocess.Popen([sys.executable, "-I", str(restart.HERE / "board" / "runners" / "steer_runner.py"), str(cfg)],
                                       stdout=out, stderr=out, stdin=subprocess.DEVNULL, creationflags=0x08000004,
                                       env=dict(os.environ, BOARD_DATA=str(case.data_root)))
         handle = int(runner._handle)  # process identity retained across every crash, never reopened by PID
@@ -210,7 +210,7 @@ def test_missing_agent_runner_without_children_can_already_have_exited():
                                    "text": "synthetic", "steer_dir": str(case.data / "steer"),
                                    "stop_file": str(case.data / "stop")}), encoding="utf-8")
         with (case.data / "no-child.jsonl").open("wb") as out:
-            runner = subprocess.Popen([sys.executable, "-I", str(restart.HERE / "steer_runner.py"), str(cfg)],
+            runner = subprocess.Popen([sys.executable, "-I", str(restart.HERE / "board" / "runners" / "steer_runner.py"), str(cfg)],
                                       stdout=out, stderr=out, stdin=subprocess.DEVNULL, creationflags=0x08000004,
                                       env=dict(os.environ, BOARD_DATA=str(case.data_root)))
         try:

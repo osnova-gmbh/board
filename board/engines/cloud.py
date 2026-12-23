@@ -80,7 +80,7 @@ class Cloud:
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")])
+        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")])
 
     def check_step(self, tid: str, t: dict[str, Any], msg: dict[str, Any], command: str, cwd: str = "") -> dict[str, Any] | None:
         """The board's command check, after the fact, for one shell command the session started. None when the policy

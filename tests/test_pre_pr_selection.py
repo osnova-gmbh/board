@@ -476,10 +476,10 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
     assert "tests/test_board_skills_marketplace.py" in res_skill.test_files
     assert "tests/test_skill_loading.py" not in res_skill.test_files
 
-    # 5. server.py / skills.py / board/engines/cloud.py do not trigger bare-word or ambiguous filename collisions.
+    # 5. server.py / board/skills.py / board/engines/cloud.py do not trigger bare-word or ambiguous filename collisions.
     res_server = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["server.py"], diff="")
     assert len(res_server.test_files) < 10
-    res_skills = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["skills.py"], diff="")
+    res_skills = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/skills.py"], diff="")
     assert "tests/test_skill_loading.py" in res_skills.test_files
     assert len(res_skills.test_files) <= 5
     res_ecloud = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/engines/cloud.py"], diff="")

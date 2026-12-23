@@ -59,7 +59,7 @@ class FixtureAgentCLITests(unittest.TestCase):
 
     def _invoke(self, argv: list[str], stdin_text: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-I", str(ROOT / "fixture_agent.py"), *argv],
+            [sys.executable, "-I", str(ROOT / "board" / "runners" / "fixture_agent.py"), *argv],
             cwd=str(ROOT),
             input=stdin_text,
             capture_output=True,
@@ -167,7 +167,7 @@ import json
 from board import agents, decider, engines, reviews, threads
 
 assert engines.FIXTURE in engines.CAPS
-assert engines.caps(engines.FIXTURE).synthetic is True
+assert engines.caps_of(engines.FIXTURE).synthetic is True
 assert engines.FIXTURE not in agents.ENGINES
 assert engines.FIXTURE not in reviews.REVIEW_ENGINES
 assert engines.FIXTURE not in threads.ENGINE_SID

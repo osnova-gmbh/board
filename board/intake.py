@@ -77,7 +77,7 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
     if not fork_enabled():
         return "", "forking is switched off (orch_intake_fork)"
     eng = engines.engine_of(o)
-    if o.get("cloud") or engines.caps(eng).sid_field != "ccid":         # only Claude Code's own session can be forked
+    if o.get("cloud") or engines.caps_of(eng).sid_field != "ccid":         # only Claude Code's own session can be forked
         return "", f"the main run is not a local Claude run ({'cloud' if o.get('cloud') else eng})"
     ccid = str(o.get("ccid") or "")
     if not ccid:
@@ -540,7 +540,7 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> bool:
             store.log_decision({"thread": "ORCH", "decision": "intake-fork-fallback", "source": "rule", "lane": "intake",
                                 "run": rid, "reason": why + ": the intake run is a separate fresh run"})
         from .engines.base import RunContext
-        rules = "" if engines.caps(eng).system_prompt else runs.rules_in_message("ORCH", t)
+        rules = "" if engines.caps_of(eng).system_prompt else runs.rules_in_message("ORCH", t)
         plan = driver.plan_run(RunContext("ORCH", t, lead, rid, text, rules=rules))
         if plan.exe:
             refused = config.refused_exe(plan.exe)

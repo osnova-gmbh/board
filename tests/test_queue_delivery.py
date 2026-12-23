@@ -603,7 +603,7 @@ class RunnerExit(unittest.TestCase):
                "text": "go", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         t0 = time.monotonic()
-        p = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(rdir / "run.json")],
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "steer_runner.py"), str(rdir / "run.json")],
                            capture_output=True, text=True, encoding="utf-8", timeout=60,
                            env=dict(os.environ, BOARD_RUNNER_EXIT_S="2"))
         evs = [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]

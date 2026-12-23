@@ -20,9 +20,10 @@ from board.engines.base import RunContext
 
 # Engine names written as string literals outside board/engines/, in the board's modules and runner programs. Every step
 # of the migration (docs/repository-structure.md) lowers it; it never goes up. A new engine is a file in board/engines/
-# and a row in caps.py, not a new comparison elsewhere: ask the capability (caps(x).paid), not the name.
+# and a row in caps.py, not a new comparison elsewhere: ask the capability (caps_of(x).paid), not the name.
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
-OUTSIDE = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py", "pi_gate.py", "policy_hook.py", "perm_mcp.py")
+OUTSIDE = (*(f"board/runners/{n}.py" for n in ("steer_runner", "codex_runner", "cloud_runner", "codex_cloud_runner", "antigravity_cloud_runner")),
+           *(f"board/gates/{n}.py" for n in ("pi_gate", "policy_hook", "perm_mcp")))
 MAX_LITERALS = 158
 
 
@@ -43,7 +44,7 @@ class Table(unittest.TestCase):
         self.assertEqual(continuity.SIDS, threads.ENGINE_SID)
 
     def test_a_cloud_session_spends_the_claude_account_and_takes_no_message(self):
-        c = engines.caps("cloud")
+        c = engines.caps_of("cloud")
         self.assertEqual(c.account, "claude")
         self.assertFalse(c.steerable or c.work or c.read_only)
 

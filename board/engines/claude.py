@@ -91,7 +91,7 @@ class Claude:
                                    "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
                                    "writes_raw": agents.SHELL_WRITES_RAW}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
+        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
@@ -210,7 +210,7 @@ class Claude:
         if hook:
             folder, policy_sha = agents.runtime()
             cmd = {"type": "command", "command": sys.executable,
-                   "args": [*agents.PY_FLAGS, "-c", agents.LAUNCH, str(folder / "policy_hook.py"), agents.runtime_sha("policy_hook.py"), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
+                   "args": [*agents.PY_FLAGS, "-c", agents.LAUNCH, str(folder / agents.HOOK), agents.runtime_sha(agents.HOOK), "--board-home", str(config.HERE), "--board-port", str(config.PORT),
                             "--board-data", str(config.DATA), "--expect", policy_sha,
                             "--expect-ghcalls", agents.runtime_sha("board/ghcalls.py"),
                             *(["--board-thread", tid, "--board-run", run] if tid and run else [])],

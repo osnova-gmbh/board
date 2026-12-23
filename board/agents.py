@@ -22,10 +22,13 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # start them from a copy the board makes when it starts, never from the working folder: agents may edit the board's
 # code, and their change takes effect when the user restarts the board, like every other change to it.
 # board/ghcalls.py is there because policy.py loads it by its path (merge check), the one board file it uses.
+# The copy keeps each file's place in the repository (board/gates/, board/), so the gates find each other and the policy
+# by the same relative paths in both.
+HOOK, BRIDGE, GATE, GATE_TS = "board/gates/policy_hook.py", "board/gates/perm_mcp.py", "board/gates/pi_gate.py", "board/gates/pi_gate.ts"
 # The adapter file in deploy/vps is there because policy.py reads the provider CLI's name from it (the only place that names it).
 ADAPTER_FILES = tuple(sorted(f"deploy/vps/{p.name}" for p in (config.HERE / "deploy" / "vps").glob("*.py")
                              if re.search(r'^CLI = "', p.read_text(encoding="utf-8"), re.M)))
-RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts", *ADAPTER_FILES)
+RUNTIME_FILES = (HOOK, BRIDGE, "board/policy.py", "board/ghcalls.py", GATE, GATE_TS, *ADAPTER_FILES)
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 
@@ -118,7 +121,7 @@ def mcp_config(tid, run_id):
         env["BOARD_CARD_WAIT"] = os.environ["BOARD_CARD_WAIT"]
     folder = runtime()[0]
     cfg = {"mcpServers": {"board": {"command": sys.executable,
-                                    "args": [*PY_FLAGS, "-c", LAUNCH_BRIDGE, str(folder / "perm_mcp.py"), runtime_sha("perm_mcp.py")],
+                                    "args": [*PY_FLAGS, "-c", LAUNCH_BRIDGE, str(folder / BRIDGE), runtime_sha(BRIDGE)],
                                     "env": env, "timeout": CARD_LIMIT_MS}}}
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
@@ -220,7 +223,7 @@ def threads_engine() -> str:
 def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
-    if engine in engines.CAPS and engines.caps(engine).work:
+    if engine in engines.CAPS and engines.caps_of(engine).work:
         return str(engines.get(engine).missing())
     return str(engines.get(engines.CLAUDE).missing())
 
@@ -804,8 +807,8 @@ def pi_gate(tid: str, run_id: str) -> dict[str, str]:
              "deny_edit": [path(r) for r in edits["deny"]],            # patterns: a file, folder/**, folder/mcp-*.json
              "never_touch": policy.never_gate_rules(policy.load()["never_touch"]),   # the user's list: writes, reads where it says
              "ask_read": [r[r.index("(") + 1:-1] for r in permissions.ASK_RULES],
-             "sha": {n: runtime_sha(n) for n in ("policy_hook.py", "perm_mcp.py", "board/ghcalls.py")}}
-    argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / "pi_gate.py"), runtime_sha("pi_gate.py")]
+             "sha": {n: runtime_sha(n) for n in (HOOK, BRIDGE, "board/ghcalls.py")}}
+    argv = [sys.executable, *PY_FLAGS, "-c", LAUNCH_GATE, str(folder / GATE), runtime_sha(GATE)]
     return {"BOARD_PI_GATE": json.dumps({"argv": argv, "rules": rules})}
 
 

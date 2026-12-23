@@ -145,3 +145,29 @@ def test_local_messages_are_not_held(node):
 
 def test_federation_stays_off_by_default():
     assert federation.load_config({}).enabled is False
+
+
+def test_a_message_that_came_to_a_cloud_thread_waits_for_the_click_once_the_thread_moves_here(node):
+    worker, started = node
+    _send(worker, "T-moved", "thread.create", {"title": "placed in the cloud"}, 0, "mv1")
+    store.state["threads"]["T-moved"]["driver"] = "board"
+    _send(worker, "T-moved", "thread.send", {"text": "build it"}, 1, "mv2")
+    msg = next(m for m in store.state["messages"] if m["thread"] == "T-moved")
+    assert not msg.get("federationHeld")                 # in the cloud it is not held
+
+    with store.lock:                                      # its owner moves it to this machine before it ran
+        store.state["threads"]["T-moved"]["cloud"] = False
+        store.state["threads"]["T-moved"]["updated"] = "2000-01-01T00:00:00Z"
+        msg["at"] = "2000-01-01T00:00:00Z"
+    assert runs.sweep_queue() == []
+    assert started == []
+    assert msg["state"] == "queued" and msg["federationHeld"] is True
+    assert store.state["threads"]["T-moved"]["federationHeld"] is True    # so the page shows "run it here"
+    moved_held = lambda: [d for d in _decisions("federation-run-held") if d.get("thread") == "T-moved"]
+    assert len(moved_held()) == 1
+    runs.sweep_queue()
+    assert len(moved_held()) == 1                         # marked once, not on every sweep
+
+    code, body = real_post.poster(web)("/api/threads/federation-run", {"thread": "T-moved"})
+    assert code == 200 and body["released"] == 1
+    assert started == [("T-moved", "build it")]

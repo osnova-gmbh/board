@@ -2371,8 +2371,11 @@ class SqliteBoardStore:
         expected_rev: int | None,
         expires_at: str | None,
         now: str | None = None,
+        create_defaults: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
-        """Like apply_remote_command, also returning committed mutation details for live state reconciliation."""
+        """Like apply_remote_command, also returning committed mutation details for live state reconciliation.
+        create_defaults: this board's own fields for a thread another board creates (its folder, who drives it), kept
+        under the federated fields; stored with the thread so the live copy and the stored one stay the same."""
         exp_norm = parse_strict_utc(expires_at) if expires_at is not None else None
         idempotency_basis = {
             "envelope": envelope,
@@ -2440,6 +2443,8 @@ class SqliteBoardStore:
                 if not isinstance(cloud_val, bool):
                     raise ValueError("cloud must be true or false")
                 body["cloud"] = cloud_val
+                for key, val in (create_defaults or {}).items():
+                    body.setdefault(key, val)
                 body["id"] = thread_id
                 body["status"] = status_val
                 body.setdefault("title", "")

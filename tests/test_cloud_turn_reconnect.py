@@ -22,7 +22,7 @@ from board import cloudobserve, cloudturns, config, limits, runs, store, web
 from board.db import SqliteBoardStore
 from board.engines import codex as local_codex, codex_cloud
 from board.engines.base import RunContext
-import codex_cloud_runner as relay
+from board.runners import codex_cloud_runner as relay
 
 
 class Reconnect(unittest.TestCase):

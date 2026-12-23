@@ -27,7 +27,7 @@ class RefusedSandbox(unittest.TestCase):
         cfg = {"claude": str(claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": "say ready", "poll": 1, "launch_file": str(launch)}
         (run / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.run([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(run / "run.json")],
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(run / "run.json")],
                            capture_output=True, text=True, encoding="utf-8", timeout=240,
                            env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), **FAST))
         out = p.stdout
@@ -99,7 +99,7 @@ print(json.dumps([ENGINE.plan_run(RunContext("T1", thread, m, name, "continue"))
 
     def test_new_sessions_are_created_at_once_not_queued_board_wide(self):
         env = {k: v for k, v in os.environ.items() if k != "BOARD_CLOUD_LAUNCH_GAP"}
-        code = "import sys; sys.argv=['x']; import cloud_runner, board.cloud as c; print(cloud_runner.LAUNCH_GAP, c.LAUNCH_GAP)"
+        code = "import sys; sys.argv=['x']; from board.runners import cloud_runner; import board.cloud as c; print(cloud_runner.LAUNCH_GAP, c.LAUNCH_GAP)"
         p = subprocess.run([sys.executable, "-c", code], cwd=HERE, capture_output=True, text=True, env=env, timeout=60)
         runner, board = (float(x) for x in p.stdout.split())
         self.assertLess(runner, 1)

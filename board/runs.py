@@ -68,7 +68,7 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
     # is then let go; elsewhere its environment carries the mark
     tid = pathlib.Path(log_path).stem.split("-")[0]
     if codex_config:
-        from codex_runner import trusted_hooks_option
+        from .runners.codex_runner import trusted_hooks_option
         with _helper_slots:
             codex_config["hook_trust"] = trusted_hooks_option(codex_config, peers.mark_env(env, tid))
         pathlib.Path(args[-1]).write_text(json.dumps(codex_config), encoding="utf-8")
@@ -1744,7 +1744,7 @@ def _read_run(
             ev_eng = str(ev.get("engine") or "")
             if ev_eng == engines.ANTIGRAVITY:
                 agy_sid = str(ev.get("id") or "")
-            sid_field = engines.caps(ev_eng).sid_field
+            sid_field = engines.caps_of(ev_eng).sid_field
             with store.lock:
                 th = store.state["threads"][tid]
                 if ev.get("id") and sid_field and not msg.get("review") and th.get("engine") == ev_eng and not th.get(sid_field):

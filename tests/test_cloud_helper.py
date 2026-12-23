@@ -16,7 +16,7 @@ import pytest
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
-import cloud_helper
+from board.runners import cloud_helper
 import stand_in
 
 NOTICE = "You've hit your weekly limit · resets 11am (Europe/Berlin)"
@@ -69,7 +69,7 @@ class Stage:
 
     def helper(self, **env):
         from board.cloudhelper import helper_python
-        p = subprocess.Popen([helper_python(), "-I", str(HERE / "cloud_helper.py"), self.file, self.claude],
+        p = subprocess.Popen([helper_python(), "-I", str(HERE / "board" / "runners" / "cloud_helper.py"), self.file, self.claude],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env(**env))
         self.started.append(p)
         # Restart tests must terminate the listener itself, even under a Windows venv.
@@ -87,7 +87,7 @@ class Stage:
                                         "env_id": "e", "text": text, "poll": 1, "helper_file": self.file, **cfg}),
                             encoding="utf-8")
         with open(log, "wb") as out:
-            p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(run_json)], stdout=out,
+            p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(run_json)], stdout=out,
                                  stderr=subprocess.STDOUT, env=self.env(**(env or {})))
         self.started.append(p)
         p.log = log  # type: ignore[attr-defined]

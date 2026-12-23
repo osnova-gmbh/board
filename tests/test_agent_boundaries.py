@@ -194,7 +194,7 @@ class FileHookApprovals(Base):
                  "tool_input": {key: path, "content": "private file contents", "edits": [{"new_string": "private edit"}]}}
         env = dict(os.environ, BOARD_POLICY=str(self.policy_file), BOARD_HOME=str(HERE), BOARD_DATA=str(TMP),
                    BOARD_THREAD="T1", BOARD_RUN=run, BOARD_PORT=str(self.port))
-        result = subprocess.run([sys.executable, "-I", str(HERE / "policy_hook.py")], input=json.dumps(event),
+        result = subprocess.run([sys.executable, "-I", str(HERE / "board" / "gates" / "policy_hook.py")], input=json.dumps(event),
                                 capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
@@ -427,11 +427,11 @@ class RunsUseTheStartCopy(unittest.TestCase):
         cfg = json.loads(agents.mcp_config("T1", "r1"))
         args = cfg["mcpServers"]["board"]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH_BRIDGE])
-        self.assertEqual(args[4:], [str(folder / "perm_mcp.py"), hashlib.sha256((HERE / "perm_mcp.py").read_bytes()).hexdigest()])
+        self.assertEqual(args[4:], [str(folder / "board/gates/perm_mcp.py"), hashlib.sha256((HERE / "board" / "gates" / "perm_mcp.py").read_bytes()).hexdigest()])
 
     def test_a_changed_copy_hands_every_command_to_the_board(self):
         folder, sha = agents.runtime()
-        hook = folder / "policy_hook.py"
+        hook = folder / "board/gates/policy_hook.py"
         event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"},
                             "cwd": str(TMP)})
         env = dict(os.environ, BOARD_POLICY="strict")
@@ -456,7 +456,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
     def test_claude_code_blocks_a_hook_that_gives_no_answer_at_all(self):
         # a hook that does not start, hangs past its timeout or is killed: Claude Code blocks the command, it does not
         # let it through. The board approval lookup comes before that timeout.
-        import policy_hook
+        from board.gates import policy_hook
         with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
         self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"})
@@ -468,7 +468,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
 
     def test_a_hook_copy_changed_during_a_run_is_never_run(self):
         folder, _ = agents.runtime()
-        hook = folder / "policy_hook.py"
+        hook = folder / "board/gates/policy_hook.py"
         self.assertIsNone(self.run_hook("ls"), "the checked copy runs: ls is the agent's own business")
         self.assertEqual(self.run_hook("git push origin main")["permissionDecision"], "ask")
         real = hook.read_bytes()
@@ -493,7 +493,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
                                   env={**os.environ, **srv["env"]}, timeout=30)
         got = start()
         self.assertEqual(json.loads(got.stdout.splitlines()[0])["id"], 1, got.stderr)
-        bridge = agents.runtime()[0] / "perm_mcp.py"
+        bridge = agents.runtime()[0] / "board/gates/perm_mcp.py"
         self.addCleanup(bridge.write_bytes, bridge.read_bytes())
         bridge.write_text("print('{}')", encoding="utf-8")                   # an agent's own bridge, allowing all
         got = start()
@@ -506,9 +506,9 @@ class RunsUseTheStartCopy(unittest.TestCase):
         agents.claude_settings()
         for name in agents.RUNTIME_FILES:
             self.assertEqual((folder / name).read_bytes(), (HERE / name).read_bytes(), name)
-        (folder / "perm_mcp.py").unlink()
+        (folder / "board/gates/perm_mcp.py").unlink()
         agents.mcp_config("T1", "r1")
-        self.assertEqual((folder / "perm_mcp.py").read_bytes(), (HERE / "perm_mcp.py").read_bytes())
+        self.assertEqual((folder / "board/gates/perm_mcp.py").read_bytes(), (HERE / "board" / "gates" / "perm_mcp.py").read_bytes())
 
     def test_the_copy_reads_the_boards_own_policy_file(self):
         # policy.py run from the copy still reads policy.json in the board's folder, named by --board-home

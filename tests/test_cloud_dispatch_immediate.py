@@ -22,11 +22,11 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-import cloud_runner
+from board.runners import cloud_runner
 
 CLAIM = ("import json,sys,time\n"
          "sys.path.insert(0, sys.argv[1])\n"
-         "import cloud_runner\n"
+         "from board.runners import cloud_runner\n"
          "cloud_runner.emit = lambda ev: None\n"
          "cloud_runner.launch_slot(sys.argv[2])\n"
          "print(time.time(), flush=True)\n")

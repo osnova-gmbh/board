@@ -44,7 +44,7 @@ job, a chain of four stops where each one waits for the next, and three threads 
 | 11 | wait | `waitFor` | engine, orchestrator, user, unnamed caller | when the condition holds; **never** if it can't | keep as *wait* |
 | 12 | start-when | `startWhen` | orchestrator, user, unnamed caller | when the conditions hold; **never** if they can't | merge into *wait* |
 | 13 | review gate | `waitingReview`, `reviewLimit`, `gateStarts` | board | verdict, or the cap (3 reviews) | merge into *wait* and *needs* |
-| 14 | card timer | permission request, `perm_mcp.py` | board | **yes: 25 minutes** | keep, as the expiry of a *needs* |
+| 14 | card timer | permission request, `board/gates/perm_mcp.py` | board | **yes: 25 minutes** | keep, as the expiry of a *needs* |
 | 15 | pause | engine decision `pause`, `needs:"paused: …"` | engine | when the user answers | merge into *needs* |
 | 16 | snooze | `snoozeUntil` | user | **yes**, up to 62 days | merge into *hold* (with an expiry) |
 | 17 | accept as done | `complete` | user | when the user clicks; **never** otherwise | keep, as a *needs* |
@@ -268,7 +268,7 @@ and the orchestrator decides (`/api/threads/review-limit`).
 
 ### 14. the card timer
 
-A permission request (a "card") waits for an answer for 25 minutes (`perm_mcp.py:43`, `BOARD_CARD_WAIT`). Then the bridge
+A permission request (a "card") waits for an answer for 25 minutes (`board/gates/perm_mcp.py:43`, `BOARD_CARD_WAIT`). Then the bridge
 tells the board it stops waiting, the agent is told "not run, still needs the yes", and the run goes on
 (`permissions.no_answer`, `permissions.py:445`).
 

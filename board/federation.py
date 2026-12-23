@@ -162,6 +162,21 @@ class FederationConfig:
         return self.enabled and self.role in ("master", "hybrid")
 
 
+MODES = ("off", "master", "node")
+
+
+def mode_of(raw: Any) -> str:
+    """This board's place in a fleet as the Settings sheet shows it: "off", "master" (the main board) or "node"."""
+    cfg = raw if isinstance(raw, dict) else {}
+    mode = str(cfg.get("mode") or "").strip().lower()
+    if mode in MODES:
+        return mode
+    if not cfg.get("enabled"):
+        return "off"
+    role = str(cfg.get("role") or "node").strip().lower()
+    return "master" if role == "hybrid" else role if role in MODES else "off"
+
+
 def load_config(
     raw: dict[str, Any] | None = None,
     *,
@@ -176,14 +191,21 @@ def load_config(
     cfg = raw if isinstance(raw, dict) else config.setting("federation", {})
     if not isinstance(cfg, dict):
         cfg = {}
-    env_enabled = os.environ.get("BOARD_FEDERATION_ENABLED", "").strip().lower()
-    enabled = bool(cfg.get("enabled", False)) or env_enabled in ("1", "true", "yes", "on")
-    if not enabled:
+    # The Settings sheet's switch ("mode": off | master | node) decides when it is set; without it the older
+    # "enabled" and "role" keys (and their environment variables) still apply.
+    mode = str(cfg.get("mode") or "").strip().lower()
+    if mode == "off":
         return FederationConfig(enabled=False, role="standalone")
-
-    role = str(cfg.get("role") or os.environ.get("BOARD_FEDERATION_ROLE") or "node").strip().lower()
-    if role not in ("standalone", "node", "master", "hybrid"):
-        role = "node"
+    if mode in ("master", "node"):
+        role = mode
+    else:
+        env_enabled = os.environ.get("BOARD_FEDERATION_ENABLED", "").strip().lower()
+        enabled = bool(cfg.get("enabled", False)) or env_enabled in ("1", "true", "yes", "on")
+        if not enabled:
+            return FederationConfig(enabled=False, role="standalone")
+        role = str(cfg.get("role") or os.environ.get("BOARD_FEDERATION_ROLE") or "node").strip().lower()
+        if role not in ("standalone", "node", "master", "hybrid"):
+            role = "node"
     board_id = str(cfg.get("board_id") or os.environ.get("BOARD_NAME") or drivers.board_name()).strip().lower()
     if not BOARD_ID_RE.match(board_id):
         board_id = drivers.board_name()
@@ -1041,6 +1063,13 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
     store.save_and_push()
 
 
+def live_thread_defaults() -> dict[str, Any]:
+    """What a thread another board makes here gets from this board: this board drives it, in its own default folder
+    (another board's paths mean nothing here), so its run can start: in the cloud, or here after the owner's click."""
+    from . import threads as board_threads            # orchestration peer, imported late
+    return {"cwd": board_threads.default_folder(), "driver": "board", "run": "idle"}
+
+
 class FederationRuntime:
     """Manages optional background loops, remote listener, and live state sync when federation is enabled."""
 
@@ -1131,6 +1160,7 @@ class FederationRuntime:
                 max_concurrent=self.cfg.max_concurrent_requests,
                 request_timeout_s=self.cfg.request_timeout_s,
                 mutation_hook=reconcile_live_mutation if self.reconcile_live_state else None,
+                thread_defaults=live_thread_defaults if self.reconcile_live_state else None,
             )
         if self.cfg.runs_master:
             t_outbox = threading.Thread(target=self._outbox_loop, daemon=True, name="federation-outbox")
@@ -1223,3 +1253,75 @@ def stop_active() -> None:
 def active_runtime() -> FederationRuntime | None:
     with _runtime_lock:
         return _active_runtime
+
+
+def restart() -> FederationRuntime | None:
+    """Apply a changed switch in Settings at once: stop what runs, then start what the settings now say."""
+    stop_active()
+    return start_if_enabled()
+
+
+# ---- The master's page: its nodes' threads (read only) and placing a new thread on a node -------------------------
+
+class PlacementError(RuntimeError):
+    """Why a thread can't be placed on another board (federation off, not the master, an unknown node)."""
+
+
+def _age_s(stamp: Any, now: datetime) -> float | None:
+    parsed = _parse_utc(stamp if isinstance(stamp, str) else None)
+    return None if parsed is None else max(0.0, round((now - parsed).total_seconds(), 1))
+
+
+def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
+    """What a master shows of its nodes, read from its own mirror only (no call to a node): each node with the age of
+    its last good mirror pull, and each node's threads tagged with the board they run on. Empty unless this board's
+    switch in Settings says master."""
+    rt = active_runtime()
+    if rt is None or not rt.cfg.runs_master:
+        return {"role": rt.cfg.role if rt is not None else "off", "nodes": [], "threads": []}
+    clock = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    nodes: dict[str, dict[str, Any]] = {}
+    for bid in sorted(rt.cfg.peers):
+        health = rt.mirror.peer_health(bid)
+        last_ok = str(health.get("last_ok_at") or "")
+        nodes[bid] = {"board": bid, "healthy": bool(health.get("healthy", True)) and bool(last_ok),
+                      "mirrored_at": last_ok, "mirror_age_s": _age_s(last_ok, clock),
+                      "error": str(health.get("last_error") or "")[:200]}
+    rows = []
+    for r in rt.repository.list_remote_threads():
+        node = nodes.get(r["board_id"])
+        if node is None or r["thread_id"].upper() == "ORCH":
+            continue                                  # a board no longer configured, or a node's own orchestrator
+        rows.append({"board": r["board_id"], "thread": r["thread_id"], "title": r["title"], "status": r["status"],
+                     "needs": r["needs"], "waiting_cards": r["waiting_cards"], "updated_at": r["updated_at"],
+                     "mirrored_at": node["mirrored_at"], "mirror_age_s": node["mirror_age_s"]})
+    return {"role": rt.cfg.role, "board": rt.cfg.board_id, "nodes": list(nodes.values()), "threads": rows}
+
+
+def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict[str, Any]:
+    """Make a thread on one of the master's nodes and hand it its first message, through the outbox.
+
+    The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
+    any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
+    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown."""
+    rt = active_runtime()
+    if rt is None or not rt.cfg.runs_master:
+        raise PlacementError("federation is off on this board: set it to master in Settings first")
+    node = str(node or "").strip().lower()
+    if node not in rt.cfg.peers:
+        raise PlacementError(f"{node or 'no board'} is not one of this board's nodes")
+    text = str(text or "").strip()
+    if not text:
+        raise PlacementError("the thread needs a first message")
+    tid = f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # its name says which board placed it
+    payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
+    if engine:
+        payload["engine"] = engine
+    made = rt.outbox.enqueue(node, tid, "thread.create", payload, expected_rev=0, request_id=f"place-{tid}")
+    sent = rt.outbox.enqueue(node, tid, "thread.send", {"text": text}, expected_rev=1, request_id=f"place-{tid}-first")
+    rt.outbox.drain_target(node)
+    outcomes = [str((rt.repository.get_outbox_item(d["delivery_id"]) or {}).get("outcome") or "pending")
+                for d in (made, sent)]
+    mirrored = bool(rt.mirror.sync_peer(node).get("ok")) if outcomes == ["acked", "acked"] else False
+    return {"thread": tid, "board": node, "delivered": outcomes == ["acked", "acked"], "outcomes": outcomes,
+            "mirrored": mirrored}

@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, usage
-import cloud_runner
+from board.runners import cloud_runner
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SINCE = "2026-12-11T16:25:00.000000"

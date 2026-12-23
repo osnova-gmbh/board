@@ -140,7 +140,7 @@ def test_clean_env_and_agent_env_strip_codex_desktop_sandbox_markers(tmp_path: p
 import json, os, sys
 sys.path.insert(0, {str(ROOT)!r})
 from board import config, runs
-import codex_runner
+from board.runners import codex_runner
 
 startup_env = dict(os.environ)
 dirty = {{
@@ -275,7 +275,7 @@ for raw in sys.stdin:
         BOARD_SESSION="secret-session",
     )
     done = subprocess.run(
-        [sys.executable, "-I", str(ROOT / "codex_runner.py"), str(cfg_path)],
+        [sys.executable, "-I", str(ROOT / "board" / "runners" / "codex_runner.py"), str(cfg_path)],
         cwd=folder, env=env, capture_output=True, text=True, timeout=60,
     )
     assert done.returncode == 0, done.stdout + done.stderr
@@ -370,7 +370,7 @@ for raw in sys.stdin:
         BOARD_SESSION_FILE="/tmp/sess",
     )
     done = subprocess.run(
-        [sys.executable, "-I", str(ROOT / "steer_runner.py"), str(cfg_path)],
+        [sys.executable, "-I", str(ROOT / "board" / "runners" / "steer_runner.py"), str(cfg_path)],
         cwd=folder, env=env, capture_output=True, text=True, timeout=60,
     )
     assert done.returncode == 0, done.stdout + done.stderr

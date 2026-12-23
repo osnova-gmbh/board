@@ -189,7 +189,7 @@ class Runner(unittest.TestCase):
                                 "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
                                 "writes_raw": agents.SHELL_WRITES_RAW}}
         (d / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(d / "run.json")],
+        out = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "steer_runner.py"), str(d / "run.json")],
                              capture_output=True, text=True, timeout=60).stdout
         evs = [json.loads(x) for x in out.splitlines() if x.strip()]
         self.assertTrue(any(e.get("type") == "board.finished" for e in evs))
@@ -212,7 +212,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(asks, [])
 
     def test_which_shell_commands_count_as_writes(self):
-        import steer_runner
+        from board.runners import steer_runner
 
         def writes(c):
             return steer_runner.shell_writes(c, agents.SHELL_WRITES, agents.SHELL_WRITES_RAW)

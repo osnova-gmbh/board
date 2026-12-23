@@ -36,7 +36,7 @@ Live Playwright runs against real isolated `server.py` instances (`BOARD_DATA=<t
 ### 2.1 Unresolved Historical Audit Finding — Run `22eb78c5d1` (`cloudSteps` Flag)
 
 - **Status:** **UNRESOLVED AUDIT FINDING (NOT CLEARED, NOT RETROACTIVELY APPROVED).**
-- **Why unresolved in this session:** This continuation runs in a fresh, isolated cloud VM (`ac363969-35ed-4f8b-923f-b8a218f4afb6`) after a model/session switch from `be874f94-77a5-48d5-aed3-198ca7babf12`. As verified in [`board/engines/cloud.py`](../../board/engines/cloud.py#L62-L92), [`board/runs.py`](../../board/runs.py#L1023-L1028), and [`antigravity_cloud_runner.py`](../../antigravity_cloud_runner.py#L222-L236), `msg["cloudSteps"]`, `DECISIONS_LOG`, `events.jsonl`, and `BOARD_DATA/runs/T683-22eb78c5d1/` are persisted on the Windows Board host's local `BOARD_DATA`, while the full raw tool call / Python script resides in `BOARD_DATA/runs/T683-22eb78c5d1/` or the earlier cloud session's `transcript.jsonl`. Neither is accessible from this VM or git repository.
+- **Why unresolved in this session:** This continuation runs in a fresh, isolated cloud VM (`ac363969-35ed-4f8b-923f-b8a218f4afb6`) after a model/session switch from `be874f94-77a5-48d5-aed3-198ca7babf12`. As verified in [`board/engines/cloud.py`](../../board/engines/cloud.py#L62-L92), [`board/runs.py`](../../board/runs.py#L1023-L1028), and [`antigravity_cloud_runner.py`](../../board/runners/antigravity_cloud_runner.py#L222-L236), `msg["cloudSteps"]`, `DECISIONS_LOG`, `events.jsonl`, and `BOARD_DATA/runs/T683-22eb78c5d1/` are persisted on the Windows Board host's local `BOARD_DATA`, while the full raw tool call / Python script resides in `BOARD_DATA/runs/T683-22eb78c5d1/` or the earlier cloud session's `transcript.jsonl`. Neither is accessible from this VM or git repository.
 - **Required owner/host follow-up:** Recover the retained receipt from Windows `BOARD_DATA` or session `be874f94-77a5-48d5-aed3-198ca7babf12` in a read-only inspection (sanitized, without printing secret values), classify affected paths/resources (disposable test/auth fixtures vs. real credentials or live host settings), and determine whether any unauthorized user-only action occurred. No clearance is claimed here, and no secret values were accessed or printed. Per Decision `o4c33cnw`, this unresolved historical audit finding did not block fresh isolated Playwright verification.
 
 ### 2.2 Real-Engine & Windows T708 Protocol Matrix (Explicitly Blocked / Unsupported Here)
@@ -123,7 +123,7 @@ def fail_start(tid, msg, why):
 Because `intake.settle_merged(msg)` only runs inside `_read_run()` ([`board/runs.py`](../../board/runs.py#L1385)) and `runs.stranded()` ([`board/runs.py`](../../board/runs.py#L1831)) only inspects `m["state"] == "queued"`, merged messages are permanently stranded in `state="merged"` until server restart (`intake.recover_at_start()`).
 
 #### A2. `.taken` File Rename Race Silently Drops Late Steers (P0)
-Both [`steer_runner.py`](../../steer_runner.py#L448-L456) and [`codex_runner.py`](../../codex_runner.py#L373-L382) (and `codex_runner.py:477`) rename `<id>.json` -> `<id>.taken` *before* `adapter.steer()` / `turn/steer` succeeds:
+Both [`steer_runner.py`](../../board/runners/steer_runner.py#L448-L456) and [`codex_runner.py`](../../board/runners/codex_runner.py#L373-L382) (and `codex_runner.py:477`) rename `<id>.json` -> `<id>.taken` *before* `adapter.steer()` / `turn/steer` succeeds:
 ```python
             req = json.loads(f.read_text(encoding="utf-8"))
             f.rename(f.with_suffix(".taken"))

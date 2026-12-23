@@ -7,6 +7,10 @@ is on `staging` since then.
 
 ### Fixed
 
+- A long first message (or follow-up) to a Claude cloud thread now reaches the session whole, in one send: the
+  text goes in on the CLI's standard input instead of the command line, so the old limit of about 30,000 characters
+  (and the split into parts) is gone on Windows and Linux. Codex and Antigravity cloud threads never used the command
+  line for it.
 - A board that is told which branch to run (self-update on, or a branch set by name) no longer starts from a folder
   that holds another branch: it starts nothing and names the mismatch. `/api/health` now shows the running build,
   the folder's head and GitHub's head (`github`), plus `branchMismatch` when the folder is on the wrong branch.

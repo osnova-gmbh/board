@@ -77,7 +77,7 @@ def _keep() -> None:
         with _lock:
             path = _path
         try:
-            p = subprocess.Popen([helper_python(), "-I", str(config.HERE / SCRIPT), path, config.CLAUDE],
+            p = subprocess.Popen([helper_python(), "-I", str(config.RUNNERS / SCRIPT), path, config.CLAUDE],
                                  cwd=str(config.HERE), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, creationflags=config.NO_WINDOW if os.name == "nt" else 0,
                                  env=config.clean_env(strip_session=True))

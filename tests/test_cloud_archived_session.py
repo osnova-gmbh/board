@@ -15,7 +15,7 @@ from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-import cloud_runner
+from board.runners import cloud_runner
 
 OLD = "session_016igt9VLLVtwjYXqLN88xF6"
 ARCHIVED_STDOUT = (f'{{"ok":false,"session":"{OLD}","error":"cloud session {OLD} is archived and cannot accept '
@@ -39,7 +39,8 @@ LOG = """HTTP 200
 STAND_IN = r'''
 import json, os, sys
 args = sys.argv[1:]
-text, sid = args[1], args[args.index("--cloud") + 1]
+sid = args[args.index("--cloud") + 1]
+text = sys.stdin.buffer.read().decode("utf-8")          # the runner sends the text on stdin, not the command line
 with open(os.environ["STAND_IN_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps({"session": sid, "text": text}) + "\n")
 mode = os.environ.get("STAND_IN_MODE", "archived")

@@ -99,7 +99,7 @@ def test_codex_runner_partitions_subagent_threads_and_skips_replayed_resume_fram
         "steer_dir": str(tmp_path / "steer"), "stop_file": str(tmp_path / "stop"),
     }
     (tmp_path / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    proc = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(tmp_path / "run.json")],
+    proc = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_runner.py"), str(tmp_path / "run.json")],
                           capture_output=True, text=True, timeout=60, cwd=str(tmp_path), check=True)
     lines = [json.loads(x) for x in proc.stdout.splitlines() if x.startswith("{")]
     tc = usage.TokenCount()
