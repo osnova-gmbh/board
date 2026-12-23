@@ -15,7 +15,7 @@ from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-import cloud_runner
+from board.runners import cloud_runner
 
 OLD = "session_016igt9VLLVtwjYXqLN88xF6"
 ARCHIVED_STDOUT = (f'{{"ok":false,"session":"{OLD}","error":"cloud session {OLD} is archived and cannot accept '

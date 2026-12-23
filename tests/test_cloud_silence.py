@@ -36,7 +36,7 @@ msg = {'id': 'request', 'thread': 'session', 'text': 'watch the session',
        'state': 'running', 'at': store.now(), 'mergeAsked': True}
 store.state.update(threads={'session': t}, messages=[msg], permissions=[])
 with log.open('wb') as out:
-    p = subprocess.Popen([sys.executable, '-I', str(pathlib.Path.cwd() / 'cloud_runner.py'),
+    p = subprocess.Popen([sys.executable, '-I', str(pathlib.Path.cwd() / 'board' / 'runners' / 'cloud_runner.py'),
                           str(folder / 'watched.json')], stdout=out, stderr=subprocess.STDOUT)
 store.procs['session'] = p
 reaper = threading.Thread(target=p.wait)

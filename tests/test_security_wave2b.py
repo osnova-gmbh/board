@@ -16,7 +16,7 @@ for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
 
-import pi_gate
+from board.gates import pi_gate
 from test_index_ui import page_run
 from board import buttons, config, decider, fence, permissions, policy, relay, steps, store, textrules
 

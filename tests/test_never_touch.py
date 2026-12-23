@@ -114,7 +114,7 @@ class ThePiGateBlocksAndEndsTheRun(unittest.TestCase):
         folder = agents.runtime()[0]
         sys.path.insert(0, str(folder))
         try:
-            import pi_gate
+            from board.gates import pi_gate
         finally:
             sys.path.remove(str(folder))
         return pi_gate, json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
@@ -147,7 +147,7 @@ class ThePiGateBlocksAndEndsTheRun(unittest.TestCase):
                 self.assertEqual(pi_gate.never(spelled, rules["never_touch"], reading), bool(policy.never_hit(parsed, probe, reading=reading)), (probe, reading))
 
     def test_the_pi_extension_hands_terminate_on(self):
-        self.assertIn("terminate", (HERE / "pi_gate.ts").read_text(encoding="utf-8"))
+        self.assertIn("terminate", (HERE / "board" / "gates" / "pi_gate.ts").read_text(encoding="utf-8"))
 
     def test_the_list_is_not_in_the_edit_patterns_of_the_live_data(self):
         force(RULES)

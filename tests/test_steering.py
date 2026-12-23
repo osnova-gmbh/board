@@ -24,7 +24,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import config, decisions, runs, steer, store, summaries, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 sys.path.insert(0, str(HERE))
-import steer_runner
+from board.runners import steer_runner
 
 
 import real_post
@@ -284,7 +284,7 @@ class RunnersWithFakeAgents(unittest.TestCase):
 
     def drive(self, runner, cfg, rdir):
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
                              text=True, encoding="utf-8")
         ready = rdir / "in-tool-call"                                 # the fake agent says when it is in its tool call
         end = time.time() + 30
@@ -366,7 +366,7 @@ class ClaudeRunEnds(unittest.TestCase):
         path.write_text(json.dumps(cfg), encoding="utf-8")
         env = dict(os.environ, PYTHONIOENCODING="cp1252")          # the code page a detached runner gets on Windows
         t0 = time.time()
-        p = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(path)], capture_output=True,
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "steer_runner.py"), str(path)], capture_output=True,
                            timeout=30, env=env)
         self.assertLess(time.time() - t0, 20)
         evs = [json.loads(ln) for ln in p.stdout.decode("utf-8").splitlines() if ln.startswith("{")]
@@ -648,7 +648,7 @@ class SteeredMessagesGetAReply(unittest.TestCase):
             STEERED_OK, self.item_text("Looking it up."), self.item_tool("mcp_tool_call"), self.item_tool("mcp_tool_call")])
         self.assertEqual([f.name for f in d.glob("*.json")], ["st1-r1.json"])
         sys.path.insert(0, str(HERE))
-        src = (HERE / "codex_runner.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "runners" / "codex_runner.py").read_text(encoding="utf-8")
         self.assertIn('if ty == "mcpToolCall":', src)                   # the runner passes them on
 
     def test_a_sub_agents_steps_are_not_the_agents_reply_or_its_tool_calls(self):

@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import cloud, config, continuity, runs, store, web
-import cloud_runner
+from board.runners import cloud_runner
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 PLUGIN = HERE / "tests" / "fixtures" / "core-plugin"       # the head of core's review-work SKILL.md, as published

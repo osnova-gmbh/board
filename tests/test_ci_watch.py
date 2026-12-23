@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import agents, ciwatch, config, ghcalls, permissions, policy, prompts, rounds, store
-import policy_hook                   # the board's folder is on the path above
+from board.gates import policy_hook                   # the board's folder is on the path above
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 BOARD = TMP / "board"

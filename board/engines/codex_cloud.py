@@ -157,5 +157,5 @@ def plan_run(ctx: RunContext) -> RunPlan:
         ownbranches.assign_branch(cfg, ctx.tid, ctx.run_id)
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     # Native cloud uses the saved ChatGPT login and server-managed permissions. Never pass local gate/sandbox flags.
-    return RunPlan([sys.executable, "-I", str(config.HERE / "codex_cloud_runner.py"), str(folder / "run.json")],
+    return RunPlan([sys.executable, "-I", str(config.RUNNERS / "codex_cloud_runner.py"), str(folder / "run.json")],
                    exe=cfg["codex"], stop_file=cfg["stop_file"])

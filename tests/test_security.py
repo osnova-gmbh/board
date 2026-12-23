@@ -237,7 +237,7 @@ class PermissionAnswers(Server):
         """perm_mcp.ask sends only a hash, fetches its answer over HTTP with its secret, and returns it."""
         self.thread("T1", runId="r9")
         os.environ.update(BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r9", BOARD_PORT=str(self.port))
-        spec = importlib.util.spec_from_file_location("perm_mcp_test", HERE / "perm_mcp.py")
+        spec = importlib.util.spec_from_file_location("perm_mcp_test", HERE / "board" / "gates" / "perm_mcp.py")
         pm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pm)
         out = {}

@@ -29,7 +29,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     if not cmd:
         raise RuntimeError("pi was not found: install it, or set BOARD_PI to the pi program or its cli.js")
     argv = [*cmd, "--mode", "rpc", "--session-id", t["pi_sid"], "--no-approve",
-            "--append-system-prompt", agents.system_file(tid, t, run_id), "-e", str(agents.runtime()[0] / "pi_gate.ts"),
+            "--append-system-prompt", agents.system_file(tid, t, run_id), "-e", str(agents.runtime()[0] / agents.GATE_TS),
             "--thinking", THINKING.get(str(t.get("effort") or "high"), "high")]
     if config.pi_model(t):
         argv += ["--model", config.pi_model(t)]
@@ -66,7 +66,7 @@ class Pi:
         cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": text, **more,
                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        plan = RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
+        plan = RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
                        exe=argv[0], env=agents.pi_gate(tid, run_id), runner_engine="pi",
                        steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
         return plan, rdir

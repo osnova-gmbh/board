@@ -399,10 +399,11 @@ DEFAULT_EVENTS = {
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
-# `python -I` doesn't put this folder on sys.path: load skills.py by path
-_spec = _ilu.spec_from_file_location("board_skills", HERE / "skills.py")
+RUNNERS = HERE / "board" / "runners"   # the scripts a run starts by path (python -I board/runners/<name>.py)
+# skills.py by path, as before it moved into board/ (standard library only, no board imports)
+_spec = _ilu.spec_from_file_location("board_skills", HERE / "board" / "skills.py")
 if _spec is None or _spec.loader is None:
-    raise ImportError(f"can't load {HERE / 'skills.py'}")
+    raise ImportError(f"can't load {HERE / 'board' / 'skills.py'}")
 skills = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(skills)
 DATA = pathlib.Path(os.environ.get("BOARD_DATA") or HERE / "data")   # tests point this at a throwaway folder

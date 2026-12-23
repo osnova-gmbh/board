@@ -33,7 +33,7 @@ import sys
 import time
 import urllib.parse
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parents[2]   # the board's folder (or its runtime copy), above board/gates/
 FAILED = ("The board's check of this step failed ({error}), so the step was not run. That is a fault of the board, not "
           "an answer: try the step once more, and if it fails again, go on without it and say so in your report.")
 FAILED_ASK = "The board's own check of this command failed ({error}), so the board decides it, not the agent."
@@ -199,7 +199,7 @@ def gate(call: dict, rules: dict) -> dict:
         if not isinstance(command, str) or not command.strip():
             return {"block": False}
         shell = "PowerShell" if call.get("shell") == "PowerShell" else "Bash"     # agy's shell on Windows is PowerShell
-        hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
+        hook = load("board/gates/policy_hook.py", rules["sha"]["board/gates/policy_hook.py"])
         try:
             hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
                             "--board-data", rules["data"], "--board-thread", rules["thread"], "--board-run", rules["run"],
@@ -241,7 +241,7 @@ def gate(call: dict, rules: dict) -> dict:
                       BOARD_PORT=str(rules["port"]))
     if rules.get("card_wait"):
         os.environ["BOARD_CARD_WAIT"] = str(rules["card_wait"])
-    bridge = load("perm_mcp.py", rules["sha"]["perm_mcp.py"])
+    bridge = load("board/gates/perm_mcp.py", rules["sha"]["board/gates/perm_mcp.py"])
     question["cwd"] = cwd  # execution context, not a new go-ahead or an expanded file boundary
     answer = bridge.ask(question)
     if answer.get("behavior") == "allow":

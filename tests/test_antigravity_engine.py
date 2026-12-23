@@ -211,7 +211,7 @@ class StartingAgy(unittest.TestCase):
         self.assertIn("--add-dir", orch_args)
 
     def test_policy_hook_allows_scoped_orch_board_api_curl_only(self):
-        import policy_hook
+        from board.gates import policy_hook
         base_env = {"BOARD_PORT": "7821", "BOARD_THREAD": "ORCH", "BOARD_RUN": "r1", "BOARD_DATA": str(TMP)}
         with mock.patch.dict(os.environ, base_env):
             self.assertIsNone(policy_hook.decide({
@@ -269,8 +269,8 @@ class StartingAgy(unittest.TestCase):
 
     def test_the_hook_runs_the_checked_gate(self):
         cmd, _ = hook_command()
-        self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
-        self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
+        self.assertIn(str(agents.runtime()[0] / "board/gates/pi_gate.py"), cmd)
+        self.assertIn(agents.runtime_sha("board/gates/pi_gate.py"), cmd)
         self.assertTrue(cmd.rstrip().endswith("--agy"))
         self.assertNotIn('"', antigravity.LAUNCH_GATE)                  # one command line: no quote ends the code early
 
@@ -353,7 +353,7 @@ class TheHook(unittest.TestCase):
 
     def test_a_changed_or_broken_gate_denies(self):
         cmd, _ = hook_command()
-        out = run_hook(agy_call("run_command", {"CommandLine": "git status"}), cmd.replace(agents.runtime_sha("pi_gate.py"), "0" * 64))
+        out = run_hook(agy_call("run_command", {"CommandLine": "git status"}), cmd.replace(agents.runtime_sha("board/gates/pi_gate.py"), "0" * 64))
         self.assertEqual(out["decision"], "deny")
         self.assertIn("NEEDS YOU", out["reason"])
         rules = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
@@ -367,7 +367,7 @@ class TheHook(unittest.TestCase):
         folder = agents.runtime()[0]
         sys.path.insert(0, str(folder))
         try:
-            import pi_gate
+            from board.gates import pi_gate
         finally:
             sys.path.remove(str(folder))
         rules = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
@@ -375,7 +375,7 @@ class TheHook(unittest.TestCase):
         real_load = pi_gate.load
 
         def load(name, sha):
-            if name == "perm_mcp.py":
+            if name == "board/gates/perm_mcp.py":
                 return mock.Mock(ask=lambda q: questions.append(q) or answer)
             return real_load(name, sha)
         with mock.patch.object(pi_gate, "load", load), mock.patch.dict(os.environ):
@@ -489,7 +489,7 @@ class TheRunner(unittest.TestCase):
         cfg = {"engine": "antigravity", "argv": argv, "cwd": str(rdir),
                "text": "GO", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        runner = [sys.executable, "-I", str(HERE / "steer_runner.py")]
+        runner = [sys.executable, "-I", str(HERE / "board" / "runners" / "steer_runner.py")]
         if mode == "tamper":
             # Force reader EOF before the watcher's notice; both still run as real subprocess/thread flows.
             bootstrap = f"import sys; sys.path.insert(0, {str(HERE)!r})\n" + """

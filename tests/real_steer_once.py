@@ -60,7 +60,7 @@ def run_one(engine, work):
         env["CODEX_HOME"] = tempfile.mkdtemp(prefix="real-steer-codex-home-")
     (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     t0 = time.time()
-    p = subprocess.Popen([sys.executable, "-I", str(HERE / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
+    p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
                          text=True, encoding="utf-8", errors="replace", env=env)
     evs, steered_at = [], [None]
 

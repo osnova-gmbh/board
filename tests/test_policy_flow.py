@@ -319,10 +319,10 @@ class Rules(Base):
         self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"])
         args = hooks[0]["hooks"][0]["args"]
         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH])
-        self.assertTrue(args[4].endswith("policy_hook.py"))
+        self.assertTrue(pathlib.Path(args[4]).as_posix().endswith("board/gates/policy_hook.py"))
         self.assertTrue(pathlib.Path(args[4]).is_file())
         # the hook runs from the copy the board made at its start, and is told the policy code's hash then
-        self.assertEqual(pathlib.Path(args[4]).parent.parent, config.DATA / "runtime")
+        self.assertEqual(pathlib.Path(args[4]).parents[3], config.DATA / "runtime")   # runtime/<tag>/board/gates/
         self.assertEqual(args[args.index("--board-home") + 1], str(config.HERE))
         self.assertIn("api.openai.com", " ".join(s["autoMode"]["environment"]))
         self.assertNotIn("hooks", json.loads(agents.claude_settings(hook=False)))

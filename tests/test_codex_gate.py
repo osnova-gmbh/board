@@ -57,12 +57,12 @@ class TheGateOfARun(unittest.TestCase):
         self.assertIn("features.hooks=true", args)                  # the user's own config may switch hooks off
         self.assertIn("--dangerously-bypass-hook-trust", args)
         cmd, timeout = hook_command(self.gate)
-        self.assertIn(str(agents.runtime()[0] / "pi_gate.py"), cmd)
-        self.assertIn(agents.runtime_sha("pi_gate.py"), cmd)
+        self.assertIn(str(agents.runtime()[0] / "board/gates/pi_gate.py"), cmd)
+        self.assertIn(agents.runtime_sha("board/gates/pi_gate.py"), cmd)
         self.assertTrue(cmd.rstrip().endswith("--codex"))
         self.assertGreater(timeout, 3600)                             # a card may wait: the hook is not the limit
         self.assertEqual(sorted(json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]["sha"]),
-                         ["board/ghcalls.py", "perm_mcp.py", "policy_hook.py"])
+                         ["board/gates/perm_mcp.py", "board/gates/policy_hook.py", "board/ghcalls.py"])
 
     def test_the_run_is_marked_as_one_that_has_the_check(self):
         folder = pathlib.Path(self.gate["alive"]).parent
@@ -90,7 +90,7 @@ class TheGateOfARun(unittest.TestCase):
 
     def test_a_changed_copy_of_the_check_is_a_deny(self):
         cmd, _ = hook_command(self.gate)
-        out = start_hook(cmd.replace(agents.runtime_sha("pi_gate.py"), "0" * 64), event("Bash", {"command": "git status"}),
+        out = start_hook(cmd.replace(agents.runtime_sha("board/gates/pi_gate.py"), "0" * 64), event("Bash", {"command": "git status"}),
                          dict(os.environ, **self.gate["env"]))
         said = json.loads(out.stdout)["hookSpecificOutput"]
         self.assertEqual((said["hookEventName"], said["permissionDecision"]), ("PreToolUse", "deny"))
@@ -115,7 +115,7 @@ class WhatTheCheckDecides(unittest.TestCase):
         folder = agents.runtime()[0]
         sys.path.insert(0, str(folder))
         try:
-            import pi_gate
+            from board.gates import pi_gate
         finally:
             sys.path.remove(str(folder))
         rules = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])["rules"]
@@ -123,7 +123,7 @@ class WhatTheCheckDecides(unittest.TestCase):
         real_load = pi_gate.load
 
         def load(name, sha):
-            if name == "perm_mcp.py":
+            if name == "board/gates/perm_mcp.py":
                 return mock.Mock(ask=lambda q: questions.append(q) or (answer or {"behavior": "deny", "message": "no"}))
             return real_load(name, sha)
         with mock.patch.object(pi_gate, "load", load), mock.patch.dict(os.environ):
@@ -242,7 +242,7 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         env = dict(os.environ, FAKE_OUT=str(folder / "argv.json"), **({"FAKE_TOUCH": str(alive)} if touch else {}),
                    **(extra_env or {}))
-        done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
+        done = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_runner.py"), str(folder / "run.json")], env=env,
                               capture_output=True, text=True, timeout=60, cwd=str(folder))
         lines = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
         return lines, json.loads((folder / "argv.json").read_text(encoding="utf-8")), done
@@ -293,7 +293,7 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
         cfg = {"codex": "codex", "cwd": str(folder), "effort": "high", "tier": "ultrafast", "text": "go", "gate": gate,
                "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"), "args_file": str(folder / "args.json")}
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], check=True, timeout=60)
+        subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_runner.py"), str(folder / "run.json")], check=True, timeout=60)
         args = json.loads((folder / "args.json").read_text(encoding="utf-8"))
         self.assertEqual(args[:3], ["codex", "--dangerously-bypass-hook-trust", "app-server"])
         self.assertEqual(args.count("--dangerously-bypass-hook-trust"), 1)
@@ -374,7 +374,7 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
                "gate": ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         env = dict(os.environ, FAKE_FOLDER=str(folder), FAKE_COMMANDS=json.dumps(list(commands)), LOCALAPPDATA=str(TMP / "trusted"))
-        done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
+        done = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_runner.py"), str(folder / "run.json")], env=env,
                               capture_output=True, text=True, timeout=60, cwd=str(folder))
         answers = {n: json.loads((folder / f"answer-{900 + n}.json").read_text(encoding="utf-8"))["result"]["decision"]
                    for n in range(len(commands))}
@@ -489,8 +489,8 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
             result = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(result)
             return result
-        gate = module("receipt_writer", "pi_gate.py")
-        runner = module("receipt_reader", "codex_runner.py")
+        gate = module("receipt_writer", "board/gates/pi_gate.py")
+        runner = module("receipt_reader", "board/runners/codex_runner.py")
         runner.cfg = {"alive": str(self.folder / "alive")}
         script = ('git worktree add -b feat/sync-cogit-skills-from-foundation-skillplane '
                   '"$env:TEMP\\cogit-foundation-sync-wt" origin/main')
@@ -504,7 +504,7 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
             self.assertFalse(runner.board_approved(display, cwd))
 
     def test_actual_tool_workdir_reaches_the_permission_bridge(self):
-        spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "pi_gate.py")
+        spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "board" / "gates" / "pi_gate.py")
         gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gate)
         questions = []
@@ -514,8 +514,8 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
         cwd = str(TMP / "isolated-worktree")
         call = gate.codex_call(event("exec_command", {"cmd": "git status", "workdir": cwd}, cwd=str(TMP)))
         rules = {"home": str(HERE), "port": 1, "data": str(TMP), "thread": "T9", "run": "r9", "expect": "",
-                 "sha": {"policy_hook.py": "fixture", "perm_mcp.py": "fixture"}}
-        with mock.patch.object(gate, "load", side_effect=lambda name, sha: hook if name == "policy_hook.py" else bridge):
+                 "sha": {"board/gates/policy_hook.py": "fixture", "board/gates/perm_mcp.py": "fixture"}}
+        with mock.patch.object(gate, "load", side_effect=lambda name, sha: hook if name == "board/gates/policy_hook.py" else bridge):
             self.assertEqual(gate.gate(call, rules), {"block": False})
         self.assertEqual(questions[0]["cwd"], cwd)
         self.assertEqual(questions[0]["input"]["command"], "git status")
