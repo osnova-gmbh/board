@@ -94,6 +94,11 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
 
 
 GIT_RUNS_PROGRAMS = ("hooks", "config", "config.worktree")   # in a git folder: what makes git run a program
+GIT_READ_DENY_PARTS = ("config", "config.worktree")          # may hold embedded remote credentials/tokens
+# Valid agy permission action(target) rules (agy 1.6.x ignores bare names like "read_file" or "*").
+# Keep legacy write(*)/edit(*) alongside write_file(*) so writes, edits, commands, URLs and MCP tools stay denied.
+DECIDER_DENY_ACTIONS = ("command(*)", "write_file(*)", "write(*)", "edit(*)", "read_url(*)", "execute_url(*)", "mcp(*)")
+PROMPT_ONLY_DENY_ACTIONS = ("read_file(*)", *DECIDER_DENY_ACTIONS)
 
 
 def git_dirs(cwd: str) -> list[str]:
@@ -114,6 +119,39 @@ def git_dirs(cwd: str) -> list[str]:
         if s not in out:
             out.append(s)
     return out
+
+
+def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
+    """Scoped read_file(<path>) allow/deny rules for a repository's git metadata (HEAD, refs, logs).
+    Ordinary workspace files are already readable via trustedWorkspaces without granting broad read_file(<cwd>),
+    which would weaken agy's built-in secret/credential protections."""
+    dirs = git_dirs(cwd)
+    if not dirs:
+        return [], []
+    allow = [f"read_file({d})" for d in dirs]
+    deny = [f"read_file({d}/{part})" for d in dirs for part in GIT_READ_DENY_PARTS]
+    try:
+        here = pathlib.Path(cwd).resolve()
+        for parent in (here, *here.parents):
+            dotgit = parent / ".git"
+            if dotgit.is_file():
+                # Worktree .git pointer file sits outside git_dirs(cwd) and agy treats it as protected too.
+                rule = f"read_file({str(dotgit).replace(chr(92), '/')})"
+                if rule not in allow:
+                    allow.insert(0, rule)
+                break
+            if dotgit.is_dir():
+                break
+    except OSError:
+        pass
+    return allow, deny
+
+
+def decider_permissions(cwd: str) -> dict[str, list[str]]:
+    """Read-only agy session permissions for decider calls: allow scoped git metadata reads inside the thread's
+    repository/worktree while keeping commands, writes, edits, network/MCP tools, git configs and secret files denied."""
+    allow, git_deny = _git_read_targets(cwd)
+    return {"allow": allow, "deny": [*DECIDER_DENY_ACTIONS, *git_deny]}
 
 
 def transcript(sid: str | None) -> str:
@@ -138,40 +176,36 @@ class Antigravity:
             return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
         return config.refused_exe(agy)
 
-    def ask(self, prompt: str, cwd: str, *, effort: str = "", summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
-        """One print-mode turn without tool permissions (or read-only file inspection for decider)."""
+    def _run_ask(
+        self,
+        agy: str,
+        prompt: str,
+        cwd: str,
+        *,
+        kind: str,
+        summary_thread: str,
+        perms: dict[str, list[str]],
+        prefix: str,
+    ) -> tuple[str, dict[str, Any], list[Any]]:
+        """Execute one headless agy stream-json turn and return (response, info, denied_actions)."""
         from .. import continuity, usage
-        agy = config.agy_command()
-        if not agy:
-            return "", {"error": "agy not found"}
-        if why := config.refused_exe(agy):
-            return "", {"error": why}
-        kind = "decider" if summary_thread in (None, "decider") else "summary"
-        if kind == "decider":
-            perms = {
-                "allow": ["read(*)", "view_file", "read_file", "list_dir", "grep_search", "find_by_name"],
-                "deny": ["command(*)", "write(*)", "edit(*)"],
-            }
-            prefix = "Do not run shell commands or modify files; reply directly from the prompt (or read-only file inspection if needed).\n\n"
-        else:
-            perms = {"deny": ["*"]}
-            prefix = "Reply directly from the prompt text without calling any tools.\n\n"
         settings: dict[str, Any] = {"permissions": perms}
         if cwd:
             settings["trustedWorkspaces"] = [cwd]
         cmd = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
                "--disable-slash-commands", "--settings", json.dumps(settings), "-p="]
         facts = usage.facts_of(cmd)
-        call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
+        call_id = usage.record_call(kind, facts, cwd, summary_thread)
         line = json.dumps({"event": "user", "message": {"content": prefix + prompt}})
         try:
             result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
                                     text=True, encoding="utf-8", errors="replace",
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired) as exc:
-            usage.record_call_end(call_id, kind, facts, outcome="error", reason=type(exc).__name__, thread=summary_thread or "")
-            return "", {"error": type(exc).__name__}
+            usage.record_call_end(call_id, kind, facts, outcome="error", reason=type(exc).__name__, thread=summary_thread)
+            return "", {"error": type(exc).__name__}, []
         err_text = ""
+        denied: list[Any] = []
         spent = usage.TokenCount(fresh=True)
         for raw in (result.stdout or "").splitlines():
             if not raw.strip():
@@ -192,31 +226,68 @@ class Antigravity:
                     resp = str(body.get("response") or "")
                     if resp.strip():
                         if spent.fields().get("use"):
-                            usage.record_call_use(kind, facts, spent, summary_thread or "", call_id)
+                            usage.record_call_use(kind, facts, spent, summary_thread, call_id)
                         else:
-                            usage.record_call_end(call_id, kind, facts, outcome="empty", thread=summary_thread or "")
-                        return resp, {}
-                    denied = body.get("denied_actions") or []
+                            usage.record_call_end(call_id, kind, facts, outcome="empty", thread=summary_thread)
+                        return resp, {}, []
+                    raw_denied = body.get("denied_actions") or []
+                    denied = raw_denied if isinstance(raw_denied, list) else [raw_denied]
                     err_text = str(body.get("error") or (f"denied actions: {denied}" if denied else ""))
                 else:
                     err_text = str(body.get("error") or body.get("response") or "")
         if spent.fields().get("use"):
-            usage.record_call_use(kind, facts, spent, summary_thread or "", call_id)
+            usage.record_call_use(kind, facts, spent, summary_thread, call_id)
         err_text = (err_text or (result.stderr or "")).strip()
         sig = continuity.classify("antigravity", err_text) if err_text else {}
         if sig.get("kind") in ("limit", "quota"):
             if not spent.fields().get("use"):
-                usage.record_call_end(call_id, kind, facts, outcome="limit", thread=summary_thread or "")
-            return "", {"usage_limit": sig.get("when") or "unknown time", "error": "usage limit"}
+                usage.record_call_end(call_id, kind, facts, outcome="limit", thread=summary_thread)
+            return "", {"usage_limit": sig.get("when") or "unknown time", "error": "usage limit"}, []
         if not spent.fields().get("use"):
-            usage.record_call_end(call_id, kind, facts, outcome="error", reason=err_text[:120], thread=summary_thread or "")
+            usage.record_call_end(call_id, kind, facts, outcome="error", reason=err_text[:120], thread=summary_thread)
         if sig:
-            return "", {"error": err_text[:300], "account": sig["kind"]}
+            return "", {"error": err_text[:300], "account": sig["kind"]}, []
         if err_text:
-            return "", {"error": err_text[:300]}
+            return "", {"error": err_text[:300]}, denied
         if result.returncode:
-            return "", {"error": f"exit {result.returncode}"}
-        return "", {"error": "Antigravity gave no answer"}
+            return "", {"error": f"exit {result.returncode}"}, []
+        return "", {"error": "Antigravity gave no answer"}, []
+
+    def ask(self, prompt: str, cwd: str, *, effort: str = "", summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
+        """One print-mode turn without tool permissions (or scoped read-only inspection for decider)."""
+        agy = config.agy_command()
+        if not agy:
+            return "", {"error": "agy not found"}
+        if why := config.refused_exe(agy):
+            return "", {"error": why}
+        kind = "decider" if summary_thread in (None, "decider") else "summary"
+        thread_ref = summary_thread or ""
+        if kind == "decider":
+            perms = decider_permissions(cwd)
+            prefix = "Do not run shell commands or modify files; reply directly from the prompt (or read-only file inspection if needed).\n\n"
+        else:
+            perms = {"deny": list(PROMPT_ONLY_DENY_ACTIONS)}
+            prefix = "Reply directly from the prompt text without calling any tools.\n\n"
+        resp, info, denied = self._run_ask(agy, prompt, cwd, kind=kind, summary_thread=thread_ref, perms=perms, prefix=prefix)
+        if resp or kind != "decider" or not denied:
+            return resp, info
+        # Headless agy auto-denies unmatched protected reads (e.g. out-of-workspace or secret paths) and aborts with
+        # empty response. Retry once with every tool action explicitly denied so the model answers from the prompt.
+        retry_prefix = (
+            "A tool call was denied by read-only policy; do not call any tools and reply directly from the prompt text.\n\n"
+        )
+        retry_resp, retry_info, _ = self._run_ask(
+            agy,
+            prompt,
+            cwd,
+            kind=kind,
+            summary_thread=thread_ref,
+            perms={"deny": list(PROMPT_ONLY_DENY_ACTIONS)},
+            prefix=retry_prefix,
+        )
+        if retry_resp or retry_info.get("usage_limit") or retry_info.get("account"):
+            return retry_resp, retry_info
+        return "", info if "denied actions" in str(info.get("error") or "") else retry_info
 
     def transcript(self, sid: str | None) -> str:
         return transcript(sid)
