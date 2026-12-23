@@ -59,7 +59,7 @@ class CloudResultUnderWriteLock(unittest.TestCase):
                         str(ROOT)], cwd=ROOT, env=self.env, check=True, capture_output=True, timeout=60)
 
     def relay(self):
-        return subprocess.Popen([sys.executable, "-I", "codex_cloud_runner.py", str(self.cfg)], cwd=ROOT, env=self.env,
+        return subprocess.Popen([sys.executable, "-I", "board/runners/codex_cloud_runner.py", str(self.cfg)], cwd=ROOT, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
 
     def runs(self):

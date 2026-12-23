@@ -21,7 +21,7 @@ posix_only = unittest.skipIf(sys.platform == "win32", "the stand-in agent CLIs a
 def run_runner(script: str, cfg: dict, env: dict, tmp: Path) -> list[dict]:
     path = tmp / "run.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
-    done = subprocess.run([sys.executable, "-I", str(ROOT / script), str(path)], env={**os.environ, **env}, cwd=str(tmp),
+    done = subprocess.run([sys.executable, "-I", str(ROOT / "board" / "runners" / script), str(path)], env={**os.environ, **env}, cwd=str(tmp),
                           capture_output=True, text=True, encoding="utf-8", timeout=60)
     return [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
 

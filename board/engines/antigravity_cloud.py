@@ -76,5 +76,5 @@ def plan_run(ctx: RunContext) -> RunPlan:
         from .. import ownbranches
         ownbranches.assign_branch(cfg, ctx.tid, ctx.run_id)
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    return RunPlan([sys.executable, "-I", str(config.HERE / "antigravity_cloud_runner.py"), str(folder / "run.json")],
+    return RunPlan([sys.executable, "-I", str(config.RUNNERS / "antigravity_cloud_runner.py"), str(folder / "run.json")],
                    exe=cfg["agy"], stop_file=cfg["stop_file"])

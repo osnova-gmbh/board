@@ -17,7 +17,7 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-cloud-stdin-"))
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
-import cloud_runner
+from board.runners import cloud_runner
 import stand_in
 
 ANSWER = "FAKE-LONG 300"            # a short answer: the log shows it whole, so the run needs no reads of its rest
@@ -41,7 +41,7 @@ class TheMessageGoesInOnStdin(unittest.TestCase):
         cfg = {"claude": self.claude, "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
                "text": text, "session": "session_abc", "poll": 1}
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")],
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                              env=dict(os.environ, FAKE_CLAUDE_CTL=str(ctl), BOARD_CLOUD_SEND_RETRY_S="0.2"))
         out, err = p.communicate(timeout=240)

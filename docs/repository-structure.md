@@ -97,6 +97,12 @@ runners/          steer_runner, codex_runner, cloud_runner     (started as separ
 gates/            policy_hook, pi_gate.py, pi_gate.ts, perm_mcp
 ```
 
+*22 Dec 2026:* the programs that sat next to the package are in it now: `board/runners/` (`steer_runner.py`,
+`codex_runner.py`, `cloud_runner.py`, `codex_cloud_runner.py`, `antigravity_cloud_runner.py`, `cloud_helper.py`,
+`fixture_agent.py`), `board/gates/` (`policy_hook.py`, `pi_gate.py`, `pi_gate.ts`, `perm_mcp.py`) and `board/skills.py`.
+The root keeps a one-line launcher for each program a board starts by path, for runs started before an update
+(`tests/test_root_launchers.py`).
+
 Until then `board/engines/` is the one new package and everything else stays where it is. Its only imports are `core`
 modules (`config`, `store`, `shapes`) and, for the gate, `authority`.
 

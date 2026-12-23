@@ -141,7 +141,7 @@ class TheBridgeWaitsOutARestart(Stand):
 
     def bridge(self, script):
         port = self.board(script)
-        return load("perm_mcp_restart", HERE / "perm_mcp.py", BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1",
+        return load("perm_mcp_restart", HERE / "board" / "gates" / "perm_mcp.py", BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1",
                     BOARD_PORT=str(port))
 
     def ask(self, pm, **kw):
@@ -237,7 +237,7 @@ class TheHookWaitsOutARestart(Stand):
         self.assertEqual(len(s.seen), 2)
 
     def setUp(self):
-        self.hook = load("policy_hook_restart", HERE / "policy_hook.py")
+        self.hook = load("policy_hook_restart", HERE / "board" / "gates" / "policy_hook.py")
         self.addCleanup(os.environ.pop, "BOARD_PEEK_RESTART_WAIT", None)
 
     def look(self, script):

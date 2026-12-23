@@ -5,7 +5,7 @@
  "cloud_runs_max": {},
  "_cloud_runs_max": "Positive per-provider slot limits, e.g. {codex: 4, antigravity: 2, claude: 4}. Omitted providers have no cap.",
  "cloud_helper": true,
- "_cloud_helper": "true (default): one background process per board looks at the Claude cloud sessions for all their runs, with no Claude Code start and no model call per look (cloud_helper.py). false: every look starts a short claude -p of its own, as before.",
+ "_cloud_helper": "true (default): one background process per board looks at the Claude cloud sessions for all their runs, with no Claude Code start and no model call per look (board/runners/cloud_helper.py). false: every look starts a short claude -p of its own, as before.",
  "github_webhook_secret": "",
  "_about": "Board settings. Copied from board-settings.example.json on first start; edit this copy freely (it stays out of git). The board reads it fresh for every decision. The texts here are filled into the decision engine's prompt.",
  "timezone": "",

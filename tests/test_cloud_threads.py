@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import cloud, config, prompts, runs, store, threads, web
-import cloud_runner
+from board.runners import cloud_runner
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -818,7 +818,7 @@ class TheRunner(unittest.TestCase):
 class RunnerLines(unittest.TestCase):
     def test_a_cut_or_broken_tool_line_never_crashes_the_runner(self):
         sys.path.insert(0, str(HERE))
-        import cloud_runner
+        from board.runners import cloud_runner
         for line in ['{"command":"tail\\', '{"command":"a\\u00', '{"command":"sed \\x1b"', "garbage", '{"command":"ls"}']:
             self.assertIn("command", cloud_runner.tool_input(line))
 

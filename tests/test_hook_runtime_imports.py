@@ -19,8 +19,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import agents, config
-import pi_gate
-import policy_hook
+from board.gates import pi_gate
+from board.gates import policy_hook
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -101,7 +101,7 @@ class MissingModuleAsks(unittest.TestCase):
         for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/osnova-gmbh/board"]):
             subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
         event = {"hook_event_name": "PreToolUse", "tool_name": "PowerShell", "tool_input": {"command": MERGE}, "cwd": str(repo)}
-        out = subprocess.run([sys.executable, "-I", "-S", str(broken / "policy_hook.py"), "--board-home", str(home)],
+        out = subprocess.run([sys.executable, "-I", "-S", str(broken / "board" / "gates" / "policy_hook.py"), "--board-home", str(home)],
                              input=json.dumps(event), capture_output=True, text=True, env={**{k: v for k, v in os.environ.items() if k != "BOARD_POLICY"}, "BOARD_DATA": str(TMP)})
         answer = json.loads(out.stdout)["hookSpecificOutput"]
         self.assertEqual(answer["permissionDecision"], "ask")
@@ -126,9 +126,9 @@ class MissingModuleAsks(unittest.TestCase):
                 asked.append(question)
                 return {"behavior": "allow"}
         old = pi_gate.load
-        pi_gate.load = lambda name, sha: Hook() if name == "policy_hook.py" else Bridge()
+        pi_gate.load = lambda name, sha: Hook() if name == "board/gates/policy_hook.py" else Bridge()
         self.addCleanup(setattr, pi_gate, "load", old)
-        rules = {"sha": {"policy_hook.py": "x", "perm_mcp.py": "y"}, "home": str(HERE), "port": 1, "data": str(TMP),
+        rules = {"sha": {"board/gates/policy_hook.py": "x", "board/gates/perm_mcp.py": "y"}, "home": str(HERE), "port": 1, "data": str(TMP),
                  "expect": "z", "thread": "T1", "run": "r1"}
         call = pi_gate.codex_call({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(TMP)})
         self.assertEqual(pi_gate.gate(call, rules), {"block": False})

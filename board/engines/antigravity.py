@@ -32,8 +32,8 @@ def gate(tid: str, run_id: str) -> str:
     folder, _ = agents.runtime()
     gate = config.DATA / "runs" / f"{tid}-{run_id}" / GATE_DIR
     (gate / ".agents").mkdir(parents=True, exist_ok=True)
-    cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{LAUNCH_GATE}" "{folder / "pi_gate.py"}" '
-           f'{agents.runtime_sha("pi_gate.py")} --agy')
+    cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{LAUNCH_GATE}" "{folder / agents.GATE}" '
+           f'{agents.runtime_sha(agents.GATE)} --agy')
     hooks = {"board": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd,
                                                                   "timeout": agents.CARD_LIMIT_MS // 1000}]}]}}
     (gate / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=1), encoding="utf-8")
@@ -244,7 +244,7 @@ class Antigravity:
         cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")], exe=argv[0],
+        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")], exe=argv[0],
                        env=agents.pi_gate(tid, run_id), runner_engine="antigravity",
                        steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
 

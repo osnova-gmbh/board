@@ -17,7 +17,7 @@ class NoWindows(unittest.TestCase):
     def test_the_cloud_runner_starts_children_with_a_hidden_console(self):
         # a real child of a real cloud_runner process: it reports the flags its parent gave it (no console window
         # means GetConsoleWindow returns a window that is not visible)
-        code = ("import sys, subprocess; sys.argv=['cloud_runner']; sys.path.insert(0, '.'); import cloud_runner; "
+        code = ("import sys, subprocess; sys.argv=['cloud_runner']; sys.path.insert(0, '.'); from board.runners import cloud_runner; "
                 "out = subprocess.run([sys.executable, '-c', 'import ctypes; h = ctypes.windll.kernel32.GetConsoleWindow(); "
                 "print(1 if h and ctypes.windll.user32.IsWindowVisible(h) else 0)'], capture_output=True, text=True).stdout; "
                 "print(getattr(subprocess.Popen, '_board_no_window', False), out.strip())")

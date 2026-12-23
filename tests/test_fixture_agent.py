@@ -59,7 +59,7 @@ class FixtureAgentCLITests(unittest.TestCase):
 
     def _invoke(self, argv: list[str], stdin_text: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-I", str(ROOT / "fixture_agent.py"), *argv],
+            [sys.executable, "-I", str(ROOT / "board" / "runners" / "fixture_agent.py"), *argv],
             cwd=str(ROOT),
             input=stdin_text,
             capture_output=True,

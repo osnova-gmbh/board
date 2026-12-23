@@ -15,7 +15,7 @@ for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
 
-import codex_runner
+from board.runners import codex_runner
 from board import agents, app, config, decisions, permissions, reviewgate, reviews, runs, steps, store, web
 
 

@@ -310,7 +310,7 @@ class TheBridge(Base):
         # the bridge runs inside this test's process: this process stands for T1's running agent (board/peers.py)
         store.state["threads"]["T1"]["pid"] = os.getpid()
         os.environ.update(BOARD_DIR=str(TMP), BOARD_THREAD="T1", BOARD_RUN="r1", BOARD_PORT=str(self.port))
-        spec = importlib.util.spec_from_file_location("perm_mcp_unanswered", HERE / "perm_mcp.py")
+        spec = importlib.util.spec_from_file_location("perm_mcp_unanswered", HERE / "board" / "gates" / "perm_mcp.py")
         pm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pm)
         return pm

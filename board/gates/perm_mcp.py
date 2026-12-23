@@ -34,7 +34,7 @@ import time
 import uuid
 from urllib.parse import urlencode
 
-BOARD_DIR = pathlib.Path(os.environ.get("BOARD_DIR", pathlib.Path(__file__).parent / "data"))
+BOARD_DIR = pathlib.Path(os.environ.get("BOARD_DIR", pathlib.Path(__file__).parent.parent.parent / "data"))   # board/gates/ -> the board's folder
 THREAD = os.environ.get("BOARD_THREAD", "?")
 RUN = os.environ.get("BOARD_RUN", "?")
 PORT = int(os.environ.get("BOARD_PORT") or "7820")

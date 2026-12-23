@@ -191,7 +191,7 @@ class MergePermissionsHTTP(MergeGitCase):
                     [
                         sys.executable,
                         "-I",
-                        str(root / "policy_hook.py"),
+                        str(root / "board" / "gates" / "policy_hook.py"),
                         "--expect",
                         hashlib.sha256((root / "board/policy.py").read_bytes()).hexdigest(),
                         "--expect-ghcalls",

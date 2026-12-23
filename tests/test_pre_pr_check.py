@@ -543,12 +543,12 @@ def test_discovery_derives_ui_impact_from_module_graph_across_server_ui_modules(
         assert "tests/browser/test_ui_e2e.py" in res.browser_tests, ui_rel
 
     non_ui_diff = (
-        "diff --git a/policy_hook.py b/policy_hook.py\n"
-        "--- a/policy_hook.py\n"
-        "+++ b/policy_hook.py\n"
+        "diff --git a/board/gates/policy_hook.py b/board/gates/policy_hook.py\n"
+        "--- a/board/gates/policy_hook.py\n"
+        "+++ b/board/gates/policy_hook.py\n"
         "@@ -20,1 +20,1 @@\n-old\n+new\n"
     )
-    res_non_ui = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["policy_hook.py"], diff=non_ui_diff)
+    res_non_ui = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/gates/policy_hook.py"], diff=non_ui_diff)
     assert res_non_ui.ui_changed is False
     assert res_non_ui.browser_tests == []
 
@@ -1202,7 +1202,7 @@ def test_discovery_evidence_flags_unclear_dependencies_with_a_bounded_domain_che
     assert any("unclear dependencies for widget_tools.py" in r for r in doc["deferred_risks"])
 
     _git(local, "checkout", "-b", "feat/windows", "main")
-    _commit_change(local, "cloud_runner.py", "X = 1\n", "runner")
+    _commit_change(local, "board/runners/cloud_runner.py", "X = 1\n", "runner")
     windows = _evidence(local)
     flagged = any("Windows-specific files changed" in r for r in windows["deferred_risks"])
     assert flagged is (os.name != "nt")

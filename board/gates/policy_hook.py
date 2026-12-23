@@ -37,7 +37,7 @@ import traceback
 from types import ModuleType
 
 
-POLICY_PY = pathlib.Path(__file__).resolve().parent / "board" / "policy.py"
+POLICY_PY = pathlib.Path(__file__).resolve().parents[2] / "board" / "policy.py"   # from board/gates/ up to the board's folder
 EXPECT_GHCALLS = ""             # supplied by the run's captured hashes, never read from the helper itself
 # what the board names when it starts this hook (agents.claude_settings): set for this process only, never the agent's
 OPTIONS = {"--board-home": "BOARD_HOME", "--board-port": "BOARD_PORT", "--board-data": "BOARD_DATA",
@@ -512,10 +512,10 @@ def describe(error: BaseException) -> str:
 
 def log_error(error: BaseException) -> None:
     """One line for one error: when, which error, where in the code. Only into the board's own logs folder (env
-    BOARD_DATA, or data/ beside this file) and only when it is there. The command itself is never written: it may
+    BOARD_DATA, or data/ in the board's folder) and only when it is there. The command itself is never written: it may
     hold a secret. Never raises."""
     try:
-        logs = pathlib.Path(os.environ.get("BOARD_DATA") or pathlib.Path(__file__).resolve().parent / "data") / "logs"
+        logs = pathlib.Path(os.environ.get("BOARD_DATA") or pathlib.Path(__file__).resolve().parents[2] / "data") / "logs"
         if not logs.is_dir():
             return
         log = logs / ERROR_LOG

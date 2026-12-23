@@ -19,7 +19,7 @@ class CloudRunnerStartup(unittest.TestCase):
                 db.execute("BEGIN IMMEDIATE")
                 result = subprocess.run(
                     [sys.executable, "-I", "-c",
-                     "import runpy,sys; runner=runpy.run_path('codex_cloud_runner.py'); "
+                     "import runpy,sys; runner=runpy.run_path('board/runners/codex_cloud_runner.py'); "
                      "assert 'board.store' not in sys.modules; "
                      "assert runner['_is_active_turn_refusal']('Error: remote thread already has an active turn')"],
                     cwd=root, env={**os.environ, "BOARD_DATA": data}, capture_output=True, text=True, timeout=15,
@@ -43,7 +43,7 @@ class CloudRunnerStartup(unittest.TestCase):
             db = sqlite3.connect(folder / "board.db")
             try:
                 db.execute("BEGIN IMMEDIATE")
-                with subprocess.Popen([sys.executable, "-I", "codex_cloud_runner.py", str(cfg)],
+                with subprocess.Popen([sys.executable, "-I", "board/runners/codex_cloud_runner.py", str(cfg)],
                                       cwd=root, env=env, text=True, stdout=subprocess.PIPE) as proc:
                     try:
                         assert proc.stdout is not None

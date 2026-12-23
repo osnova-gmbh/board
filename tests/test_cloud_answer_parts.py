@@ -23,7 +23,7 @@ from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-import cloud_runner as cr
+from board.runners import cloud_runner as cr
 
 FIXTURE = HERE / "tests" / "fixtures" / "cloud_answer" / "release_assessment_answer.md"
 
