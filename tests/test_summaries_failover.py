@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 TMP = tempfile.TemporaryDirectory()
 os.environ["BOARD_DATA"] = TMP.name
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board on this file's own BOARD_DATA, not the board the file before imported
 from board import agents, config, continuity, engines, summaries
 import json
 
