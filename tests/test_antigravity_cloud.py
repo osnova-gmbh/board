@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -188,6 +189,98 @@ class NativeBootstrap(unittest.TestCase):
                 relay.bootstrap(self.cfg, {})
         self.assertEqual(records["writes"], [])
         self.assertTrue(records["closed"])
+
+    def test_first_run_onboarding_wizard_fails_fast_without_sending_input(self):
+        color_screen = (
+            "\x1b[?2026$p\x1b]7501;?\x07"
+            "Welcome to the Antigravity CLI. You are currently not signed in.\r\n"
+            "Signing in...\r\n"
+            "\x1b[9AWelcome to Antigravity CLI!\r\n\x1b[K\r\n"
+            "\x1b[1mChoose your color scheme:\x1b[0m\r\n  > terminal\r\n  [Next]\r\n"
+        )
+        terms_screen = "\x1b[2J\x1b[1mTerms of Service & Data Use\x1b[0m\r\nhttps://antigravity.google/terms\r\n"
+        for label, screen in (("color-scheme", color_screen), ("terms-of-service", terms_screen)):
+            with self.subTest(screen=label):
+                terminal, records = self.terminal(first=screen)
+                original = terminal.__init__
+
+                def start(instance, *args, _orig=original):
+                    _orig(instance, *args)
+                    (self.folder / "cloud-bootstrap.log").write_text("", encoding="utf-8")
+
+                started = time.monotonic()
+                with mock.patch.object(terminal, "__init__", start), mock.patch.object(relay, "Terminal", terminal):
+                    with self.assertRaisesRegex(RuntimeError, r"first-run onboarding.*onboarding\.json"):
+                        relay.bootstrap(self.cfg, {})
+                self.assertLess(time.monotonic() - started, 5.0)
+                self.assertEqual(records["writes"], [])
+                self.assertTrue(records["closed"])
+                args = records["args"]
+                self.assertIn("--settings", args)
+                self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"trustedWorkspaces": [str(self.folder)]})
+
+    def test_real_pty_onboarding_wizard_fails_fast_and_transient_signin_does_not_false_trigger(self):
+        if os.name == "nt":
+            self.skipTest("POSIX PTY process test")
+        argv_file = self.folder / "wizard-args.json"
+        wizard_script = self.folder / "fake_agy_wizard.py"
+        wizard_script.write_text(
+            f"""import json, pathlib, sys, time
+pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+sys.stdout.write("\\x1b[?25lWelcome to the Antigravity CLI. You are currently not signed in.\\r\\n")
+sys.stdout.write("Signing in...\\r\\n")
+sys.stdout.flush()
+time.sleep(0.05)
+sys.stdout.write("\\x1b[9AWelcome to Antigravity CLI!\\r\\nChoose your color scheme:\\r\\n  > terminal\\r\\n  [Next]\\r\\n")
+sys.stdout.flush()
+time.sleep(30)
+""",
+            encoding="utf-8",
+        )
+        cfg = {**self.cfg, "agy": make_python_cli(self.folder / "bin", wizard_script, name="agy")}
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, r"first-run onboarding.*Choose your color scheme"):
+            relay.bootstrap(cfg, dict(os.environ))
+        self.assertLess(time.monotonic() - started, 5.0)
+        args = json.loads(argv_file.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"trustedWorkspaces": [str(self.folder)]})
+        self.assertIn("Choose your color scheme:", (self.folder / "cloud-bootstrap-terminal.txt").read_text(encoding="utf-8"))
+
+        # A transient "Signing in..." banner followed by normal handshake must still succeed without false-triggering.
+        ok_script = self.folder / "fake_agy_ok.py"
+        ok_script.write_text(
+            f"""import os, pathlib, sys, termios, time, tty
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+try:
+    log_path = pathlib.Path(sys.argv[sys.argv.index("--log-file") + 1])
+    sys.stdout.write("Welcome to the Antigravity CLI. You are currently not signed in.\\r\\nSigning in...\\r\\n")
+    sys.stdout.flush()
+    time.sleep(0.05)
+    log_path.write_text("Created conversation {ALIAS} (backend=BACKEND_TYPE_REMOTE_AICODE)\\n", encoding="utf-8")
+    sys.stdout.write("esc to cancel\\r\\n")
+    sys.stdout.flush()
+    time.sleep(0.05)
+    sys.stdout.write("? for shortcuts\\r\\n")
+    sys.stdout.flush()
+    count = 0
+    while count < 2:
+        data = os.read(fd, 64)
+        if not data:
+            break
+        count += data.count(b"\\x03")
+    sys.stdout.write("Resume with:\\r\\nagy --remote-agent --conversation={SID}\\r\\n")
+    sys.stdout.flush()
+    time.sleep(0.1)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+""",
+            encoding="utf-8",
+        )
+        ok_cfg = {**self.cfg, "agy": make_python_cli(self.folder / "bin-ok", ok_script, name="agy")}
+        sid, _ = relay.bootstrap(ok_cfg, dict(os.environ))
+        self.assertEqual(sid, SID)
 
 
 class StructuredTurns(unittest.TestCase):
