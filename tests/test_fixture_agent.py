@@ -167,7 +167,7 @@ import json
 from board import agents, decider, engines, reviews, threads
 
 assert engines.FIXTURE in engines.CAPS
-assert engines.caps(engines.FIXTURE).synthetic is True
+assert engines.caps_of(engines.FIXTURE).synthetic is True
 assert engines.FIXTURE not in agents.ENGINES
 assert engines.FIXTURE not in reviews.REVIEW_ENGINES
 assert engines.FIXTURE not in threads.ENGINE_SID

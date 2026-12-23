@@ -220,7 +220,7 @@ def threads_engine() -> str:
 def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
-    if engine in engines.CAPS and engines.caps(engine).work:
+    if engine in engines.CAPS and engines.caps_of(engine).work:
         return str(engines.get(engine).missing())
     return str(engines.get(engines.CLAUDE).missing())
 

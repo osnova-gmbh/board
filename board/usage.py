@@ -1524,7 +1524,7 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
         helpers = [r for r in calls if r.get("engine") == engine]
-        paid = engines.caps(engine).paid
+        paid = engines.caps_of(engine).paid
         parts = {"in": 0, "cr": 0, "cw": 0, "out": 0, "re": 0}
         for r in mine:
             for u in (r.get("own_use") or {}).values() if isinstance(r.get("own_use"), dict) else ():  # not session totals

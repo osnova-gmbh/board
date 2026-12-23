@@ -1744,7 +1744,7 @@ def _read_run(
             ev_eng = str(ev.get("engine") or "")
             if ev_eng == engines.ANTIGRAVITY:
                 agy_sid = str(ev.get("id") or "")
-            sid_field = engines.caps(ev_eng).sid_field
+            sid_field = engines.caps_of(ev_eng).sid_field
             with store.lock:
                 th = store.state["threads"][tid]
                 if ev.get("id") and sid_field and not msg.get("review") and th.get("engine") == ev_eng and not th.get(sid_field):
