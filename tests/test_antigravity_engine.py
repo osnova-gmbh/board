@@ -160,12 +160,16 @@ class StartingAgy(unittest.TestCase):
         def allowed(t):
             a = args_of(t)
             return json.loads(a[a.index("--settings") + 1])["permissions"]["allow"] if "--settings" in a else []
+
+        def write_allowed(t):
+            return [r for r in allowed(t) if r.startswith("write_file(")]
+
         git = (repo / ".git").resolve().as_posix()
-        self.assertEqual(allowed(thread(cwd=str(repo))), [f"write_file({git})"])
+        self.assertEqual(write_allowed(thread(cwd=str(repo))), [f"write_file({git})"])
         common = (wt_main / ".git").resolve().as_posix()
-        self.assertEqual(allowed(thread(cwd=str(TMP / "gitwt"))),
+        self.assertEqual(write_allowed(thread(cwd=str(TMP / "gitwt"))),
                          [f"write_file({common}/worktrees/gitwt)", f"write_file({common})"])
-        self.assertEqual(allowed(thread(cwd=str(TMP / "not-a-repo-here"))), [])
+        self.assertEqual(write_allowed(thread(cwd=str(TMP / "not-a-repo-here"))), [])
         self.assertEqual(allowed(thread(cwd=str(repo), mode="plan")), [])     # a plan-mode run only reads
 
         # never the parts that make git run a program, in each git folder, the shared one included
@@ -173,6 +177,77 @@ class StartingAgy(unittest.TestCase):
         denied = json.loads(a[a.index("--settings") + 1])["permissions"]["deny"]
         self.assertEqual(denied, [f"write_file({d}/{part})" for d in (f"{common}/worktrees/gitwt", common)
                                   for part in ("hooks", "config", "config.worktree")])
+
+    def test_non_readonly_threads_get_scoped_gh_allow_while_readonly_stay_locked_down(self):
+        import re
+        from board.gates import policy_hook
+
+        def perms(t, *, review=False):
+            with mock.patch.object(config, "agy_command", return_value=r"C:\tools\agy.exe"):
+                a = (antigravity.ENGINE.review_args(t.get("id", "T1"), t, "r1") if review
+                     else antigravity.args(t.get("id", "T1"), t, "r1"))
+            return a, json.loads(a[a.index("--settings") + 1])["permissions"]
+
+        worker_args, worker_perms = perms(thread(id="T1", cwd=str(TMP)))
+        orch_args, orch_perms = perms(thread(id="ORCH", cwd=str(TMP)))
+        self.assertIn("--add-dir", worker_args)
+        self.assertIn("--add-dir", orch_args)
+
+        worker_gh = [r for r in worker_perms["allow"] if r.startswith("command(regex:gh")]
+        orch_gh = [r for r in orch_perms["allow"] if r.startswith("command(regex:gh")]
+        self.assertEqual(len(worker_gh), 1)
+        self.assertEqual(orch_gh, worker_gh)
+        self.assertTrue(worker_gh[0].startswith("command(regex:") and worker_gh[0].endswith(")"))
+        pattern = worker_gh[0][len("command(regex:"):-1]
+
+        for good_cmd in (
+            "gh pr merge 566",
+            "gh pr merge 106 --merge --delete-branch",
+            "gh.exe pr merge 106",
+            "gh pr view 566 --json state,headRefOid",
+            'gh pr create --base staging --title "fix(antigravity): allow gh" --body "single command"',
+            "gh api repos/osnova-gmbh/board/pulls/566",
+            "gh auth status",
+        ):
+            self.assertIsNotNone(re.fullmatch(pattern, good_cmd), good_cmd)
+
+        for bad_cmd in (
+            "gh",
+            "gh ",
+            "ghost pr merge 566",
+            "gh.exe.bat pr merge 566",
+            "echo gh pr merge 566",
+            "gh pr merge 566; echo hi",
+            "gh pr merge 566 && echo hi",
+            "gh pr merge 566 & echo hi",
+            "gh pr merge 566 | cat",
+            "gh pr merge 566 || echo hi",
+            "gh pr merge 566 > out.txt",
+            "gh pr merge 566 < in.txt",
+            "gh pr merge 566 $(whoami)",
+            "gh pr merge 566 `whoami`",
+            "gh pr merge 566\necho hi",
+            "gh pr merge 566\recho hi",
+        ):
+            self.assertIsNone(re.fullmatch(pattern, bad_cmd), bad_cmd)
+
+        for ro_thread, review in (
+            (thread(id="T1", cwd=str(TMP), mode="plan"), False),
+            (thread(id="ORCH", cwd=str(TMP), mode="plan"), False),
+            (thread(id="T1", cwd=str(TMP), kind="review"), False),
+            (thread(id="T1", cwd=str(TMP), kind="probe"), False),
+            (thread(id="T1", cwd=str(TMP)), True),
+        ):
+            ro_args, ro_perms = perms(ro_thread, review=review)
+            self.assertEqual(ro_args[ro_args.index("--mode") + 1], "plan")
+            self.assertEqual(ro_perms, {"allow": [], "deny": []})
+
+        # pi_gate.py / policy_hook remains the policy gate: gh pr merge still requires board approval.
+        res = policy_hook.decide({
+            "hook_event_name": "PreToolUse", "tool_name": "PowerShell" if os.name == "nt" else "Bash",
+            "cwd": str(TMP), "tool_input": {"command": "gh pr merge 566"},
+        })
+        self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_orch_gets_scoped_board_api_allow_while_workers_do_not(self):
         import re
@@ -183,10 +258,12 @@ class StartingAgy(unittest.TestCase):
         orch_allow = json.loads(orch_args[orch_args.index("--settings") + 1])["permissions"]["allow"]
         worker_allow = json.loads(worker_args[worker_args.index("--settings") + 1])["permissions"]["allow"]
         plan_allow = json.loads(plan_orch[plan_orch.index("--settings") + 1])["permissions"]["allow"]
-        self.assertEqual(len(orch_allow), 1)
-        self.assertTrue(orch_allow[0].startswith("command(regex:") and orch_allow[0].endswith(")"))
-        self.assertIn("127[.]0[.]0[.]1:7821/api/", orch_allow[0])
-        pattern = orch_allow[0][len("command(regex:"):-1]
+        orch_curl = [r for r in orch_allow if "127[.]0[.]0[.]1:7821/api/" in r]
+        worker_curl = [r for r in worker_allow if "curl" in r]
+        self.assertEqual(len(orch_curl), 1)
+        self.assertTrue(orch_curl[0].startswith("command(regex:") and orch_curl[0].endswith(")"))
+        self.assertIn("127[.]0[.]0[.]1:7821/api/", orch_curl[0])
+        pattern = orch_curl[0][len("command(regex:"):-1]
         for good_cmd in (
             "curl.exe -s http://127.0.0.1:7821/api/health",
             'curl.exe -s "http://127.0.0.1:7821/api/health"',
@@ -206,7 +283,7 @@ class StartingAgy(unittest.TestCase):
             "curl.exe -s http://127.0.0.1:7821/api/health\necho hi",
         ):
             self.assertIsNone(re.fullmatch(pattern, bad_cmd), bad_cmd)
-        self.assertEqual(worker_allow, [])
+        self.assertEqual(worker_curl, [])
         self.assertEqual(plan_allow, [])
         self.assertIn("--add-dir", orch_args)
 

@@ -73,12 +73,15 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
             # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
             allow += [f"write_file({d})" for d in dirs]
             deny += [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]
+        safe = r"[^;&|`$<>\r\n]"
+        # agy's terminal sandbox blocks unsandboxed network/credential CLIs, and headless -p= auto-denies them unless
+        # allowlisted in session settings (even after pi_gate.py approves them). On Windows shells (agy 1.5.8+),
+        # command() requires exact matches unless regex: is used across the full line. Allow single-command gh
+        # invocations with no shell metacharacters so pi_gate.py (--agy PreToolUse) remains the sole policy gate.
+        allow.append(f"command(regex:gh([.]exe)? {safe}+)")
         if tid == "ORCH":
-            # agy's terminal sandbox blocks loopback requests, and headless -p= auto-denies unsandboxed commands unless
-            # allowlisted in session settings. On Windows shells (agy 1.5.8+), command() requires exact matches unless
-            # regex: is used across the full line. Scope ORCH's allowlist strictly to this Board's localhost API with no
-            # shell metacharacters; pi_gate.py (--agy PreToolUse) still parses and validates every curl invocation.
-            safe = r"[^;&|`$<>\r\n]"
+            # Scope ORCH's localhost curl allowlist strictly to this Board's API with no shell metacharacters;
+            # pi_gate.py (--agy PreToolUse) still parses and validates every curl invocation.
             url = rf"http://127[.]0[.]0[.]1:{config.PORT}/api/[A-Za-z0-9_./?=%+-]+"
             allow.append(f"command(regex:curl([.]exe)? ({safe}* )?[\"']?{url}[\"']?( {safe}*)?)")
     rules: dict[str, Any] = {"permissions": {"allow": allow, "deny": deny}}
