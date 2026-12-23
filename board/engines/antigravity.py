@@ -122,28 +122,66 @@ def git_dirs(cwd: str) -> list[str]:
 
 
 def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
-    """Scoped read_file(<path>) allow/deny rules for a repository's git metadata (HEAD, refs, logs).
-    Ordinary workspace files are already readable via trustedWorkspaces without granting broad read_file(<cwd>),
-    which would weaken agy's built-in secret/credential protections."""
-    dirs = git_dirs(cwd)
-    if not dirs:
+    """Scoped read_file(<path>) allow/deny rules for a repository's git metadata (HEAD, refs, logs), resolved directly
+    on disk without spawning git. Ordinary workspace files are already readable via trustedWorkspaces without granting
+    broad read_file(<cwd>), which would weaken agy's built-in secret/credential protections."""
+    if not cwd:
         return [], []
-    allow = [f"read_file({d})" for d in dirs]
-    deny = [f"read_file({d}/{part})" for d in dirs for part in GIT_READ_DENY_PARTS]
     try:
         here = pathlib.Path(cwd).resolve()
-        for parent in (here, *here.parents):
-            dotgit = parent / ".git"
-            if dotgit.is_file():
-                # Worktree .git pointer file sits outside git_dirs(cwd) and agy treats it as protected too.
-                rule = f"read_file({str(dotgit).replace(chr(92), '/')})"
-                if rule not in allow:
-                    allow.insert(0, rule)
-                break
-            if dotgit.is_dir():
-                break
     except OSError:
-        pass
+        return [], []
+    if not here.is_dir():
+        return [], []
+    allow: list[str] = []
+    dirs: list[str] = []
+    for parent in (here, *here.parents):
+        dotgit = parent / ".git"
+        if dotgit.is_dir():
+            try:
+                dirs.append(str(dotgit.resolve()).replace("\\", "/"))
+            except OSError:
+                pass
+            break
+        if dotgit.is_file():
+            allow.append(f"read_file({str(dotgit).replace(chr(92), '/')})")
+            try:
+                lines = dotgit.read_text(encoding="utf-8", errors="replace").splitlines()
+                first = lines[0].strip() if lines else ""
+            except OSError:
+                first = ""
+            if first.lower().startswith("gitdir:"):
+                raw = first.split(":", 1)[1].strip()
+                gdir = pathlib.Path(raw)
+                if not gdir.is_absolute():
+                    gdir = parent / gdir
+                try:
+                    gdir_res = gdir.resolve()
+                except OSError:
+                    break
+                dirs.append(str(gdir_res).replace("\\", "/"))
+                commondir_file = gdir_res / "commondir"
+                if commondir_file.is_file():
+                    try:
+                        raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+                    except OSError:
+                        raw_common = ""
+                    if raw_common:
+                        cdir = pathlib.Path(raw_common)
+                        if not cdir.is_absolute():
+                            cdir = gdir_res / cdir
+                        try:
+                            cdir_s = str(cdir.resolve()).replace("\\", "/")
+                            if cdir_s not in dirs:
+                                dirs.append(cdir_s)
+                        except OSError:
+                            pass
+            break
+    for d in dirs:
+        rule = f"read_file({d})"
+        if rule not in allow:
+            allow.append(rule)
+    deny = [f"read_file({d}/{part})" for d in dirs for part in GIT_READ_DENY_PARTS]
     return allow, deny
 
 
