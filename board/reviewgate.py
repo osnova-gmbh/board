@@ -48,7 +48,15 @@ UNTRACKED_MAX = 1_000_000   # of each file not yet in git: read at most this muc
 UNTRACKED_FILES_MAX = 50    # files not yet in git counted as the thread's work, at most
 UNTRACKED_TOTAL = 4_000_000  # of all those files together: read at most this much
 PRS_MAX = 6                 # pull requests of the latest answer measured together, at most
-PR_REF = re.compile(r"(?i)(?:\bPR\s*#|\bpull request\s*#|/pull/)(\d+)")
+_PR_OWNER = r"[A-Za-z0-9][A-Za-z0-9_-]*"
+_PR_REPO = r"[A-Za-z0-9_.-]+"
+_PR_SLUG = rf"{_PR_OWNER}/{_PR_REPO}"
+PR_REF = re.compile(
+    rf"(?i)(?:(?:https?://)?(?:www\.)?github\.com/(?P<url_repo>{_PR_SLUG})/pull/(?P<url_num>\d+)\b"
+    rf"|(?<![\w/.-])(?P<slug_repo>{_PR_SLUG})#(?P<slug_num>\d+)\b"
+    rf"|(?:\bPR\s*#|\bpull\s+request\s*#|/pull/)(?P<bare_num>\d+)\b)"
+)
+_BARE_HASH_REF = re.compile(r"(?<![\w/])#(\d+)\b")
 FILE_REF = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.(?:py|ts|tsx|js|jsx|mjs|css|html|md|json|toml|ya?ml|ps1|sh|sql|go|rs|java|cs|rb|php)\b")
 
 # Each engine's review model and effort. "" model: the engine's (or the thread's) own default. board-settings.json
@@ -372,17 +380,83 @@ def named_worktree(cwd: str, texts: str, trees: list[tuple[str, str]] | None = N
     return best
 
 
-def latest_prs(answers: list[str]) -> list[str]:
-    """The pull requests of the thread's latest answer that names any: the ones its DONE line names, else every one it
-    names, in order, at most PRS_MAX. [] when no answer names one. No matching of branch names: that picked the wrong
-    pull request (12 Dec: #170 for #195, #186 for #199)."""
+def parse_pr_ref(ref: str) -> tuple[str, str]:
+    """Split a pull request reference ('12', '#12', 'owner/repo#12', or a GitHub PR URL) into (repo, number)."""
+    s = str(ref or "").strip()
+    if not s:
+        return "", ""
+    m = PR_REF.search(s)
+    if m:
+        if m.group("url_num"):
+            return m.group("url_repo"), m.group("url_num")
+        if m.group("slug_num"):
+            return m.group("slug_repo"), m.group("slug_num")
+        if m.group("bare_num"):
+            return "", m.group("bare_num")
+    bare = s.lstrip("#")
+    return ("", bare) if bare.isdigit() else ("", s)
+
+
+def _find_pr_refs(text: str) -> list[tuple[str, str]]:
+    refs: list[tuple[str, str]] = []
+    for m in PR_REF.finditer(text or ""):
+        if m.group("url_num"):
+            refs.append((m.group("url_repo"), m.group("url_num")))
+        elif m.group("slug_num"):
+            refs.append((m.group("slug_repo"), m.group("slug_num")))
+        elif m.group("bare_num"):
+            refs.append(("", m.group("bare_num")))
+    return refs
+
+
+def _repo_map(texts: list[str]) -> dict[str, dict[str, str]]:
+    by_num: dict[str, dict[str, str]] = {}
+    for text in texts:
+        for repo, num in _find_pr_refs(text):
+            if repo:
+                by_num.setdefault(num, {}).setdefault(repo.lower(), repo)
+    return by_num
+
+
+def latest_pr_refs(answers: list[str]) -> list[tuple[str, str]]:
+    """The pull requests of the thread's latest answer that names any, as (repo, number) pairs (repo is '' when bare):
+    the ones its DONE line names, else every one it names, in order, at most PRS_MAX. [] when no answer names one. No
+    matching of branch names: that picked the wrong pull request (12 Dec: #170 for #195, #186 for #199)."""
+    all_repos: dict[str, dict[str, str]] | None = None
     for ans in reversed(answers):
         done = re.search(r"(?im)^\W*DONE\W*:(.*)$", ans or "")
-        in_done = (PR_REF.findall(done.group(1)) or re.findall(r"(?<![\w/])#(\d+)\b", done.group(1))) if done else []
-        nums = in_done or PR_REF.findall(ans or "")
-        if nums:
-            return list(dict.fromkeys(nums))[:PRS_MAX]
+        in_done = (_find_pr_refs(done.group(1)) or [("", n) for n in _BARE_HASH_REF.findall(done.group(1))]) if done else []
+        raw_refs = in_done or _find_pr_refs(ans or "")
+        if not raw_refs:
+            continue
+        ans_repos = _repo_map([ans or ""])
+        out: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for repo, num in raw_refs:
+            if not repo:
+                cand = ans_repos.get(num)
+                if cand and len(cand) == 1:
+                    repo = next(iter(cand.values()))
+                elif not cand:
+                    if all_repos is None:
+                        all_repos = _repo_map(answers)
+                    thread_cand = all_repos.get(num)
+                    if thread_cand and len(thread_cand) == 1:
+                        repo = next(iter(thread_cand.values()))
+            key = (repo.lower(), num)
+            if key not in seen:
+                seen.add(key)
+                out.append((repo, num))
+                if len(out) >= PRS_MAX:
+                    break
+        return out
     return []
+
+
+def latest_prs(answers: list[str]) -> list[str]:
+    """The pull requests of the thread's latest answer that names any: 'owner/repo#number' when repo-qualified, else
+    bare 'number' (resolved against cwd), in order, at most PRS_MAX. [] when no answer names one."""
+    return [f"{repo}#{num}" if repo else num for repo, num in latest_pr_refs(answers)]
 
 
 def latest_pr(answers: list[str]) -> str:
@@ -390,27 +464,37 @@ def latest_pr(answers: list[str]) -> str:
     return next(iter(latest_prs(answers)), "")
 
 
-def pr_diff(cwd: str, number: str) -> dict[str, Any]:
+def pr_diff(cwd: str, number: str, repo: str = "") -> dict[str, Any]:
     """A pull request's changes as GitHub has them (open or merged): {} when gh can't tell."""
+    parsed_repo, parsed_num = parse_pr_ref(number)
+    target_repo = str(repo or "").strip() or parsed_repo
+    pr_num = parsed_num or str(number).strip()
+    if not pr_num:
+        return {}
     from . import ghcalls                            # counted with the board's other GitHub calls
-    j = ghcalls.json_call("review", ["pr", "view", number, "--json",
+    repo_args = ["-R", target_repo] if target_repo else []
+    j = ghcalls.json_call("review", ["pr", "view", pr_num, *repo_args, "--json",
                                      "files,additions,deletions,headRefName,headRefOid,state,url,statusCheckRollup"],
                           cwd=cwd, timeout=30)
     if not isinstance(j, dict):
         return {}
-    raw = ghcalls.call("review", ["pr", "diff", number], cwd=cwd, timeout=60) or ""
+    url_repo = "/".join(str(j.get("url") or "").split("/")[3:5])
+    if target_repo and url_repo and url_repo.lower() != target_repo.lower():
+        return {}
+    raw = ghcalls.call("review", ["pr", "diff", pr_num, *repo_args], cwd=cwd, timeout=60) or ""
     files = [f for f in j.get("files") or [] if isinstance(f, dict)]
     per = {str(f.get("path") or ""): int(f.get("additions") or 0) + int(f.get("deletions") or 0) for f in files}
     by = added_by_file(raw)
-    repo = "/".join(str(j.get("url") or "").split("/")[3:5])
+    resolved_repo = url_repo or target_repo
     head = str(j.get("headRefOid") or "")
+    where = f"PR #{pr_num} ({resolved_repo})" if target_repo else f"PR #{pr_num}"
     from . import policy
     return {"files": len(per), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": list(per),
             "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head,
             "diffHash": hashlib.sha256(raw.encode()).hexdigest() if raw else "", "head": head,
-            "branch": str(j.get("headRefName") or ""), "pr": str(number), "repo": repo, "where": f"PR #{number}",
+            "branch": str(j.get("headRefName") or ""), "pr": str(pr_num), "repo": resolved_repo, "where": where,
             "ci": ci_of(policy.latest_checks(j.get("statusCheckRollup"))),
-            "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
+            "src": [{"kind": "pr", "pr": str(pr_num), "repo": resolved_repo, "head": head}]}
 
 
 def ci_of(rollup: Any) -> str:
@@ -589,17 +673,17 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         d = diff_of(wt[0])
         if d and d.get("files"):
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
-    pr_nums = list(latest_prs(answers))
-    if not pr_nums:
+    pr_refs = list(latest_pr_refs(answers))
+    if not pr_refs:
         bound_pr = t.get("pr")
         if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
             from . import policy as _policy
             bnum = bound_pr.get("number") or bound_pr.get("pr")
             brepo = str(bound_pr.get("repo") or "").strip().lower()
             if isinstance(bnum, int) and bnum > 0 and (not brepo or brepo == _policy.repo_identity(cwd)):
-                pr_nums.append(str(bnum))
-    for n in pr_nums:
-        d = pr_diff(cwd, n)
+                pr_refs.append(("", str(bnum)))
+    for repo, n in pr_refs:
+        d = pr_diff(cwd, n, repo=repo) if repo else pr_diff(cwd, n)
         if d.get("files"):
             parts.append(d)
     if parts:
@@ -764,6 +848,12 @@ def _whole(p: dict[str, Any]) -> dict[str, Any]:
     return {**p, "text": "\n\n".join(f"--- {f}\n{x}" for f, x in (p.get("added_by") or {}).items())}
 
 
+def _src_key(s: dict[str, Any]) -> tuple[Any, ...]:
+    if s.get("kind") == "pr":
+        return ("pr", str(s.get("repo") or "").lower(), str(s.get("pr") or ""))
+    return (s.get("kind"), s.get("pr") or s.get("where"))
+
+
 def delta_of(seen: dict[str, Any], cur: dict[str, Any], compare=compare_prs, since=worktree_since) -> dict[str, Any] | None:
     """What changed since a review's snapshot, part by part: a pull request the review did not see counts whole, one
     with new commits by what they changed, a worktree by its difference from the commit the review saw. {files,
@@ -778,11 +868,18 @@ def delta_of(seen: dict[str, Any], cur: dict[str, Any], compare=compare_prs, sin
         old_src = [{"kind": "pr", "pr": seen["pr"], "repo": seen.get("repo", ""), "head": seen.get("head", "")}]
     if not old_src:
         return None
-    old = {(s.get("kind"), s.get("pr") or s.get("where")): s for s in old_src}
+    old = {_src_key(s): s for s in old_src}
     parts, texts = [], []
     for p in cur.get("parts") or [cur]:
         for s in p.get("src") or []:
-            before = old.get((s.get("kind"), s.get("pr") or s.get("where")))
+            before = old.get(_src_key(s))
+            if before is None and s.get("kind") == "pr":
+                if s.get("repo"):
+                    before = old.get(("pr", "", str(s.get("pr") or "")))
+                else:
+                    matches = [v for v in old_src if v.get("kind") == "pr" and str(v.get("pr") or "") == str(s.get("pr") or "")]
+                    if len(matches) == 1:
+                        before = matches[0]
             if s.get("kind") == "pr" and before and before.get("head") == s.get("head"):
                 continue
             if before is None:

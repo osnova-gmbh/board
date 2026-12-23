@@ -22,6 +22,8 @@ from board.engines.base import json_line, kill_child_tree
 
 REMOTE = re.compile(r"Created conversation ([0-9a-f-]{36}) \(backend=BACKEND_TYPE_REMOTE_AICODE\)")
 RESUME = re.compile(r"--conversation=([0-9a-f-]{36})")
+ANSI = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])")
+ONBOARDING_PROMPTS = ("Choose your color scheme:", "Terms of Service & Data Use")
 PROVIDER, CLI = "antigravity", "agy"
 
 
@@ -95,6 +97,8 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
             "--log-file", str(log)]
     if cfg.get("cwd"):
         # Scope session-only trust strictly to the thread's folder without altering user settings or accepting TUI prompts.
+        # agy checks first-run onboarding from cache/onboarding.json and rejects unknown --settings keys, so only valid
+        # session settings are passed here.
         args += ["--settings", json.dumps({"trustedWorkspaces": [cfg["cwd"]]})]
     if cfg.get("environment"):
         args += ["--project", cfg["environment"]]
@@ -115,8 +119,16 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
                 break
             buffer = (buffer + chunk)[-65536:]
             log.with_name("cloud-bootstrap-terminal.txt").write_text(buffer, encoding="utf-8")
-            if "Do you trust the contents of this project?" in buffer:
+            plain = ANSI.sub("", buffer)
+            if "Do you trust the contents of this project?" in plain:
                 raise RuntimeError(f"Antigravity needs folder trust: open agy --remote-agent in {cfg['cwd']} and approve that folder.")
+            if not busy and any(prompt in plain for prompt in ONBOARDING_PROMPTS):
+                raise RuntimeError(
+                    "Antigravity CLI needs one-time first-run onboarding before cloud startup "
+                    "(Choose your color scheme / Terms of Service). Run agy once interactively "
+                    "on this host to finish first-run setup (writes ~/.gemini/antigravity-cli/cache/onboarding.json), "
+                    "then retry."
+                )
             if "resource_exhausted:" in buffer:
                 raise RuntimeError("Antigravity Remote Agents reached its running-environment limit; stop an unused cloud environment and retry.")
             failure = re.search(r"Failed to send message:\s*([^\r\n\x1b]+)", buffer)
@@ -137,7 +149,7 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
             if exiting and match and REMOTE.search(log.read_text(encoding="utf-8", errors="replace")):
                 return match[1], marker
         raise RuntimeError("Antigravity cloud startup did not produce a verified remote session. Open agy --remote-agent "
-                           f"in {cfg['cwd']} once to check sign-in and folder trust. Diagnostic log: {log}")
+                           f"in {cfg['cwd']} once to check sign-in, first-run onboarding, and folder trust. Diagnostic log: {log}")
     finally:
         terminal.close()
 
