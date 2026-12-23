@@ -738,6 +738,12 @@ class Ask(unittest.TestCase):
         self.assertEqual(nogit_perms["allow"], [])
         self.assertEqual(nogit_perms["deny"], list(antigravity.DECIDER_DENY_ACTIONS))
 
+        # Resolving decider permissions reads .git metadata directly on disk without spawning git.
+        with mock.patch.object(antigravity.subprocess, "run", side_effect=AssertionError("must not spawn subprocess")):
+            self.assertEqual(antigravity.decider_permissions(str(repo)), repo_perms)
+            self.assertEqual(antigravity.decider_permissions(str(sub)), wt_perms)
+            self.assertEqual(antigravity.decider_permissions(str(TMP)), nogit_perms)
+
         sum_perms = json.loads(sum_cmd[sum_cmd.index("--settings") + 1])["permissions"]
         self.assertEqual(sum_perms, {"deny": list(antigravity.PROMPT_ONLY_DENY_ACTIONS)})
         self.assertIn("read_file(*)", sum_perms["deny"])
