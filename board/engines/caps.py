@@ -1,5 +1,5 @@
 """What each agent CLI can do, in one table. Nothing outside board/engines/ keeps a list of engines of its own: it asks
-this table (caps("pi").paid, not `engine in ("pi", "antigravity")`). Pure data: it imports nothing from the board, so
+this table (caps_of("pi").paid, not `engine in ("pi", "antigravity")`). Pure data: it imports nothing from the board, so
 every module may import it."""
 from dataclasses import dataclass
 from typing import Any
@@ -45,7 +45,7 @@ CAPS: dict[str, Capabilities] = {c.name: c for c in (
 )}
 
 
-def caps(engine: str) -> Capabilities:
+def caps_of(engine: str) -> Capabilities:
     """The capabilities of an engine; KeyError for a name the board doesn't know."""
     return CAPS[engine]
 

@@ -368,7 +368,7 @@ _pending: tuple[str, _Snapshot] | None = None
 def _session(t: dict[str, Any]) -> tuple[str, bool, str]:
     engine = engines.engine_of(t)
     cloud = bool(t.get("cloud"))
-    return engine, cloud, str(t.get("cloudSession" if cloud else engines.caps(engine).sid_field) or "")
+    return engine, cloud, str(t.get("cloudSession" if cloud else engines.caps_of(engine).sid_field) or "")
 
 
 def finish_view(run_id: str, t: dict[str, Any], delivered: bool) -> None:

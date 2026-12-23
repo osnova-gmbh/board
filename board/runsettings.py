@@ -392,7 +392,7 @@ def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
     if not base_work:
         base_work = [e for e in ENGINES if e != primary]
     order["work"] = [primary, *base_work]
-    if engines.caps(primary).own_runs:
+    if engines.caps_of(primary).own_runs:
         for kind in ("orch", "decider", "review", "probe"):
             cur = order.get(kind)
             if isinstance(cur, list):

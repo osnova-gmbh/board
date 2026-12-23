@@ -172,7 +172,7 @@ def test_visual_order(own: str, expected: list[str]) -> None:
 
 def test_gemini_review_args(tmp_path: Path, isolated_board: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     shims = _install_cloud_shims(tmp_path, monkeypatch)
-    assert engines.caps('antigravity').review
+    assert engines.caps_of('antigravity').review
     repo = _init_git_repo(tmp_path / 'repo', remote=None)
     argv = antigravity.ENGINE.review_args('R_GEM', {'cwd': str(repo), 'mode': 'default'}, 'run1')
     assert argv[0] == shims['antigravity']
