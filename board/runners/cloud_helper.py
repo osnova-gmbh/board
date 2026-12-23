@@ -1,7 +1,7 @@
 """One long-lived process that makes the RemoteTrigger calls of every cloud run of this board.
 
 Started by the board, which keeps it for as long as it runs itself (board/cloudhelper.py):
-    python -I cloud_helper.py <helper.json> <claude>
+    python -I board/runners/cloud_helper.py <helper.json> <claude>
 
 Why: RemoteTrigger is a tool inside Claude Code. cloud_runner.py started a short `claude -p` for every call and had a
 model make it: one Claude Code start, one model turn and the user's start-up hooks for every look at a session, every

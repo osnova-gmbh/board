@@ -7,6 +7,7 @@ arguments, the same exit; nothing else. The gates (board/gates/) need none: runs
 the board makes at its start (agents.runtime), and a board started before the move keeps its own copy."""
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,26 @@ class Launchers(unittest.TestCase):
             first = json.loads(done.stdout.splitlines()[0])
             out.append((done.returncode, first["event"], sorted(first["init"])))
         self.assertEqual(out[0], out[1])
+
+
+class References(unittest.TestCase):
+    """A launcher only forwards: what a reader is pointed at is the moved file, never the one-line launcher."""
+
+    def test_no_markdown_link_points_at_a_root_launcher(self):
+        names = "|".join(LAUNCHED)
+        link = re.compile(r"\]\((?:\.\./)*(?:\./)?(?:" + names + r")\.py\b")
+        listed = subprocess.run(["git", "-C", str(HERE), "ls-files", "*.md"], capture_output=True, text=True,
+                                timeout=60, check=True).stdout.split()
+        found = [f"{name}:{n}" for name in listed if (HERE / name).is_file()
+                 for n, line in enumerate((HERE / name).read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+                 if link.search(line)]
+        self.assertEqual(found, [])
+
+    def test_a_moved_program_names_its_own_path_in_its_usage_lines(self):
+        for name in LAUNCHED:
+            text = (HERE / "board" / "runners" / f"{name}.py").read_text(encoding="utf-8")
+            stale = re.findall(r"python -I (?:\./)?" + name + r"\.py\b", text)
+            self.assertEqual(stale, [], name)
 
 
 if __name__ == "__main__":

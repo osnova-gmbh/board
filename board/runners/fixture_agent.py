@@ -4,9 +4,9 @@ Speaks the same newline-delimited stream-JSON protocol as real agent CLIs driven
 steer_runner.py (and one-shot `--ask` mode for Board's decider and summary calls).
 
 Examples:
-  python -I fixture_agent.py --input-format stream-json --output-format stream-json --session s1
-  python -I fixture_agent.py --model fixture-large/chaos:malformed_jsonl --session s2
-  python -I fixture_agent.py --ask --decision auto < prompt.txt
+  python -I board/runners/fixture_agent.py --input-format stream-json --output-format stream-json --session s1
+  python -I board/runners/fixture_agent.py --model fixture-large/chaos:malformed_jsonl --session s2
+  python -I board/runners/fixture_agent.py --ask --decision auto < prompt.txt
 """
 from __future__ import annotations
 
@@ -69,9 +69,9 @@ SCENARIOS: tuple[dict[str, Any], ...] = (
     {
         "domain": "runner-stream",
         "title": "Subprocess stream parser resilience and steering protocol",
-        "files": ("steer_runner.py", "board/runs.py", "board/steer.py"),
+        "files": ("board/runners/steer_runner.py", "board/runs.py", "board/steer.py"),
         "commands": (
-            "rg -n \"board\\.steered\" steer_runner.py board/",
+            "rg -n \"board\\.steered\" board/",
             "pytest -q tests/test_steering.py",
             "python -I -c \"print('steer-protocol-ok')\"",
         ),

@@ -1,6 +1,6 @@
 """One Codex run for the board, driven through `codex app-server` so the user can steer it while it works.
 
-Started detached by the board:  python -I codex_runner.py <run.json>
+Started detached by the board:  python -I board/runners/codex_runner.py <run.json>
 run.json: {codex, cwd, sid, model, effort, tier, dirs, text, steer_dir, stop_file, gate, alive}
   gate: options for `codex app-server` that start the board's command check before every command and patch (agents.codex_gate)
   alive: the file that check touches at every call; a command that starts while it is missing means the check does

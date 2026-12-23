@@ -1,6 +1,6 @@
 """One Claude Code, Pi or Antigravity run for the board that the user can steer while it works (Codex has codex_runner.py).
 
-Started detached by the board:  python -I steer_runner.py <run.json>
+Started detached by the board:  python -I board/runners/steer_runner.py <run.json>
 run.json: {engine: "claude" | "pi" | "antigravity", argv: [...], cwd, text, steer_dir, stop_file}
 
 The runner owns the agent's stdin and stdout, so a message the user sends while the agent works goes into the same
