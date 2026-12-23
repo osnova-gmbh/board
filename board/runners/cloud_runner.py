@@ -1,6 +1,6 @@
 """One run of a board thread in the cloud: a Claude Code cloud session on claude.ai, with every repository it needs.
 
-Started detached by the board:  python -I cloud_runner.py <run.json>
+Started detached by the board:  python -I board/runners/cloud_runner.py <run.json>
 run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
            skills_check: null | {skill, expect}, launch_file, helper_file, end_on_limit, handover, overflow}
 
