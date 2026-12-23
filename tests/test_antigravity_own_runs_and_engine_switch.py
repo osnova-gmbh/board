@@ -160,6 +160,66 @@ class TestAntigravityOwnRuns:
         assert info2.get("error") == "usage limit"
         assert info2.get("usage_limit")
 
+    def test_decider_passes_scoped_git_read_rules_and_recovers_from_denied_read_via_real_subprocess(self, tmp_path, monkeypatch):
+        import subprocess as sp
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        sp.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        seen_log = tmp_path / "seen_calls.jsonl"
+        script = tmp_path / "fake_agy_decider.py"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            "argv = sys.argv[1:]\n"
+            "settings = json.loads(argv[argv.index('--settings') + 1])\n"
+            "raw = sys.stdin.readline()\n"
+            f"with open({str(seen_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'settings': settings, 'stdin': json.loads(raw)}) + '\\n')\n"
+            "deny = settings.get('permissions', {}).get('deny', [])\n"
+            "if 'read_file(*)' not in deny:\n"
+            "    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '', "
+            "'denied_actions': [{'action': 'read_file', 'display_name': 'ReadFile'}]}}), flush=True)\n"
+            "else:\n"
+            "    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', "
+            "'response': 'STEP: allow\\nREASON: Routine local commit in repo.'}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            fake_agy = tmp_path / "fake_agy_decider.cmd"
+            fake_agy.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        else:
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            fake_agy = script
+
+        settings_path = _write_settings(tmp_path, {"agents": "antigravity"})
+        monkeypatch.setattr(config, "SETTINGS_FILE", settings_path)
+        monkeypatch.setattr(config, "agy_command", lambda: str(fake_agy))
+        monkeypatch.setattr(config, "refused_exe", lambda _exe: "")
+        store.state.setdefault("accounts", {}).clear()
+
+        text, info = decider.run_engine("Decide git commit step", str(repo))
+        assert "STEP: allow" in text
+        assert not info.get("error")
+
+        calls = [json.loads(line) for line in seen_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(calls) == 2
+        git_dir = (repo / ".git").resolve().as_posix()
+        first_perms = calls[0]["settings"]["permissions"]
+        assert first_perms["allow"] == [f"read_file({git_dir})"]
+        assert "command(*)" in first_perms["deny"]
+        assert "write_file(*)" in first_perms["deny"]
+        assert f"read_file({git_dir}/config)" in first_perms["deny"]
+        assert f"read_file({git_dir}/config.worktree)" in first_perms["deny"]
+        assert "read_file(*)" not in first_perms["allow"]
+        assert f"read_file({repo.resolve().as_posix()})" not in first_perms["allow"]
+
+        second_perms = calls[1]["settings"]["permissions"]
+        assert "read_file(*)" in second_perms["deny"]
+        assert "write_file(*)" in second_perms["deny"]
+        assert "command(*)" in second_perms["deny"]
+        assert "A tool call was denied by read-only policy" in calls[1]["stdin"]["message"]["content"]
+
     def test_probe_uses_antigravity_when_configured_and_keeps_claude_for_codex_default(self, tmp_path, monkeypatch):
         settings_path = _write_settings(tmp_path, {"agents": "antigravity"})
         monkeypatch.setattr(config, "SETTINGS_FILE", settings_path)

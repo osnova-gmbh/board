@@ -657,41 +657,157 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
 
 
 class Ask(unittest.TestCase):
-    """antigravity.ENGINE.ask isolates decider (read-only allowlist) vs summary (deny-all), and surfaces denied/empty replies."""
+    """antigravity.ENGINE.ask isolates decider (scoped read-only git metadata + strict deny) vs summary (deny-all),
+    and retries once prompt-only when headless agy aborts with denied_actions."""
 
-    def test_decider_allows_readonly_and_summary_denies_tools_without_mode_plan(self):
-        seen = []
+    def _fake_agy_script(self, name: str, body: str) -> pathlib.Path:
+        import stat
+        d = TMP / f"ask-bin-{name}"
+        d.mkdir(parents=True, exist_ok=True)
+        script = d / "fake_agy.py"
+        script.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+        if os.name == "nt":
+            cmd = d / "fake_agy.cmd"
+            cmd.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+            return cmd
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        return script
 
-        def fake_run(cmd, cwd=None, input=None, **_kw):
-            seen.append((cmd, input))
-            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "DECISION: park"}}) + "\n")
+    def test_decider_allows_scoped_git_metadata_and_summary_denies_all_actions_without_mode_plan(self):
+        repo = TMP / "ask-repo"
+        repo.mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "f.txt").write_text("x", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "commit", "-qm", "init"], check=True)
+        wt = TMP / "ask-wt"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(wt), "-b", "feat/ask"], check=True)
+        sub = wt / "sub"
+        sub.mkdir(exist_ok=True)
 
-        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
-                mock.patch("subprocess.run", side_effect=fake_run):
-            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+        log_path = TMP / "ask-seen-perms.jsonl"
+        fake_agy = self._fake_agy_script(
+            "perms",
+            f"import json, sys\n"
+            f"raw = sys.stdin.readline()\n"
+            f"with open({str(log_path)!r}, 'a', encoding='utf-8') as f:\n"
+            f"    f.write(json.dumps({{'argv': sys.argv[1:], 'stdin': raw}}) + '\\n')\n"
+            f"print(json.dumps({{'event': 'result', 'result': {{'status': 'SUCCESS', 'response': 'DECISION: park'}}}}), flush=True)\n",
+        )
+
+        with mock.patch.object(config, "agy_command", return_value=str(fake_agy)), \
+                mock.patch.object(config, "refused_exe", return_value=""):
+            reply, info = antigravity.ENGINE.ask("Decide", str(repo), summary_thread="decider")
             self.assertEqual((reply, info), ("DECISION: park", {}))
-            sreply, sinfo = antigravity.ENGINE.ask("Summarize", str(TMP), summary_thread="T9")
+            wt_reply, wt_info = antigravity.ENGINE.ask("Decide wt", str(sub), summary_thread="decider")
+            self.assertEqual((wt_reply, wt_info), ("DECISION: park", {}))
+            nogit_reply, nogit_info = antigravity.ENGINE.ask("Decide plain", str(TMP), summary_thread="decider")
+            self.assertEqual((nogit_reply, nogit_info), ("DECISION: park", {}))
+            sreply, sinfo = antigravity.ENGINE.ask("Summarize", str(repo), summary_thread="T9")
             self.assertEqual((sreply, sinfo), ("DECISION: park", {}))
 
-        dec_cmd, dec_in = seen[0]
-        sum_cmd, sum_in = seen[1]
-        self.assertNotIn("--mode", dec_cmd)
-        self.assertNotIn("--mode", sum_cmd)
-        dec_settings = json.loads(dec_cmd[dec_cmd.index("--settings") + 1])
-        sum_settings = json.loads(sum_cmd[sum_cmd.index("--settings") + 1])
-        self.assertIn("read_file", dec_settings["permissions"]["allow"])
-        self.assertIn("command(*)", dec_settings["permissions"]["deny"])
-        self.assertEqual(sum_settings["permissions"], {"deny": ["*"]})
-        self.assertIn("Do not run shell commands or modify files", json.loads(dec_in)["message"]["content"])
+        seen = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(seen), 4)
+        repo_cmd, repo_in = seen[0]["argv"], seen[0]["stdin"]
+        wt_cmd = seen[1]["argv"]
+        nogit_cmd = seen[2]["argv"]
+        sum_cmd, sum_in = seen[3]["argv"], seen[3]["stdin"]
+        for c in (repo_cmd, wt_cmd, nogit_cmd, sum_cmd):
+            self.assertNotIn("--mode", c)
+
+        repo_git = (repo / ".git").resolve().as_posix()
+        wt_dotgit = (wt / ".git").resolve().as_posix()
+        wt_gitdir = f"{repo_git}/worktrees/ask-wt"
+
+        repo_perms = json.loads(repo_cmd[repo_cmd.index("--settings") + 1])["permissions"]
+        self.assertEqual(repo_perms["allow"], [f"read_file({repo_git})"])
+        self.assertNotIn("read_file(*)", repo_perms["allow"])
+        self.assertNotIn(f"read_file({repo.resolve().as_posix()})", repo_perms["allow"])
+        for rule in ("command(*)", "write_file(*)", "write(*)", "edit(*)", "read_url(*)", "execute_url(*)", "mcp(*)",
+                     f"read_file({repo_git}/config)", f"read_file({repo_git}/config.worktree)"):
+            self.assertIn(rule, repo_perms["deny"])
+
+        wt_perms = json.loads(wt_cmd[wt_cmd.index("--settings") + 1])["permissions"]
+        self.assertEqual(wt_perms["allow"], [f"read_file({wt_dotgit})", f"read_file({wt_gitdir})", f"read_file({repo_git})"])
+        for rule in (f"read_file({wt_gitdir}/config)", f"read_file({wt_gitdir}/config.worktree)",
+                     f"read_file({repo_git}/config)", f"read_file({repo_git}/config.worktree)"):
+            self.assertIn(rule, wt_perms["deny"])
+
+        nogit_perms = json.loads(nogit_cmd[nogit_cmd.index("--settings") + 1])["permissions"]
+        self.assertEqual(nogit_perms["allow"], [])
+        self.assertEqual(nogit_perms["deny"], list(antigravity.DECIDER_DENY_ACTIONS))
+
+        sum_perms = json.loads(sum_cmd[sum_cmd.index("--settings") + 1])["permissions"]
+        self.assertEqual(sum_perms, {"deny": list(antigravity.PROMPT_ONLY_DENY_ACTIONS)})
+        self.assertIn("read_file(*)", sum_perms["deny"])
+        self.assertIn("Do not run shell commands or modify files", json.loads(repo_in)["message"]["content"])
         self.assertIn("without calling any tools", json.loads(sum_in)["message"]["content"])
 
-    def test_empty_success_with_denied_actions_returns_error_not_silent_empty(self):
-        payload = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "", "denied_actions": ["command"]}}) + "\n"
-        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
-                mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout=payload, stderr="")):
+    def test_empty_success_with_denied_actions_retries_prompt_only_and_surfaces_error_when_still_denied(self):
+        # 1. If both the initial call and prompt-only retry return denied/empty, surface denied actions error.
+        log_both = TMP / "ask-both-denied.jsonl"
+        always_denied = self._fake_agy_script(
+            "always-denied",
+            f"import json, sys\n"
+            f"raw = sys.stdin.readline()\n"
+            f"with open({str(log_both)!r}, 'a', encoding='utf-8') as f:\n"
+            f"    f.write(json.dumps({{'argv': sys.argv[1:], 'stdin': raw}}) + '\\n')\n"
+            f"print(json.dumps({{'event': 'result', 'result': {{'status': 'SUCCESS', 'response': '', "
+            f"'denied_actions': [{{'action': 'read_file', 'display_name': 'ReadFile'}}]}}}}), flush=True)\n",
+        )
+        with mock.patch.object(config, "agy_command", return_value=str(always_denied)), \
+                mock.patch.object(config, "refused_exe", return_value=""):
             reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
         self.assertEqual(reply, "")
         self.assertIn("denied actions", info.get("error", ""))
+        seen_both = [json.loads(line) for line in log_both.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(seen_both), 2)
+        retry_perms = json.loads(seen_both[1]["argv"][seen_both[1]["argv"].index("--settings") + 1])["permissions"]
+        self.assertEqual(retry_perms, {"deny": list(antigravity.PROMPT_ONLY_DENY_ACTIONS)})
+
+        # 2. If the prompt-only retry produces a response, return it cleanly.
+        log_recover = TMP / "ask-recover.jsonl"
+        recover_agy = self._fake_agy_script(
+            "recover",
+            f"import json, sys\n"
+            f"raw = sys.stdin.readline()\n"
+            f"argv = sys.argv[1:]\n"
+            f"settings = json.loads(argv[argv.index('--settings') + 1])\n"
+            f"with open({str(log_recover)!r}, 'a', encoding='utf-8') as f:\n"
+            f"    f.write(json.dumps({{'argv': argv, 'stdin': raw}}) + '\\n')\n"
+            f"if 'read_file(*)' not in settings['permissions'].get('deny', []):\n"
+            f"    print(json.dumps({{'event': 'result', 'result': {{'status': 'SUCCESS', 'response': '', "
+            f"'denied_actions': [{{'action': 'read_file', 'display_name': 'ReadFile'}}]}}}}), flush=True)\n"
+            f"else:\n"
+            f"    print(json.dumps({{'event': 'result', 'result': {{'status': 'SUCCESS', 'response': 'STEP: allow\\nREASON: Routine local commit.'}}}}), flush=True)\n",
+        )
+        with mock.patch.object(config, "agy_command", return_value=str(recover_agy)), \
+                mock.patch.object(config, "refused_exe", return_value=""):
+            reply2, info2 = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+        self.assertEqual((reply2, info2), ("STEP: allow\nREASON: Routine local commit.", {}))
+        seen_recover = [json.loads(line) for line in log_recover.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(seen_recover), 2)
+        self.assertIn("A tool call was denied by read-only policy", json.loads(seen_recover[1]["stdin"])["message"]["content"])
+
+        # 3. Summary turns already deny all tools and do not retry on denied_actions.
+        log_sum = TMP / "ask-sum-denied.jsonl"
+        sum_denied = self._fake_agy_script(
+            "sum-denied",
+            f"import json, sys\n"
+            f"sys.stdin.readline()\n"
+            f"with open({str(log_sum)!r}, 'a', encoding='utf-8') as f:\n"
+            f"    f.write(json.dumps({{'argv': sys.argv[1:]}}) + '\\n')\n"
+            f"print(json.dumps({{'event': 'result', 'result': {{'status': 'SUCCESS', 'response': '', "
+            f"'denied_actions': [{{'action': 'read_file', 'display_name': 'ReadFile'}}]}}}}), flush=True)\n",
+        )
+        with mock.patch.object(config, "agy_command", return_value=str(sum_denied)), \
+                mock.patch.object(config, "refused_exe", return_value=""):
+            sreply, sinfo = antigravity.ENGINE.ask("Summarize", str(TMP), summary_thread="T9")
+        self.assertEqual(sreply, "")
+        self.assertIn("denied actions", sinfo.get("error", ""))
+        seen_sum = [json.loads(line) for line in log_sum.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(seen_sum), 1)
 
 
 class Notices(unittest.TestCase):
