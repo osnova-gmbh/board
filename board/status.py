@@ -436,6 +436,14 @@ def cloud_blocked(t: dict[str, Any]) -> bool:
     return str(t.get("needs") or "").startswith(CLOUD_BLOCKED_PREFIXES)
 
 
+def runnable_states(t: dict[str, Any]) -> tuple[str, ...]:
+    """Only count queued messages when the thread can actually start one."""
+    if (t.get("status") == "done" or cloud_blocked(t)
+            or any(t.get(k) for k in ("startWhen", "waitFor", "hold", "held", "slotWait", "limit", "localWorktreePending"))):
+        return ("running", "steering", "intake")
+    return ("running", "steering", "intake", "queued")
+
+
 def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
               now_s: float | None = None, *, waiting_cards: set[str] | frozenset[str] | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
@@ -467,10 +475,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
             summary = (m.get("state") == "answered" and m.get("summary") is None and not m.get("summaryError")
                        and (not m.get("answeredAt") or now_s - store.ts(m.get("answeredAt")) <= 240))
             break
-    runnable = {"running", "steering", "intake"}
-    if (t.get("status") != "done" and not t.get("startWhen") and not hold and not t.get("held")
-            and not t.get("slotWait") and not cloud_blocked(t)):
-        runnable.add("queued")
+    runnable = runnable_states(t)
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
             or any(m.get("thread") == tid and m.get("state") in runnable
                    and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in messages)):

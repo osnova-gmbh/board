@@ -145,22 +145,36 @@ def _wait_only_this_pr(t, pr_key):
     return len(conds) == 1 and isinstance(conds[0], dict) and str(conds[0].get("pr") or "").strip().lower() == pr_key.lower()
 
 
-def idle(tid, *, allow_parked=False, pr_key=""):
+def _owner_wait(tid, *, allow_parked=False, pr_key=""):
+    """Under the lock, explain the same decision to both the sweep and its last pre-merge check."""
     from . import ciwatch
-    t = store.state["threads"].get(tid) or {}
     if not tid:
-        return True
-    if not t or ciwatch.running(tid) or t.get("status") == "done" or status.asks_user(tid, t):
-        return False
-    if any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitingWinVerify", "slotWait")):
-        return False
+        return ""
+    t = store.state["threads"].get(tid)
+    if not t:
+        return "the owning thread is missing"
+    if ciwatch.running(tid):
+        return "the owner is running, deciding or has work queued"
+    if t.get("status") == "done":
+        return "the owning thread is closed"
+    if status.asks_user(tid, t):
+        return "the owner is waiting for the user's answer"
+    if t.get("hold") or t.get("held"):
+        return "the owner is on hold"
+    for field, what in (("waitingReview", "a review"), ("waitingProbe", "a probe"),
+                        ("waitingWinVerify", "verification"), ("slotWait", "a free slot")):
+        if t.get(field):
+            return f"the owner is waiting for {what}"
     if t.get("waitFor") and not (allow_parked and _wait_only_this_pr(t, pr_key)):
-        return False
+        return "the owner is waiting for a dependency"
     parked = t.get("parked")
-    if parked:
-        if not allow_parked or not isinstance(parked, dict) or parked.get("on") not in ("orchestrator", "outside", "board"):
-            return False
-    return True
+    if parked and (not allow_parked or not isinstance(parked, dict) or parked.get("on") not in ("orchestrator", "outside", "board")):
+        return "the owner is parked"
+    return ""
+
+
+def idle(tid, *, allow_parked=False, pr_key=""):
+    return not _owner_wait(tid, allow_parked=allow_parked, pr_key=pr_key)
 
 
 NO_REPAIR_ENGINE = "no engine of the configured order can run a cloud thread"
@@ -273,9 +287,9 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
         with claims.claim(repo, number, tid) as lease:
             if not lease:
                 return ""
-            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
-                            repairPr=number, repairRepo=repo)
-        return tid
+            msg = threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
+                                  repairPr=number, repairRepo=repo)
+        return tid if msg else ""
 
     text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
             "before editing. Stop if it moved. Fetch the base, identify conflicts with git merge-tree, rebase safely, "
@@ -294,8 +308,8 @@ def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None =
                 lease.bind(tid)
                 t["adoptedHead"] = head
 
-            threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=adopted)
-            return tid
+            msg = threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=adopted)
+            return tid if msg else ""
         eng, prov = _repair_engine(exclude=exclude_engines)
         if not eng:
             logging.getLogger(__name__).warning("repair of %s skipped: %s", key, NO_REPAIR_ENGINE)
@@ -340,10 +354,35 @@ def _queue_review(tid, repo, number, head, kind, level="deep"):
     return existing_verdict
 
 
-def queue(repo, cwd, p, tid, *, default_branch=""):
+def queue(repo, cwd, p, tid, *, default_branch="", steps=None):
     """The sweep's authority is scoped to an own repo and its configured target branch, never a branch claim."""
     number, head = p["number"], p["headRefOid"]
     key = f"{repo}#{number}"
+
+    def defer(reason, *, owner=tid, stuck=False):
+        # The watchdog calls queue without a sweep ledger. Keep its decisions visible too.
+        if steps is not None:
+            _note(steps, key, owner, reason, stuck=stuck)
+            steps[key]["deferred"] = True
+        else:
+            store.log_decision_once({"thread": owner or "BOARD", "decision": "pr-merge-deferred",
+                                     "repo": repo, "pr": number, "head": head, "reason": reason},
+                                    f"{key}:{head}:{reason}")
+        return False
+
+    def handoff(reason, current):
+        owner = repair(repo, cwd, current, reason, key, tid)
+        if owner:
+            return defer(f"{reason}: {owner} owns the repair", owner=owner)
+        return defer(f"{reason}: no repair was admitted, the sweep will retry", stuck=not tid)
+
+    def review(kind, level="deep"):
+        if reviewgate.empty_exhausted(t, kind, head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
+            return defer(f"{kind} approval required, automatic review limit reached", stuck=True)
+        if _queue_review(tid, repo, number, head, kind, level):
+            return defer(f"the saved {kind} verdict does not approve this head", stuck=True)
+        return defer(f"waiting for independent {kind} approval on this head")
+
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
     if not tid and reviewgate.setting_on():
@@ -351,35 +390,41 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         diff = reviewgate.pr_diff(cwd, str(number))
         if (diff.get("head") != head or str(diff.get("repo")).lower() != repo or not diff.get("diffHash")
                 or not diff.get("files") or diff.get("ci") != "green"):
-            return False
+            return defer("could not verify the diff and green checks for this unowned head, the sweep will retry")
         if reviewgate.judge(diff, "")["reviews"]:
-            repair(repo, cwd, p, "independent review required before landing", key, "")
-            return False
+            return handoff("independent review required before landing", p)
     if tid and pr_recovery.review_required(repo, number, tid, head):
-        if reviewgate.empty_exhausted(t, "quality", head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
-            return False
         if t.get("adoptedPr") and t.get("sweepReview") != head:
-            _queue_review(tid, repo, number, head, "quality")
-        return False
+            return review("quality")
+        if reviewgate.empty_exhausted(t, "quality", head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
+            return defer("quality approval required, automatic review limit reached", stuck=True)
+        return defer("PR recovery requires independent quality approval of the repaired head")
     gate = reviewgate.gate(tid, t) if tid else {}
     if gate.get("review"):
-        _queue_review(tid, repo, number, head, gate["review"], gate.get("level") or "deep")
-        return False
+        return review(gate["review"], gate.get("level") or "deep")
     if gate.get("stop"):
-        return False
+        return defer(gate["stop"], stuck=True)
     with policy.gh_memo(timeout_s=30.0):
         info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
             "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,comments,statusCheckRollup"])
-        if not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head:
-            return False
+        if not isinstance(info, dict) or not info.get("state"):
+            return defer("could not read the current pull request, the sweep will retry")
+        if info["state"] != "OPEN":
+            return defer("the pull request is no longer open")
+        if info.get("headRefOid") != head:
+            return defer("the head changed or could not be verified, recheck the new head")
+        if info.get("headRefName") != p["headRefName"] or info.get("baseRefName") != p["baseRefName"]:
+            return defer("the source or target branch changed, recheck the pull request")
+        if info.get("isCrossRepository") is not False or info.get("isDraft") is not False or info.get("mergeStateStatus") == "DRAFT":
+            return defer("could not confirm a non-draft pull request from this repository")
         if info.get("mergeable") == "CONFLICTING" or info.get("mergeStateStatus") == "DIRTY":
-            repair(repo, cwd, {**p, **info}, "merge conflict", key, tid)
-            return False
-        if (info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
-                or info.get("isDraft") is not False or info.get("mergeable") != "MERGEABLE" or info.get("autoMergeRequest")
-                or info.get("baseRefName") != p["baseRefName"] or info.get("reviewDecision") == "CHANGES_REQUESTED"
-                or info.get("mergeStateStatus") in ("DIRTY", "DRAFT", "UNKNOWN")):
-            return False
+            return handoff("merge conflict", {**p, **info})
+        if info.get("autoMergeRequest"):
+            return defer("automatic merge is already enabled")
+        if info.get("reviewDecision") == "CHANGES_REQUESTED":
+            return defer("reviewers requested changes before merge", stuck=True)
+        if info.get("mergeable") != "MERGEABLE" or info.get("mergeStateStatus") == "UNKNOWN":
+            return defer("mergeability is not confirmed, the sweep will retry")
         if tid and tid != "ORCH":
             with store.lock:
                 live_t = store.state["threads"].get(tid)
@@ -394,15 +439,14 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
             )
             return True
         if parsed["status"] in ("removed", "failed"):
-            repair(repo, cwd, p, "Trunk ejection", key, tid)
-            return False
+            return handoff("Trunk ejection", p)
         if gate.get("checks_required"):
             checks = policy.latest_checks(info.get("statusCheckRollup"))
             if reviewgate.ci_of(checks) != "green" or not any(
                     c.get("conclusion") == "SUCCESS" or c.get("state") == "SUCCESS" for c in checks):
-                return False
+                return defer("required checks have no confirmed green result for this head")
         if policy.repo_identity(cwd) != repo or not own(repo):
-            return False
+            return defer("the checkout or repository is no longer eligible for automatic merge")
         rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
         settings = config.settings()
         base_branch = str(p.get("baseRefName") or "")
@@ -420,18 +464,28 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
         else:
             mode = "trunk-direct" if mergequeue.trunk_direct_for(repo, {**settings, "merge_queue": "trunk-direct"}) else "trunk"
         # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
-        if mode == "direct" and not rules and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
-            return False
+        if mode == "direct" and not rules:
+            if info.get("reviewDecision") == "REVIEW_REQUIRED":
+                return defer("review approval is required before direct merge", stuck=True)
+            if info.get("mergeStateStatus") == "BLOCKED":
+                return defer("direct merge is blocked by branch rules", stuck=True)
         why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info)
     if why:
         if "does not contain the current" in why:
-            repair(repo, cwd, p, "behind base with overlapping changes", key, tid)
-        return False
+            return handoff("behind base with overlapping changes", p)
+        return defer(why, stuck="no admin-merge rule" in why)
     with store.lock:
-        if not enabled() or not idle(tid, allow_parked=True, pr_key=key):
-            return False
+        wait = _owner_wait(tid, allow_parked=True, pr_key=key) if enabled() else "the sweep is off"
+    if wait:
+        return defer(wait)
     res = cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)
-    if res["ok"] and not res.get("queued") and tid and tid != "ORCH":
+    if not res["ok"]:
+        # Command output can contain outside text. Keep it out of recovery instructions.
+        reason = str(res.get("reason") or "merge failed").split(":", 1)[0]
+        return defer(f"{mode} merge failed: {reason}", stuck=True)
+    if not res.get("queued") and steps is not None:
+        _note(steps, key, tid, "merged directly")
+    if not res.get("queued") and tid and tid != "ORCH":
         from . import decisions
         decisions.mark_complete_if_ready(
             tid,
@@ -441,7 +495,7 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
             pr_ref=key,
             pr_verified=True,
         )
-    return res["ok"]
+    return True
 
 
 def _target_branch(repo, cwd, default_branch, prs):
@@ -520,7 +574,9 @@ def _record_steps(repo, steps, prs, now):
     also an open item of the review round, so it is not forgotten."""
     from . import ciwatch
     heads = {f"{repo}#{pr['number']}": pr["head"] for pr in prs}
+    updated = {f"{repo}#{pr['number']}": store.ts((pr.get("raw") or {}).get("updatedAt")) for pr in prs}
     told = []
+    deferred = []
     with store.lock:
         box = ciwatch.box()
         ledger = box.setdefault("prNext", {})
@@ -530,16 +586,23 @@ def _record_steps(repo, steps, prs, now):
         for key, step in steps.items():
             sig = heads.get(key, "") + step["next"]
             prev = ledger.get(key) or {}
+            if step.get("deferred") and (prev.get("head"), prev.get("next"), prev.get("owner")) != (
+                    heads[key], step["next"], step["owner"]):
+                deferred.append({"thread": step["owner"] or "BOARD", "decision": "pr-merge-deferred",
+                                 "repo": repo, "pr": int(key.split("#")[-1]), "head": heads[key], "reason": step["next"]})
             ledger[key] = {**step, "head": heads.get(key, ""), "at": now,
                            "told": prev.get("told") if prev.get("told") == sig else ""}
             if not step["stuck"] and (hanging.get(key) or {}).get("stuck"):
                 del hanging[key]                          # it moved on: no longer an open item of ours
             if step["stuck"] and enabled():
-                hanging[key] = {"line": f"{key} {step['next']}", "sig": sig, "owner": step["owner"], "sweep": True,
+                age = f", inactive {max(0, int((now - updated[key]) / 60))} min" if updated.get(key) else ""
+                hanging[key] = {"line": f"{key} {step['next']}{age}", "sig": sig, "owner": step["owner"], "sweep": True,
                                 "stuck": True}
                 if ledger[key]["told"] != sig:
                     ledger[key]["told"] = sig
                     told.append((step["owner"], f"{key} {step['next']}"))
+    for entry in deferred:
+        store.log_decision(entry)
     for owner, line in told:
         events.record_event(owner, "pr-recovery", line, "soon")
 
@@ -589,10 +652,12 @@ def sweep(repo, w, prs, now):
     for i, pr in enumerate(prs[start:] + prs[:start]):
         p = pr.get("raw")
         key = f"{repo}#{pr['number']}"
-        if not p or pr["fork"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
-            if p:
-                seen.add(key)
-                _note(steps, key, "", "left to its author: a fork, an experiment or a merge-queue branch")
+        if not p:
+            _note(steps, key, ciwatch._owner(w, pr["number"], pr["branch"]), "missing pull request details, the sweep will retry")
+            continue
+        if pr["fork"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
+            seen.add(key)
+            _note(steps, key, "", "left to its author: a fork, an experiment or a merge-queue branch")
             continue
         if not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"]):
             seen.add(key)
@@ -652,8 +717,8 @@ def sweep(repo, w, prs, now):
             if reason == "Trunk ejection":
                 sent.pop(key, None)
                 sent_at.pop(key, None)
-            owner_idle = idle(tid, allow_parked=(reason == "green and unqueued"), pr_key=key)
-            if not owner_idle:
+            owner_wait = _owner_wait(tid, allow_parked=(reason == "green and unqueued"), pr_key=key)
+            if owner_wait:
                 owner_t = store.state["threads"].get(tid) or {} if tid else {}
                 if reason in ("merge conflict", "failed CI", "Trunk ejection", "stale") and status.cloud_blocked(owner_t):
                     if budget and not any(t.get("adoptedPr") == key and t.get("status") != "done" for t in store.state["threads"].values()):
@@ -666,7 +731,7 @@ def sweep(repo, w, prs, now):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"] + f" ({tid} stuck/waiting)", "now")
                     hanging[key]["notified"] = sig
                 if not cloud_stuck_eng:
-                    _note(steps, key, tid, f"{reason}: its owner {tid or 'none'} is busy or waiting, the sweep acts when it is idle")
+                    _note(steps, key, tid, f"{reason}: {owner_wait}")
                     continue
             elif not budget:
                 _note(steps, key, tid, f"{reason}: the sweep's batch for this look is used up, next look")
@@ -683,7 +748,10 @@ def sweep(repo, w, prs, now):
         if policy.repo_identity(w["cwd"]) != repo:
             _note(steps, key, tid, f"{reason}: the board has no checkout of {repo} to act from", stuck=True)
             continue
-        if not enabled() or ghcalls.low("core") or ghcalls.low("graphql"):
+        if not enabled():
+            _note_rest(repo, w, prs, steps, now, "the sweep is off, it will retry when enabled")
+            return
+        if ghcalls.low("core") or ghcalls.low("graphql"):
             _note(steps, key, tid, f"{reason}: GitHub's rate limit is low, the sweep acts again at the next look")
             continue
         if not tid and not cloud_stuck_eng and ownbranches.claimed_elsewhere("", pr["branch"]):
@@ -699,14 +767,13 @@ def sweep(repo, w, prs, now):
                 continue
         budget -= 1
         if reason == "green and unqueued":
-            if queue(repo, w["cwd"], p, tid, default_branch=default_branch):
+            if queue(repo, w["cwd"], p, tid, default_branch=default_branch, steps=steps):
                 with store.lock:
                     sent[key] = pr["head"]
                     sent_at[key] = now
                     hanging.pop(key, None)
-                _note(steps, key, tid, "queued to merge; the sweep checks the queue")
-            else:
-                _note(steps, key, tid, "green: waiting for a gate (review, base, merge rule); the sweep looks again")
+                if key not in steps:
+                    _note(steps, key, tid, "queued to merge, the sweep checks the queue")
         else:
             target_tid = "" if cloud_stuck_eng else tid
             why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason

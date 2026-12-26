@@ -82,6 +82,8 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
 
 def _waiting_stub(nt: dict[str, Any]) -> dict[str, Any]:
     stub = {k: v for k, v in nt.items() if k in _WAITING_STUB_KEYS}
+    if nt.get("startWhen") or nt.get("held") or nt.get("hold"):
+        stub["options"] = nt.get("options") or []
     stub["lazyStub"] = True
     return stub
 
@@ -206,7 +208,6 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     first: dict[str, str] = {}
     tab_counts: dict[str, int] = {"need": 0, "working": 0, "paused": 0, "waiting": 0, "done": 0, "all": 0}
     target_tids = [single_target] if single_target is not None else list(raw_threads)
-    runnable = {"running", "steering", "intake"}
     for tid in target_tids:
         t = raw_threads[tid]
         ms = by.get(tid, [])
@@ -248,7 +249,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
-        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or t.get("slotWait") or status.cloud_blocked(t)) else (runnable | {"queued"})
+        t_runnable = status.runnable_states(t)
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
                             queued=any(m.get("state") in t_runnable and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in ms), permission=tid in cards)
@@ -306,7 +307,8 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         "batches": batches,
         "alwaysAllowed": state.get("alwaysAllowed") or {},
     }
-    if lazy or tabs is not None or only_tid is not None:
+    # A single thread cannot provide totals for the whole board.
+    if only_tid is None and (lazy or tabs is not None):
         out["tabCounts"] = tab_counts
     return out
 
@@ -427,7 +429,9 @@ class Feed:
         tid_list = list(dict.fromkeys(str(t) for t in tids if t in raw_threads))
         if not tid_list:
             return
-        if not self.ready:
+        # A missing row can be newly created or reopened from the omitted Done tab.
+        # Only the full collection can distinguish them and update both totals.
+        if not self.ready or (self.lazy and any(tid not in self.threads for tid in tid_list)):
             self._broadcast(self.update(state))
             return
         tid_set = set(tid_list)
@@ -449,7 +453,7 @@ class Feed:
         for tid in tid_list:
             prev_tab = None
             if self.lazy and tid != "ORCH":
-                prev_tab = json.loads(self.threads[tid]).get("tab") if tid in self.threads else "done"
+                prev_tab = json.loads(self.threads[tid]).get("tab")
             t_out = page["threads"].get(tid)
             now: dict[str, str]
             ids: list[str]

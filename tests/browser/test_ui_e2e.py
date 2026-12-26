@@ -3165,7 +3165,7 @@ def _stamped_state(tmp_path, messages, *, thread="T1"):
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-@pytest.mark.parametrize("locale", ["en-US", "de-DE"])
+@pytest.mark.parametrize("locale", ["en-US", "de-DE", "fi-FI"])
 def test_reply_timestamp_once_in_header_24h_local(tmp_path, width, locale):
     # Europe/Berlin is UTC+1 in December and UTC+2 after the March change.
     cases = [
@@ -3208,6 +3208,44 @@ def test_reply_timestamp_once_in_header_24h_local(tmp_path, width, locale):
         OUT.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=OUT / f"times-{locale}-{width}.png")
         ctx.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_opening_waiting_and_done_rows_keeps_counts_and_actions(tmp_path, width):
+    future = "2099-01-01T00:00:00Z"
+    threads = {
+        "T1": {"title": "Archive", "status": "done", "complete": False, "held": True, "waitingProbe": "T2"},
+        "T2": {"title": "Scheduled export", "status": "need", "complete": True,
+               "snoozeUntil": future, "hold": {"by": "user", "why": "later"}},
+        "T3": {"title": "Follow up", "status": "need", "complete": True,
+               "waitFor": {"text": "scheduled", "conds": [{"at": future}]}},
+        "T4": {"title": "Report", "status": "done"},
+    }
+    for tid, thread in threads.items():
+        thread.update(id=tid, driver="board", run="idle", updated="2026-01-01T12:00:00Z")
+    state = {"threads": threads, "messages": [], "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        with page.expect_response("**/api/threads?thread=T3"):
+            page.goto("/#T3")
+        expected = page.request.get("/api/state?lazy=1").json()["tabCounts"]
+        assert (expected["done"], expected["waiting"], expected["all"]) == (2, 2, 4), expected
+        OUT.mkdir(parents=True, exist_ok=True)
+        for tab, tids in (("waiting", ["T2", "T3"]), ("done", ["T1", "T4"])):
+            page.locator(f'[data-f="{tab}"]').click()
+            for name, count in expected.items():
+                expect(page.locator(f"#n-{name}")).to_have_text(str(count))
+            for tid in tids:
+                row = page.locator(f'#rows [data-t="{tid}"]')
+                expect(row.locator(".pill").first).to_have_text(tab)
+                expect(row.locator(".accept-button, [data-act-cont]")).to_have_count(0)
+                if tab == "done":
+                    expect(row.locator(".acts")).to_have_text("reopen")
+            capture(page, [], f"thread-{tab}-{width}.png", tab)
         browser.close()
 
 
