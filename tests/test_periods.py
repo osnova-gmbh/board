@@ -74,6 +74,10 @@ class Period(unittest.TestCase):
     def setUp(self):
         self.p = periods.period(NOW - 7 * DAY, NOW, data())
 
+    def test_finished_thread_cost_uses_the_finished_threads_spend(self):
+        total = self.p["total"]
+        self.assertEqual((total["finished"], total["spendPerFinished"], total["workSpend"]), (1, 1.0, 7.5))
+
     def test_spend_overall_and_by_kind(self):
         t = self.p["total"]
         self.assertEqual(t["spend"], 11.5)              # the run 40 days ago is outside

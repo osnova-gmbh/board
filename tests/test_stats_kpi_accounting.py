@@ -108,7 +108,8 @@ def test_codex_runner_partitions_subagent_threads_and_skips_replayed_resume_fram
         tc.see(ev)
     got = tc.fields()["use"]["gpt-6.1-sol"]
     # 10 total model calls (5 parent + 5 child): each adds 200k new input, 800k cached, 10k output.
-    assert got == {"in": 2_000_000, "cw": 0, "out": 100_000, "cr": 8_000_000, "usd": None}
+    assert got == {"in": 2_000_000, "cw": 0, "out": 100_000, "cr": 8_000_000, "usd": 66.6,
+                   "priceSource": "list price", "priceVersion": pricing.CODEX_PRICE_VERSION, "priceModel": "gpt-6.1-sol"}
     assert tc.fields()["tokens"] == 2_100_000
 
 
@@ -291,6 +292,13 @@ def test_review_attribution_and_periods_deduplication():
     rev = scorecard.reviews(facts, NOW - 1000, NOW, {"T1"}, {})
     assert rev["reviewMustFixCatchRate"]["numerator"] == 1
     assert rev["reviewMustFixCatchRate"]["denominator"] == 2
+
+    revised = {**decisions[0], "_at": NOW - 250, "passed": True, "must_count": 0}
+    decisions.extend([revised, dict(revised)])
+    p = periods.period(NOW - 1000, NOW, data={"runs": run_list, "decisions": decisions, "events": []})
+    rev = scorecard.reviews(facts, NOW - 1000, NOW, {"T1"}, {})["reviewMustFixCatchRate"]
+    assert (p["total"]["reviewsMustFix"], p["total"]["reviews"], p["total"]["reviewConflicts"]) == (0, 2, 1)
+    assert (rev["numerator"], rev["denominator"], rev["conflicts"]) == (0, 2, 1)
 
 
 def test_live_emitters_owner_kpis_and_http_stats_endpoint():
