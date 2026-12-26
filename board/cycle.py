@@ -1,6 +1,5 @@
 """Episode clocks, competing outcomes and experimental conditional survival. All internal times are UTC seconds."""
 
-import time
 from collections import Counter, defaultdict
 from itertools import groupby, pairwise
 from typing import Any
@@ -68,18 +67,10 @@ def transition(state: Row) -> None:
 def close(tid: str, t: Row, route: str, human: bool, actor: str = "", *, rejected: bool = False) -> None:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
+    from . import status
+
     accepted = bool(human and t.get("complete"))
-    at = time.time()
-    t["closedAt"] = at
-    if accepted:
-        t["acceptedAt"] = at
-    pr = t.get("pr") or {}
-    if t.get("outcome") == "merged" or (not t.get("outcome") and pr.get("verified") and pr.get("state") == "MERGED"):
-        t["outcome"] = "merged"
-    else:
-        t["outcome"] = "rejected" if rejected else "closed"
-        if rejected:
-            t["rejectedAt"] = at
+    status.close_lifecycle(t, accepted=accepted, rejected=rejected)
     emit(
         "thread-accepted-done" if accepted else "closed",
         thread=tid,

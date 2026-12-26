@@ -380,6 +380,9 @@ def _cycle_outcome(thread: Row) -> tuple[str, Any]:
         if thread.get("status") == "done" or (pr.get("verified") is True and pr.get("state") == "CLOSED"):
             return "closed", None
         return "open", None
+    if outcome == "open" and thread.get("status") == "done":
+        # Closed by a path that recorded no end time: the end is unreported, not open.
+        return "closed", None
     fields = {"merged": "mergedAt", "rejected": "rejectedAt", "closed": "prClosedAt"}
     return outcome, thread.get(fields.get(outcome, "")) or (thread.get("closedAt") if outcome == "closed" else None)
 
@@ -548,9 +551,10 @@ def _burn_strata(runs: list[Row], own: dict[str, tuple[float | None, Any]]) -> l
             for key, rows in sorted(groups.items())]
 
 
-def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
+def cycle_times(folder: Path, query: dict[str, list[str]] | None = None, database: Path | None = None) -> Row:
     """Reduce a read-only SQLite snapshot and the two ledgers. Durations use minutes.
 
+    ``database`` overrides ``folder / "board.db"``, for example with a private copy.
     Optional UTC from/to bounds select threads by request time, inclusive/exclusive.
     A cycle has a tier only when all its measured launch facts agree. Burn cohorts
     use the individual run's requested tier and triaged size, including failed runs.
@@ -586,12 +590,19 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
             raise ValueError(f"unknown {field}")
     kinds = filters.get("kind", ["work"])
     reconcile = query.get("reconcile") == ["true"]
-    snapshot = SqliteBoardStore.lifecycle_snapshot(folder / "board.db", reconcile=reconcile)
+    snapshot = SqliteBoardStore.lifecycle_snapshot(database or folder / "board.db", reconcile=reconcile)
     if snapshot is None:
         raise OSError("board.db unavailable")
     bodies, lifecycle_events, reconciliation = snapshot
     work: dict[tuple[str, str], Row] = {}
-    for episode_key, t in _cycle_episodes(bodies, lifecycle_events, as_of).items():
+    all_episodes = _cycle_episodes(bodies, lifecycle_events, as_of)
+    # Episode boundaries attribute legacy ledger decisions that carry no episode link.
+    openings: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for (tid, episode), t in all_episodes.items():
+        opened = float("-inf") if episode == tid else lifecycle_timestamp(t.get("episodeOpenedAt"))
+        if opened is not None:
+            openings[tid].append((opened, episode))
+    for episode_key, t in all_episodes.items():
         if t["cycleKind"] not in kinds:
             continue
         at = lifecycle_timestamp(t.get("requestedAt"))
@@ -694,10 +705,24 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
         if e["kind"] == "decided" and (e["display_id"], e["episode_id"]) in selected:
             detail = json.loads(e["evidence_json"])
             points[e["display_id"]][e["decision_id"]] = {"source": detail["source"], "at": e["occurred_at"]}
+    # A decision linked to one episode never counts toward another episode of the same thread.
+    claimed: dict[str, dict[str, str]] = defaultdict(dict)
+    for tid, body in bodies:
+        for key, point in (json.loads(body).get("decisionPoints") or {}).items():
+            if isinstance(point, dict):
+                claimed[tid][key] = str(point.get("episodeId") or tid)
+    for e in lifecycle_events:
+        if e["kind"] == "decided" and e["decision_id"]:
+            claimed[e["display_id"]].setdefault(e["decision_id"], e["episode_id"])
     for index, row in enumerate(_cycle_rows(decision_paths, coverage)):
         decision_tid = row.get("thread")
-        if isinstance(decision_tid, str) and decision_tid in points and lifecycle_decision_source(row) and lifecycle_timestamp(row.get("at")):
-            key = row.get("pointId") or row.get("id") or f"ledger:{index}"
+        at = lifecycle_timestamp(row.get("at"))
+        if not (isinstance(decision_tid, str) and decision_tid in points and lifecycle_decision_source(row) and at is not None):
+            continue
+        key = row.get("pointId") or row.get("id") or f"ledger:{index}"
+        owner = claimed[decision_tid].get(key) or max(
+            (o for o in openings[decision_tid] if o[0] <= at), default=(None, decision_tid))[1]
+        if (decision_tid, owner) in selected:
             points[decision_tid].setdefault(key, row)
     decisions: Counter[str] = Counter()
     for rows in points.values():

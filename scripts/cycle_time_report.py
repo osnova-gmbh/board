@@ -1,12 +1,18 @@
 """Print the same cycle and burn-rate report as GET /api/stats/cycle-times.
 
 Pass a snapshot directory containing board.db, usage.jsonl and decisions.jsonl
-(including rotated decision logs, when available). No inputs are modified.
+(including rotated decision logs, when available). Optional inputs from the same
+directory: runs/<thread>-<run>/run.json fills a launch's requested tier when its
+usage row has none, and quality.jsonl feeds --reconcile. No inputs are modified:
+board.db (and its board.db-wal, if present) is read from a private temporary copy,
+so a read-only snapshot works and no SQLite side files appear beside it. Take the
+snapshot with SQLite's backup command rather than copying a database in use.
 """
 
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -39,7 +45,12 @@ def main() -> None:
             os.environ.pop("BOARD_SESSION_FILE", None)
             from board import measurements
 
-            report = measurements.cycle_times(args.data, query)
+            private = Path(scratch) / "snapshot"
+            private.mkdir()
+            for name in ("board.db", "board.db-wal"):
+                if (args.data / name).is_file():
+                    shutil.copyfile(args.data / name, private / name)
+            report = measurements.cycle_times(args.data, query, database=private / "board.db")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2, allow_nan=False))

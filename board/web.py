@@ -1218,7 +1218,8 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             request["entryChannel"] = "supervisor-relay"
         elif self._authed:
-            request["entryChannel"] = "page-typed"
+            # The page marks typed text; anything else from it is a button or card click.
+            request["entryChannel"] = "page-button" if actor == "board" else "page-typed"
         elif actor == "orchestrator":
             request["entryChannel"] = "orch-intake" if getattr(self, "_lane", "") == "intake" else "orchestrator"
             if request["entryChannel"] == "orch-intake":
@@ -1226,10 +1227,16 @@ class H(BaseHTTPRequestHandler):
                     ids = (intake.running() or {}).get("msgs") or []
                     if ids:
                         request["sourceMessageIds"] = list(ids)
-                    original = next((m for m in store.state["messages"] if len(ids) == 1 and m.get("id") == ids[0]), None)
+                    batch = {m.get("id"): m for m in store.state["messages"] if m.get("id") in ids}
+                    # Board notes ride along in an intake batch; only the requests themselves count.
+                    originals = [batch[i] for i in ids if i in batch and batch[i].get("orch_kind") not in intake.BOARD_KINDS]
+                    original = originals[0] if len(originals) == 1 else None
                     if original and (original_at := status.lifecycle_timestamp(original.get("requestedAt") or original.get("at"))):
                         request.update(requestedAt=original_at, requestedBy=original.get("requestedBy") or original.get("principal") or "unreported",
                                        requestMessageId=original["id"], dispatchedBy=actor)
+                    elif len(originals) > 1:
+                        # Several requests in one batch: which one this thread serves is not recorded.
+                        request.update(requestedAt=None, requestedBy="unreported", dispatchedBy=actor)
         if scheduled:
             request.update(scheduledVia=request["entryChannel"], entryChannel="scheduled")
         return request
@@ -2380,6 +2387,7 @@ class H(BaseHTTPRequestHandler):
                     if text == HELD_DISCARD:
                         if first:
                             first["state"] = "deleted"
+                        status.close_lifecycle(t, rejected=True)
                         t["status"], t["complete"], t["discarded"] = "done", False, True
                         store.log_decision({"thread": tid, "decision": "discard-held", "source": "user"})
                         first = None

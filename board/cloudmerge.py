@@ -313,6 +313,8 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
                         head=sha,
                         state="OPEN" if res["queued"] else "MERGED",
                         merge_commit=str(res.get("commit") or ""),
+                        # The board performed this direct merge itself, so its completion is the merge time.
+                        merged_at="" if res["queued"] else store.now(),
                         verified=True, pr_times=info,
                     )
         if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):

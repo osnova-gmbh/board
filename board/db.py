@@ -802,9 +802,9 @@ class SqliteBoardStore:
                     ids[tid] = thread_ids.identity(threads[tid].get("uuid"))
             for tid, item in changed.items():
                 self._put_thread(con, tid, item, ids)
-                previous = before.get(tid) or {}
+                prior_thread = before.get(tid) or {}
                 lifecycle_fields = ("lifecyclePrs", "decisionPoints", "closedAt", "lifecycleReopenedAt")
-                if any(item.get(k) and item[k] != previous.get(k) for k in lifecycle_fields):
+                if any(item.get(k) and item[k] != prior_thread.get(k) for k in lifecycle_fields):
                     self._lifecycle_thread(con, ids[tid], tid, item)
 
             for table, rid, seq, item, tid, body in updates:

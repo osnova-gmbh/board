@@ -288,6 +288,11 @@ def bind_pr(
         # Never overwrite a verified or merged PR binding with an unverified text mention.
         if not verified and (existing.get("verified") is True or str(existing.get("state") or "").upper() == "MERGED"):
             return existing
+        if (state_norm == "CLOSED" and existing.get("verified") is True
+                and str(existing.get("state") or "").upper() in ("OPEN", "MERGED")):
+            # A closed predecessor is lifecycle evidence only; it never displaces the live binding.
+            _lifecycle_pr(t, ref, "CLOSED", times=pr_times or {}, merged="", head=head_norm, observed=time.time())
+            return existing
         base: dict[str, Any] = {}
     else:
         base = dict(existing) if existing else {}
@@ -365,7 +370,8 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[s
     fresh = old_revision is None or (revision is not None and revision >= old_revision)
     old_state = previous.get("state")
     confirmed_merge = state == "MERGED" and merged_at is not None
-    if state and (old_state is None or old_state == state or confirmed_merge or (old_state != "MERGED" and fresh)):
+    # A verified merge is final even when its source carries no revision time.
+    if state and (old_state is None or old_state == state or state == "MERGED" or (old_state != "MERGED" and fresh)):
         record["state"] = state
         if revision is not None and fresh:
             record["eventAt"] = revision
@@ -384,7 +390,11 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[s
         record["observedAt"] = observed
         prs[ref] = record
 
-    dates = [p.get("createdAt") for p in prs.values()]
+    # The thread-level summary describes the current episode only. Earlier episodes keep
+    # their PR evidence in their own lifecycle events.
+    current = thread.get("episodeId") or thread.get("id")
+    episode_prs = [p for p in prs.values() if p.get("episodeId", current) == current]
+    dates = [p.get("createdAt") for p in episode_prs]
     if dates and all(d is not None for d in dates):
         thread["firstPrAt"], thread["lastPrAt"] = min(dates), max(dates)
     else:
@@ -392,10 +402,11 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[s
         thread.pop("lastPrAt", None)
     # A replacement takes over from an older PR. An observation without an occurrence time
     # cannot decide which of two differently dated PRs is the final one.
-    latest = max(prs.values(), key=lambda p: p.get("createdAt", 0)) if len(prs) == 1 or all(dates) else None
+    latest = max(episode_prs, key=lambda p: p.get("createdAt", 0)) if len(episode_prs) == 1 or (dates and all(dates)) else None
     thread.pop("mergedAt", None)
     thread.pop("prClosedAt", None)
-    if merged_times := [p["mergedAt"] for p in prs.values() if "mergedAt" in p]:
+    thread.pop("firstMergedAt", None)
+    if merged_times := [p["mergedAt"] for p in episode_prs if "mergedAt" in p]:
         thread["firstMergedAt"] = min(merged_times)
     if latest and latest.get("state") == "MERGED":
         thread["outcome"] = "merged"
@@ -407,13 +418,27 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[s
         thread["outcome"] = "closed" if thread.get("closedAt") or (latest and latest.get("state") == "CLOSED") else "open"
 
 
+def close_lifecycle(thread: dict[str, Any], *, accepted: bool = False, rejected: bool = False) -> None:
+    """Record the end of the current episode. A merged episode keeps its merge outcome."""
+    at = time.time()
+    thread["closedAt"] = at
+    if accepted:
+        thread["acceptedAt"] = at
+    pr = thread.get("pr") or {}
+    if thread.get("outcome") == "merged" or (not thread.get("outcome") and pr.get("verified") and pr.get("state") == "MERGED"):
+        thread["outcome"] = "merged"
+    else:
+        thread["outcome"] = "rejected" if rejected else "closed"
+        if rejected:
+            thread["rejectedAt"] = at
+
+
 def reopen_lifecycle(thread: dict[str, Any]) -> None:
+    """Start a new episode: the previous episode's end and outcome stay in its own events."""
     thread["lifecycleReopenedAt"] = time.time()
-    thread.pop("acceptedAt", None)
-    if thread.get("outcome") in ("closed", "rejected"):
-        thread["outcome"] = "open"
-        thread.pop("closedAt", None)
-        thread.pop("rejectedAt", None)
+    for field in ("acceptedAt", "closedAt", "rejectedAt", "mergedAt", "firstMergedAt", "prClosedAt", "firstPrAt", "lastPrAt"):
+        thread.pop(field, None)
+    thread["outcome"] = "open"
 
 
 def parked_to_needs() -> list[str]:

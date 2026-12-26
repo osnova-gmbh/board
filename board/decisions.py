@@ -2278,6 +2278,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
                     and not active_probes_of(tid, t) and not status.waiting_review(t)):
                 # Immediate guarded auto-accept (e.g. YOLO preset): hard guards, probes, and reviewgate all passed.
+                status.close_lifecycle(t)
                 t["status"], t["complete"], t["updated"] = "done", False, store.now()
                 t["needs"] = ""
                 t["autoAccepted"] = {"at": t["updated"], "after_minutes": 0}
@@ -2673,6 +2674,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             if delivery.pending(tid):
                 continue
             closed_at = store.now()
+            status.close_lifecycle(cur)
             cur.update(status="done", complete=False, needs="", updated=closed_at)
             cur["autoAccepted"] = {"at": closed_at, "after_minutes": delay // 60}
             cur.pop("snoozeUntil", None)
@@ -2892,6 +2894,7 @@ def mark_complete_if_ready(
                     from . import delivery
                     if not delivery.pending(tid):
                         closed_at = store.now()
+                        status.close_lifecycle(cur)
                         cur.update(status="done", complete=False, needs="", updated=closed_at)
                         cur["autoAccepted"] = {"at": closed_at, "after_minutes": 0}
                         cur.pop("snoozeUntil", None)
