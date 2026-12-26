@@ -18,8 +18,11 @@ class FollowupDispatchSafety(RelayBoard):
         self.paths_alias = self.work / "data-alias"
         self.report = {"thread": "T5", "action": "2"}
         seed["threads"]["T5"].update(research=True, status="done", cwd=str(self.work), followups={
-            "actions": [{"id": "1"}, {"id": "2", "after": ["1"]}],
+            "actions": [{"id": "1", "thread": "T6"}, {"id": "2", "after": ["1"]},
+                        {"id": "3"}, {"id": "4", "after": ["3"]}],
         })
+        seed["threads"]["T6"].update(cwd=str(self.data), updated="2099-01-01T00:00:00Z",
+                                     followUpOf={"thread": "T5", "action": "1"})
 
     def brief(self, **fields):
         return {"title": "Apply the report", "first_message": "Implement the next action. FAKE-SLOW 60",
@@ -58,7 +61,9 @@ class FollowupDispatchSafety(RelayBoard):
 
     def test_orchestrator_can_dispatch_to_scratch_and_recorded_workspaces(self):
         caller = self.caller("ORCH")
-        first = self.post_as(caller, NEW, self.brief(cwd="", start_when=[WAIT]))["thread"]
+        body = self.brief(start_when=[WAIT])
+        del body["cwd"]
+        first = self.post_as(caller, NEW, body)["thread"]
         row = self.snapshot()["threads"][first]
         folder = self.data / "scratch" / first
         self.assertTrue(folder.is_dir())
@@ -66,6 +71,18 @@ class FollowupDispatchSafety(RelayBoard):
         second = self.post_as(caller, NEW, self.brief(cwd=str(folder), start_when=[WAIT]))["thread"]
         self.assertEqual(self.snapshot()["threads"][second]["cwd"], str(folder.resolve()))
         self.assertFalse(self.refusals())
+
+    def test_missing_folder_cannot_silently_select_protected_recent_folder(self):
+        body = self.brief(start_when=[WAIT])
+        del body["cwd"]
+        before = self.snapshot()
+        _, response = self.request(NEW, body, expected=400)
+        self.assertIn("running Board checkout or its data folder", json.loads(response)["error"])
+        code, result = self.call("post", NEW, json.dumps(body))
+        self.assertEqual(code, 1, result)
+        self.assertIn("running Board checkout or its data folder", result)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.refusals()), 2)
 
     def test_report_pipeline_requires_direct_approval_even_for_one_dependency(self):
         orch = self.caller("ORCH")
@@ -76,6 +93,27 @@ class FollowupDispatchSafety(RelayBoard):
             self.assertIn("verified supervisor", result["error"])
         self.assertEqual(self.snapshot(), before)
         self.assertEqual([row["source"] for row in self.refusals()], ["orchestrator", "orchestrator"])
+
+    def test_recorded_prerequisite_blocks_immediate_dispatch_until_finished(self):
+        orch = self.caller("ORCH")
+        before = self.snapshot()
+        body = self.brief(follow_up_of=self.report)
+        for request in (body, {**body, "start_when": []}, {**body, "follow_up_of": {"thread": "T5", "action": "4"}}):
+            result = self.post_as(orch, NEW, request, expected=409)
+            self.assertIn("Recorded prerequisites must finish", result["error"])
+        for link in ({"thread": "T5"}, {"thread": "T5", "action": "unknown"}):
+            result = self.post_as(orch, NEW, {**body, "follow_up_of": link}, expected=409)
+            self.assertIn("Name a recorded action", result["error"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.refusals()), 5)
+
+        self.request("/api/status", {"thread": "T6", "status": "done"})
+        tid = self.post_as(orch, NEW, body)["thread"]
+        self.addCleanup(self.request, "/api/stop", {"thread": tid})
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["threads"][tid]["run"], "running")
+        self.assertEqual(snapshot["threads"]["T5"]["followups"]["actions"][1]["thread"], tid)
+        self.assertEqual(len(self.refusals()), 5)
 
     def test_existing_unapproved_wait_stays_pending_when_its_condition_is_met(self):
         result = self.evaluate(
@@ -93,11 +131,11 @@ class FollowupDispatchSafety(RelayBoard):
 
     def test_orchestrator_can_start_a_report_action_now(self):
         orch = self.caller("ORCH")
-        tid = self.post_as(orch, NEW, self.brief(follow_up_of={"thread": "T5", "action": "1"}))["thread"]
+        tid = self.post_as(orch, NEW, self.brief(follow_up_of={"thread": "T5", "action": "3"}))["thread"]
         self.addCleanup(self.request, "/api/stop", {"thread": tid})
         snapshot = self.snapshot()
         self.assertEqual(snapshot["threads"][tid]["run"], "running")
-        self.assertEqual(snapshot["threads"]["T5"]["followups"]["actions"][0]["thread"], tid)
+        self.assertEqual(snapshot["threads"]["T5"]["followups"]["actions"][2]["thread"], tid)
         self.assertFalse(self.refusals())
 
     def test_user_can_explicitly_choose_a_protected_folder_and_schedule_a_followup(self):

@@ -31,8 +31,10 @@ class CompletionReports(StateCase):
             self.textrules.parse_decision('DECISION: complete\nREASON: the requested assessment is delivered'), self.store.now())
 
     def test_completion_report_survives_repeated_round_and_sqlite_readback(self):
-        t, msg = self.report()
-        t.update(left='No outstanding assessment work.', handoff={'msg': 'older-report', 'item': 'repeat completion wording'},
+        left = 'Nothing (skipped fixtures are unrelated to this scope)'
+        t, msg = self.report(left)
+        msg['answer'] = msg['answer'].replace('NEEDS YOU: nothing', 'NEEDS YOU: No action required')
+        t.update(left=left, handoff={'msg': 'older-report', 'item': 'repeat completion wording'},
                  parked={'on': 'orchestrator'}, updated='2020-01-01T00:00:00Z')
         self.assertEqual(self.decide(t, msg), 'complete')
         self.assertNotIn('handoff', t)

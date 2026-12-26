@@ -372,7 +372,7 @@
   document.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.matches&&e.target.matches('span[data-fpath][data-fok="1"]')) fileHit(e); },true);
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   // one local clock for every time on the page: 24-hour, never AM/PM or 24:00; a missing or invalid time shows nothing
-  const hm=iso=>{try{ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return ""; return new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(d); }catch(e){return ""}};
+  const hm=iso=>{try{ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return ""; return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); }catch(e){return ""}};
   // a message header's time: local date and 24-hour time, e.g. "20 Dec 2026 · 06:18"
   const dt=iso=>{try{ if(!iso) return ""; const d=new Date(iso); if(isNaN(d)) return "";
     const p={}; new Intl.DateTimeFormat([], {day:"numeric",month:"short",year:"numeric"}).formatToParts(d).forEach(x=>{p[x.type]=x.value;});
@@ -488,7 +488,7 @@
     return [...g].map(([step,x])=>`<span class="perm-by">${esc(x.by)}${x.n>1?` ${x.n}×`:""}${x.at?` · ${x.n>1?"last ":""}${esc(hm(x.at))}`:""}: <code>${esc(clip(step,160))}</code></span>`).join(""); };
 
   // a row's action buttons: permission answers first, otherwise the thread's own next-step buttons, sent straight to it
-  function rowActs(t,perms){ perms=perms||waitingPerms(t.id);
+  function rowActs(t,perms,tab=t.tab||t.status){ perms=perms||waitingPerms(t.id);
     const onBoard = t.driver==="board";
     // action: permission answers first, otherwise the next-step buttons from the last answer, sent straight to this thread
     // action: there is always something for you to confirm
@@ -502,14 +502,16 @@
       : t.run==="running" ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
       : deciding(t) ? `<span class="number">orchestrator deciding…</span>`
       : summarizing(t) ? `<span class="number">summarizing…</span>`
-      : t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
+      : tab==="done" ? `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`
+      : tab==="working" ? `<span class="number">working</span>`
+      : tab==="waiting"&&t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
+      : tab==="waiting" ? (t.startWhen||t.held||t.hold ? optBtns : "")
       : t.federationHeld&&t.status!=="done"&&onBoard&&!isOrch(t) ? `<button class="act primary" data-act-fed="${esc(t.id)}" title="run the message another board sent on this machine">run it here</button>`
-      : t.status==="done" ? (false ? doneBtn+optBtns : `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`)
       : isOrch(t) ? optBtns
-      : (t.complete ? doneBtn+optBtns : optBtns || (onBoard ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
+      : (tab==="need"&&t.complete ? doneBtn+optBtns : optBtns || (onBoard&&!t.startWhen&&!t.held ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
     // a waiting (parked) row also offers "decide again", quietly, after its own buttons
     const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
-    return {acts,again}; }
+    return {acts,again:tab==="need"?again:""}; }
   // a master board's nodes (board/federation.py): their threads, read-only, each tagged with the board it runs on and
   // how old this board's copy of it is; nothing here starts, answers or moves them
   const fleetTab=st=>st==="done"?"done":st==="working"||st==="running"?"working":st==="paused"?"paused":"need";
@@ -554,21 +556,22 @@
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
-      const you = perms.length ? d0.what : (t.status==="done"||nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" when done, or while the orchestrator decides or the answer is summarized
+      const tab=tabOf(t);
+      const you = perms.length ? d0.what : (tab!=="need"||nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" when done, or while the orchestrator decides or the answer is summarized
       const next=you||(t.status==="done"?"":t.startWhen?.blocked||t.waitFor?.text||t.slotWait?.text||t.startWhen?.text||
         (parked(t)&&parkOwn(t))||(t.left&&!nothing(t.left)?t.left:""));
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
       const withOrch = !isOrch(t) && t.run!=="running" && t.status!=="done" && (!!t.handoff || (t.parked && t.parked.on==="orchestrator"));
       const nowRaw = (t.done||t.now||"");
       const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (withOrch && /press play to continue/i.test(nowRaw) ? "handed to the orchestrator for review" : nowRaw);
-      const {acts,again}=rowActs(t,perms);
+      const {acts,again}=rowActs(t,perms,tab);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.displayId||t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:t.held&&!busy(t)?`<span class="pill paused">paused</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:t.slotWait&&!busy(t)?`<span class="pill parked">waiting for slot</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
-      <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${tab==="paused"&&hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:tab==="waiting"?`<span class="pill parked">${withOrch?"with orchestrator":t.slotWait?"waiting for slot":waitsQuietly(t)?"waiting to start":"waiting"}</span>`:`<span class="pill ${esc(tab)}">${esc(tab==="need"&&t.complete&&!perms.length?"complete · accept":LABEL[tab])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&tab==="waiting")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("")+remote;
     // the rows are drawn again only when something in them changed: an update that changes nothing in the list leaves
@@ -612,8 +615,9 @@
   const batchOf=t=>{ if(!t) return ""; if(t.kind==="probe") return t.spawned_by&&S.threads[t.spawned_by]?batchOf(S.threads[t.spawned_by]):"";
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
   function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,paused:0,need:0,wait:0};
-    batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(tabOf(t)==="paused") c.paused++; else if(waitStart(t)) c.wait++;
-      else if(tabOf(t)==="working") c.working++; else if(tabOf(t)==="waiting") c.wait++; else c.need++; });
+    batchMembers(bid).forEach(t=>{ const tab=tabOf(t); c.n++;
+      if(tab==="need"&&t.complete&&!waitingPerms(t.id).length) c.accept++;
+      else if(tab==="waiting") c.wait++; else c[tab]++; });
     return c; }
   function batchLine(bid){ const p=batchProgress(bid);
     return [`${p.done} of ${p.n} done`, p.accept?`${p.accept} to accept`:"", p.working?`${p.working} working`:"",
@@ -645,14 +649,14 @@
   // the table's list. a snoozed thread that needs you sits at the bottom of "waiting" until the snooze ends
   // the latest answer still waits for its summary (stopped and failed runs get none; a failed summary ends the wait)
   // the summary times out after 3 minutes; an answer older than 4 minutes without one waits no longer (a failure may not reach the page)
-  const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&!(Date.now()-Date.parse(m.answeredAt)>240000);
+  const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&(!m.answeredAt||Date.now()-Date.parse(m.answeredAt)<=240000);
   // the board's own review placeholders and "compacted" lines never get a summary: no "summary coming" for them
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)&&!(m.federationHeld&&!m.federationReleasedBy)));
+  const cloudBlocked=t=>/^Cloud (launch interrupted: no session ID|request (unresolved:|already collected\/retired))/.test(String((t&&t.needs)||""));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(t.status!=="done"&&!t.startWhen&&!t.waitFor&&!onHold(t)&&!t.held&&!t.slotWait&&!t.limit&&!t.localWorktreePending&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)&&!(m.federationHeld&&!m.federationReleasedBy)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -812,7 +816,7 @@
       (d.messages||[]).forEach(x=>byM.set(String(x.id),x));
       const byP=new Map((S.permissions||[]).map(x=>[String(x.id),x]));
       (d.permissions||[]).forEach(x=>byP.set(String(x.id),x));
-      S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()], ...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
+      S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()]};
       if(wasMissing&&view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
     }catch(_){} finally{ hydrating.delete(requested); render(); }
   }
@@ -1019,7 +1023,7 @@
     });
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
     let qSlot=0;
-    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? (qSlot=1,`<button class="button primary accept-button" data-act-status="done" data-thread="${esc(t.id)}" data-kbd-idx="0" data-kbd="A" title="the goal is reached; accept it (the other buttons are optional extras)"><kbd class="kbd-hint" aria-hidden="true">A</kbd>accept</button>`) : "";
+    const doneQ = (t.complete && !isOrch(t) && tabOf(t)==="need" && !perms.length) ? (qSlot=1,`<button class="button primary accept-button" data-act-status="done" data-thread="${esc(t.id)}" data-kbd-idx="0" data-kbd="A" title="the goal is reached; accept it (the other buttons are optional extras)"><kbd class="kbd-hint" aria-hidden="true">A</kbd>accept</button>`) : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
     const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
@@ -1280,7 +1284,7 @@
         const result=await post("/api/accept-done",{threads:Object.fromEntries(spec.targets.map(t=>[t.id,t.updated]))},SLOW_WAIT);
         status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
       }else if(spec.kind==="resume"){
-        const result=await post("/api/resume-held",{threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
+        const result=await post("/api/resume-held",{tab:"paused",threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
         const r=result.resumed||[];
         status(r.length ? "Resumed "+r.join(", ") : "No paused threads to resume.");
       }else if(spec.kind==="start"){
@@ -2295,9 +2299,9 @@
               {label:"don't allow", path:"/api/permission", body:{id:p.id,allow:false,always:false}}, {...chat, primary:true}]}; }
     const lm=scrLastMsg(t.id), broke=!!lm&&(lm.state==="stopped"||lm.state==="failed");
     const running=t.run==="running", waiting=deciding(t)||summarizing(t), ask=nothing(t.needs)||waiting||FIXED_NEED.test(String(t.needs).trim())?"":String(t.needs).trim();
-    const held=onHold(t)&&!running, stuck=!base.orch&&parked(t);
+    const held=onHold(t)&&!running, stuck=!base.orch&&parked(t), tab=tabOf(t);
     const tag = held ? (heldByYou(t)?"held by you":"orchestrator holds it") : broke ? (lm.state==="stopped"?"run stopped":"run broke off") : running ? "working now" : deciding(t) ? "orchestrator deciding"
-      : waiting ? "summary coming" : t.status==="done" ? "thread done" : t.complete&&!base.orch ? "goal reached" : ask ? "your call" : stuck ? "not finished" : base.orch ? "where it stands" : "your next step";
+      : waiting ? "summary coming" : tab==="done" ? "thread done" : tab==="waiting" ? "waiting" : tab==="working" ? "working" : t.complete&&!base.orch&&tab==="need" ? "goal reached" : ask ? "your call" : stuck ? "not finished" : base.orch ? "where it stands" : "your next step";
     const doing=running&&lm&&lm.state==="running"&&lm.live ? liveParts(lm.live).doing.slice(2).replace(/^running: /,"") : "";
     // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own subtitle; the body: the answer's
     // summary (what works, what is still open or risky, where it is), else its DONE and LEFT lines
@@ -2315,23 +2319,23 @@
     // a message from another board waits for this click: nothing from federation starts a run on this machine alone
     if(t.federationHeld&&!running&&!base.orch&&onBoard) acts.push({label:"run it here", primary:true, title:"run the message another board sent on this machine", path:"/api/threads/federation-run", body:{thread:t.id}});
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
-    else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
-    else if(!waiting){
+    else if(tab==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
+    else if(!waiting&&tab!=="working"&&(tab!=="waiting"||t.startWhen||t.held||t.hold)){
       // the orchestrator's answer names threads whose goal is reached: accepting them is the real step, so each gets
       // its own button here, by its title, instead of "go to their rows" (never "reopen" the orchestrator itself)
       if(base.orch&&m&&!broke){ const seen=new Set();
         (String(m.answer||"").match(/\bT\d{1,4}\b/g)||[]).forEach(id=>{ const r=S.threads[id];
-          if(seen.has(id)||seen.size>=3||!r||isOrch(r)||r.status==="done"||!r.complete||r.run==="running") return; seen.add(id);
+          if(seen.has(id)||seen.size>=3||!r||isOrch(r)||!r.complete||tabOf(r)!=="need"||waitingPerms(id).length) return; seen.add(id);
           const nm=String(r.title||id).replace(/\s+/g," ").trim(), short=nm.length>34?nm.slice(0,33).replace(/\s+\S*$/,"")+"…":nm;
           acts.push({accept:true, label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
-      if(t.complete&&!base.orch) acts.push({label:"accept", accept:true, primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
+      if(t.complete&&!base.orch&&tab==="need") acts.push({label:"accept", accept:true, primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
       // a button the summary writer made (gen), and one whose message deletes or removes something, shows its whole
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
         acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
-      if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
+      if(!acts.length&&onBoard&&!base.orch&&tab!=="waiting"&&!t.startWhen&&!t.held) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
     const out=acts.length ? acts.slice(0,6) : [chat];
     // at most one preselected: the recommended button (or the board's own accept or continue), else the lone chat;

@@ -872,7 +872,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/stats/tokens":
             from . import tokenstats
             try:
-                return self._json(200, tokenstats.report())
+                pq = parse_qs(url.query)
+                return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
@@ -988,8 +989,8 @@ class H(BaseHTTPRequestHandler):
                     store.clear_expired_snoozes()
                     out = payload.page_state(store.state, only_tid=tid)
                 return self._json(200, out)
-            if tab not in ("done", "all", "waiting", "paused"):
-                return self._json(400, {"error": "tab must be done, all, waiting, or paused"})
+            if tab not in ("need", "working", "waiting", "paused", "done", "all"):
+                return self._json(400, {"error": "tab must be need, working, waiting, paused, done, or all"})
             with store.lock:
                 store.clear_expired_snoozes()
                 out = payload.page_state(store.state, tabs={tab})
@@ -1082,7 +1083,8 @@ class H(BaseHTTPRequestHandler):
                         or not t.get("complete") or not updated or t.get("updated") != updated
                         or tid in busy or tid in store.procs or t.get("run") == "running" or status.deciding(t)
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                        or status.waiting_review(t) or status.asks_user(tid, t)):
+                        or status.waiting_review(t) or status.asks_user(tid, t)
+                        or status.board_tab(t, store.state["messages"], store.state["permissions"]) != "need"):
                     continue
                 from . import delivery
                 if delivery.pending(tid):
@@ -2709,6 +2711,7 @@ class H(BaseHTTPRequestHandler):
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
+            explicit_cwd = bool(cwd)
             if not first:
                 return (400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
@@ -2726,7 +2729,7 @@ class H(BaseHTTPRequestHandler):
                 cwd = threads.default_folder()
             if cwd and (not _local_path(cwd)):
                 return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
-            if cwd and not self._authed:
+            if cwd and not (self._authed and explicit_cwd):
                 cwd, why = threads.dispatch_folder(cwd)
                 if why:
                     return (400, self._dispatch_refused("BOARD", why, self._creator()))
@@ -2816,6 +2819,7 @@ class H(BaseHTTPRequestHandler):
             tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {}),
                                             **({"research": True} if research else {})}
             fup = body.get("follow_up_of")
+            autonomous = not self._page_or_supervisor()
             with store.lock:
                 why = followups.check(fup)
             if why:
@@ -2826,13 +2830,27 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
-                    approval_needed = not self._page_or_supervisor() and followups.needs_start_approval(fup)
+                    approval_needed = autonomous and followups.needs_start_approval(fup)
                     if not approval_needed:
                         conds, why = startwhen.check(body.get("start_when"))
                 if approval_needed:
                     return (409, self._dispatch_refused("BOARD", followups.START_APPROVAL, self._creator()))
                 if why:
                     return (400, {"error": why})
+            dependency_refusal = ""
+
+            def dependencies_finished() -> bool:
+                nonlocal dependency_refusal
+                dependency_refusal = followups.immediate_start_refusal(fup)
+                return not dependency_refusal
+
+            verify_dependencies = dependencies_finished if autonomous and fup and not conds else None
+            if verify_dependencies:
+                # Refuse before preparing a workspace. Creation rechecks under the lock.
+                with store.lock:
+                    verify_dependencies()
+                if dependency_refusal:
+                    return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
@@ -2871,13 +2889,19 @@ class H(BaseHTTPRequestHandler):
                                          request=self._thread_request(scheduled=bool(conds)),
                                          **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
-                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud,
+                                         eligible=verify_dependencies, start_when=conds, start_by=self._creator(),
+                                         start_otherwise=otherwise,
                                          **tuned_fields, **({"batch": batch} if batch else {}),
                                          **({"size": tsize} if tsize else {}))
             except BaseException:
                 if made_clone:                   # nothing took the clone: it goes again
                     scratch.discard(made_clone["path"])
                 raise
+            if not tid:
+                if made_clone:
+                    scratch.discard(made_clone["path"])
+                return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
@@ -3127,7 +3151,8 @@ class H(BaseHTTPRequestHandler):
                 running = [
                     tid for tid, t in store.state["threads"].items()
                     if (t.get("run") == "running" or tid in store.procs)
-                    and (wanted_set is None or tid in wanted_set)
+                    and (wanted_set is None or (tid != "ORCH" and tid in wanted_set
+                         and status.board_tab(t, store.state["messages"], store.state["permissions"]) == "working"))
                 ]
                 if wanted_set is None and "ORCH" not in running and intake.running():
                     running.append("ORCH")       # only its intake run goes: that is stopped too
@@ -3169,6 +3194,8 @@ class H(BaseHTTPRequestHandler):
                 for tid, t in list(store.state["threads"].items()):
                     if t.get("driver") != "board":
                         continue
+                    if wanted_set is not None and (tid == "ORCH" or tid not in wanted_set):
+                        continue
                     if tid == "ORCH":
                         h = holds.hold_of(t)
                         if not (h or t.get("held")):
@@ -3186,7 +3213,7 @@ class H(BaseHTTPRequestHandler):
                         continue
                     if t.get("status") == "done":
                         continue
-                    if wanted_set is not None and tid not in wanted_set:
+                    if body.get("tab") == "paused" and status.board_tab(t, store.state["messages"], store.state["permissions"], now_s) != "paused":
                         continue
                     if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
                         continue

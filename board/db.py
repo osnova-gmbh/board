@@ -937,7 +937,7 @@ class SqliteBoardStore:
         if not uid or not tid:
             return
         details: dict[str, Any] = {k: facts[k] for k in ("kind", "engine", "model", "effort", "where", "size", "sizeSource",
-                                                       "service_tier", "served_service_tier") if k in facts}
+                                                       "serviceTier", "servedServiceTier") if k in facts}
         if outcome is not None:
             details["outcome"] = outcome
         with self._transaction() as con:

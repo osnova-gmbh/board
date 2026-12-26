@@ -35,7 +35,7 @@ from typing import Any
 from . import config, quality, store, textrules, threads, usage
 
 WINDOW = 7 * 86400
-SIZE_SCORE = {"small": 1, "medium": 2, "large": 3, "hierarchical": 4}
+SIZE_SCORE = {"tiny": 1, "small": 1, "medium": 2, "large": 3, "hierarchical": 4}
 REASONS = ("engine", "orchestrator", "card", "failed", "done")
 PR_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 PR_REF_RE = re.compile(r"(?i)(?<![\w/])(?:PR|pull request)\s*#(\d+)\b")
@@ -234,6 +234,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     review_threads = {str(m.get("thread")) for m in msgs if m.get("review") and not m.get("reviewThread")}
     prs: dict[str, dict[str, Any]] = {}
     reviews = []
+    owner_actions: list[dict[str, Any]] = []
     for m in msgs:
         tid, ans, at = str(m.get("thread") or ""), m.get("answer") or "", store.ts(m.get("answeredAt"))
         if not at or not tid:
@@ -258,6 +259,8 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     # how the user answered: a click on a button, or words typed (the page says so in "via"); old messages say nothing
     answers = [{"at": store.ts(m.get("at")), "thread": str(m.get("thread") or ""), "via": m["via"]}
                for m in msgs if m.get("via") in ("button", "typed") and store.ts(m.get("at"))]
+    owner_actions.extend({"at": store.ts(msg["at"]), "thread": str(msg.get("thread") or "")}
+                         for msg in msgs if msg.get("principal") == "user" and msg.get("via") == "button" and msg.get("at"))
     live = {str(m.get("id")) for m in msgs}              # what was memoised for a message that is gone is dropped
     with _memo_lock:
         for mkey in [k for k in _memo if k[1] not in live]:
@@ -272,10 +275,31 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
             continue
         end = store.ts(p.get("decidedAt")) or store.ts(p.get("endedAt"))
         cards.append({"at": at, "thread": str(p["thread"]), "end": end, "waiting": p.get("state") in ("waiting", "deciding")})
+        if not p.get("auto") and store.ts(p.get("decidedAt")):
+            owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"])})
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
             "supervisorMessages": supervisor_msgs, "cards": cards,
             "completions": completions, "reviews": reviews, "sizes": sizes,
-            "failovers": failovers, "answers": answers}
+            "reviewDecisions": decisions, "ownerActions": owner_actions, "failovers": failovers, "answers": answers}
+
+
+def review_results(decisions: list[dict[str, Any]], lo: float, hi: float) -> tuple[list[dict[str, Any]], int]:
+    """Keep the latest observed result per review/head (or run), with conflicting revisions counted."""
+    def at(d: dict[str, Any]) -> float:
+        return d.get("_at") or store.ts(d.get("at"))
+
+    results: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+    conflicts: set[tuple[Any, Any, Any]] = set()
+    for d in sorted((d for d in decisions if d.get("decision") == "review-result" and d.get("from") and at(d) < hi), key=at):
+        key = (d["from"], d.get("review"), d.get("headSha") or d.get("run") or at(d))
+        previous = results.get(key)
+        if previous:
+            if all(previous.get(k) == d.get(k) for k in ("failed", "passed", "must_count", "should_count", "verdict", "must_fix")):
+                continue
+            if lo <= at(d):
+                conflicts.add(key)
+        results[key] = d
+    return [d for d in results.values() if lo <= at(d)], len(conflicts)
 
 
 def _near(times: list[float], at: float) -> bool:
@@ -337,7 +361,13 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     no_pr_comp = comp_threads - pr_threads
     weight_of = lambda tid: SIZE_SCORE.get(data["sizes"].get(tid, ("small", True))[0], 1)
     swarm_pts = sum(weight_of(p["thread"]) for p in swarm_prs) + sum(weight_of(tid) for tid in no_pr_comp)
-    rv = [x for x in data["reviews"] if lo <= x["at"] < hi and keep(x["thread"])]
+    structured, conflicts = review_results(data.get("reviewDecisions", []), lo, hi)
+    covered_reviewers = {d["from"] for d in data.get("reviewDecisions", []) if d.get("decision") == "review-result"
+                         and d.get("from") and (d.get("_at") or store.ts(d.get("at"))) < hi}
+    rv = [x for x in data["reviews"] if lo <= x["at"] < hi and keep(x["thread"]) and x["thread"] not in covered_reviewers]
+    text_reviews = len(rv)
+    rv.extend({"kind": str(d.get("review") or "(unknown)"), "mustFix": (d.get("must_count") or 0) > 0}
+              for d in structured if not d.get("failed") and keep(d["from"]))
     kinds: dict[str, int] = {}
     for x in rv:
         kinds[x["kind"]] = kinds.get(x["kind"], 0) + 1
@@ -355,6 +385,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
         "decisions": len(ev), "decisionsBy": why,
+        "observedOwnerActions": sum(1 for a in data.get("ownerActions", []) if lo <= a["at"] < hi and keep(a["thread"])),
+        "decisionBasis": "owner-facing events",
         "decisionsScope": {"work": len(ev_work), "orch": len(ev_orch), "stale": len(ev_stale)},
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
         "decisionsPerThread": rnd(len(ev) / n) if n else None,
@@ -363,8 +395,10 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "powerOfSwarm": rnd(swarm_pts / days) if (n or swarm_pts) else None,
         "swarmPoints": swarm_pts,
         "agentHours": rnd(hours, 1), "runs": len(rs),
-        "prsOpened": len(prs_o), "prsMerged": len(prs_m),
+        "prsOpened": len(prs_o), "prsMerged": len(canon_m) if data.get("canonicalMerges") else len(prs_m),
+        "prOpenBasis": "answer mentions", "prMergeBasis": "recorded merges" if data.get("canonicalMerges") else "answer mentions",
         "reviews": len(rv), "reviewsBy": kinds, "reviewsMustFix": sum(1 for x in rv if x["mustFix"]),
+        "reviewsFromAnswerText": text_reviews, "reviewConflicts": conflicts,
         "failovers": len(fo), "failoversBy": moves,
         "answersClicked": len(ans) - typed, "answersTyped": typed, "typedShare": rnd(typed / len(ans)) if ans else None,
     }

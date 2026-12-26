@@ -34,6 +34,7 @@ ACTIONS_MAX = 20
 FIELD_MAX = 400
 KINDS = ("research", "report", "review")
 START_APPROVAL = "Only the user or a verified supervisor can set start_when for a research follow-up"
+PREREQUISITES_PENDING = "Recorded prerequisites must finish before this research follow-up can start"
 
 # a title that is the research itself: "research: guardrails", "board: catalogue every way ...", "architecture review
 # of ...", "audit the ..."; a fix of the review gate ("fix review gate") is not one
@@ -317,3 +318,26 @@ def needs_start_approval(of: Any) -> bool:
         return False
     parent = store.state["threads"].get(src) or {}
     return bool(aid or parent.get("followups") or is_research(parent))
+
+
+def immediate_start_refusal(of: Any) -> str:
+    """Why a report action cannot start without direct approval. Under the lock."""
+    src, aid = _ref(of)
+    if not src:
+        return ""
+    threads = store.state["threads"]
+    parent = threads.get(src)
+    if parent is None:
+        return "The follow-up report is no longer available"
+    report = parent.get("followups") or {}
+    actions = {a.get("id"): a for a in report.get("actions") or []}
+    action = actions.get(aid)
+    if action is None:
+        if any(a.get("after") for a in actions.values()):
+            return "Name a recorded action in follow_up_of when the report has prerequisites"
+        return ""
+    for prerequisite in action.get("after") or []:
+        linked = (actions.get(prerequisite) or {}).get("thread")
+        if not linked or not finished(threads.get(linked) or {}):
+            return PREREQUISITES_PENDING
+    return ""

@@ -14,6 +14,7 @@ from statistics import median
 from typing import Any
 
 from . import generations, pricing, quality
+from . import engines
 
 Row = dict[str, Any]
 DAY = 86400
@@ -216,6 +217,16 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
         return
     try:
         from . import tokenstats, usage
+
+        def allocation(row: Row, use: dict[str, Row] | None) -> Row:
+            engine = str(row.get("engine") or "")
+            sources = {usage.price_source(engine, model, component) for model, component in (use or {}).items()}
+            parts = usage.price_parts(row, use)
+            fallback = sum(value for source, value in parts.items() if source in usage.FALLBACK_PRICES)
+            amount = None if sources & (usage.FALLBACK_PRICES | {"unpriced", "partial"}) else usage.known_price(parts)
+            return dict(usd=amount, basis="api" if amount is not None else "subscription_unpriced", engine=engine,
+                        priceSource=" + ".join(sorted(sources or parts.keys())), fallbackUSD=fallback if sources & usage.FALLBACK_PRICES else None,
+                        usageStatus="unreported" if usage.codex_unreported(row) or (not use and amount is None) else "reported")
         runs, _ = usage.load()
         resolved = usage.resolve_own_runs(runs)
         for rid, r in runs.items():
@@ -227,36 +238,10 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
             if r_at is None or r_at > at + 60:
                 continue
             _, use = resolved.get(rid, (None, None))
-            usd: float | None = None
-            price_source = "usage-ledger"
-            if use:
-                # A Codex or Antigravity model with no price of its own (a resumed Codex run's empty model key) is
-                # priced at the engine's default model, so one such run no longer blanks the cohort's cost.
-                priced_vals: list[float] = []
-                has_unpriced = False
-                for m, u in use.items():
-                    if isinstance(u.get("usd"), (int, float)):
-                        priced_vals.append(float(u["usd"]))
-                    elif any(u.get(k) for k in ("in", "cw", "out", "cr")):
-                        est, how = pricing.estimate_for(str(r.get("engine") or ""), str(m), *(int(u.get(k) or 0) for k in ("in", "cw", "out", "cr")))
-                        if est is None:
-                            has_unpriced = True
-                        else:
-                            priced_vals.append(est)
-                            if how == pricing.FALLBACK_SOURCE:
-                                price_source = "usage-ledger+" + how
-                if priced_vals and not has_unpriced:
-                    usd = round(sum(priced_vals), 6)
-            elif isinstance(r.get("spend"), (int, float)):
-                usd = round(float(r["spend"]), 6)
-            elif r.get("engine") == "pi" and isinstance(r.get("cost"), (int, float)):
-                usd = round(float(r["cost"]), 6)
-            priced = usd is not None
             emit_idempotent(
                 "allocation", f"{eid}:run:{rid}", min(r_at, at), "usage-ledger",
                 repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"run:{rid}", weight=1.0,
-                usd=usd, basis="api" if priced else "subscription_unpriced",
-                priceSource=price_source if priced else "", engine=str(r.get("engine") or ""),
+                **allocation(r, use),
             )
         _, _, uses = tokenstats._ledger()
         for idx, c in enumerate(uses):
@@ -269,15 +254,10 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
             if c_at > at + 60:
                 continue
             cid = str(c.get("callId") or f"helper-{idx}")
-            c_spend = c.get("spend")
-            c_usd = round(float(c_spend), 6) if isinstance(c_spend, (int, float)) else None
-            priced = c_usd is not None
             emit_idempotent(
                 "allocation", f"{eid}:call:{cid}", min(c_at, at), "usage-ledger",
                 repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"call:{cid}", weight=1.0,
-                usd=c_usd,
-                basis="api" if priced else "subscription_unpriced",
-                priceSource="usage-ledger" if priced else "", engine=str(c.get("engine") or ""),
+                **allocation(c, c.get("use")),
             )
     except Exception:
         global lost
@@ -296,7 +276,10 @@ def unique(rows: list[Row]) -> list[Row]:
             continue
         key = r["metric"], r["eventId"]
         if key not in latest or latest[key]["observedAt"] < r["observedAt"]:
-            latest[key] = r
+            previous = latest.get(key)
+            latest[key] = {**r, "at": min(previous["at"], r["at"])} if previous and r["metric"] == "green" else r
+        elif r["metric"] == "green" and r["at"] < latest[key]["at"]:
+            latest[key] = {**latest[key], "at": r["at"]}
     return sorted(latest.values(), key=lambda r: r["at"])
 
 
@@ -662,7 +645,10 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
         if not matched or (run.get("threadUuid") and run["threadUuid"] != matched.get("uuid")):
             exclusions["outsideSelectedThreads"] += 1
             continue
-        tier = (run.get("service_tier") or _saved_requested_tier(folder, run, rid)) if tier_source == "requested" else run.get("served_service_tier")
+        if tier_source == "requested":
+            tier = run.get("serviceTier") or run.get("service_tier") or _saved_requested_tier(folder, run, rid)
+        else:
+            tier = run.get("servedServiceTier") or run.get("served_service_tier")
         tier = tier if tier in _CYCLE_TIERS else "unreported"
         size = run.get("size")
         size = (size if run.get("sizeSource") == "triage" else f"estimated-{size}") if size in threads.SIZES else "unreported"
@@ -835,11 +821,8 @@ def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
 def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merges: dict[tuple[str, int], Row],
                  now: float) -> dict[str, Any]:
     mature = {k: r for k, r in merges.items() if r["at"] + DAY <= now}
-    # A merge the board recorded itself carries no "hotfixThrough" at all: nothing writes one later, so it was watched
-    # the whole time since the merge. An imported merge has the key (possibly empty) and states how far it was observed.
     covered = {k: r for k, r in mature.items()
-               if "hotfixThrough" not in r
-               or (number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY)}
+               if number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY}
     hit = {
         (r["repo"], r["pr"])
         for r in rows
@@ -856,6 +839,14 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     priced_allocs = 0
     unpriced_allocs = 0
     subscription_runs = 0
+    fallback = 0.0
+    clean_known = 0.0
+
+    def valid(r: Row) -> bool:
+        return (bool(r.get("callId")) and number(r.get("usd")) and number(r.get("weight")) and r["weight"] > 0
+                and math.isclose(weights[r["callId"]], 1) and r.get("basis") == "api" and bool(r.get("priceSource"))
+                and "fallback" not in r["priceSource"] and pricing.FALLBACK_SOURCE not in r["priceSource"]
+                and (r.get("engine") != engines.CODEX or r["priceSource"] != "usage-ledger"))
     for k, m in mature.items():
         lines = [r for r in costs if (r.get("repo"), r.get("pr")) == k and r["at"] <= m["at"]]
         if not lines or not m.get("allocationComplete"):
@@ -863,26 +854,25 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
         seen = set()
         for r in lines:
             call = r.get("callId")
+            if number(r.get("fallbackUSD")):
+                fallback += r["fallbackUSD"]
+            elif number(r.get("usd")) and r.get("engine") == engines.CODEX and (
+                    r.get("priceSource") == "usage-ledger" or pricing.FALLBACK_SOURCE in (r.get("priceSource") or "")):
+                fallback += r["usd"]
             if r.get("basis") == "subscription_unpriced":
                 subscription_runs += 1
                 unpriced_allocs += 1
                 missing += 1
                 continue
-            if (
-                not call
-                or call in seen
-                or not number(r.get("usd"))
-                or not number(r.get("weight"))
-                or weights[call] > 1
-                or r.get("basis") != "api"
-                or not r.get("priceSource")
-            ):
+            if call in seen or not valid(r):
                 unpriced_allocs += 1
                 missing += 1
                 continue
             seen.add(call)
             priced_allocs += 1
             known += r["usd"] * r["weight"]
+            if k in covered and k not in hit:
+                clean_known += r["usd"] * r["weight"]
     # Also compute known USD across ALL merges in window (including <24h pending merges) so live 24h merges stay visible.
     known_all = 0.0
     for k, m in merges.items():
@@ -891,7 +881,7 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
             if (r.get("repo"), r.get("pr")) != k or r["at"] > m["at"]:
                 continue
             call = r.get("callId")
-            if call and call not in seen_all and number(r.get("usd")) and number(r.get("weight")) and weights[call] <= 1 and r.get("basis") == "api" and r.get("priceSource"):
+            if call not in seen_all and valid(r):
                 seen_all.add(call)
                 known_all += r["usd"] * r["weight"]
     return {
@@ -901,6 +891,8 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
         "clean": clean,
         "known": round(known, 6),
         "knownAll": round(known_all, 6),
+        "fallback": round(fallback, 6),
+        "cleanKnown": round(clean_known, 6),
         "missing": missing,
         "pricedAllocations": priced_allocs,
         "unpricedAllocations": unpriced_allocs,
@@ -942,6 +934,9 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row
     mature = cohort["mature"]
     extra: dict[str, Any] = {
         "knownUSD": known,
+        "fallbackUSD": cohort["fallback"],
+        "knownUSDCleanMerges": cohort["cleanKnown"],
+        "knownCleanWorkCostPerCleanMerge": round(cohort["cleanKnown"] / clean, 4) if clean else None,
         "knownUSDAllMerges": cohort["knownAll"],
         "knownCostPerCleanMergedPR": round(known / clean, 4) if clean and known > 0 else None,
         "knownCostPerMergedPR": round(cohort["knownAll"] / len(merges), 4) if merges and cohort["knownAll"] > 0 else None,

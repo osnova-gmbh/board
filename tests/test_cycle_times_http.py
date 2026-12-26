@@ -115,12 +115,12 @@ print(json.dumps([e for e in events if e["display_id"] == sys.argv[3]]))
 from board import config, runs, usage
 for tier in ("ultrafast", "priority", ""):
     cfg = {"codex": "codex", "model": "work-model", "effort": "high", "tier": tier}
-    facts = runs.launch_facts(["python", "codex_runner.py", "run.json"], cfg, include_tier=True)
+    facts = runs.launch_facts(["python", "codex_runner.py", "run.json"], cfg)
     usage.record_start("T5", tier or "default", {"id": "T5", "size": "medium"}, **facts)
-facts = runs.launch_facts(["python", "codex_cloud_runner.py", "run.json"], {"model": "work-model"}, include_tier=True)
+facts = runs.launch_facts(["python", "codex_cloud_runner.py", "run.json"], {"model": "work-model"})
 usage.record_start("T5", "cloud", {"id": "T5", "cloud": True, "size": "medium"}, **facts)
 print(json.dumps(True))''')
-        starts = {r["run"]: r.get("service_tier") for r in self.records(self.data / "usage.jsonl") if r.get("thread") == "T5"}
+        starts = {r["run"]: r.get("serviceTier") for r in self.records(self.data / "usage.jsonl") if r.get("thread") == "T5"}
         self.assertEqual(starts, {"ultrafast": "ultrafast", "priority": "priority", "default": "normal", "cloud": None})
 
 
@@ -150,14 +150,14 @@ status.bind_pr(t, repo, 1, verified=True, state="CLOSED",
 print(json.dumps(t))''', json.dumps(first))
         runs = [
             {"ev": "start", "run": "one", "thread": "T5", "engine": "codex", "session": "same",
-             "service_tier": "ultrafast", "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 120},
+             "serviceTier": "ultrafast", "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 120},
             {"ev": "end", "run": "one", "end": BASE + 240, "tokens": 1000, "outcome": "answered",
              "use": {"model": {"in": 900, "cw": 0, "out": 100, "cr": 1000, "re": 40}}},
             {"ev": "start", "run": "two", "thread": "T5", "engine": "codex", "session": "same",
-             "service_tier": "ultrafast", "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 180},
+             "serviceTier": "ultrafast", "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 180},
             {"ev": "end", "run": "two", "end": BASE + 360, "tokens": 4000, "cum": True, "outcome": "failed",
              "use": {"model": {"in": 3700, "cw": 0, "out": 300, "cr": 3000, "re": 90}}},
-            {"ev": "start", "run": "three", "thread": "T6", "service_tier": "priority",
+            {"ev": "start", "run": "three", "thread": "T6", "serviceTier": "priority",
              "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 300},
             {"ev": "start", "run": "four", "thread": "T7", "kind": "work", "at": BASE + 300},
             {"ev": "start", "run": "helper", "thread": "T5", "kind": "review", "at": BASE + 300},
