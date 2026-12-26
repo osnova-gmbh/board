@@ -1233,7 +1233,7 @@ def _update_identity(revision: str, launch: str = "") -> str:
     ):
         raise ValueError("unexpected listener or Board instance")
     if info.get("saveProblem") is not False:
-        raise ValueError("state persistence is degraded or unknown")
+        raise ValueError("board.db may be unreadable: state persistence is degraded or unknown")
     pid, instance = info.get("pid"), info.get("instance")
     if type(pid) is not int or pid <= 0 or not isinstance(instance, str) or not re.fullmatch("[0-9a-f]{32}", instance):
         raise ValueError("unknown process identity")

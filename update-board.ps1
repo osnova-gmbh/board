@@ -65,7 +65,12 @@ function Start-Board($sha) {
   }
   for ($i = 0; $i -lt $tries; $i++) {
     Start-Sleep -Seconds 2
-    if ($child.HasExited) { break }
+    if ($child.HasExited) {
+      if ([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains $port) {
+        Fail "port reused after failed launch; refusing rollback"
+      }
+      return $false
+    }
     & $venv -I -c $cli $dir healthy $sha $token | Out-Null
     if ($LASTEXITCODE -eq 0 -and -not $child.HasExited) { return $true }
   }
