@@ -1453,10 +1453,10 @@ def has_non_empty_left(t: Thread, answer: str, summ: Summary | None = None) -> s
     """Hard guard 1: return remaining LEFT text, or '' only when LEFT is empty/nothing."""
     parsed = textrules.parse_summary(answer or "")
     report = assessments.report_only(t)
-    # The report is authoritative; cached thread fields may describe an older turn,
-    # and a review summary describes the reviewer, not the underlying work.
-    candidates = ([parsed["left"]] if "left" in parsed else
-                  [(summ or {})["left"]] if "left" in (summ or {}) else [t.get("left")])
+    # A review summary describes the reviewer, not the underlying work. The
+    # current work report takes precedence over it, but a non-empty thread LEFT
+    # remains a hard veto (it may record actual missing work).
+    candidates = ([parsed["left"]] if "left" in parsed else [(summ or {}).get("left")]) + [t.get("left")]
     for candidate in candidates:
         # a read-only report thread's scope notes and could-not-check disclosures name no open work
         left = _non_empty_left_value(textrules.left_without_scope_notes(str(candidate or "")) if report else candidate)

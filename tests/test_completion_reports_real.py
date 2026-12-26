@@ -32,7 +32,7 @@ class CompletionReports(StateCase):
 
     def test_completion_report_survives_repeated_round_and_sqlite_readback(self):
         t, msg = self.report()
-        t.update(left='write the assessment', handoff={'msg': 'older-report', 'item': 'repeat completion wording'},
+        t.update(left='No outstanding assessment work.', handoff={'msg': 'older-report', 'item': 'repeat completion wording'},
                  parked={'on': 'orchestrator'}, updated='2020-01-01T00:00:00Z')
         self.assertEqual(self.decide(t, msg), 'complete')
         self.assertNotIn('handoff', t)
@@ -58,18 +58,21 @@ class CompletionReports(StateCase):
                 self.assertEqual(self.textrules.lines_say_open(msg['answer']), '')
                 self.assertEqual(self.decide(t, msg), 'complete')
 
-    def test_completion_guard_uses_current_report_not_cached_or_review_left(self):
+    def test_completion_guard_uses_work_report_instead_of_review_summary(self):
         t, msg = self.report('nothing')
-        t['left'] = 'old missing report'
+        t['left'] = 'nothing'
         self.assertEqual(self.engine_decisions.has_non_empty_left(t, msg['answer'], {'left': 'review commentary'}), '')
         self.assertEqual(self.engine_decisions.has_non_empty_left(t, 'no closing fields', {'left': 'missing report'}), 'missing report')
-        self.assertEqual(self.engine_decisions.has_non_empty_left(t, 'no closing fields'), 'old missing report')
+        t['left'] = 'still need e2e test'
+        self.assertEqual(self.engine_decisions.has_non_empty_left(t, msg['answer']), 'still need e2e test')
+        self.assertEqual(self.engine_decisions.has_non_empty_left(t, 'no closing fields'), 'still need e2e test')
+        t['left'] = 'nothing'
         self.assertEqual(self.engine_decisions.has_non_empty_left(t, msg['answer'].replace('LEFT: nothing', 'LEFT: write report')), 'write report')
 
     def test_completion_negatives_and_qualified_remainders_stay_open(self):
         for left in ('No outstanding assessment work except citations.', 'Nothing within the original CLI task; tests still fail.',
                      'Nothing until the reviewer approves.', 'Nothing else; write the missing report.',
-                     'No outstanding operational evidence.', 'Nothing within the original CLI task, but release approval is pending.'):
+                     'No outstanding operational evidence.', 'Nothing for the original task.', 'Nothing within the initial task.', 'Nothing within the original CLI task, but release approval is pending.'):
             with self.subTest(left=left):
                 _, msg = self.report(left)
                 self.assertTrue(self.assessments.not_finished('T1', msg['answer']))
