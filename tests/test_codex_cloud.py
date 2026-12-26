@@ -186,6 +186,23 @@ class NativeProtocol(unittest.TestCase):
         for flag in ("--dangerously-bypass-approvals-and-sandbox", "-a", "-s", "--ephemeral"):
             self.assertNotIn(flag, args)
 
+    def test_cloud_commands_never_emit_local_config_or_profile_flags(self):
+        # The native codex-exec.exe --cloud client rejects -c and -p with rc=1.
+        for standalone, session, speed in itertools.product((False, True), ("", SID), ("normal", "fast")):
+            with self.subTest(standalone=standalone, session=session, speed=speed):
+                executable = "codex-exec.exe" if standalone else "codex"
+                cfg = {"codex": executable, "standalone": standalone, "session": session,
+                       "model": "gpt-6.1-sol", "environment": "saved_one", "effort": "high",
+                       "tier": "ultrafast", "service_tier": "ultrafast", "profile": "local-fast",
+                       "speed": speed, "default_speed": speed, "codex_speed": speed,
+                       "config": {"service_tier": "ultrafast"}}
+                args = relay.arguments(cfg)
+                prefix = [executable] if standalone else [executable, "exec"]
+                target = ["resume", SID] if session else ["--model", cfg["model"], "--env", cfg["environment"]]
+                self.assertEqual(args, [*prefix, "--cloud", "--json", "--skip-git-repo-check", *target, "-"])
+                for flag in ("-c", "-p", "--config", "--profile"):
+                    self.assertNotIn(flag, args)
+
     def test_cloud_thread_started_does_not_become_a_local_thread_started(self):
         event = relay.event_of(json.dumps({"type": "thread.started", "thread_id": SID}), {"model": "gpt-6.1-sol"})
         self.assertEqual((event["type"], event["provider"], event["session"]), ("board.cloud", "codex", SID))
