@@ -4,7 +4,10 @@ import os
 import pathlib
 import subprocess
 import sys
+import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 
@@ -40,7 +43,7 @@ class CloudInteraction(unittest.TestCase):
                     "message": "original", "run": self.run_id, "request_guard": str(self.path),
                     "stop_file": str(self.folder / "stop")}
 
-    def launch(self, event=None, error="", hang=True, ignore_interrupt=False):
+    def launch(self, event=None, error="", hang=True, ignore_interrupt=False, wait=3, delay=0):
         exe = self.folder / "codex"
         exe.write_text(f"""#!{sys.executable}
 import json, os, pathlib, signal, sys, time
@@ -52,6 +55,7 @@ def send(event):
     print(json.dumps(event), flush=True)
 send({{"type": "thread.started", "thread_id": {SID!r}}})
 send({{"type": "turn.started", "turn_id": "current"}})
+time.sleep({delay!r})
 if {event!r}:
     send({event!r})
 if {error!r}:
@@ -67,7 +71,7 @@ sys.exit(1)
             p = subprocess.Popen([sys.executable, "-I", config.RUNNERS / "codex_cloud_runner.py", launch],
                                  stdout=output, env=dict(os.environ, BOARD_DATA=str(config.DATA)))
         try:
-            rc = p.wait(timeout=3)
+            rc = p.wait(timeout=wait)
         except subprocess.TimeoutExpired:
             pathlib.Path(self.cfg["stop_file"]).touch()
             p.wait(timeout=10)
@@ -110,6 +114,35 @@ sys.exit(1)
 
     def test_input_required(self):
         self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause()
+
+    def test_busy_database_during_pause_is_retried(self):
+        db = config.DATA / "board.db"
+        locked = threading.Event()
+
+        def hold():
+            # Board saving: once the request is claimed, hold board.db's write lock past one busy timeout
+            end = time.time() + 15
+            while time.time() < end and '"pending": true' not in (self.log.read_text(encoding="utf-8")
+                                                                  if self.log.is_file() else ""):
+                time.sleep(0.05)
+            con = sqlite3.connect(db, timeout=5, isolation_level=None)
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                locked.set()
+                time.sleep(7)
+                con.rollback()
+            finally:
+                con.close()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        try:
+            self.launch({"type": "input_required", "question": "Which file?"}, wait=25, delay=1)
+        finally:
+            holder.join(timeout=30)
+        self.assertTrue(locked.is_set())
+        self.assertTrue([e for e in self.events if e["type"] == "board.pause-wait"])
         self.check_pause()
 
     def test_waiting_for_user(self):

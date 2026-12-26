@@ -175,8 +175,19 @@ def _pause(request: pathlib.Path | None, cfg: dict[str, Any], session: str, ques
         raise ValueError("invalid cloud thread identity")
     if request is not None:
         run_id = str(cfg["run"])
-        if not cloudturns.release_guard(cfg["thread"], run_id, state="paused", reason="interactive-input",
-                                        expected_run=run_id, expected_version=cloudturns.guard_version(request)):
+        # A board.db write lock (Board saving) is retried as the claim is; a mismatch is never retried.
+        for attempt in range(4):
+            try:
+                released = cloudturns.release_guard(cfg["thread"], run_id, state="paused", reason="interactive-input",
+                                                    expected_run=run_id,
+                                                    expected_version=cloudturns.guard_version(request))
+                break
+            except OSError as exc:
+                if attempt == 3 or not _busy(exc):
+                    raise
+                emit({"type": "board.pause-wait", "attempt": attempt + 1})
+                time.sleep(0.25 * (attempt + 1))
+        if not released:
             raise OSError("the paused cloud request no longer matches this run")
     note = f"Codex Cloud paused. Open thread {session} in an interactive client to answer or approve the request."
     if question:
