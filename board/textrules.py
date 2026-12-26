@@ -383,7 +383,20 @@ _NOTHING = (r"(?i)^\W*(nothing|none|n/?a|-|no(\s+(more|further|remaining|open|ou
             r"(\s+(is|more|else|left|open|required|remaining|remains|further|needed|pending|outstanding|to do))*"
             r"(\s+(for|in|on|within)\s+(this\s+|the\s+)?"
             rf"(?:(?:whole\s+)?(?:{_WORK_KIND})?|original\s+{_WORK_KIND})(thread|task|goal|work|t\d+))?")
-NOTHING_LEFT = re.compile(_NOTHING + r"\W*$")
+# A scope note must be a complete statement. Free-form text after "nothing" can still contain required work.
+_OUT_OF_SCOPE = r"out[- ]of[- ](?:scope|(?:this|the) scope)"
+_SCOPE_SUBJECT = (r"(?:(?!(?:and|or|but|except|unless|until|still|not|never|needs?|must|required|pending|requires?)\b)"
+                  r"[\w/-]+\s+){1,8}")
+_LEFT_SCOPE_NOTE = (
+    rf"(?:{_SCOPE_SUBJECT}(?:is|are|was|were)\s+(?:unrelated(?: to (?:this|the) (?:task|scope|goal|change|work|thread))?"
+    rf"|{_OUT_OF_SCOPE}|outside (?:this|the) (?:task|scope|goal|change|work|thread))"
+    rf"|{_OUT_OF_SCOPE}(?:\s+(?:items?|changes?|checks?|tests?|fixtures?|work)\s+"
+    r"(?:noted|listed|mentioned|documented)\s+(?:above|elsewhere|separately))?)"
+)
+NOTHING_LEFT = re.compile(
+    _NOTHING + r"\W*$|(?i:^\W*(?:nothing|none)\b\s*"
+    rf"(?:\(\s*{_LEFT_SCOPE_NOTE}[.!]?\s*\)|[;,:—–]\s*{_LEFT_SCOPE_NOTE})[.!\s*]*$)"
+)
 # the same after a label in a sentence, where "Needs you: nothing right now." is nothing too. "Unproven: nothing was
 # built or run" is not: it names what is unproven.
 NOTHING_NAMED = re.compile(_NOTHING + r"(\s+(from|for) you)?(\s+((right\s+)?now|for now|yet|currently|so far|today|"
@@ -1020,8 +1033,10 @@ def asks_in_prose(answer: str) -> str:
 
 
 def is_none(x: str | None) -> bool:
-    """'nothing', 'none', '-' or empty: the agent has nothing for the user."""
-    return bool(re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", x or ""))
+    """'nothing', 'none', 'no action required', '-' or empty: the agent has nothing for the user."""
+    text = (x or "").strip()
+    return bool(re.match(r"(?i)^(nothing|none|no decision|-|$)", text)
+                or re.fullmatch(r"(?i)no\s+(?:further\s+)?(?:user\s+)?action\s+(?:is\s+)?(?:required|needed)[.!]*", text))
 
 
 DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|ASK|WAITS FOR|WAIT ON|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
