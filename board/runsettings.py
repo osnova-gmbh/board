@@ -78,6 +78,7 @@ def catalog() -> list[dict[str, Any]]:
            [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("test_workers", "Runs", "Test workers (pytest -n for local checks)", "int", config.TEST_WORKERS, min=1, max=64),
+        _s("local_free_mb_min", "Runs", "Free memory floor for a new local run (MB)", "int", config.LOCAL_FREE_MB_MIN, min=0, max=1048576),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
