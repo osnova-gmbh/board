@@ -119,15 +119,22 @@ def expected_stamp() -> str:
     return h.hexdigest()
 
 
+def binary_digest(binary: pathlib.Path) -> str:
+    with binary.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def is_installed(root: pathlib.Path = ROOT) -> bool:
-    """True when the standalone codex-exec binary is installed and matches any recorded build stamp."""
+    """Reuse only a regular client matching both build inputs and recorded content."""
     destination = root.resolve() / ".cloud-clients" / CLIENT_NAME
-    if destination.is_symlink() or not destination.is_file():
-        return False
     stamp = destination.with_suffix(".stamp")
-    if stamp.is_file():
-        return stamp.read_text(encoding="utf-8", errors="replace").strip() == expected_stamp()
-    return True
+    try:
+        if any(path.is_symlink() or not path.is_file() for path in (destination, stamp)):
+            return False
+        inputs, _, digest = stamp.read_bytes().strip().partition(b" ")
+        return inputs == expected_stamp().encode() and digest == binary_digest(destination).encode()
+    except OSError:
+        return False
 
 
 def ensure_installed(
@@ -170,8 +177,11 @@ def ensure_installed(
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_suffix(".installing")
         shutil.copy2(binary, temporary)
+        digest = binary_digest(temporary)
         temporary.replace(destination)
-        destination.with_suffix(".stamp").write_text(stamp + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as record:
+            record.write(f"{stamp} {digest}\n".encode())
+        pathlib.Path(record.name).replace(destination.with_suffix(".stamp"))
         failed.unlink(missing_ok=True)
         return {"ok": True, "status": "installed", "path": str(destination)}
     except BaseException as exc:

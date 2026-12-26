@@ -203,7 +203,7 @@ class Queue(unittest.TestCase):
         self.assertIn("scripts/test_shard.py", shard_cmd)
         self.assertIn("--total 3", shard_cmd)
         self.assertIn("--run", shard_cmd)
-        self.assertIn("pytest-xdist", shard_cmd)
+        self.assertIn("uv run --locked", shard_cmd)
         self.assertIn("-n auto", shard_cmd)
         self.assertIn("--dist loadfile", shard_cmd)
         self.assertIn("--no-loadscope-reorder", shard_cmd)
@@ -236,13 +236,13 @@ class Queue(unittest.TestCase):
         self.assertIn("scripts/test_shard.py", win_smoke_cmd)
         self.assertIn("--windows-smoke", win_smoke_cmd)
         self.assertIn("--run", win_smoke_cmd)
-        self.assertIn("pytest-xdist", win_smoke_cmd)
+        self.assertIn("uv run --locked", win_smoke_cmd)
         self.assertIn("-n auto", win_smoke_cmd)
         self.assertIn("--dist loadfile", win_smoke_cmd)
         self.assertIn("--no-loadscope-reorder", win_smoke_cmd)
 
         ui_gate_cmd = "\n".join(str(step.get("run", "")) for step in doc["jobs"]["ui-gate"]["steps"])
-        self.assertIn("pytest-xdist", ui_gate_cmd)
+        self.assertIn("uv run --locked", ui_gate_cmd)
         self.assertIn("-n auto", ui_gate_cmd)
 
         # Real shard script partitions every non-browser test file disjointly in LPT order and lists valid smoke files.
@@ -391,6 +391,25 @@ class Queue(unittest.TestCase):
         if conftest_mod is None:
             import tests.conftest as conftest_mod
         self.assertEqual(conftest_mod._SLOW_FILE_RANK, expected_rank)
+
+    def test_locked_project_checks(self):
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        self.assertIn("uv lock --check", workflow)
+        self.assertIn("uv run --locked --python 3.11 ruff check .", workflow)
+        runs = [line for line in workflow.splitlines() if "uv run " in line and "--no-project" not in line]
+        self.assertGreaterEqual(len(runs), 8)
+        for line in runs:
+            self.assertIn("uv run --locked ", line)
+            self.assertNotIn("--with ", line)
+        self.assertIn('"pytest-xdist', (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    def test_dependency_changes_select_windows_smoke(self):
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        before_flag = workflow.split('echo "windows=true"', 1)[0]
+        pattern = before_flag.rsplit("grep -zEq '", 1)[1].split("'", 1)[0]
+        for path in ("pyproject.toml", "uv.lock"):
+            self.assertRegex(path, pattern)
+            self.assertNotRegex(path + ".bak", pattern)
 
     def test_configuration(self) -> None:
         self.assertEqual(mergequeue.mode_for(REPO), "direct")
