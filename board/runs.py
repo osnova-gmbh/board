@@ -144,7 +144,7 @@ def launch(tid, msg, args, cwd, prompt=None):
             gate = agents.codex_gate(tid, run_id)
             args = [*args[:2], *gate["args"], *args[2:]]
             env.update(gate["env"])
-        facts = launch_facts(args)
+        facts = launch_facts(args, include_tier=True)
         p = spawn(args, cwd, log_path, env, prompt)
         started = time.time()
     except (OSError, RuntimeError) as e:
@@ -176,7 +176,7 @@ def launch(tid, msg, args, cwd, prompt=None):
 RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py")
 
 
-def launch_facts(args, cfg=None):
+def launch_facts(args, cfg=None, *, include_tier=False):
     """A run's engine, model and effort, as the agent's own command line says (a review may run on another engine than
     its thread). A runner (steer_runner.py, codex_runner.py, cloud_runner.py) has the agent's command line, or its
     model and effort, in its run.json (cfg; read from the runner's arguments when not given). A cloud session runs on
@@ -197,7 +197,7 @@ def launch_facts(args, cfg=None):
         return {"engine": engines.ANTIGRAVITY, "model": str((cfg or {}).get("model") or ""),
                 "effort": str((cfg or {}).get("effort") or "")}
     facts = usage.facts_of(args, cfg)
-    if facts["engine"] == engines.CODEX:
+    if include_tier and facts["engine"] == engines.CODEX:
         if runner == "codex_runner.py" and cfg is not None and "tier" in cfg:
             facts["service_tier"] = str(cfg["tier"] or "normal")
         elif not runner:
@@ -775,7 +775,7 @@ def _start_run(tid, msg):
             raise RuntimeError(why)
         # Claude Code's limit for one tool call is set far out for every tool of the run. How long a permission card
         # waits is the bridge's own clock (perm_mcp.py, BOARD_CARD_WAIT; agents.mcp_config keeps Claude Code out of it)
-        facts = launch_facts(args)
+        facts = launch_facts(args, include_tier=True)
         extra = {"codex_config": plan.codex_config} if engine == engines.CODEX and plan.codex_config else {}
         p = spawn(args, t["cwd"], log_path, env, prompt, **extra)
         started = time.time()

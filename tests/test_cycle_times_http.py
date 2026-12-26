@@ -80,6 +80,19 @@ class LifecycleDispatch(DecisionAdmission):
         self.assertEqual((saved[relayed]["entryChannel"], saved[relayed]["requestedBy"]), ("supervisor-relay", f"supervisor:{via}"))
         self.assertEqual((saved[intake]["entryChannel"], saved[intake]["requestedBy"]), ("orch-intake", "orchestrator"))
 
+    def test_usage_start_records_only_a_known_requested_service_tier(self):
+        self.evaluate('''
+from board import config, runs, usage
+for tier in ("ultrafast", "priority", ""):
+    cfg = {"codex": "codex", "model": "work-model", "effort": "high", "tier": tier}
+    facts = runs.launch_facts(["python", "codex_runner.py", "run.json"], cfg, include_tier=True)
+    usage.record_start("T5", tier or "default", {"id": "T5", "size": "medium"}, **facts)
+facts = runs.launch_facts(["python", "codex_cloud_runner.py", "run.json"], {"model": "work-model"}, include_tier=True)
+usage.record_start("T5", "cloud", {"id": "T5", "cloud": True, "size": "medium"}, **facts)
+print(json.dumps(True))''')
+        starts = {r["run"]: r.get("service_tier") for r in self.records(self.data / "usage.jsonl") if r.get("thread") == "T5"}
+        self.assertEqual(starts, {"ultrafast": "ultrafast", "priority": "priority", "default": "normal", "cloud": None})
+
 
 class CycleReports(HTTPBoard):
     def prepare_seed(self, seed):

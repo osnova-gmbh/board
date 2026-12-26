@@ -73,7 +73,10 @@ def close(tid: str, t: Row, route: str, human: bool, actor: str = "", *, rejecte
     t["closedAt"] = at
     if accepted:
         t["acceptedAt"] = at
-    if t.get("outcome") != "merged":
+    pr = t.get("pr") or {}
+    if t.get("outcome") == "merged" or (not t.get("outcome") and pr.get("verified") and pr.get("state") == "MERGED"):
+        t["outcome"] = "merged"
+    else:
         t["outcome"] = "rejected" if rejected else "closed"
         if rejected:
             t["rejectedAt"] = at
