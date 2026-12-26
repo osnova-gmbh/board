@@ -375,7 +375,9 @@ class OldBackups(unittest.TestCase):
         set_time(link, time.time() - 90 * DAY)
         ctx = self.r.ctx({})
         if os.utime not in os.supports_follow_symlinks:
-            # Windows can't age a link itself: the PC's clock is a year ahead instead, so the link is old there too
+            # Windows can't age a link itself: it is as new as the files, and the newest few always stay. So the PC's
+            # clock is a year ahead (the link is old too) and none is kept for the rank to decide.
+            ctx = self.r.ctx({}, backupsKeep=0)
             ctx.host = LaterHost(365 * DAY)
         res = diskjobs.old_backups(ctx, dry=False)
         self.assertFalse(folder.exists())
