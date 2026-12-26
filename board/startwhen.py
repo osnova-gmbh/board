@@ -728,7 +728,7 @@ def _merge_rule(pr: str) -> bool:
 
 def pr_holds(c: dict[str, Any], info: dict[str, Any]) -> bool:
     """A pull request condition holds by gh's answer."""
-    return {"green": info["checks"] == "green", "closed": info["state"] == "CLOSED",
+    return {"green": info["checks"] == "green" and info["state"] != "CLOSED", "closed": info["state"] == "CLOSED",
             "failed": info["checks"] == "failed"}.get(c.get("is") or "", info["state"] == "MERGED")
 
 

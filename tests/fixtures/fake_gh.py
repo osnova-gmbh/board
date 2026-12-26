@@ -89,6 +89,18 @@ if args[:2] == ["pr", "comment"]:
         json.dump(state, handle)
     print(url)
     raise SystemExit(0)
+if args[:2] == ["api", "-i"] and args[2].startswith("repos/osnova-gmbh/board/pulls/"):
+    pr = state["pr"]
+    print("HTTP/2 200 OK")
+    print()
+    reply({"state": pr["state"].lower(), "merged": pr["state"] == "MERGED", "head": {"sha": pr["headRefOid"]}})
+if args[:2] == ["api", "-i"] and args[2].startswith(f"repos/osnova-gmbh/board/commits/{state['pr']['headRefOid']}/"):
+    print("HTTP/2 200 OK")
+    print()
+    if "/check-runs?" in args[2]:
+        reply({"check_runs": state["pr"]["statusCheckRollup"]})
+    if "/status?" in args[2]:
+        reply({"statuses": []})
 if args[:2] == ["api", "-i"] and len(args) > 2 and args[2] == "repos/osnova-gmbh/board":
     # `gh api -i`: the HTTP status line and headers, a blank line, then the body (no ETag: nothing is cached).
     # Written as bytes, as gh writes them: print() on Windows would turn each \r\n into \r\r\n, which the board's
