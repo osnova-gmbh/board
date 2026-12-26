@@ -491,7 +491,8 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
             },
         },
         "messages": [
-            {"id": "m1", "thread": "T01", "text": "work", "at": "2026-12-16T12:00:00Z", "state": "running", "startedAt": "2026-12-16T12:00:00Z"},
+            {"id": "m1", "thread": "T01", "text": "work", "at": "2026-12-16T12:00:00Z", "state": "running",
+             "startedAt": "2026-12-16T12:00:00Z", "providerAt": ""},
             {"id": "m2", "thread": "T02", "text": "done", "at": "2026-12-16T12:00:00Z", "state": "answered",
              "answer": "Done.\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"},
         ],
@@ -505,6 +506,8 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         BOARD_NO_BROWSER="1",
         BOARD_SELF_UPDATE="0",
         BOARD_SESSION="restart-sess",
+        BOARD_WATCH_EVERY_S="0.2",
+        BOARD_STALL_QUIET_S="30",
         BOARD_SETTINGS=str(settings),
         CODEX_WINDOWS_REGISTERED_CORE="1",
         CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY="OpenAI.Codex_2p2nqsd0c76g0",
@@ -535,6 +538,9 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         # Original process must exit cleanly and replacement must come up on the same port.
         assert proc.wait(timeout=20) == 0
         _wait_port_open(port, timeout=20.0)
+        # Give the replacement's watchdog a tick. The old start time is not a last-output time.
+        time.sleep(0.6)
+        assert survivor.poll() is None, "the watchdog stopped an attached run with no saved last-output time"
         # Allow the re-attached survivor to emit its final result now that the restarted server is up.
         release.write_text("go", encoding="utf-8")
 

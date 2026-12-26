@@ -658,6 +658,8 @@ def _start_run(tid, msg):
     why = continuity.over_cap(str(t.get("engine") or ""), str(t.get("reviewOf") or tid))
     if why:
         with store.lock:
+            if _closed_to(t, msg):
+                return
             msg.update(state="failed", answer=why, answeredAt=store.now())
             t.update(run="idle", status="need", needs=why, updated=store.now())
         store.save_and_push()
@@ -1133,11 +1135,14 @@ def slept_through(last: float, t: float, every: float | None = None) -> tuple[fl
     return (late if late > SLEEP_GAP else 0.0), t
 
 
-def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep, wall=time.time):
+def watch_run(tid, msg, pid, log_path, act, now=time.monotonic, sleep=time.sleep, wall=time.time, *, resume=False):
     """The run's watchdog (see above). Returns what it did: "stalled", "lingered" or "" when the run ended by itself."""
     progress = 0
-    since = store.ts(msg.get("providerAt") or msg.get("startedAt"))
-    quiet_from = now() - (max(0.0, wall() - since) if since else 0.0)
+    since = store.ts(msg.get("providerAt"))
+    if not since and not resume:
+        since = store.ts(msg.get("startedAt"))
+    # An attached run's start time cannot establish when it last produced output.
+    quiet_from = now() - (max(0.0, wall() - since) if since > 0 else 0.0)
     last = now()
     while not act.done:
         sleep(WATCH_EVERY)
@@ -1261,7 +1266,7 @@ def read_run(tid, msg, pid, log_path, resume=False):
     watch = steer.ReplyWatch()                           # replies to the messages steered into this run
     act = RunActivity()
     act.gate_file = gate_file_of(tid, log_path) or None
-    threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), daemon=True).start()
+    threading.Thread(target=watch_run, args=(tid, msg, pid, log_path, act), kwargs={"resume": resume}, daemon=True).start()
     try:
         _read_run(tid, msg, pid, log_path, act, watch, resume)
     finally:
