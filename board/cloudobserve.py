@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, store, summaries, textrules, winverify
+from . import cloud, cloudmerge, cloudturns, config, delivery, engines, store, summaries, textrules, winverify
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -349,7 +349,7 @@ def _finish_observed(tid: str) -> bool:
     """Dispatch a persisted answer's follow-up work after collection and release of any hold."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        if (not t or not t.get("cloud") or cloud.provider(t) != "codex" or not t.get("cloudObservedPending")
+        if (not t or not t.get("cloud") or cloud.provider(t) != engines.CODEX or not t.get("cloudObservedPending")
                 or t.get("hold") or t.get("held")
                 or tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or cloudturns.has_guard(tid)):
             return False
