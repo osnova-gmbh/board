@@ -12,13 +12,13 @@ import unittest
 from typing import ClassVar
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-followups-test-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import agents, config, decider, decisions, events, followups, prompts, runs, store, summaries, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
 ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")

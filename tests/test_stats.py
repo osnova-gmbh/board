@@ -15,13 +15,13 @@ import unittest
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-stats-test-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, payload, stats, store, threads, usage, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 DAY = 86400
 NOW = time.mktime((2026, 12, 11, 12, 0, 0, 0, 0, -1))
