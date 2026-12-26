@@ -26,6 +26,7 @@ import time
 from typing import Any
 
 from . import config, quality, statscache, stats, store, textrules, tokenstats, usage
+from . import engines
 
 BASELINES = "baselines"
 KINDS = ("work", "review", "orchestrator", "probe")     # and "engine": the decision engine's calls
@@ -274,7 +275,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
             continue
         _, use = resolved[rid]
         for m, amount in ((m, usage.known_price(usage.price_parts(r, {m: u}))) for m, u in use.items()) if use else (
-                (r.get("spendBy") or {}).items() if r.get("engine") != "codex" else ()):
+                (r.get("spendBy") or {}).items() if r.get("engine") != engines.CODEX else ()):
             if amount is not None:
                 spend_model[m] = spend_model.get(m, 0.0) + float(amount)
     total["spendByModel"] = {m: round(v, 2) for m, v in sorted(spend_model.items(), key=lambda x: -x[1])}

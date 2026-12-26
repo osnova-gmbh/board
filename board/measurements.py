@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import generations, pricing, quality
+from . import engines
 
 Row = dict[str, Any]
 DAY = 86400
@@ -401,7 +402,7 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
         return (bool(r.get("callId")) and number(r.get("usd")) and number(r.get("weight")) and r["weight"] > 0
                 and math.isclose(weights[r["callId"]], 1) and r.get("basis") == "api" and bool(r.get("priceSource"))
                 and "fallback" not in r["priceSource"] and pricing.FALLBACK_SOURCE not in r["priceSource"]
-                and (r.get("engine") != "codex" or r["priceSource"] != "usage-ledger"))
+                and (r.get("engine") != engines.CODEX or r["priceSource"] != "usage-ledger"))
     for k, m in mature.items():
         lines = [r for r in costs if (r.get("repo"), r.get("pr")) == k and r["at"] <= m["at"]]
         if not lines or not m.get("allocationComplete"):
@@ -411,7 +412,7 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
             call = r.get("callId")
             if number(r.get("fallbackUSD")):
                 fallback += r["fallbackUSD"]
-            elif number(r.get("usd")) and r.get("engine") == "codex" and (
+            elif number(r.get("usd")) and r.get("engine") == engines.CODEX and (
                     r.get("priceSource") == "usage-ledger" or pricing.FALLBACK_SOURCE in (r.get("priceSource") or "")):
                 fallback += r["usd"]
             if r.get("basis") == "subscription_unpriced":
