@@ -12,8 +12,9 @@ import sys
 from typing import Any
 
 from .. import agents, config
-from .base import RunContext, RunPlan
+from .base import RunContext, RunPlan, kill_child_tree
 from .caps import CAPS
+from .text import usage_limit_at
 from . import wording
 from .wording import SIGNATURES as _WORDING
 
@@ -73,11 +74,10 @@ class Codex:
         exe = agents.find_codex()
         if config.refused_exe(exe):
             return False
-        from ..runs import kill_tree
         with subprocess.Popen([exe, "app-server"], cwd=config.HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=config.clean_env(strip_session=True),
                               start_new_session=os.name != "nt") as server:
-            timer = threading.Timer(20, kill_tree, args=(server,))
+            timer = threading.Timer(20, kill_child_tree, args=(server,))
             timer.start()
             try:
                 def send(packet: dict[str, Any]) -> None:
@@ -110,7 +110,7 @@ class Codex:
                 try:
                     server.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    kill_tree(server)
+                    kill_child_tree(server)
 
     def plan_compact(self, tid: str, t: dict[str, Any], run_id: str, prompt: str) -> RunPlan:
         """Codex's own compaction in the thread's session (the app-server's thread/compact), with the board's prompt."""
@@ -130,7 +130,7 @@ class Codex:
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
             summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's): read-only sandbox. Returns (final text, info)."""
-        from .. import textrules, usage      # (here: these import the board's runs, which import the drivers)
+        from .. import usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}",
                 "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
@@ -162,7 +162,7 @@ class Codex:
             if not final:
                 # no reply: say why if Codex did (the account's usage limit, or its exit code)
                 tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
-                limit = textrules.usage_limit_at(tail)
+                limit = usage_limit_at(tail)
                 if limit or wording.SAYS_USAGE_LIMIT.search(tail):
                     info["usage_limit"], info["error"] = limit or "unknown time", "usage limit"
                 elif r.returncode:

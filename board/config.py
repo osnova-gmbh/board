@@ -14,6 +14,8 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from .engines import git as _engine_git
+
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
 # a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
 # console that its own children share, and every program the board starts gets it unless the call chose flags itself.
@@ -562,13 +564,7 @@ def refused_exe(exe: str) -> str:
         return (f"{exe} is a .cmd/.bat script, which the board won't start (cmd.exe would read the message as commands). "
                 "Install the program's .exe, or set BOARD_CLAUDE to it.")
     return ""
-# every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv).
-# --no-optional-locks: "git status" otherwise takes index.lock to save its refreshed index. Killed by a time limit or a
-# board stop meanwhile, it leaves the empty lock behind, and every later commit in that folder fails.
-GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
-            "-c", "diff.external=", "-c", "core.pager=cat", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
-            "-c", "gpg.program=false", "-c", "core.sshCommand=false", "-c", "credential.helper=", "--no-pager",
-            "--no-optional-locks"]
+GIT_SAFE = list(_engine_git.GIT_SAFE)   # one list, defined in engines/git.py (see the options there)
 
 
 NO_FAST = '{"fastMode": false}'   # never fast mode on board runs: it bills extra credits beyond the subscription (user, 3 Dec)

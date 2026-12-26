@@ -11,6 +11,7 @@ from typing import Any
 from .. import agents, config
 from .base import RunContext, RunPlan
 from . import gate as launcher
+from .git import GIT_SAFE
 from .caps import CAPS
 from .wording import SIGNATURES as _WORDING
 
@@ -107,7 +108,7 @@ def git_dirs(cwd: str) -> list[str]:
     if not cwd or not pathlib.Path(cwd).is_dir():
         return []
     try:
-        r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, "rev-parse", "--absolute-git-dir", "--git-common-dir"],
+        r = subprocess.run(["git", "-C", cwd, *GIT_SAFE, "rev-parse", "--absolute-git-dir", "--git-common-dir"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
     except (OSError, subprocess.SubprocessError):
         return []
