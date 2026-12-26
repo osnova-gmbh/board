@@ -339,7 +339,7 @@ class CloudMerge(CloudMergeCase):
         from board import pr_sweep
         raw = {"number": number, "headRefName": branch, "headRefOid": str(number % 10) * 40, "baseRefName": base,
                "isDraft": False, "isCrossRepository": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-               "updatedAt": "2026-12-22T09:00:00Z", "statusCheckRollup": []}
+               "updatedAt": self.store.now(), "statusCheckRollup": []}
         pr = {"raw": raw, "number": number, "branch": branch, "draft": False, "fork": False, "head": raw["headRefOid"],
               "url": f"https://github.com/{self.REPO}/pull/{number}", "checks": []}
         w = {"threads": [owner] if owner else [], "prs": {}, "branches": {branch: owner} if owner else {},
