@@ -271,11 +271,36 @@ class Callers(Base):
         self.gh.answers["run list"] = [{"status": "completed", "conclusion": "failure", "event": "push"}]
         self.assertEqual(selfupdate.main_checks("c" * 40), "red", "a re-run that failed is seen within a minute")
 
+    def _pull(self, state="open", merged=False):
+        sha = "a" * 40
+        self.gh.rest[f"repos/{REPO}/pulls/8"] = ({"state": state, "merged": merged, "head": {"sha": sha}}, '"pr"')
+        return f"repos/{REPO}/commits/{sha}"
+
+    def test_pull_checks_combine_runs_and_commit_statuses_at_the_head(self):
+        commit = self._pull()
+        self.gh.rest[f"{commit}/check-runs?per_page=100"] = ({"check_runs": [{"conclusion": "success"}]}, '"run"')
+        path = f"{commit}/status?per_page=100"
+        for state, expected in (("pending", "pending"), ("failure", "failed"), ("success", "green")):
+            self.gh.rest[path] = ({"statuses": [{"context": "build", "state": state}]}, f'"{state}"')
+            self.assertEqual(startwhen.pr_info(f"{REPO}#8"), {"state": "OPEN", "checks": expected, "nochecks": False})
+        self.assertEqual(ghcalls.stats()["lastHour"]["startwhen"], {"rest": 5, "rest-304": 4})
+
+    def test_pull_without_checks_requires_both_empty_responses(self):
+        commit = self._pull("closed")
+        self.gh.rest[f"{commit}/check-runs?per_page=100"] = ({"check_runs": []}, '"runs"')
+        path = f"{commit}/status?per_page=100"
+        self.gh.rest[path] = ({"statuses": []}, '"empty"')
+        self.assertEqual(startwhen.pr_info(f"{REPO}#8"), {"state": "CLOSED", "checks": "pending", "nochecks": True})
+        self.gh.rest[path] = (None, '"invalid"')
+        self.assertIsNone(startwhen.pr_info(f"{REPO}#8"))
+
     def test_the_batch_report_counts_as_its_own_caller(self):
         from board import batches
-        self.gh.answers["pr view"] = {"state": "MERGED", "statusCheckRollup": []}
+        commit = self._pull("closed", merged=True)
+        self.gh.rest[f"{commit}/check-runs?per_page=100"] = ({"check_runs": []}, '"runs"')
+        self.gh.rest[f"{commit}/status?per_page=100"] = ({"statuses": []}, '"empty"')
         self.assertEqual(batches.pr_state(f"{REPO}#8"), "MERGED")
-        self.assertEqual(ghcalls.stats()["lastHour"]["batches"], {"graphql": 1})
+        self.assertEqual(ghcalls.stats()["lastHour"]["batches"], {"rest": 3})
         self.gh.left, self.gh.gql_left = 10, 10
         ghcalls.reset()
         self.assertIsNone(batches.pr_state(f"{REPO}#9"), "a poller: waits while GitHub's limit is low")
