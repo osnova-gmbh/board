@@ -91,6 +91,40 @@ def test_checks_workflow_path_filters_and_cost_optimizations(
     assert ("pydantic=true" in out) is want_pydantic
 
 
+def _assert_checks_uv_caches(checks: dict[str, Any]) -> None:
+    # The locked project installs invalidate on uv.lock. The isolated compatibility
+    # sweep keeps its explicit Pydantic versions; its cache uses the same lock anchor.
+    dependency_inputs = {
+        "lint": "uv.lock",
+        "ui-gate": "uv.lock",
+        "pydantic-compat": "uv.lock",
+        "tests-unit": "uv.lock",
+        "tests-ubuntu-shard": "uv.lock",
+        "tests-windows": "uv.lock",
+    }
+    uv_steps = {
+        name: [step for step in job.get("steps", [])
+               if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")]
+        for name, job in checks["jobs"].items()
+    }
+    assert {name for name, steps in uv_steps.items() if steps} == set(dependency_inputs)
+    for name, dependency_input in dependency_inputs.items():
+        for step in uv_steps[name]:
+            assert step.get("with", {}).get("enable-cache") is True, name
+            assert step.get("with", {}).get("cache-dependency-glob") == dependency_input, f"{name} cache-dependency-glob"
+
+
+@pytest.mark.parametrize("job_name", ["lint", "ui-gate", "pydantic-compat", "tests-unit", "tests-ubuntu-shard", "tests-windows"])
+def test_checks_uv_cache_rejects_incorrect_dependency_input(tmp_path: pathlib.Path, job_name: str) -> None:
+    checks = yaml.safe_load((ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8"))
+    step = next(s for s in checks["jobs"][job_name]["steps"] if str(s.get("uses", "")).startswith("astral-sh/setup-uv@"))
+    step["with"]["cache-dependency-glob"] = "pyproject.toml"
+    fixture = tmp_path / "checks.yml"
+    fixture.write_text(yaml.safe_dump(checks), encoding="utf-8")
+    with pytest.raises(AssertionError, match=f"{job_name} cache-dependency-glob"):
+        _assert_checks_uv_caches(yaml.safe_load(fixture.read_text(encoding="utf-8")))
+
+
 def test_ci_workflow_batching_caching_and_nightly_wiring() -> None:
     checks = yaml.safe_load((ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8"))
     nightly = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-fuzz-mutation.yml").read_text(encoding="utf-8"))
@@ -108,14 +142,7 @@ def test_ci_workflow_batching_caching_and_nightly_wiring() -> None:
     # Every checks.yml job sets timeout-minutes; uv and Playwright caches are enabled; artifacts have bounded retention.
     for job_name, job in checks["jobs"].items():
         assert isinstance(job.get("timeout-minutes"), int), f"{job_name} missing timeout-minutes"
-    uv_steps = [
-        step for job in checks["jobs"].values() for step in job.get("steps", [])
-        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
-    ]
-    assert len(uv_steps) >= 5
-    for step in uv_steps:
-        assert step.get("with", {}).get("enable-cache") is True
-        assert step.get("with", {}).get("cache-dependency-glob") == "pyproject.toml"
+    _assert_checks_uv_caches(checks)
     ui_steps = checks["jobs"]["ui-gate"]["steps"]
     assert any(
         str(s.get("uses", "")).startswith("actions/cache@") and "~/.cache/ms-playwright" in str(s.get("with", {}).get("path", ""))
