@@ -160,10 +160,10 @@ class Reconnect(unittest.TestCase):
             self.assertEqual(before["messages"][0]["answer"], "local watcher ended")
             self.assertEqual(before["messages"][1]["answer"], "finished")
             cloudobserve.observe(self.tid, "client")
-        # Follow-up processing can update the message view after its guard retires.
-        from board.db import message_content
-        self.assertEqual([message_content(m) for m in store.load()["messages"]],
-                         [message_content(m) for m in before["messages"]])
+        # Summary scheduling begins only after the guard retires.
+        self.assertNotIn("summarizing", before["messages"][1])
+        before["messages"][1]["summarizing"] = True
+        self.assertEqual(store.load()["messages"], before["messages"])
         self.assertFalse(cloudturns.has_guard(self.tid))
 
     def test_observe_never_claims_an_unrelated_active_turn(self):

@@ -289,12 +289,10 @@ def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
             if msg.get("state") == "answered" and msg.get("observedRun") != info["run"]:
                 if msg.get("answer") != answer:
                     return
+                _clear_wait_banner(t)
                 if not held:
-                    t.pop("observingCloud", None)
-                    if str(t.get("needs") or "").startswith((cloudturns.WAIT, "Observing active Codex Cloud turn", "Cloud request already collected/retired")):
-                        t["needs"] = ""
                     t["updated"] = store.now()
-                    store.save_and_push()
+                store.save_and_push()
                 msg = None
             elif msg.get("state") == "answered" and msg.get("observedRun") == info["run"]:
                 if msg.get("answer") != answer:
@@ -330,8 +328,14 @@ def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
     _finish_observed(tid)
 
 
-def _record_answer(t, msg, record, answer):
+def _clear_wait_banner(t):
     t.pop("observingCloud", None)
+    if str(t.get("needs") or "").startswith((*_WAIT_PREFIXES, "Observing active Codex Cloud turn")):
+        t["needs"] = ""
+
+
+def _record_answer(t, msg, record, answer):
+    _clear_wait_banner(t)
     t.update(observedRun=msg["observedRun"], cloudObservedPending=msg["id"])
     if not t.get("hold"):
         summary = textrules.parse_summary(answer)
@@ -353,8 +357,7 @@ def _finish_observed(tid: str) -> bool:
         msg = next((m for m in store.state["messages"] if m.get("thread") == tid and m.get("id") == mid), None)
         if (msg and msg.get("state") == "answered" and msg.get("answer") and not msg.get("review")
                 and msg.get("observedRun") == t.get("observedRun")):
-            if str(t.get("needs") or "").startswith((*_WAIT_PREFIXES, "Observing active Codex Cloud turn")):
-                t["needs"] = ""
+            _clear_wait_banner(t)
             if not winverify.handle(tid, msg):
                 cloudmerge.handle(tid, msg)
             if not msg.get("summary") and not msg.get("summarizing"):

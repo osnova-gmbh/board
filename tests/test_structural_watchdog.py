@@ -445,7 +445,8 @@ def test_held_cloud_observe_collects_exact_history_and_defers_followup(
         queued = dict(msg, id="next", text="A different instruction")
         store.state["messages"].extend([msg, queued])
         holds.put(tid, t, "wait for release", {holder!r}, stop={not tombstone!r})
-        hold_fields = {{key: t[key] for key in ("hold", "options", "needs", "status")}}
+        hold_fields = {{key: t[key] for key in ("hold", "options", "status")}}
+        t.update(needs=cloudturns.WAIT, observingCloud=True)
         path = cloudturns.claim(dict(thread=tid, message="original", run="run-held", session="native",
                                      request_guard=str(cloudturns.guard(tid))))
         cloudturns.receipt(path, client_message="exact-client", watcher_pid={DEAD_PID})
@@ -477,12 +478,14 @@ def test_held_cloud_observe_collects_exact_history_and_defers_followup(
             history(session, client_id, status)
             assert msg["state"] == "queued", msg
             assert cloudturns.has_guard(tid) == {not tombstone!r}
+            assert t["needs"] == cloudturns.WAIT and t["observingCloud"]
         history("native", "exact-client", "completed")
         assert msg["state"] == "answered" and msg["observedRun"] == "run-held", msg
         assert cloudturns.collected_receipt(tid, "original")["status"] == "completed"
         assert not cloudturns.has_guard(tid)
         for key, value in hold_fields.items():
             assert t[key] == value, t
+        assert t["needs"] == "" and not t.get("observingCloud")
         assert t["cloudObservedPending"] == msg["id"]
         assert not msg.get("winVerifyAsked") and not msg.get("mergeAsked") and not msg.get("summarizing")
         runs.start_run(tid, queued)

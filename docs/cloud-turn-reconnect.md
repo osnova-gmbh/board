@@ -13,7 +13,8 @@ ID when acknowledgement was lost. Board persists the recovered answer before ret
 History probes use closed stdin and can run from Board's folder if the original worktree is missing.
 
 On a user or orchestrator hold, Board can save a completed answer with an exact session and turn or
-client-message match for the current run. It preserves the hold, its controls and the queued instructions.
+client-message match for the current run. It clears the unresolved-request banner and preserves the hold,
+its controls and the queued instructions.
 Queued native Codex Cloud turns stay queued until the hold is lifted.
 Prompt-text similarity and older receipts without a turn or client-message ID cannot recover a held answer.
 The observer leaves unknown and refused requests guarded while held. Windows verification and merge handling
