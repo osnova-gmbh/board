@@ -19,11 +19,20 @@ class ClosedRows(FullBoard):
             th[tid]['status'] = 'done'
         th['T5'].pop('hold')
         th['T5']['status'] = 'done'
+        th['D1']['slotWait'] = {'msg': 'old', 'since': OLD}
+        th['D4']['slotWait'] = {'msg': 'old4', 'since': OLD}
+        th['U']['status'] = 'done'
         th['H']['hold'] = {'by': 'user', 'why': 'owner holds the review', 'stop': True}
         msgs.append({'id': 'old', 'thread': 'D1', 'state': 'queued', 'principal': 'board', 'text': 'old automatic notice', 'at': OLD})
+        msgs.extend({'id': mid, 'thread': 'D1', 'state': 'queued', 'principal': principal, 'text': text, 'at': OLD}
+                    for mid, principal, text in [('ci', 'orchestrator', 'old CI watch'),
+                                                 ('review', 'thread:R1', 'old review notice'),
+                                                 ('cloud', 'board', 'old cloud event')])
+        msgs.append({'id': 'old2', 'thread': 'D2', 'state': 'queued', 'principal': 'board', 'text': 'old wait wake', 'at': OLD})
         msgs.append({'id': 'held1', 'thread': 'D3', 'state': 'held', 'principal': 'board', 'text': 'held notice', 'at': OLD})
         msgs.append({'id': 'del1', 'thread': 'D3', 'state': 'deleted', 'principal': 'board', 'text': 'deleted notice', 'at': OLD})
-        msgs.append({'id': 'order', 'thread': 'D4', 'state': 'queued', 'principal': 'supervisor:claude-desktop', 'text': 'relayed supervisor order', 'at': OLD})
+        msgs.append({'id': 'old4', 'thread': 'D4', 'state': 'queued', 'principal': 'board', 'text': 'old watch notice', 'at': OLD})
+        msgs.append({'id': 'order', 'thread': 'D4', 'state': 'queued', 'principal': 'supervisor:codex', 'text': 'relayed supervisor order', 'at': OLD})
         msgs.append({'id': 'own', 'thread': 'U', 'state': 'queued', 'principal': 'user', 'text': 'owner input', 'at': OLD})
         msgs.append({'id': 'rev', 'thread': 'H', 'state': 'queued', 'principal': 'board', 'text': 'held review', 'at': OLD})
         seed['permissions'].append({'id': 'perm1', 'thread': 'P', 'state': 'waiting', 'tool': 'Bash', 'step': 'ls', 'at': OLD})
@@ -60,10 +69,12 @@ class ClosedRows(FullBoard):
         self.assertGreaterEqual(counts['done'], 2)
         by_id = {m['id']: m for m in self.snapshot()['messages']}
         self.assertEqual((by_id['old']['state'], by_id['held1']['state'], by_id['del1']['state']), ('queued', 'held', 'deleted'))
+        self.assertTrue(all(by_id[mid]['state'] == 'queued' for mid in ('ci', 'review', 'cloud')))
         self.assertEqual(by_id['rev']['state'], 'queued')            # the owner's hold keeps the review queued
         saved = self.snapshot()['threads']
         self.assertEqual(saved['H']['hold']['by'], 'user')
         self.assertTrue(all(saved[t]['status'] == 'done' for t in ('T5', 'D1', 'D2', 'D3')))
+        self.assertNotIn('slotWait', saved['D1'])
 
     def test_genuine_owner_input_on_a_closed_row_still_starts_and_reopens_it(self):
         self.settle()
@@ -75,6 +86,9 @@ class ClosedRows(FullBoard):
         self.until(self.snapshot, lambda snap: {m['id']: m for m in snap['messages']}['order']['state'] != 'queued')
         by_id = {m['id']: m for m in self.snapshot()['messages']}
         self.assertEqual(by_id['old']['state'], 'queued')            # the old notice in a closed row never started
+        self.assertTrue(by_id['order'].get('startedAt'))
+        self.assertEqual(by_id['old4']['state'], 'stopped')
+        self.assertFalse(by_id['old4'].get('startedAt'))
 
     def test_closed_idle_rows_hold_and_permission_stay_put_across_restart(self):
         self.settle()
@@ -92,6 +106,9 @@ class ClosedRows(FullBoard):
         self.addCleanup(self.request, '/api/stop', {'thread': 'D2'})
         tabs = self.until(self.tabs, lambda t: t['D2'] == 'working')
         self.assertEqual(tabs['T5'], 'done')
+        by_id = {m['id']: m for m in self.snapshot()['messages']}
+        self.assertEqual(by_id['old2']['state'], 'stopped')
+        self.assertFalse(by_id['old2'].get('startedAt'))
         self.until(lambda: (self.tabs(), self.counts()), lambda pair: pair[1]['working'] == sum(1 for v in pair[0].values() if v == 'working'))
         self.request('/api/stop', {'thread': 'D2'})
         # a stop asks the run softly and ends it by force after 20 s: on a loaded runner that, and the board seeing the
@@ -116,16 +133,29 @@ class RelayReopenOnAClosedBoard(FullBoard):
 
     extra_env: ClassVar[dict[str, str]] = {'BOARD_SWEEP_AFTER_S': '1'}      # the queue sweep looks after a second of quiet, not twenty
 
-    def relay(self, tid):
+    def relay(self, tid, text=None):
         import subprocess
         import sys
         argv = [sys.executable, '-B', '-I', str(ROOT / 'scripts' / 'relay.py'), '--port', str(self.port),
-                '--data', str(self.data), '--via', 'codex', 'reopen', tid]
+                '--data', str(self.data), '--via', 'codex']
+        argv.extend(['reopen', tid] if text is None else ['send', tid, text])
         result = subprocess.run(argv, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=45)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def provider_started(self):
         return (self.data / 'provider' / 'calls.jsonl').exists()
+
+    def test_signed_supervisor_send_reopens_and_delivers_its_order_before_an_old_notice(self):
+        order = 'Follow this instruction from the supervisor'
+        self.relay('T7', order)
+
+        def messages():
+            return {m['text']: m for m in self.snapshot()['messages'] if m['thread'] == 'T7'}
+
+        delivered = self.until(messages, lambda ms: ms.get(order, {}).get('state') == 'answered')
+        self.assertEqual(delivered[order]['principal'], 'supervisor:codex')
+        self.assertEqual(delivered['old automatic notice']['state'], 'stopped')
+        self.assertFalse(delivered['old automatic notice'].get('startedAt'))
 
     def test_reopening_one_closed_card_leaves_its_neighbours_and_the_hold_alone_and_starts_nothing(self):
         before = self.snapshot()

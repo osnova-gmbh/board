@@ -198,5 +198,6 @@ class ServerRestart(FullBoard):
         self.assertFalse(self.evaluate('from board import peers; '
                                       'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid))
         self.assertTrue(list(logs.glob('board-server-*.log')), 'the restart wrote no log of its own')
-        self.request('/api/threads/rename', {'thread': 'T5', 'title': 'written after a restart past a held log'})
-        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'written after a restart past a held log')
+        title = 'written after a restart past a held log'
+        self.request('/api/threads/rename', {'thread': 'T5', 'title': title})
+        self.until(self.snapshot, lambda state: state['threads']['T5']['title'] == title)
