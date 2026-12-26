@@ -475,7 +475,7 @@ def _cycle_episodes(bodies: list[tuple[str, str]], events: list[Row], as_of: flo
 def _saved_requested_tier(folder: Path, run: Row, run_id: str) -> str:
     """Only a launch's own saved configuration can fill a historical tier gap."""
     tid = run.get("thread")
-    if run.get("engine") != "codex" or run.get("where") != "local" or not isinstance(tid, str):
+    if run.get("engine") != engines.CODEX or run.get("where") != "local" or not isinstance(tid, str):
         return ""
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*", tid) or not re.fullmatch(r"[0-9a-f]{8}", run_id):
         return ""
