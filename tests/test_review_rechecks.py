@@ -34,7 +34,7 @@ def git(repo, *a):
 
 def new_repo(name):
     repo = TMP / name
-    repo.mkdir()
+    repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
@@ -200,6 +200,38 @@ class InAWorktree(Base):
         g = reviewgate.gate("T2", other)
         self.assertEqual(set(g), {"assessment"}, g)
         self.assertIn("is T1's", g["assessment"]["why"])
+
+
+class FolderNames(Base):
+    """Confidential data by a folder's name: the project's own folder and its repository's count, the folders above it
+    (a home, temp or work folder) never do: a test run's random temp folder named ...iban... asked for a security review."""
+
+    def worktree_in(self, name):
+        repo = new_repo(name)
+        wt = repo / ".worktrees" / "feature"
+        git(repo, "worktree", "add", "-q", "-b", "feat/x", str(wt))
+        (wt / "app.py").write_text(lines(20), encoding="utf-8")
+        git(wt, "add", ".")
+        git(wt, "commit", "-q", "-m", "feature")
+        t = self.thread(cwd=str(repo))
+        store.state["messages"].append({"id": "m0", "thread": "T1", "text": "Build it in .worktrees/feature.", "at": stamp(),
+                                        "state": "answered", "answer": "Started in .worktrees/feature.\nDONE: x"})
+        self.answered()
+        return reviewgate.assess("T1", t)
+
+    def test_a_folder_above_the_project_is_no_confidential_data(self):
+        a = self.worktree_in(f"tmp-x7iban2q/gdpr-kunde-client_data/repo{time.time_ns()}")
+        self.assertTrue(a["where"].endswith(".worktrees/feature"), a["where"])
+        self.assertEqual((a["risks"], a["reviews"]), ([], []))
+
+    def test_a_customer_repository_is_confidential_data_in_its_worktrees_too(self):
+        a = self.worktree_in(f"kunden-rechnungen{time.time_ns()}")
+        self.assertEqual(a["risks"], ["confidential-data"])
+        self.assertIn(("security", "deep"), a["reviews"])
+
+    def test_each_folder_of_a_measurement_counts_by_its_own_name(self):
+        self.assertEqual(reviewgate.folder_names("/tmp/iban/repo/.worktrees/feature, C:\\work\\kunde\\invoices, PR #12"),
+                         ["feature", "repo", "invoices", "PR #12"])
 
 
 class OwnWork(Base):

@@ -129,6 +129,20 @@ _RISK_RE = [(rid, what, re.compile(p, re.I), re.compile(c, re.I)) for rid, what,
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--\s|<!--|\"\"\"|''')")
 
 
+def folder_names(where: str) -> list[str]:
+    """The names a measured folder goes by: its own, and for a worktree (repo/.worktrees/name) its repository's. Never
+    the folders above: a home, temp or work folder's name (such as a user folder or a random /tmp/...-iban.../ folder) says
+    nothing about the data in this one. `where` may list several folders, joined by ", "."""
+    out = []
+    for part in where.split(", "):
+        bits = [b for b in part.replace("\\", "/").split("/") if b]
+        if bits:
+            out.append(bits[-1])
+        if len(bits) >= 3 and bits[-2] == ".worktrees":
+            out.append(bits[-3])
+    return out
+
+
 def risks(d: dict[str, Any]) -> list[tuple[str, str]]:
     """The risk categories a measured change touches: [(category, what matched)], at most one per category: by the
     paths of code files and their added lines (never comment lines); tests and documents never count."""
@@ -138,13 +152,13 @@ def risks(d: dict[str, Any]) -> list[tuple[str, str]]:
         by = {"": d.get("added") or ""} if any(is_code(p) for p in paths) else {}
     code = "\n".join(ln for p, text in by.items() if is_code(p) for ln in str(text).splitlines() if not COMMENT.match(ln))
     out = []
-    folder = str(d.get("where") or "").replace("\\", "/")
+    folders = folder_names(str(d.get("where") or ""))
     code_paths = [p for p in paths if is_code(p)]
     data_paths = [p for p in paths if not is_doc_or_test(p)]          # data files too: they may hold customer data
     for rid, _, pre, cre in _RISK_RE:
         # paths of code only (a test or a document about a risk is none); for confidential data also data files and
-        # the folder's own name: an invoice or customer folder holds such data
-        where = [*data_paths, *([folder] if folder else [])] if rid == "confidential-data" else code_paths
+        # the folder's own name (and its repository's): an invoice or customer folder holds such data
+        where = [*data_paths, *folders] if rid == "confidential-data" else code_paths
         hit = next((p for p in where if pre.search(p)), None)
         m = None if hit else cre.search(code)
         if hit:
