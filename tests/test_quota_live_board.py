@@ -125,8 +125,14 @@ class LiveYellowRed(unittest.TestCase):
         _, msgs = self.req(f"/api/messages?thread={tid}")
         self.assertEqual(msgs["messages"][0]["state"], "answered")      # the turn ended; it was not cut off
         _, q = self.req("/api/quota")
-        self.assertEqual(q["accounts"][ENGINE]["level"], "red")
-        self.assertEqual(round(q["accounts"][ENGINE]["windows"]["five_hour"]["used"]), 97)
+        reading = q["accounts"][ENGINE]
+        self.assertEqual(reading["level"], "red")
+        self.assertEqual(round(reading["windows"]["five_hour"]["used"]), 97)
+        self.assertEqual(reading["nextExpectedReset"], reading["windows"]["five_hour"]["resets"])
+        self.assertEqual(reading["resetSource"], "live")
+        self.assertAlmostEqual(reading["hoursToReset"], 3, places=1)
+        self.assertAlmostEqual(reading["unusedPct"], 3)
+        self.assertFalse(reading["burnSoon"])
         _, st = self.req("/api/state")
         t = st["threads"][tid]
         self.assertEqual(t["failovers"][0]["kind"], "red")
