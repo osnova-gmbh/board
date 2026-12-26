@@ -33,6 +33,20 @@ class ReplacementCompletion(HTTPBoard):
 args=sys.argv[1:]
 with pathlib.Path(RECORDS).open(encoding="utf-8") as f: rows=json.load(f)
 with pathlib.Path(CALLS).open("a",encoding="utf-8") as f: f.write(json.dumps(args)+"\\n")
+if args[:2]==["api","-i"]:
+    path=args[2]
+    print("HTTP/2 200 OK")
+    print()
+    if "/pulls/" in path:
+        row=rows[path.split("/")[-1]]
+        print(json.dumps({"state":row["state"].lower(),"merged":row["state"]=="MERGED","head":{"sha":row["headRefOid"]}}))
+    elif "/check-runs?" in path:
+        row=next(r for r in rows.values() if "/commits/"+r["headRefOid"]+"/" in path)
+        print(json.dumps({"check_runs":row["statusCheckRollup"]}))
+    elif "/status?" in path:
+        print(json.dumps({"statuses":[]}))
+    else: raise SystemExit(2)
+    raise SystemExit(0)
 if args[:2]!=["pr","view"]: raise SystemExit(2)
 row=rows.get(args[2])
 if row is None: raise SystemExit(1)
@@ -78,7 +92,7 @@ print(json.dumps(check("T5",t,report)))''',
             self.assertGreater(db.execute("SELECT count(*) FROM messages").fetchone()[0], 0)
         calls = [json.loads(line) for line in self.calls.read_text(encoding="utf-8").splitlines()]
         self.assertTrue(any("comments" in args[-1] for args in calls))
-        self.assertTrue(all(args[:2] == ["pr", "view"] for args in calls))
+        self.assertTrue(all(args[:2] in (["pr", "view"], ["api", "-i"]) for args in calls))
 
     def test_reports_and_untrusted_or_ambiguous_intent_cannot_allow_closed_work(self):
         for text, principal in (

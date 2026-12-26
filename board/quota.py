@@ -10,7 +10,8 @@ it (docs/research/quota-telemetry-throttling.md, section 7, phases 1, 3 and 4).
                            (about 95 %, or rejected). A window whose reset has passed counts no more
   route(engine, kind)      the engine a NEW thread or review goes to: the given one unless it is Yellow or Red and an
                            engine of the owner's order for that kind is greener; never "none" (total work never slows:
-                           when every engine is Yellow, the work still starts)
+                           when every engine is Yellow, the work still starts). With expiring-quota preference enabled,
+                           eligible Green subscriptions with spare allowance are ordered by their next reset.
   prefer(candidates)       the same for a list of review candidates: the greenest ones, in their order
   red_handover(tid, t)     at a turn boundary (the run just answered) a thread on a Red engine moves to the next engine
                            of the owner's order that is not Red: work in progress committed on its branch, a
@@ -31,7 +32,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, cloud, config, continuity, engines, ownbranches, store
+from . import agents, cloud, config, continuity, engines, ownbranches, reset_schedule, store
 from .shapes import Thread
 
 YELLOW, RED = 80.0, 95.0
@@ -165,13 +166,16 @@ def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
         box[key] = row
 
 
+def _active(acc: str) -> bool:
+    with store.lock:
+        return any(continuity.account(str(t.get("cloudProvider") or t.get("engine"))) == acc
+                   and t.get("run") == "running" for t in store.state["threads"].values())
+
+
 def freshness(acc: str) -> int:
     if acc == engines.CLAUDE:
         return 1800
-    with store.lock:
-        active = any(continuity.account(str(t.get("cloudProvider") or t.get("engine"))) == acc
-                     and t.get("run") == "running" for t in store.state["threads"].values())
-    return 300 if active else 900
+    return 300 if _active(acc) else 900
 
 
 def see(engine: str, ev: Any, source: str = "stream") -> int:
@@ -209,7 +213,9 @@ def codex_session(path: str) -> list[dict[str, Any]]:
 def windows(engine: str, now: float | None = None) -> dict[str, dict[str, Any]]:
     """The account's windows that still count (their reset hasn't passed). Under the lock."""
     now = time.time() if now is None else now
-    box = (store.state.get("quota") or {}).get(continuity.account(engine)) or {}
+    acc = continuity.account(engine)
+    box = _readings(acc)
+    max_age = freshness(acc) if box else 0
     live: dict[str, dict[str, Any]] = {}
     for name, w in box.items():
         if not isinstance(w, dict):
@@ -218,7 +224,7 @@ def windows(engine: str, now: float | None = None) -> dict[str, dict[str, Any]]:
         if r and now >= r + MARGIN_SECS:
             continue                               # the window reset: what it said is over
         age = now - continuity._secs(str(w.get("at", "")))
-        stale = age > freshness(continuity.account(engine))
+        stale = age > max_age
         item = dict(w, stale=stale, confidence="stale" if stale else "measured")
         if stale:
             item.pop("pctPerHour", None)
@@ -227,39 +233,75 @@ def windows(engine: str, now: float | None = None) -> dict[str, dict[str, Any]]:
     return live
 
 
-def level(engine: str, now: float | None = None) -> str:
-    """green, yellow or red for the engine's account, from its most used window."""
-    y, r = thresholds()
+def _readings(account: str) -> dict[str, dict[str, Any]]:
+    return (store.state.get("quota") or {}).get(account) or {}
+
+
+def _window_rank(w: dict[str, Any], yellow: float, red: float) -> int:
+    used = _num(w.get("used"))
+    status = w.get("status")
+    if status == "rejected" or (used is not None and used >= red):
+        return 2
+    return int(status == "allowed_warning" or (used is not None and used >= yellow))
+
+
+def _level(account: str, current: dict[str, dict[str, Any]], y: float, r: float) -> str:
     worst = 0
-    for w in windows(engine, now).values():
-        used = _num(w.get("used"))
-        status = str(w.get("status") or "")
-        lv = 0
-        if used is not None:
-            lv = 2 if used >= r else 1 if used >= y else 0
-        if status == "allowed_warning":
-            lv = max(lv, 1)
-        elif status == "rejected":
-            lv = 2
+    for w in current.values():
+        lv = _window_rank(w, y, r)
         if w.get("stale"):
-            lv = min(lv, 1) if continuity.account(engine) == engines.CLAUDE and w.get("resets") else 0
+            lv = min(lv, 1) if account == engines.CLAUDE and w.get("resets") else 0
         worst = max(worst, lv)
     return LEVELS[worst]
 
 
+def level(engine: str, now: float | None = None) -> str:
+    """green, yellow or red for the engine's account, from its most used window."""
+    return _level(continuity.account(engine), windows(engine, now), *thresholds())
+
+
 def rank(engine: str, now: float | None = None) -> int:
     lv = LEVELS.index(level(engine, now))
-    return 3 if continuity.is_out(engine) else lv
+    return 3 if continuity.is_out(engine, continuity._stamp(now) if now is not None else None) else lv
+
+
+def _reset_facts(account: str, now: float, settings: dict[str, Any], current: dict[str, dict[str, Any]],
+                 level_: str) -> dict[str, Any]:
+    live = reset_schedule.reported_resets(_readings(account))
+    reset = reset_schedule.next_expected_reset(account, now, settings=settings, live=live)
+    expected = _epoch(reset.stamp)
+    used = None
+    for row in current.values():
+        stamp = _epoch(row.get("resets"))
+        if row.get("stale") or (stamp and stamp <= now):
+            continue
+        if reset.source == "live" and stamp != expected:
+            continue
+        value = _num(row.get("used"))
+        if value is not None:
+            used = value if used is None else max(used, value)
+    unused = 100 - used if used is not None else None
+    burn = (account not in continuity.PAID_LAST and level_ == "green" and unused is not None and unused >= 25
+            and reset.hours is not None and 0 < reset.hours <= reset_schedule.burn_hours(settings))
+    return {"nextExpectedReset": reset.stamp, "resetSource": reset.source, "hoursToReset": reset.hours,
+            "unusedPct": unused, "burnSoon": burn}
+
+
+def _burn_time(engine: str, now: float, settings: dict[str, Any]) -> float:
+    with store.lock:
+        facts = _reset_facts(continuity.account(engine), now, settings, windows(engine, now), "green")
+    return float(facts["hoursToReset"]) if facts["burnSoon"] else math.inf
 
 
 def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "", *, remote: bool = False) -> str:
-    """The engine new work goes to: `engine` while it is green; else the first engine of the owner's order for `kind`
-    (after it, then from the start) that is greener, can run here, isn't out and is within its cost cap. `engine`
-    itself when none is greener: the work never waits for a reset because of Yellow."""
+    """Keep the greenest eligible engine in the configured order, optionally preferring a Green account about to reset."""
     if not on() or not engine:
         return engine
-    mine = rank(engine)
-    if mine == 0:
+    settings = continuity.settings()
+    prefer_burn = settings.get("prefer_expiring_quota") is True
+    now = time.time()
+    mine = rank(engine, now)
+    if mine == 0 and not prefer_burn:
         return engine
     o = continuity.order(kind)
     if engine not in o:
@@ -267,6 +309,7 @@ def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "
     at = o.index(engine)
     ro = agents.read_only(t) if t is not None else False
     best, best_rank = engine, mine
+    best_burn = _burn_time(engine, now, settings) if prefer_burn and mine == 0 else math.inf
     for e in continuity.paid_last(o[at + 1:] + o[:at]):
         if e == engine or continuity.account(e) == continuity.account(engine):
             continue
@@ -276,11 +319,15 @@ def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "
             continue
         if t is not None and continuity.model_unavailable(e, continuity.model_for(e, t)):
             continue
-        r = rank(e)
+        r = rank(e, now)
         if r < best_rank:
             best, best_rank = e, r
-            if r == 0:
+            if r == 0 and not prefer_burn:
                 break
+        if r == 0 and prefer_burn:
+            burn = _burn_time(e, now, settings)
+            if burn < best_burn:
+                best, best_burn = e, burn
     return best
 
 
@@ -678,71 +725,150 @@ def probe_openrouter() -> list[dict[str, Any]]:
              "remainingUsd": left, "limitUsd": limit, "resets": _epoch(data.get("limit_reset"))}]
 
 
+def probe_claude() -> list[dict[str, Any]]:
+    """One read-only turn in an empty folder, collecting only its reported quota windows."""
+    from . import usage
+    from .engines.claude import ENGINE
+
+    if ENGINE.missing():
+        raise ValueError("Claude is unavailable")
+    model = agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5"
+    args = ENGINE.summary_args(config.claude_in(model), "low")
+    args[args.index("--output-format") + 1] = "stream-json"
+    args.append("--verbose")
+    facts = usage.facts_of(args)
+    with tempfile.TemporaryDirectory() as cwd:
+        call = usage.record_call("probe", facts, cwd)
+        try:
+            proc = subprocess.run(args, cwd=cwd, input="Reply with the single word OK.", capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=20, check=True,
+                                  env=config.clean_env(strip_session=True))
+            report: dict[str, Any] = {}
+            measured: dict[str, dict[str, Any]] = {}
+            for line in proc.stdout.splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                for row in samples(ev):
+                    measured[row["window"]] = row
+                if isinstance(ev, dict) and ev.get("type") == "result":
+                    report = ev
+            spent = usage.TokenCount(fresh=True)
+            spent.see(report)
+            if spent.fields().get("use"):
+                usage.record_call_use("probe", facts, spent, call_id=call)
+            if report.get("is_error") or report.get("subtype") != "success" or not report.get("result"):
+                raise ValueError("Claude did not answer the reset check")
+            if not spent.fields().get("use"):
+                usage.record_call_end(call, "probe", facts, outcome="empty")
+        except Exception as exc:
+            usage.record_call_end(call, "probe", facts, reason=type(exc).__name__)
+            raise
+    return list(measured.values())
+
+
 _health: dict[str, dict[str, Any]] = {}
 
 
-def tick() -> None:
+def tick(now: float | None = None) -> None:
     """Single flight via orch.dispatch_watches. Never perform I/O under store.lock."""
-    if not on() or continuity.settings().get("quota_probes") is False:
+    settings = continuity.settings()
+    if not on() or settings.get("quota_probes") is False:
         return
-    for engine, probe in ((engines.CODEX, probe_codex), (engines.ANTIGRAVITY, probe_agy), (engines.PI, probe_openrouter)):
-        if engine == engines.PI and continuity.settings().get("probe_openrouter") is not True:
+    normal = reset_schedule.probe_minutes(settings) or reset_schedule.PROBE_MINUTES
+    for engine, probe in ((engines.CLAUDE, probe_claude), (engines.CODEX, probe_codex),
+                          (engines.ANTIGRAVITY, probe_agy), (engines.PI, probe_openrouter)):
+        if engine == engines.PI and settings.get("probe_openrouter") is not True:
             continue
+        now_s = time.time() if now is None else now
         with store.lock:
+            before = dict(_readings(engine))
+            live = reset_schedule.reported_resets(before)
+            near = reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live)
+            every = reset_schedule.near_probe_minutes(settings) if near else normal
             last = _health.get(engine, {})
-            if time.time() < last.get("retryAt", 0):
+            if "lastProbeAt" in last and now_s - last["lastProbeAt"] < every * 60:
                 continue
-            current = windows(engine)
-            if current and all(not row["stale"] for row in current.values()):
-                continue
-            before = dict(store.state.get("quota", {}).get(engine, {}))
+            expired = {}
+            if engine == engines.CLAUDE:
+                if (settings.get("probe_claude") is False or _active(engine)
+                        or continuity.is_out(engine, continuity._stamp(now_s))):
+                    continue
+                y, r = thresholds()
+                expired = {name: row for name, row in before.items() if isinstance(row, dict)
+                           and 0 < _epoch(row.get("resets")) <= now_s and _window_rank(row, y, r)}
+                if not expired and not reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live, include_live=False):
+                    continue
+            elif not near:
+                current = windows(engine, now_s)
+                if current and all(not row["stale"] for row in current.values()):
+                    continue
+            attempt = {"lastProbeAt": now_s, "retryAt": now_s + every * 60}
+            _health[engine] = {**last, **attempt}
         try:
             got = probe()
-            if not got:
+            if not got and engine != engines.CLAUDE:
                 raise ValueError("no usage windows")
             with store.lock:
-                if before != store.state.get("quota", {}).get(engine, {}):
-                    continue  # a live reading won the race
-                record(engine, got, "probe")
-                _health[engine] = {"consecutiveFailures": 0, "retryAt": time.time() + 60}
-            store.save_and_push()
+                latest = _readings(engine)
+                # Passive telemetry recorded during a probe takes precedence for that window.
+                measured = [row for row in got if latest.get(row["window"]) is before.get(row["window"])]
+                retired = [name for name, row in expired.items() if latest.get(name) is row]
+                for name in retired:
+                    del latest[name]
+                record(engine, measured, "probe")
+                _health[engine] = {**attempt, "consecutiveFailures": 0}
+            if measured or retired:
+                store.save_and_push()
         except Exception as exc:
             with store.lock:
                 failures = last.get("consecutiveFailures", 0) + 1
-                _health[engine] = {"lastError": type(exc).__name__, "consecutiveFailures": failures,
-                                   "retryAt": time.time() + (60, 300, 900)[min(failures - 1, 2)]}
+                _health[engine] = {**attempt, "lastError": type(exc).__name__, "consecutiveFailures": failures}
 
 
 def view() -> dict[str, Any]:
     """GET /api/quota: per account, its level and the windows that still count."""
+    settings = continuity.settings()
     y, r = thresholds()
+    now = time.time()
+    stamp = continuity._stamp(now)
     with store.lock:
-        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
-        out = {a: {"level": "out" if continuity.is_out(a) else level(a), "windows": windows(a)} for a in accs}
+        accs = set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}) | reset_schedule.accounts(settings)
+        out = {}
+        for account in sorted(accs):
+            current = windows(account, now)
+            lv = "out" if continuity.is_out(account, stamp) else _level(account, current, y, r)
+            out[account] = {"level": lv, "windows": current, **_reset_facts(account, now, settings, current, lv)}
         health = dict(_health)
     return {"yellow": y, "red": r, "enforce": on(), "accounts": out, "probes": health}
 
 
 def note() -> str:
-    """For ORCH's notes: one line naming each engine that is Yellow, Red or out, with its most used window and reset;
-    '' when every engine with a reading is green."""
+    """For ORCH's notes: quota warnings and accounts with spare allowance close to a reset."""
     parts: list[str] = []
-    with store.lock:
-        accs = sorted(set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}))
-        for a in accs:
-            if continuity.is_out(a):
-                parts.append(f"{a} out until {continuity.back_at(a)}")
-                continue
-            lv = level(a)
-            if lv == "green":
-                continue
-            live = windows(a)
-            name, w = max(live.items(), key=lambda kv: _num(kv[1].get("used")) or 0.0, default=("", {}))
-            used = _num(w.get("used"))
-            parts.append(f"{a} {lv}" + (f" ({used:.0f}% of {name}" if used is not None else f" ({name}")
-                         + (f", resets {w['resets']})" if w.get("resets") else ")"))
+    quota = view()
+    warnings = False
+    for a, info in quota["accounts"].items():
+        lv = info["level"]
+        if lv == "green":
+            if info["burnSoon"]:
+                reset = "scheduled reset" if info["resetSource"] == "schedule" else "reported reset"
+                parts.append(f"{a} green with {info['unusedPct']:.0f}% unused ({reset} in {info['hoursToReset']:.1f}h)")
+            continue
+        warnings = True
+        if lv == "out":
+            parts.append(f"{a} out until {continuity.back_at(a)}")
+            continue
+        current: dict[str, dict[str, Any]] = info["windows"]
+        name, w = max(current.items(), key=lambda kv: _num(kv[1].get("used")) or 0.0)
+        used = _num(w.get("used"))
+        parts.append(f"{a} {lv}" + (f" ({used:.0f}% of {name}" if used is not None else f" ({name}")
+                     + (f", resets {w['resets']})" if w.get("resets") else ")"))
     if not parts:
         return ""
-    how = ("new threads and reviews go to the next engine of the order; threads on a Red engine move at their next turn "
-           "boundary" if on() else "readings only: continuity is off, nothing moves")
-    return "\n(board: subscription usage: " + "; ".join(parts) + f". {how}.)"
+    if not quota["enforce"]:
+        parts.append("continuity routing is off")
+    elif warnings:
+        parts.append("new threads and reviews go to the next engine of the order; threads on a Red engine move at their next turn boundary")
+    return "\n(board: subscription usage: " + "; ".join(parts) + ".)"

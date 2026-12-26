@@ -29,9 +29,11 @@ import math
 import os
 import pathlib
 import re
+import sqlite3
 import sys
 import time
 import urllib.parse
+from contextlib import closing
 
 HERE = pathlib.Path(__file__).resolve().parents[2]   # the board's folder (or its runtime copy), above board/gates/
 FAILED = ("The board's check of this step failed ({error}), so the step was not run. That is a fault of the board, not "
@@ -183,6 +185,77 @@ def pattern(p: str) -> str:
     return norm(head, "") + ("/" if head.endswith("/") else "") + star + tail if star else norm(p, "")
 
 
+def owned_workspace(data: pathlib.Path, root: pathlib.Path, tid: str) -> pathlib.Path | None:
+    """Use Board's thread record for ownership. The hook's cwd only locates relative tool paths."""
+    try:
+        uri = (root / "board.db").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            row = db.execute("SELECT body_json FROM threads WHERE display_id=?", (tid,)).fetchone()
+        thread = json.loads(row[0]) if row else {}
+        record = thread.get("scratch") or {}
+        if record.get("removed"):
+            return None
+        cwd = pathlib.Path(thread["cwd"])
+        made = pathlib.Path(record["path"])
+        if record.get("kind") == "scratch" and cwd == made == data / "scratch" / tid:
+            expected = root / "scratch" / tid
+        elif record.get("kind") == "clone" and cwd.parent == made and made.parent == data / "clones":
+            if not re.fullmatch(r"[0-9a-f]{12}", made.name):
+                return None
+            expected = root / "clones" / made.name / cwd.name
+        else:
+            return None
+        if cwd.resolve(strict=True) == expected and expected.is_dir():
+            return expected
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        pass                                      # missing ownership or a failed lookup never opens the data folder
+    return None
+
+
+def live_data_write(given: object, cwd: str, path: str, named: str, rules: dict) -> bool:
+    """Protect Board data, except writes entirely inside the thread's own managed workspace."""
+    data = pathlib.Path(rules["data"])
+    root = data.resolve()
+    blanket = norm(root, "") + "/**"
+    for spec in map(pattern, rules["deny_edit"]):
+        if spec != blanket and any(fnmatch.fnmatchcase(form, spec) for form in (path, named)):
+            return True
+
+    working = pathlib.Path(cwd)
+    target = working / pathlib.Path(str(given)).expanduser()
+    bases = (data, root)
+    workdirs = (working, pathlib.Path(norm(cwd, "")))
+    in_data = any(form.is_relative_to(base) for base in bases for form in (target, pathlib.Path(path), pathlib.Path(named)))
+    in_workspace = any(form.is_relative_to(base / folder) for base in bases for folder in ("clones", "scratch")
+                       for form in workdirs)
+    if not (in_data or in_workspace):
+        return False
+    if not data.is_absolute() or ".." in target.parts or ".." in working.parts:
+        return True
+    for base in bases:
+        if target.is_relative_to(base):
+            target = root / target.relative_to(base)
+            break
+    owned = owned_workspace(data, root, rules["thread"])
+    if owned is None or target == owned or not target.is_relative_to(owned):
+        return True
+    if not pathlib.Path(path).is_relative_to(owned) or pathlib.Path(path) == owned:
+        return True
+
+    # Check every component so a path cannot leave the workspace and enter it again through another link.
+    prefix = owned
+    for part in target.relative_to(owned).parts:
+        if os.name == "nt" and (part.endswith((" ", ".")) or ":" in part or pathlib.PureWindowsPath(part).is_reserved()):
+            return True
+        prefix /= part
+        if not prefix.resolve().is_relative_to(owned):
+            return True
+    # A mutation of the Git directory itself could affect both protected Git paths.
+    if ".git" in (target.name.lower(), pathlib.Path(path).name.lower()):
+        return True
+    return False
+
+
 def gate(call: dict, rules: dict) -> dict:
     tool = str(call.get("tool") or "")
     data = value if isinstance(value := call.get("input"), dict) else {}
@@ -218,12 +291,13 @@ def gate(call: dict, rules: dict) -> dict:
             path = norm(given, cwd)
             if not path:
                 continue
-            if any(never(f, rules.get("never_touch") or [], tool not in WRITES) for f in (path, lexical(given, cwd))):
+            named = lexical(given, cwd)
+            if any(never(f, rules.get("never_touch") or [], tool not in WRITES) for f in (path, named)):
                 return {"block": True, "terminate": True, "reason": NEVER.format(what="read" if tool not in WRITES else "change")}
             if tool in WRITES:
-                if any(fnmatch.fnmatchcase(path, pattern(p)) for p in rules["deny_edit"]):
+                if live_data_write(given, cwd, path, named, rules):
                     return {"block": True, "reason": LIVE_DATA}
-                if GIT_PROGRAMS.search(path):
+                if GIT_PROGRAMS.search(path) or GIT_PROGRAMS.search(named):
                     return {"block": True, "reason": GIT_PROGRAM}
                 if question is None and any(path == norm(p, "") for p in rules["ask_edit"]):
                     question = {"tool_name": "Edit", "input": {"file_path": path}}
@@ -341,11 +415,19 @@ def agy_call(hook: object) -> dict:
 
 # Codex's tools (hooks.PreToolUse of `codex exec` and `codex app-server`, set by the board for the run, see
 # agents.codex_gate). Codex's hook can only say no, so a step someone else decides is asked here, through the bridge,
-# and the hook answers yes (nothing) or no (deny). The shell and apply_patch have their rules; a few tools only plan or
-# look at a picture; an MCP server's tools pass as they do for Pi; any other tool is a question to the board.
+# and the hook answers yes (nothing) or no (deny). The shell and apply_patch have their rules; known harmless tools
+# pass; any other tool, including MCP tools, is a question to the board.
 CODEX_SHELL = ("bash", "shell", "local_shell", "shell_command", "exec_command", "unified_exec", "powershell")
 CODEX_PATCH = ("apply_patch", "edit", "write", "multiedit")
-CODEX_PASS = ("update_plan", "view_image", "request_user_input", "websearch", "web_search")
+CODEX_PASS = (
+    "update_plan", "view_image", "request_user_input", "websearch", "web_search",
+    "wait_agent", "close_agent", "collaboration.wait_agent", "collaboration.close_agent",
+    "collaborationwait_agent", "collaborationclose_agent",
+    # Codex workers inherit the sandbox and PreToolUse hook. Check each worker's actions at its own tool calls.
+    # Codex can send a namespaced tool name to the hook with or without the separator.
+    "spawn_agent", "send_input", "collaboration.spawn_agent", "collaboration.send_input",
+    "collaborationspawn_agent", "collaborationsend_input",
+)
 PATCH_FILE = re.compile(r"(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to):[ \t]*(.+?)[ \t]*$")
 CODEX_ALIVE = "codex-gate-alive"          # touched by every call, so the run can tell that the check does run
 CODEX_APPROVED = "codex-gate-approved.jsonl"   # one line per shell command the check let through (codex_runner.py reads it)

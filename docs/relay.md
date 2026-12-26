@@ -84,9 +84,15 @@ doc fix). Codex: tiny, small and medium on `codex_model_small` at high, large an
 | `cloud: true` | cloud session | Codex Cloud | refused | its cloud |
 
 What an engine leaves out or runs weaker is written to the decision log and to each of the thread's runs' ledger rows
-(`notes`). Every engine runs at normal speed unless the brief says fast (the owner's decision, 22 Dec, which ends the
-3 Dec "every Codex agent on ultrafast"). New threads get no `tier`; an older Codex thread keeps the `ultrafast` it has
-saved. A cloud session gets the `ultracode`
+(`notes`). Speed defaults to normal. Optional `board-settings.json` values `default_speed` (local Codex and
+Claude) and `codex_speed` (local Codex only, overriding `default_speed`) accept `normal` or `fast`, ignoring case
+and surrounding spaces. Empty or invalid `codex_speed` falls back to `default_speed`; empty or invalid
+`default_speed` falls back to normal. Settings are read fresh for each decision. A valid per-brief `speed` always
+wins, including `normal` to opt out of a fast default. New threads get no `tier`; older Codex threads retain their
+saved tier behavior before settings are considered (`fast`/`ultrafast` means fast; other saved tiers mean normal).
+Claude fast mode still requires a supported model. Cloud runs ignore both speed settings; Codex Cloud emits no
+local `-c`/`--config` or `-p`/`--profile` flags (the native cloud client rejects them).
+A cloud session gets the `ultracode`
 key only with the setting `cloud_ultracode`: true. The thread's row shows the model and effort of its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a

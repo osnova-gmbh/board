@@ -13,14 +13,14 @@ import unittest
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-cloud-skills-test-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import cloud, config, continuity, runs, store, web
 from board.runners import cloud_runner
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 PLUGIN = HERE / "tests" / "fixtures" / "core-plugin"       # the head of core's review-work SKILL.md, as published
 REVIEW_WORK_FIRST = "You are a quality gate between claims and reality."
@@ -476,7 +476,7 @@ class TheLaunches(unittest.TestCase):
     def test_the_board_gives_every_run_the_same_launch_file(self):
         t = thread(cloud=True)
         with mock.patch.object(cloud, "repos", return_value=["https://github.com/o/r"]):
-            self.assertEqual(cloud.run_config("T5", t, "go")["launch_file"], str(TMP / "cloud-launches.json"))
+            self.assertEqual(cloud.run_config("T5", t, "go")["launch_file"], str(TMP / "data" / "cloud-launches.json"))
 
 
 if __name__ == "__main__":

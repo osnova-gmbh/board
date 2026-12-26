@@ -28,6 +28,9 @@ from board.federation_transport import PeerTarget
 import real_post
 
 
+_real_start = runs._start_run
+
+
 @pytest.fixture()
 def node(tmp_path, monkeypatch):
     data_dir = tmp_path / "node"
@@ -171,3 +174,59 @@ def test_a_message_that_came_to_a_cloud_thread_waits_for_the_click_once_the_thre
     code, body = real_post.poster(web)("/api/threads/federation-run", {"thread": "T-moved"})
     assert code == 200 and body["released"] == 1
     assert started == [("T-moved", "build it")]
+
+def test_federated_create_accepts_only_boolean_cloud_and_cannot_replace_local_thread(node):
+    worker, started = node
+    assert _send(worker, "T-new", "thread.create", {"cloud": "true"}, 0, "bad")["http_status"] == 400
+    assert "T-new" not in store.board_store().read_state()["threads"]
+    assert _send(worker, "T-new", "thread.create", {"cloud": True}, 0, "new")["outcome"] == "acked"
+    assert _send(worker, "T-local", "thread.create", {"cloud": False}, 0, "local")["outcome"] == "acked"
+    assert _send(worker, "T-local", "thread.create", {"cloud": True}, 1, "replace")["http_status"] == 409
+    for state in (store.state, store.board_store().read_state()):
+        assert state["threads"]["T-new"]["cloud"] is True
+        assert state["threads"]["T-local"]["cloud"] is False
+    assert started == []
+
+
+def test_federated_orchestrator_send_is_forbidden_even_with_stale_revision(node):
+    worker, started = node
+    store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator"}
+    store.board_store().write_state(store.state)
+    result = _send(worker, "ORCH", "thread.send", {"text": "run"}, 99, "stale")
+    assert result["http_status"] == 403
+    assert store.board_store().read_state()["messages"] == []
+    assert started == []
+
+
+def test_cloud_message_moved_local_during_preflight_requires_a_fresh_click(node, tmp_path, monkeypatch):
+    worker, started = node
+    tid = "T-transfer"
+    assert _send(worker, tid, "thread.create", {"cloud": True}, 0, "create")["outcome"] == "acked"
+    assert _send(worker, tid, "thread.send", {"text": "build"}, 1, "send")["outcome"] == "acked"
+    msg = store.state["messages"][0]
+    thread = store.state["threads"][tid]
+    thread.update(driver="board", cwd=str(tmp_path))
+    post = real_post.poster(web)
+    assert post("/api/threads/federation-run", {"thread": tid})[0] == 409
+    assert not msg.get("federationReleasedBy")
+
+    prepare = runs.local_worktree.prepare
+
+    def move_after_prepare(key, row, message):
+        assert prepare(key, row, message)
+        with store.lock:
+            row["cloud"] = False
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "_start_run", _real_start)
+        patch.setattr(runs.local_worktree, "prepare", move_after_prepare)
+        runs.start_run(tid, msg)
+    assert thread["cloud"] is False and thread["federationHeld"] is True
+    assert msg["state"] == "queued" and msg["federationHeld"] is True
+    assert tid not in store.procs
+    thread["slotWait"] = {"msg": msg["id"], "at": store.now()}
+    assert runs.free_slots() == []
+    assert "slotWait" not in thread
+    assert post("/api/threads/federation-run", {"thread": tid})[0] == 200
+    assert started == [(tid, "build")]

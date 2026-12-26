@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, continuity, runs, store, tokenstats, usage
+from board import config, continuity, pricing, runs, store, tokenstats, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 OPUS = "claude-opus-5-5"
@@ -122,7 +122,7 @@ class OtherEngines(unittest.TestCase):
         self.assertNotIn("spend", count(only))
         # and in the table: not $0, a "+" (unpriced)
         row = tokenstats._empty()
-        tokenstats._add(row, count(only)["use"]["claude-future-9"])
+        tokenstats._add(row, count(only)["use"]["claude-future-9"], "claude", "claude-future-9")
         self.assertEqual((row["spend"], row["unpriced"]), (None, True))
 
     def test_a_runner_helper_line_is_no_part_of_the_run(self):
@@ -153,7 +153,7 @@ class Ledger(unittest.TestCase):
             ledger = usage.load()[0]
             rows = [ledger[f"{engine}-{i}"] for i in range(3)]
             self.assertEqual([r["tokens"] for r in rows], [28_740_000, 0, 20])
-            self.assertEqual(rows[1]["spend"], 0)
+            self.assertEqual(rows[1].get("spend"), 0 if engine == "antigravity" else None)
             for i, row in enumerate(rows):
                 row["end"] = NOW + i * 86400
             window = tokenstats.window({str(i): r for i, r in enumerate(rows)}, [], [], NOW + 86400, NOW + 3 * 86400)
@@ -441,7 +441,8 @@ class TheCodexRunner(unittest.TestCase):
         tc = usage.TokenCount()
         for x in lines:
             tc.see(x)
-        self.assertEqual(tc.fields()["use"]["gpt-x"], {"in": 900, "cw": 0, "out": 100, "cr": 1600, "usd": None})
+        self.assertEqual(tc.fields()["use"]["gpt-x"], {"in": 900, "cw": 0, "out": 100, "cr": 1600, "usd": None,
+                                                     "priceSource": "unpriced", "priceVersion": pricing.CODEX_PRICE_VERSION})
 
 
 if __name__ == "__main__":

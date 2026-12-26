@@ -1,12 +1,14 @@
 #!/bin/sh
 # Starts the board on http://127.0.0.1:7820 and opens it in your browser (macOS and linux).
-# Python 3.11+: the one uv manages if uv is installed, else python3 on PATH, else python on PATH.
+# Python 3.11+: prefer the project's synchronized environment, then uv, then PATH.
 # The server opens the browser itself (open on macOS, xdg-open and friends on linux); BOARD_NO_BROWSER=1 skips that.
 # BOARD_PORT and BOARD_DATA work as on windows.
 cd "$(dirname "$0")" || exit 1
 
 PY=
-if command -v uv >/dev/null 2>&1; then
+if [ -x .venv/bin/python ] && .venv/bin/python -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    PY=.venv/bin/python
+elif command -v uv >/dev/null 2>&1; then
     PY=$(uv python find 3.11 2>/dev/null)
 fi
 if [ -z "$PY" ]; then

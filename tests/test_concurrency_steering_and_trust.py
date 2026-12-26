@@ -2,6 +2,7 @@
 Codex Cloud provisioning, refused-active recovery, and board-skills cloud wiring."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -432,7 +433,7 @@ class CodexCloudClientProvisioningTests(unittest.TestCase):
                 self.assertTrue(dest.is_file())
                 stamp = dest.with_suffix(".stamp")
                 self.assertTrue(stamp.is_file())
-                self.assertEqual(stamp.read_text(encoding="utf-8").strip(), builder.expected_stamp())  # type: ignore[attr-defined]
+                self.assertEqual(stamp.read_text(encoding="utf-8").strip(), f"{builder.expected_stamp()} {hashlib.sha256(dest.read_bytes()).hexdigest()}")  # type: ignore[attr-defined]
 
                 # Second call skips rebuild without touching source/build.
                 with mock.patch.object(builder, "source", side_effect=AssertionError("must not rebuild")):

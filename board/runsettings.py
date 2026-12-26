@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, federation, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, config, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -78,6 +78,7 @@ def catalog() -> list[dict[str, Any]]:
            [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("test_workers", "Runs", "Test workers (pytest -n for local checks)", "int", config.TEST_WORKERS, min=1, max=64),
+        _s("local_free_mb_min", "Runs", "Free memory floor for a new local run (MB)", "int", config.LOCAL_FREE_MB_MIN, min=0, max=1048576),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
@@ -137,8 +138,21 @@ def catalog() -> list[dict[str, Any]]:
     return out
 
 
+# These settings are documented in the JSON example and editable through the settings API.
+# Preferring expiring quota is opt-in. The calendar alone never changes Green routing.
+RESET_SETTINGS = {s["key"]: s for s in (
+    _s("continuity.reset_schedule", "Limits & Safety", "Subscription reset calendar", "reset_schedule", {}),
+    _s("continuity.reset_probe_minutes", "Limits & Safety", "Near-reset probe interval (minutes)",
+       "int", reset_schedule.RESET_PROBE_MINUTES, min=2, max=30),
+    _s("continuity.probe_claude", "Limits & Safety", "Check Claude when idle near a reset", "bool", True),
+    _s("continuity.burn_before_reset_hours", "Limits & Safety", "Spare quota run-up (hours)",
+       "number", reset_schedule.BURN_BEFORE_RESET_HOURS, min=0),
+    _s("continuity.prefer_expiring_quota", "Limits & Safety", "Prefer expiring Green quota", "bool", False),
+)}
+
+
 def by_key(key: str) -> dict[str, Any] | None:
-    return next((s for s in catalog() if s["key"] == key), None)
+    return RESET_SETTINGS.get(key) or next((s for s in catalog() if s["key"] == key), None)
 
 
 def _read() -> tuple[dict[str, Any], str]:
@@ -270,6 +284,8 @@ def describe() -> dict[str, Any]:
 def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
     """The value as it is written, or why it can't be."""
     t, title = s["type"], s["title"]
+    if t == "reset_schedule":
+        return v, reset_schedule.validate(v)
     if t == "bool":
         if not isinstance(v, bool):
             return None, f"{title}: on or off"

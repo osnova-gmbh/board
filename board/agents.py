@@ -262,15 +262,24 @@ CLAUDE_FAST_MODELS = ("claude-opus-5-5", "claude-fable-5-2")
 
 
 def thread_speed(t: dict[str, Any]) -> str:
-    """normal or fast: the brief's "speed", else normal on every engine (the owner's decision, 22 Dec: fast only when a
-    brief asks for it; it replaces the 3 Dec "every Codex agent on ultrafast"). New threads get no "tier"; an older
-    Codex thread keeps the "ultrafast" (or "fast") it has saved. "tier" was only ever Codex's: on another engine it
-    never turns fast on (Claude's fast mode costs usage credits)."""
+    """Brief speed wins, then legacy Codex tier, then local engine/global settings.
+    Cloud runs never inherit speed settings; Claude's model support is checked by its engine.
+    """
     speed = str(t.get("speed") or "").strip().lower()
     if speed in SPEEDS:
         return speed
+    engine = t.get("engine") or engines.CLAUDE
     saved = str(t.get("tier") or "").strip().lower()
-    return "fast" if t.get("engine") == engines.CODEX and saved in ("ultrafast", "fast") else "normal"
+    if engine == engines.CODEX and saved:
+        return "fast" if saved in ("ultrafast", "fast") else "normal"
+    if not t.get("cloud") and engine in (engines.CODEX, engines.CLAUDE):
+        settings = config.settings()
+        keys = ("codex_speed", "default_speed") if engine == engines.CODEX else ("default_speed",)
+        for key in keys:
+            speed = str(settings.get(key) or "").strip().lower()
+            if speed in SPEEDS:
+                return speed
+    return "normal"
 
 
 def tier_of(t):

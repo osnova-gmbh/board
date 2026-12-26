@@ -13,6 +13,8 @@ import sys
 import textwrap
 import time
 
+from fixtures.continuity.stand_in import make_python_cli
+
 ROOT = Path(__file__).resolve().parents[1]
 DEAD_PID = 2 ** 30 + 9
 
@@ -712,4 +714,46 @@ def test_old_cloud_guard_keeps_session_or_live_watcher(tmp_path: Path) -> None:
             cloudobserve.observe(tid, "")
             assert not settle.due(t, "cloud-request", time.time())
             assert cloudturns.has_guard(tid) and not t.get("hold")
+    """)
+
+
+def test_collected_cloud_result_cannot_reopen_a_thread_closed_during_the_read(tmp_path: Path) -> None:
+    script = tmp_path / "history.py"
+    script.write_text(textwrap.dedent("""\
+        import json, pathlib, time
+        pathlib.Path("reading").touch()
+        deadline = time.monotonic() + 10
+        while not pathlib.Path("release").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        print(json.dumps({"session": "session", "history": [{"turn": {"id": "turn", "status": "completed"},
+            "items": [{"turnId": "turn", "item": {"type": "agentMessage", "phase": "final_answer",
+                                                    "text": "Earlier work finished"}}]}]}))
+    """), encoding="utf-8")
+    client = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        import threading, time
+        tid = "T1"
+        row = dict(id=tid, cloud=True, cloudProvider="codex", cloudSid="session", cwd=str(config.DATA),
+                   status="need", run="idle", runId="run", needs=cloudturns.WAIT)
+        msg = dict(id="notice", thread=tid, state="queued", principal="board", text="an earlier automatic notice")
+        store.state.update(threads={{tid: row}}, messages=[msg])
+        path = cloudturns.guard(tid)
+        cloudturns.claim(dict(thread=tid, message="notice", run="run", session="session", request_guard=str(path)))
+        cloudturns.receipt(path, turn="turn")
+        cloudturns.completed(path)
+
+        results = []
+        reader = threading.Thread(target=lambda: results.append(cloudobserve._reconcile_collected(tid, {client!r})))
+        reader.start()
+        deadline = time.monotonic() + 10
+        while not (config.DATA / "reading").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        with store.lock:
+            row["status"] = "done"
+        (config.DATA / "release").touch()
+        reader.join(timeout=10)
+        assert results == [False], results
+        assert row["status"] == "done" and msg["state"] == "queued", (row, msg)
     """)
