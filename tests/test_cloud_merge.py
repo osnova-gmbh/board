@@ -410,6 +410,15 @@ class CloudMerge(CloudMergeCase):
         self.assertIn("refused the merge", refused["next"])
         self.assertNotIn(self.remote_error, refused["next"])
         self.assertEqual(len(self.mutations), 1)
+        self.store.state["threads"]["ORCH"] = {"id": "ORCH", "hold": True}
+        pr_sweep.sweep(self.REPO, watch, [pr], time.time())
+        self.assertEqual(pr_sweep.next_steps()[key]["next"], refused["next"])
+        pr.update(head=self.base, raw=dict(raw, headRefOid=self.base))
+        pr_sweep.sweep(self.REPO, watch, [pr], time.time())
+        moved = pr_sweep.next_steps()[key]
+        self.assertEqual(moved["head"], self.base)
+        self.assertIn("the sweep is off", moved["next"])
+        self.assertFalse(moved["stuck"])
 
     def test_a_sweep_that_cannot_act_still_gives_every_pull_request_an_owner_and_a_step(self):
         from board import pr_sweep
@@ -417,6 +426,12 @@ class CloudMerge(CloudMergeCase):
         key = f"{self.REPO}#30"
         pr, w = self.sweep_one(30, "feat/z", "staging")
         self.assertIn("waiting for its checks", pr_sweep.next_steps()[key]["next"])
+        pr["raw"]["statusCheckRollup"] = [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        self.assertIn("configured delay", pr_sweep.next_steps()[key]["next"])
+        pr["raw"]["autoMergeRequest"] = {"enabledAt": self.store.now()}
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        self.assertIn("automatic merge", pr_sweep.next_steps()[key]["next"])
         self.store.state["threads"]["ORCH"] = {"id": "ORCH", "hold": True}      # the orchestrator on hold: the sweep is off
         pr_sweep.sweep(self.REPO, w, [pr], time.time())
         step = pr_sweep.next_steps()[key]

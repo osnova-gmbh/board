@@ -62,6 +62,12 @@ def threshold_value(value, default):
 
 
 def classify(p, now, tracked):
+    reason, age, _ = _classification(p, now, tracked)
+    return reason, age
+
+
+def _classification(p, now, tracked):
+    """Return the action, inactivity in seconds and, if no action is due, the reason to wait."""
     checks = policy.latest_checks(p.get("statusCheckRollup"))
     ci = reviewgate.ci_of(checks)
     age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
@@ -74,20 +80,26 @@ def classify(p, now, tracked):
         if tracked.get("state") != "queued" or age < unqueued_s:
             queue = tracked.get("state")
     if p.get("mergeable") == "CONFLICTING" or p.get("mergeStateStatus") == "DIRTY":
-        return "merge conflict", age
+        return "merge conflict", age, ""
     if queue in ("removed", "failed"):
-        return "Trunk ejection", age
+        return "Trunk ejection", age, ""
     if ci == "red":
-        return "failed CI", age
-    if queue == "queued" or p.get("autoMergeRequest"):
-        return "", age
+        return "failed CI", age, ""
+    if queue == "queued":
+        return "", age, "already in the merge queue, the sweep watches for ejection"
+    if p.get("autoMergeRequest"):
+        return "", age, "automatic merge is already enabled"
     if ci == "green" and p.get("mergeable") in ("MERGEABLE", "UNKNOWN") and p.get("mergeStateStatus") not in ("DIRTY", "DRAFT"):
         latest = max((store.ts(c.get("completedAt")) for c in checks), default=0)
         if min(age, now - latest) >= unqueued_s:
-            return "green and unqueued", age
+            return "green and unqueued", age, ""
     if age >= 3600 * threshold("pr_stale_hours", 24):
-        return "stale", age
-    return "", age
+        return "stale", age, ""
+    if ci == "green":
+        if p.get("mergeable") not in ("MERGEABLE", "UNKNOWN") or p.get("mergeStateStatus") == "DRAFT":
+            return "", age, "green but merge eligibility is unconfirmed, the sweep will retry"
+        return "", age, "green, waiting for the configured delay after the latest update or check"
+    return "", age, "waiting for its checks, the sweep acts again if they stall"
 
 
 def conflicts(repo, cwd, p):
@@ -573,29 +585,31 @@ def _record_steps(repo, steps, prs, now):
     drop the ones that are no longer open, and tell the orchestrator once per head and step about a stuck one: it is
     also an open item of the review round, so it is not forgotten."""
     from . import ciwatch
-    heads = {f"{repo}#{pr['number']}": pr["head"] for pr in prs}
-    updated = {f"{repo}#{pr['number']}": store.ts((pr.get("raw") or {}).get("updatedAt")) for pr in prs}
+    by_key = {f"{repo}#{pr['number']}": pr for pr in prs}
     told = []
     deferred = []
     with store.lock:
         box = ciwatch.box()
         ledger = box.setdefault("prNext", {})
         hanging = box.setdefault("hanging", {})
-        for key in [k for k in ledger if k.startswith(repo + "#") and k not in heads]:
+        for key in [k for k in ledger if k.startswith(repo + "#") and k not in by_key]:
             del ledger[key]
         for key, step in steps.items():
-            sig = heads.get(key, "") + step["next"]
+            pr = by_key[key]
+            head = pr["head"]
+            sig = head + step["next"]
             prev = ledger.get(key) or {}
             if step.get("deferred") and (prev.get("head"), prev.get("next"), prev.get("owner")) != (
-                    heads[key], step["next"], step["owner"]):
+                    head, step["next"], step["owner"]):
                 deferred.append({"thread": step["owner"] or "BOARD", "decision": "pr-merge-deferred",
-                                 "repo": repo, "pr": int(key.split("#")[-1]), "head": heads[key], "reason": step["next"]})
-            ledger[key] = {**step, "head": heads.get(key, ""), "at": now,
+                                 "repo": repo, "pr": pr["number"], "head": head, "reason": step["next"]})
+            ledger[key] = {**step, "head": head, "at": now,
                            "told": prev.get("told") if prev.get("told") == sig else ""}
             if not step["stuck"] and (hanging.get(key) or {}).get("stuck"):
                 del hanging[key]                          # it moved on: no longer an open item of ours
             if step["stuck"] and enabled():
-                age = f", inactive {max(0, int((now - updated[key]) / 60))} min" if updated.get(key) else ""
+                updated = store.ts((pr.get("raw") or {}).get("updatedAt"))
+                age = f", inactive {max(0, int((now - updated) / 60))} min" if updated else ""
                 hanging[key] = {"line": f"{key} {step['next']}{age}", "sig": sig, "owner": step["owner"], "sweep": True,
                                 "stuck": True}
                 if ledger[key]["told"] != sig:
@@ -612,10 +626,10 @@ def _note_rest(repo, w, prs, steps, now, text):
     an earlier sweep recorded stays), so an early exit never leaves a pull request without a step."""
     from . import ciwatch
     with store.lock:
-        kept = {k for k, v in ciwatch.box().get("prNext", {}).items() if v.get("stuck")}
+        kept = {k: v.get("head") for k, v in ciwatch.box().get("prNext", {}).items() if v.get("stuck")}
     for pr in prs:
         key = f"{repo}#{pr['number']}"
-        if key in steps or key in kept:
+        if key in steps or kept.get(key) == pr["head"]:
             continue
         owner = ciwatch._owner(w, pr["number"], pr["branch"]) if pr.get("branch") else ""
         _note(steps, key, owner, text)
@@ -653,7 +667,8 @@ def sweep(repo, w, prs, now):
         p = pr.get("raw")
         key = f"{repo}#{pr['number']}"
         if not p:
-            _note(steps, key, ciwatch._owner(w, pr["number"], pr["branch"]), "missing pull request details, the sweep will retry")
+            owner = ciwatch._owner(w, pr["number"], pr.get("branch") or "")
+            _note(steps, key, owner, "missing pull request details, the sweep will retry")
             continue
         if pr["fork"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
             seen.add(key)
@@ -699,7 +714,7 @@ def sweep(repo, w, prs, now):
                     hanging[key]["notified"] = sig
             _note(steps, key, tid, "stale draft reported to the orchestrator: mark it ready or close it")
             continue
-        reason, age = classify(p, now, tracked.get(key, {}))
+        reason, age, wait = _classification(p, now, tracked.get(key, {}))
         cloud_stuck_eng = ""
         with store.lock:
             recently_sent = (
@@ -709,7 +724,7 @@ def sweep(repo, w, prs, now):
             )
             if not reason or (reason == "green and unqueued" and recently_sent):
                 hanging.pop(key, None)
-                _note(steps, key, tid, "waiting for its checks or its merge queue; the sweep acts again if it stalls")
+                _note(steps, key, tid, wait or "recently submitted for merge, waiting before checking the queue again")
                 continue
             sig = pr["head"] + reason
             notified = hanging.get(key, {}).get("notified")
