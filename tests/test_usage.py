@@ -109,7 +109,7 @@ class Ledger(unittest.TestCase):
                          {"engine": "claude", "model": "claude-fable-5-2", "effort": "xhigh"})
         self.assertEqual(runs.launch_facts([config.CLAUDE, "-p", "--effort", "low"])["effort"], "low")
         self.assertEqual(runs.launch_facts(["codex", "exec", "--json", "-m", "gpt-y", "-c", "model_reasoning_effort=xhigh", "p"]),
-                         {"engine": "codex", "model": "gpt-y", "effort": "xhigh"})
+                         {"engine": "codex", "model": "gpt-y", "effort": "xhigh", "serviceTier": "normal"})
         self.assertEqual(runs.launch_facts(["codex", "exec", "p"])["model"], "")
 
     def test_every_engine_records_what_its_command_line_asks_for(self):
@@ -124,8 +124,8 @@ class Ledger(unittest.TestCase):
                          {"engine": "antigravity", "model": "gemini-z", "effort": "max"})
         self.assertEqual(runs.launch_facts([], {"engine": "antigravity", "argv": ["agy", "--model", "gemini-z-low"]})["effort"],
                          "low")
-        self.assertEqual(runs.launch_facts([], {"codex": "codex", "model": "gpt-q", "effort": "medium"}),
-                         {"engine": "codex", "model": "gpt-q", "effort": "medium"})
+        self.assertEqual(runs.launch_facts([], {"codex": "codex", "model": "gpt-q", "effort": "medium", "tier": "priority"}),
+                         {"engine": "codex", "model": "gpt-q", "effort": "medium", "serviceTier": "priority"})
 
     def test_a_broken_ledger_never_stops_a_run(self):
         usage.LEDGER = TMP / "no-such-dir" / "usage.jsonl"

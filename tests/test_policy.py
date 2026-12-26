@@ -439,6 +439,69 @@ class Loading(PolicyCase):
         self.assertEqual(policy.load()["problems"], first)
 
 
+class WorkspaceWrites(PolicyCase):
+    def write(self, cwd: pathlib.Path, path: str | pathlib.Path) -> policy.Verdict:
+        return policy.file_verdict("Write", {"file_path": str(path)}, str(cwd), str(self.tmp))
+
+    def test_only_ordinary_files_in_the_threads_own_workspace_are_allowed(self):
+        self.force(never_touch=["**/private.txt"])
+        for kind in ("clones", "scratch"):
+            cwd = self.tmp / kind / "one"
+            cwd.mkdir(parents=True)
+            with self.subTest(kind=kind):
+                for path in ("src/new.py", cwd / "README.md"):
+                    verdict = self.write(cwd, path)
+                    self.assertEqual((verdict.action, verdict.classes), ("allow", ["local-work"]))
+                self.assertEqual(self.write(cwd, ".git/config").action, "user")
+                self.assertEqual(self.write(cwd, ".env").action, "user")
+                self.assertEqual(self.write(cwd, "private.txt").action, "refuse")
+                for path in (self.tmp / "board.db", "../../board.db", "../../board-settings.json",
+                             "../../runtime/hook.py", "../one-more/file", "../../clones/two/file",
+                             "../../../outside.txt", "src/../file",
+                             "../../scratch/two/file", cwd):
+                    with self.subTest(path=path):
+                        self.assertEqual(self.write(cwd, path).action, "refuse")
+                self.assertEqual(self.write(cwd.parent, "one/file").action, "refuse")
+                self.assertEqual(self.write(self.tmp, cwd / "file").action, "refuse")
+        self.assertEqual(self.write(self.tmp / "runtime", "hook.py").action, "refuse")
+
+    def test_nested_cwd_only_exempts_its_own_files_for_each_file_tool(self):
+        cwd = self.tmp / "clones" / "one" / "src"
+        cwd.mkdir(parents=True)
+        existing = cwd / "code.py"
+        existing.write_text("pass", encoding="utf-8")
+        for tool, key in policy.FILE_TOOLS.items():
+            with self.subTest(tool=tool):
+                verdict = policy.file_verdict(tool, {key: str(existing)}, str(cwd), str(self.tmp))
+                self.assertEqual(verdict.action, "allow")
+        self.assertEqual(self.write(cwd, cwd.parent / "other.py").action, "refuse")
+        self.assertEqual(self.write(cwd, self.tmp / "clones" / "two" / "src" / "code.py").action, "refuse")
+        self.assertEqual(self.write(cwd, self.tmp / "scratch" / "one" / "code.py").action, "refuse")
+
+    def test_hard_link_to_live_data_is_refused(self):
+        cwd = self.tmp / "scratch" / "one"
+        cwd.mkdir(parents=True)
+        db = self.tmp / "board.db"
+        db.write_text("protected", encoding="utf-8")
+        (cwd / "copy").hardlink_to(db)
+        self.assertEqual(self.write(cwd, "copy").action, "refuse")
+
+    def test_workspace_links_cannot_grant_access_to_live_data_or_a_sibling(self):
+        cwd = self.tmp / "clones" / "one"
+        sibling = cwd.parent / "two"
+        cwd.mkdir(parents=True)
+        sibling.mkdir()
+        try:
+            (cwd / "live").symlink_to(self.tmp, target_is_directory=True)
+            (cwd / "other").symlink_to(sibling, target_is_directory=True)
+            (cwd.parent / "alias").symlink_to(sibling, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"directory links unavailable: {exc}")
+        self.assertEqual(self.write(cwd, "live/board.db").action, "refuse")
+        self.assertEqual(self.write(cwd, "other/file").action, "refuse")
+        self.assertEqual(self.write(cwd.parent / "alias", "file").action, "refuse")
+
+
 class PolicyFile(PolicyCase):
     """The user's file: env BOARD_POLICY names it (the board's own policy.json otherwise)."""
 

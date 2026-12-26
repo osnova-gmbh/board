@@ -62,18 +62,24 @@ def asked_model(model: Any) -> str:
 
 
 def _empty() -> dict[str, Any]:
-    return {"runs": 0, "new": 0, "cacheWrite": 0, "output": 0, "cacheRead": 0, "spend": None, "unpriced": False}
+    return {"runs": 0, "new": 0, "cacheWrite": 0, "output": 0, "cacheRead": 0, "reasoning": 0,
+            "spend": None, "unpriced": False, "priceBySource": {}, "priceVersions": []}
 
 
-def _add(row: dict[str, Any], u: dict[str, Any]) -> None:
+def _add(row: dict[str, Any], u: dict[str, Any], engine: str, model: str) -> None:
     row["new"] += int(u.get("in") or 0)
     row["cacheWrite"] += int(u.get("cw") or 0)
     row["output"] += int(u.get("out") or 0)
     row["cacheRead"] += int(u.get("cr") or 0)
+    row["reasoning"] += int(u.get("re") or 0)
+    source = usage.price_source(engine, model, u)
     if isinstance(u.get("usd"), (int, float)):
-        row["spend"] = round((row["spend"] or 0.0) + float(u["usd"]), 6)
-    elif any(u.get(k) for k in ("in", "cw", "out", "cr")):
+        parts = row["priceBySource"]
+        parts[source] = round(parts.get(source, 0.0) + float(u["usd"]), 6)
+    if source in usage.FALLBACK_PRICES or source in ("unpriced", "partial"):
         row["unpriced"] = True
+    if (version := u.get("priceVersion")) and version not in row["priceVersions"]:
+        row["priceVersions"].append(version)
 
 
 def _finish(rows: dict[Any, dict[str, Any]], keys: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -85,36 +91,50 @@ def _finish(rows: dict[Any, dict[str, Any]], keys: tuple[str, ...]) -> list[dict
 
 
 def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: list[dict[str, Any]],
-           lo: float, hi: float) -> dict[str, Any]:
-    by: dict[tuple[str, str], dict[str, Any]] = {}
+           lo: float, hi: float, filters: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    by: dict[tuple[str, str, str], dict[str, Any]] = {}
     by_kind: dict[str, dict[str, Any]] = {}
     helpers: dict[tuple[str, str, str], dict[str, Any]] = {}
     total, no_figures, n_runs, suspect_runs = _empty(), 0, 0, 0
     no_figures_by_engine: dict[str, int] = {}
+    coverage: dict[tuple[str, str, str], dict[str, Any]] = {}
+    filters = {k: v for k, v in (filters or {}).items() if v}
     resolved = usage.resolve_own_runs(runs)
     for rid, r in runs.items():
+        if any(usage._value(r, k) not in v for k, v in filters.items()):
+            continue
         at = r.get("end") if isinstance(r.get("end"), (int, float)) else None
         if at is None or not lo <= at < hi:
             continue
         n_runs += 1
-        engine = str(r.get("engine") or "(unknown)") + (" cloud" if r.get("where") == "cloud" else "")
+        base_engine = str(r.get("engine") or "(unknown)")
+        engine = base_engine + (" cloud" if r.get("where") == "cloud" else "")
+        tier = str(r.get("serviceTier") or "(unknown)")
+        label = asked_model(r.get("model")) or "(unknown)"
+        c = coverage.setdefault((engine, label, tier), dict(reported=0, unreported=0, suspect=0, unpriced=0, fallback=0))
         if r.get("suspect"):
             suspect_runs += 1
+            c["suspect"] += 1
             continue
         _, use = resolved.get(rid, (None, None))
         if not use:
             no_figures += 1
+            c["unreported"] += 1
             no_figures_by_engine[engine] = no_figures_by_engine.get(engine, 0) + 1
             continue
         rkind = str(r.get("kind") or "work")
         krow = by_kind.setdefault(rkind, _empty())
         krow["runs"] += 1
+        c["reported"] += 1
+        sources = {usage.price_source(base_engine, m, u) for m, u in use.items()}
+        c["fallback"] += bool(sources & usage.FALLBACK_PRICES)
+        c["unpriced"] += bool(sources & {"unpriced", "partial"})
         for m, u in use.items():
-            row = by.setdefault((engine, asked_model(m) or asked_model(r.get("model")) or "(unknown)"), _empty())
+            row = by.setdefault((engine, asked_model(m) or label, tier), _empty())
             row["runs"] += 1
-            _add(row, u)
-            _add(krow, u)
-            _add(total, u)
+            _add(row, u, base_engine, m)
+            _add(krow, u, base_engine, m)
+            _add(total, u, base_engine, m)
 
     def unique(rows: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         seen: set[str] = set()
@@ -126,6 +146,10 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
                 seen.add(key)
             yield row
 
+    if filters:
+        selected = {c["callId"] for c in calls if c.get("callId") and all(usage._value(c, k) in v for k, v in filters.items())}
+        calls = [c for c in calls if c.get("callId") in selected]
+        uses = [c for c in uses if c.get("callId") in selected]
     call_rows = list(unique([c for c in calls if c.get("ev") != "call-end"]))
     call_ends = list(unique([c for c in calls if c.get("ev") == "call-end"]))
     uses = list(unique(uses))
@@ -138,8 +162,8 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
             row = helpers.setdefault((str(c.get("kind") or "call"), str(c.get("engine") or "(unknown)"),
                                       asked_model(m) or "(unknown)"), _empty())
             row["runs"] += 1
-            _add(row, u)
-            _add(total, u)
+            _add(row, u, str(c.get("engine") or ""), m)
+            _add(total, u, str(c.get("engine") or ""), m)
 
     # Match legacy unkeyed calls (no callId) by same (kind, engine) within ±30s, tracking unmatched legacy separately
     # so historical pre-callId rows never inflate helpersWithoutFigures.
@@ -175,17 +199,25 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
 
     for item in [*by.values(), *by_kind.values(), *helpers.values(), total]:
         item["tokens"] = item["new"] + item["cacheWrite"] + item["output"]
-        item["knownUSD"] = item["spend"]
-        if item["unpriced"]:
-            item["spend"] = None
-    if no_figures or absent:
+        item["processedTokens"] = item["tokens"] + item["cacheRead"]
+        item["knownUSD"] = usage.known_price(item["priceBySource"])
+        fallback = [v for k, v in item["priceBySource"].items() if k in usage.FALLBACK_PRICES]
+        item["fallbackUSD"] = round(sum(fallback), 6) if fallback else None
+        item["spend"] = None if item["unpriced"] else item["knownUSD"]
+    if no_figures or absent or suspect_runs or legacy_unkeyed:
         total["spend"] = None
+    if not by and not helpers:
+        total["tokens"] = total["processedTokens"] = None
     total["runs"] = n_runs
     all_helpers = _finish(helpers, ("kind", "engine", "model"))
     poll_helpers = [h for h in all_helpers if h["kind"] == "cloud-helper"]
     core_helpers = [h for h in all_helpers if h["kind"] != "cloud-helper"]
     return {
-        "rows": _finish(by, ("engine", "model")),
+        "rows": _finish(by, ("engine", "model", "serviceTier")),
+        "coverage": [dict(engine=e, model=model, serviceTier=tier, **c) for (e, model, tier), c in sorted(coverage.items())],
+        "from": lo,
+        "to": hi,
+        "filters": filters,
         "byKind": _finish(by_kind, ("kind",)),
         "helpers": all_helpers,
         "coreHelpers": core_helpers,
@@ -202,11 +234,11 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
     }
 
 
-def report(now: float | None = None) -> dict[str, Any]:
+def report(now: float | None = None, filters: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """The table for every window."""
     usage.ensure_backfill()
     now = time.time() if now is None else now
     with _lock:
         runs, calls, uses = _ledger()
     return {"asOf": int(now), "windows": [{"key": k, "label": label, "since": int(now - secs),
-                                          **window(runs, calls, uses, now - secs, now)} for k, label, secs in WINDOWS]}
+                                          **window(runs, calls, uses, now - secs, now, filters)} for k, label, secs in WINDOWS]}

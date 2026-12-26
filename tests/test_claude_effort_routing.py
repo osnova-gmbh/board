@@ -26,14 +26,14 @@ import unittest
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-effort-routing-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 from board import agents, brief, cloud, config, runsettings, store, threads, usage
 from board.engines import claude as claude_engine
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
 ENGINE = claude_engine.ENGINE

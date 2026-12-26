@@ -13,7 +13,7 @@ from typing import Any
 
 from .. import agents, config
 from .base import RunContext, RunPlan, kill_child_tree
-from .caps import CAPS
+from .caps import CAPS, CODEX
 from .text import usage_limit_at
 from . import wording
 from .wording import SIGNATURES as _WORDING
@@ -137,7 +137,7 @@ class Codex:
         facts: dict[str, Any] = dict(usage.facts_of(args))
         env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
-        spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
+        spent = usage.TokenCount(fresh=True, engine=CODEX, model=model, service_tier="normal", at=t0)
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -153,12 +153,15 @@ class Codex:
                     final = it["text"]
                 if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                     info["usage"] = ev["usage"]
-                    spent.see(ev)
                 if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                     info["cost_usd"] = ev["total_cost_usd"]
                 if ev.get("type") == "thread.started" and ev.get("thread_id"):
                     # what Codex's session file says the call ran with (the run is over: its file is complete)
                     facts["reported"] = usage.codex_reported(str(ev["thread_id"]))
+            if facts.get("reported", {}).get("model"):
+                spent.model_hint = facts["reported"]["model"]
+            if "usage" in info:
+                spent.see({"type": "turn.completed", "usage": info["usage"]})
             if not final:
                 # no reply: say why if Codex did (the account's usage limit, or its exit code)
                 tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]

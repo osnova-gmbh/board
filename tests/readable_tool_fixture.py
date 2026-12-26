@@ -61,7 +61,7 @@ class ReadableToolFixture(unittest.TestCase):
             if key == "board" or key.startswith("board."):
                 sys.modules.pop(key)
 
-    def launch_gate(self, args, tool="collaborationspawn_agent"):
+    def launch_gate(self, args, tool="synthetic_inspection_tool"):
         event = {"tool_name": tool, "tool_input": args, "cwd": str(self.data)}
         proc = subprocess.Popen([*self.spec["argv"], "--codex"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -74,7 +74,7 @@ class ReadableToolFixture(unittest.TestCase):
         proc.stdin.write(json.dumps(event, ensure_ascii=True)); proc.stdin.close(); proc.stdin = None
         return proc
 
-    def start_gate(self, args, tool="collaborationspawn_agent"):
+    def start_gate(self, args, tool="synthetic_inspection_tool"):
         proc = self.launch_gate(args, tool)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

@@ -4,6 +4,7 @@ import json
 import sys
 import time
 
+from http_board import scratch_dir
 from test_relay_live import RelayBoard
 
 VIA = 'claude-desktop'
@@ -229,7 +230,8 @@ class RelayHTTP(RelayBoard):
         self.assertEqual((saved['found'], saved['by']), ('changed', 'supervisor:' + VIA))
 
     def test_actual_new_thread_from_relay_is_owned_by_the_supervisor(self):
-        result = self.relayed('/api/threads/new', {'title': 'relay work', 'cwd': str(self.data), 'size': 'small',
+        work = self.enterContext(scratch_dir("board-relay-work-"))
+        result = self.relayed('/api/threads/new', {'title': 'relay work', 'cwd': str(work), 'size': 'small',
                                                   'first_message': 'Implement the parser. FAKE-SLOW 60',
                                                   'cloud': False, 'engine': 'claude'})
         saved = self.snapshot()

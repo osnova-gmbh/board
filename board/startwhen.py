@@ -47,7 +47,7 @@ import uuid
 from typing import Any
 from pydantic import ValidationError
 from .startwhen_models import OutcomeSpec, PrInfo, RunInfo, condition_dict, parse_condition, parse_outcome, timezone_info, utc_at
-from . import config, events, ghcalls, holds, runs, store, textrules
+from . import config, events, followups, ghcalls, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
 PR_KEEP = 60                      # seconds to cache replacement pull requests
@@ -422,11 +422,18 @@ def _state_met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
     return False
 
 
+def _unapproved_followup(t: dict[str, Any], sw: dict[str, Any]) -> bool:
+    by = str(sw.get("by") or "")
+    return by != "user" and not by.startswith("supervisor:") and followups.needs_start_approval(t.get("followUpOf"))
+
+
 def refusal(t: dict[str, Any] | None, source: str) -> str:
     """Why this thread can't be started now by source ("rule", "orchestrator", "user"), or ''. Under the lock."""
     sw = waiting(t)
     if not t or not sw:
         return "it doesn't wait to start (it has started, or was discarded)"
+    if source != "user" and not source.startswith("supervisor:") and _unapproved_followup(t, sw):
+        return followups.START_APPROVAL
     if t.get("id") in store.procs or t.get("run") == "running":
         return "a run is going in it"
     h = holds.hold_of(t)
@@ -545,6 +552,8 @@ def mark(key: str, now_s: float) -> bool:
             sw = t.get(key) if isinstance(t.get(key), dict) else None
             if not sw:
                 continue
+            if key == "startWhen" and _unapproved_followup(t, sw):
+                continue
             for c in sw.get("conds") or []:
                 if (c.get("prState") == "MERGED" and c.get("pr")
                         and pr_holds(c, {"state": "MERGED", "checks": c.get("checks") or "pending"})):
@@ -623,11 +632,15 @@ def due(now_s: float | None = None) -> list[str]:
             sw = waiting(t)
             if not sw:
                 continue
-            dead = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
-            if dead and sw.get("otherwise") == "discard" and not holds.hold_of(t):
+            approval_needed = _unapproved_followup(t, sw)
+            if approval_needed:
+                dead, stall = followups.START_APPROVAL, ""
+            else:
+                dead = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
+                stall = "; ".join(w for w in (stalled(c, now_s) for c in sw.get("conds") or []) if w)
+            if dead and not approval_needed and sw.get("otherwise") == "discard" and not holds.hold_of(t):
                 not_taken.append((tid, dead))        # the branch not taken: discarded below, nobody is asked
                 continue
-            stall = "; ".join(w for w in (stalled(c, now_s) for c in sw.get("conds") or []) if w)
             why = "; ".join(w for w in (dead, stall) if w)
             if bool(stall and not dead) != bool(sw.get("stall")):
                 if stall and not dead:

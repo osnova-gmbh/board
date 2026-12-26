@@ -169,7 +169,7 @@ class Overflow(unittest.TestCase):
 
         runs.start_run("T23", message("T23", "m2", "go on"))
         runner, cfg = self.plan_cfg()
-        self.assertTrue(runner.endswith("cloud_runner.py") and "codex" not in runner, runner)
+        self.assertEqual(pathlib.Path(runner).name, "cloud_runner.py")
         self.assertEqual(cfg["session"], "session_live")
         self.assertEqual(store.state["threads"]["T23"]["cloudProvider"], "claude")
 
@@ -179,7 +179,7 @@ class Overflow(unittest.TestCase):
         thread("T24")
         runs.start_run("T24", message("T24", "m1"))
         runner, cfg = self.plan_cfg()
-        self.assertTrue(runner.endswith("cloud_runner.py") and "codex" not in runner, runner)
+        self.assertEqual(pathlib.Path(runner).name, "cloud_runner.py")
         self.assertTrue(cfg["overflow"])
         self.assertEqual(store.state["threads"]["T24"]["cloudProvider"], "claude")
 
@@ -201,7 +201,7 @@ class Overflow(unittest.TestCase):
         with store.lock:
             self.assertTrue(cloudoverflow.repo_blocked(REPO))
         runner, cfg = self.plan_cfg()
-        self.assertTrue(runner.endswith("cloud_runner.py") and "codex" not in runner, runner)
+        self.assertEqual(pathlib.Path(runner).name, "cloud_runner.py")
         self.assertFalse(cfg["overflow"], "back on Claude a busy refusal waits again instead of moving")
         self.assertIn("you continue the same thread on claude", cfg["text"])
         self.assertIn("You continue board thread T25", cfg["text"])
@@ -212,7 +212,7 @@ class Overflow(unittest.TestCase):
         thread("T26")
         runs.start_run("T26", message("T26", "m2"))
         runner, _ = self.plan_cfg()
-        self.assertNotIn("codex", runner)
+        self.assertEqual(pathlib.Path(runner).name, "cloud_runner.py")
         self.assertEqual(store.state["threads"]["T26"]["cloudProvider"], "claude")
 
     def test_busy_refusals_with_no_other_cloud_are_no_engine_failures(self):
@@ -256,7 +256,7 @@ class Overflow(unittest.TestCase):
             thread("T28")
             runs.start_run("T28", message("T28", "m1"))
             runner, cfg = self.plan_cfg()
-            self.assertNotIn("codex", runner)
+            self.assertEqual(pathlib.Path(runner).name, "cloud_runner.py")
             self.assertFalse(cfg["overflow"])
         finally:
             if old is None:
