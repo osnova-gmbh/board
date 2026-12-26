@@ -88,6 +88,30 @@ class TheGateOfARun(unittest.TestCase):
         self.assertEqual((out.returncode, out.stdout.strip()), (0, ""), out.stderr[-400:])
         self.assertTrue(pathlib.Path(self.gate["alive"]).is_file())
 
+    def test_subagent_tools_pass_the_hook_without_approving_worker_actions(self):
+        cmd, _ = hook_command(self.gate)
+        env = dict(os.environ, **self.gate["env"])
+        args_by_tool = {
+            "spawn_agent": {"message": "Inspect local files.\nReturn a summary.", "agent_type": "explorer",
+                            "fork_context": False},
+            "send_input": {"id": "worker", "message": "Include line numbers."},
+            "wait_agent": {"ids": ["worker"]},
+            "close_agent": {"id": "worker"},
+        }
+        for prefix in ("", "collaboration.", "collaboration"):
+            for name, args in args_by_tool.items():
+                tool = prefix + name
+                with self.subTest(tool=tool):
+                    result = start_hook(cmd, event(tool, args), env)
+                    self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+        patch = f"*** Begin Patch\n*** Delete File: {config.STATE_FILE}\n*** End Patch"
+        result = start_hook(cmd, {**event("apply_patch", {"command": patch}), "agent_id": "worker"}, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertIn("live data", decision["permissionDecisionReason"])
+
     def test_a_changed_copy_of_the_check_is_a_deny(self):
         cmd, _ = hook_command(self.gate)
         out = start_hook(cmd.replace(agents.runtime_sha("board/gates/pi_gate.py"), "0" * 64), event("Bash", {"command": "git status"}),
@@ -186,6 +210,14 @@ class WhatTheCheckDecides(unittest.TestCase):
         self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Codex tool a_new_tool"))
         out, qs, _ = self.asked(event("Bash", {"command": 5}))                  # no command to read: denied, not passed
         self.assertTrue(out["block"])
+
+    def test_unknown_collaboration_tools_still_require_a_decision(self):
+        args = {"message": "Inspect a file", "nested": {"scope": ["read-only"]}}
+        for tool in ("collaboration.new_tool", "mcp__other__spawn_agent"):
+            with self.subTest(tool=tool):
+                out, qs, _ = self.asked(event(tool, args))
+                self.assertEqual(out, {"block": True, "reason": "no"})
+                self.assertEqual(qs, [{"tool_name": f"Codex tool {tool}", "input": args, "cwd": str(TMP)}])
 
 
 FAKE_SERVER = r'''

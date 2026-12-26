@@ -341,11 +341,19 @@ def agy_call(hook: object) -> dict:
 
 # Codex's tools (hooks.PreToolUse of `codex exec` and `codex app-server`, set by the board for the run, see
 # agents.codex_gate). Codex's hook can only say no, so a step someone else decides is asked here, through the bridge,
-# and the hook answers yes (nothing) or no (deny). The shell and apply_patch have their rules; a few tools only plan or
-# look at a picture; an MCP server's tools pass as they do for Pi; any other tool is a question to the board.
+# and the hook answers yes (nothing) or no (deny). The shell and apply_patch have their rules; known harmless tools
+# pass; any other tool, including MCP tools, is a question to the board.
 CODEX_SHELL = ("bash", "shell", "local_shell", "shell_command", "exec_command", "unified_exec", "powershell")
 CODEX_PATCH = ("apply_patch", "edit", "write", "multiedit")
-CODEX_PASS = ("update_plan", "view_image", "request_user_input", "websearch", "web_search")
+CODEX_PASS = (
+    "update_plan", "view_image", "request_user_input", "websearch", "web_search",
+    "wait_agent", "close_agent", "collaboration.wait_agent", "collaboration.close_agent",
+    "collaborationwait_agent", "collaborationclose_agent",
+    # Codex workers inherit the sandbox and PreToolUse hook. Check each worker's actions at its own tool calls.
+    # Codex can send a namespaced tool name to the hook with or without the separator.
+    "spawn_agent", "send_input", "collaboration.spawn_agent", "collaboration.send_input",
+    "collaborationspawn_agent", "collaborationsend_input",
+)
 PATCH_FILE = re.compile(r"(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to):[ \t]*(.+?)[ \t]*$")
 CODEX_ALIVE = "codex-gate-alive"          # touched by every call, so the run can tell that the check does run
 CODEX_APPROVED = "codex-gate-approved.jsonl"   # one line per shell command the check let through (codex_runner.py reads it)
