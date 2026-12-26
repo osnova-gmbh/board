@@ -11,7 +11,7 @@ Pure: no board imports."""
 from dataclasses import dataclass, field
 from typing import Any
 
-from .. import textrules
+from .text import describe_tool
 
 CLAUDE, CODEX = "claude", "codex"                           # the two shapes (shape() names them)
 SHELL_TOOLS = ("Bash", "PowerShell")                       # Claude's tools that run a command
@@ -46,7 +46,7 @@ def read(ev: Any) -> list[Event]:
             elif c.get("type") == "tool_use":
                 cmd = (c.get("input") or {}).get("command") if c.get("name") in SHELL_TOOLS else None
                 out.append(Event("tool_start", str(c.get("id") or ""), is_command=isinstance(cmd, str), command=cmd if isinstance(cmd, str) else ""))
-                out.append(Event("work", text="· " + textrules.describe_tool(c), data={"main": main}))
+                out.append(Event("work", text="· " + describe_tool(c), data={"main": main}))
     elif ty == "user":
         c = (ev.get("message") or {}).get("content")
         for x in c if isinstance(c, list) else []:
