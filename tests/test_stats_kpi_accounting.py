@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import sys
 import tempfile
@@ -221,13 +222,33 @@ def test_antigravity_helper_call_use_and_failed_call_end(tmp_path):
                        "usage": {"input_tokens": 5000, "output_tokens": 120, "thinking_tokens": 80, "cache_read_tokens": 4000}},
         })
         ag_err = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "You've hit your usage limit"}})
+        responses_path = tmp_path / "agy-responses.json"
+        responses_path.write_text(json.dumps([[0, ag_ok], [1, ag_err]]), encoding="utf-8")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        body = (
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            "sys.stdin.readline()\n"
+            f"p = pathlib.Path({str(responses_path)!r})\n"
+            "items = json.loads(p.read_text(encoding='utf-8'))\n"
+            "rc, out = items.pop(0)\n"
+            "p.write_text(json.dumps(items), encoding='utf-8')\n"
+            "print(out, flush=True)\n"
+            "sys.exit(rc)\n"
+        )
+        if os.name == "nt":
+            script = bin_dir / "agy_stub.py"
+            script.write_text(body, encoding="utf-8")
+            fake_agy = bin_dir / "agy.cmd"
+            fake_agy.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        else:
+            fake_agy = bin_dir / "agy"
+            fake_agy.write_text(body, encoding="utf-8")
+            fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IXUSR)
         ag_mod = __import__("board.engines.antigravity", fromlist=["x"])
-        with mock.patch.object(ag_mod.config, "agy_command", return_value="agy"), \
-             mock.patch.object(ag_mod.config, "refused_exe", return_value=""), \
-             mock.patch.object(ag_mod.subprocess, "run", side_effect=[
-                 subprocess.CompletedProcess([], 0, ag_ok, ""),
-                 subprocess.CompletedProcess([], 1, ag_err, ""),
-             ]):
+        with mock.patch.object(ag_mod.config, "agy_command", return_value=str(fake_agy)), \
+             mock.patch.object(ag_mod.config, "refused_exe", return_value=""):
             txt, info = engines.get("antigravity").ask("decide", str(tmp_path))
             assert txt == "DECISION: continue" and info == {}
             txt2, info2 = engines.get("antigravity").ask("decide", str(tmp_path))

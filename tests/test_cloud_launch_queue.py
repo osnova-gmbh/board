@@ -194,14 +194,16 @@ class BurstRefusal(Queue):
         # a live trial on 22 Dec: five launches refused in one burst counted as five refusals in a row, and the first
         # probe waited 16 times the first wait (with the real 60 s: the 600 s maximum after every burst)
         self.control(busy_creates=3)                       # the three launches below are refused together
-        procs = [self.runner(k) for k in ("A", "B", "C")]
+        first = 8                                          # long next to what a loaded runner adds (9.4 s were seen for 3)
+        procs = [self.runner(k, {"BOARD_CLOUD_BUSY_WAIT_S": str(first)}) for k in ("A", "B", "C")]
         for p, _ in procs:
-            p.wait(timeout=180)
+            p.wait(timeout=240)
         at = self.create_times()
         burst = sorted(t for k in at for t in at[k][:1])
         probe = min(t for k in at for t in at[k][1:])
-        # the probe goes after one first wait (3 s here, plus the runs' polling), not after 4 x 3 s
-        self.assertLess(probe - burst[-1], 9, at)
+        # the probe goes after one first wait (plus the runs' polling and their start), not after 4 x as long
+        self.assertGreaterEqual(probe - burst[0], first - 1, at)
+        self.assertLess(probe - burst[-1], 2.5 * first, at)
         for _, log in procs:
             self.assertFalse(self.events(log)[-1]["is_error"])
         self.assertEqual(self.queue(), {})
@@ -279,7 +281,7 @@ class QueuedRunIsWaiting(unittest.TestCase):
         saved = (runs.STALL_QUIET, runs.WATCH_EVERY, runs.SLOT_MARGIN, runs.GIVE_UP)
         self.addCleanup(lambda: (setattr(runs, "STALL_QUIET", saved[0]), setattr(runs, "WATCH_EVERY", saved[1]),
                                  setattr(runs, "SLOT_MARGIN", saved[2]), setattr(runs, "GIVE_UP", saved[3])))
-        runs.STALL_QUIET, runs.WATCH_EVERY, runs.SLOT_MARGIN, runs.GIVE_UP = 12, 0.2, 2, 10
+        runs.STALL_QUIET, runs.WATCH_EVERY, runs.SLOT_MARGIN, runs.GIVE_UP = 30, 0.2, 2, 10
         store.state["threads"], store.state["messages"] = {}, []
         t = {"id": "T5", "title": "report", "engine": "claude", "run": "running", "status": "working",
              "cwd": str(TMP), "cloud": True}
@@ -302,8 +304,8 @@ class QueuedRunIsWaiting(unittest.TestCase):
         seen = {}
 
         def watch():
-            # held for well over the watchdog's silence (12 s) and slot margin (2 s): it stays a running, waiting run
-            time.sleep(25)
+            # held for well over the watchdog's silence (30 s, longer than a loaded Windows runner needs to start the runner) and slot margin (2 s): it stays a running, waiting run
+            time.sleep(45)
             with store.lock:
                 seen.update(state=msg.get("state"), live=msg.get("live") or "", stalled=msg.get("stalled"))
             # the other launch got through: the queue lets this one go

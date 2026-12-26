@@ -574,7 +574,15 @@ class HotPathScaleLatencyTests(unittest.TestCase):
                 # /api/health never takes store.lock, so its median measured at the same moment is the machine's
                 # current slowness. A shared runner that is 2x busier makes both endpoints 2x slower; a store.lock
                 # stall slows only the POST. Budgets therefore scale with that slowdown (never below 1x).
-                slowdown = max(slow, statistics.median(health_ms) / HEALTH_IDLE_MEDIAN_MS)
+                # The machine's load changes while the POSTs run (a neighbouring test process starts up), so it is read
+                # again right after them and the slower of the two counts.
+                health_after: list[float] = []
+                for _ in range(5):
+                    st_code, _, dt = http_req("GET", "/api/health")
+                    self.assertEqual(st_code, 200)
+                    health_after.append(dt)
+                slowdown = max(slow, statistics.median(health_ms) / HEALTH_IDLE_MEDIAN_MS,
+                               statistics.median(health_after) / HEALTH_IDLE_MEDIAN_MS)
                 # A store.lock stall caused by the 1,050-thread state delays every request while the streamers keep saving,
                 # so the second-fastest of five must still be quick; on a shared Windows runner a neighbouring test process
                 # can starve single requests for seconds (observed 20 ms next to 2,955 ms), which says nothing about the lock.

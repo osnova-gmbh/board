@@ -22,6 +22,7 @@ from typing import Any
 from .. import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from .text import short
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["claude"]               # a cloud session is Claude: its account is the Claude account
@@ -87,7 +88,7 @@ class Cloud:
         has nothing against it (it is nobody's business, or the policy lets the agent take it, or a go-ahead in force
         covers it); else what the check says: {"action", "classes", "why"}, recorded as a "cloud-step" decision, kept on the
         message, said in its live text and handed to the orchestrator as an open item. Under no lock."""
-        from .. import events, grants, ownbranches, policy, store, textrules
+        from .. import events, grants, ownbranches, policy, store
         with store.lock:
             granted = grants.current(t, command=command)
         try:
@@ -96,8 +97,8 @@ class Cloud:
             return None                          # a command the rules cannot read is no finding here: the local check asks
         if v.action not in ("user", "orchestrator", "refuse"):
             return None
-        step = {"command": textrules.short(" ".join(command.split()), 160), "action": v.action, "classes": list(v.classes),
-                "why": textrules.short(v.why, 200)}
+        step = {"command": short(" ".join(command.split()), 160), "action": v.action, "classes": list(v.classes),
+                "why": short(v.why, 200)}
         with store.lock:
             steps = msg.setdefault("cloudSteps", [])
             if len(steps) < STEPS_MAX:

@@ -119,7 +119,10 @@ def own_commits_at(cwd: str, created: str, when: str) -> dict[str, Any]:
 
 def pr_at(cwd: str, number: str, when: str) -> dict[str, Any]:
     """A pull request as it was at that time: its last commit before then, against its base branch."""
-    j = gh(["pr", "view", number, "--json", "commits,headRefOid,baseRefName,url,createdAt,statusCheckRollup"], cwd)
+    target_repo, num = reviewgate.parse_pr_ref(number)
+    pr_num = num or str(number)
+    repo_args = ["-R", target_repo] if target_repo else []
+    j = gh(["pr", "view", pr_num, *repo_args, "--json", "commits,headRefOid,baseRefName,url,createdAt,statusCheckRollup"], cwd)
     try:
         info = json.loads(j)
     except ValueError:
@@ -128,10 +131,10 @@ def pr_at(cwd: str, number: str, when: str) -> dict[str, Any]:
     if not commits:
         return {}
     head = commits[-1]["oid"]
-    repo = "/".join(str(info.get("url") or "").split("/")[3:5])
+    repo = "/".join(str(info.get("url") or "").split("/")[3:5]) or target_repo
     if head == info.get("headRefOid"):
-        raw = gh(["pr", "diff", number], cwd)
-        files = json.loads(gh(["pr", "view", number, "--json", "files"], cwd) or "{}").get("files") or []
+        raw = gh(["pr", "diff", pr_num, *repo_args], cwd)
+        files = json.loads(gh(["pr", "view", pr_num, *repo_args, "--json", "files"], cwd) or "{}").get("files") or []
         per = {str(f.get("path")): int(f.get("additions") or 0) + int(f.get("deletions") or 0) for f in files}
         by = reviewgate.added_by_file(raw)
         d = {"files": len(per), "lines": sum(per.values()), "paths": list(per), "per_file": per, "added_by": by,
@@ -142,8 +145,9 @@ def pr_at(cwd: str, number: str, when: str) -> dict[str, Any]:
             return {}
         d = c
     ci = reviewgate.ci_of(info.get("statusCheckRollup")) if head == info.get("headRefOid") else ""
-    return {**d, "sig": "pr:" + head, "head": head, "pr": number, "repo": repo, "where": f"PR #{number}", "ci": ci,
-            "src": [{"kind": "pr", "pr": number, "repo": repo, "head": head}]}
+    where = f"PR #{pr_num} ({repo})" if target_repo else f"PR #{pr_num}"
+    return {**d, "sig": "pr:" + head, "head": head, "pr": pr_num, "repo": repo, "where": where, "ci": ci,
+            "src": [{"kind": "pr", "pr": pr_num, "repo": repo, "head": head}]}
 
 
 def compare(cwd: str, repo: str, a: str, b: str) -> dict[str, Any]:

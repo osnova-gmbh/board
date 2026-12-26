@@ -76,4 +76,7 @@ def kill_child_tree(child: Any) -> None:
     except (OSError, subprocess.TimeoutExpired):
         pass
     if child.poll() is None:
-        child.kill()
+        try:
+            child.kill()
+        except OSError:
+            pass

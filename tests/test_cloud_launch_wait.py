@@ -123,14 +123,16 @@ class WaitingForTheLaunchSlot(Base):
         """After the create, the cloud runs the task at its run time; until the first look finds the session the
         runner had nothing to say (22 Dec: 20 s of quiet right after the launch slot, longer than a loaded Windows
         runner left before the board's silence clock closed the run). The runner now says it waits for the task."""
-        runs.STALL_QUIET, runs.SLOT_MARGIN = 3, 1        # far shorter than the runner's first look for its session
+        # Shorter than the runner's first look for its session, yet longer than a loaded Windows runner needs to start the
+        # runner's Python (the silence clock runs from the start, and it said nothing in that time): 3 s was missed.
+        runs.STALL_QUIET, runs.SLOT_MARGIN = 20, 1
         t, msg = self.thread()
         cfg = {**cloud.run_config("T5", t, "write the report"), "claude": str(self.claude), "session": "", "poll": 1,
                "skills_check": None}
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         log = self.dir / "T5-r2.jsonl"
         log.write_text("", encoding="utf-8")
-        with mock.patch.dict(os.environ, BOARD_CLOUD_START_POLL_S="8"):
+        with mock.patch.dict(os.environ, BOARD_CLOUD_START_POLL_S="30"):
             p = self.spawn([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")], log)
         made = time.time()
         self.board_reads(msg, p, log)

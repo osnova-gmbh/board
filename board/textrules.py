@@ -1,9 +1,8 @@
 """Pure text rules: an agent's summary lines and buttons, the engine's reply, and the wording that says work is still
 open, optional or deferred."""
-import pathlib
 import re
 from typing import Any, cast
-from .engines import wording
+from .engines.text import describe_tool, short, usage_limit_at  # noqa: F401  (moved; re-exported)
 from .shapes import Decision, Option
 
 EMPTY_OPTION = re.compile(r"(?i)^\W*(none|nothing|n/?a|empty)?\W*$")
@@ -252,36 +251,6 @@ PUT_OFF = re.compile(
     r"i('ll| will| want to| am going to|'m going to) [^.!?]{0,60}\b(myself|later|first)\b|"
     r"i('ll| will) (do|decide|look|handle|merge|deploy|publish|come back|get back|take care)|myself\b|"
     r"don'?t [^.!?]{0,40}\byet\b|do not [^.!?]{0,40}\byet\b|not (before|until)\b)")
-
-
-def short(x, n=90):
-    x = " ".join(str(x or "").split())
-    return x if len(x) <= n else x[:n - 1] + "…"
-
-
-def describe_tool(c):
-    """What the agent is doing, in plain words, for the live view."""
-    name, i = c.get("name") or "", c.get("input") or {}
-    fn = lambda k="file_path": pathlib.Path(str(i.get(k) or i.get("notebook_path") or "")).name or "a file"
-    if name in ("Bash", "PowerShell", "BashOutput"):
-        return "running: " + short(i.get("description") or i.get("command") or "a command")
-    if name in ("Read", "NotebookRead"):
-        return "reading " + fn()
-    if name in ("Edit", "MultiEdit", "NotebookEdit"):
-        return "changing " + fn()
-    if name == "Write":
-        return "writing " + fn()
-    if name in ("Grep", "Glob"):
-        return "searching for " + short(i.get("pattern"), 60)
-    if name == "WebSearch":
-        return "searching the web for " + short(i.get("query"), 60)
-    if name == "WebFetch":
-        return "reading " + short(i.get("url"), 70)
-    if name in ("Task", "Agent"):
-        return "handing off: " + short(i.get("description") or "a sub-task", 60)
-    if name == "TodoWrite":
-        return "updating its to-do list"
-    return "thinking…"
 
 
 SUMMARY_LINE = re.compile(r"(?i)^\s*[*>-]*\s*\**(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION|RESULT|EVIDENCE|CONFIDENCE)\**\s*:")
@@ -1102,12 +1071,6 @@ def parse_decision(text: str | None) -> Decision:
             d[name] = rest
             alone = "" if rest else name
     return cast(Decision, d)
-
-
-def usage_limit_at(text: str) -> str:
-    """The 'try again at ...' time from Codex's usage-limit error in text, else ''."""
-    m = wording.CODEX_TRY_AGAIN.findall(text or "")
-    return m[-1] if m else ""
 
 
 LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:tests?|trials?|verification|checks?|runs?|verifying|merging)\b|\blive queue trial\b")
