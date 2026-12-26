@@ -575,6 +575,9 @@ def start_run(tid, msg):
             _starting[tid], mine = me, True
         if busy and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
+        if not busy and not side:
+            # a message that really starts (the user's answer after a Codex Cloud pause): the queue is free again
+            (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
     if busy:
         store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
                             "message": textrules.short(msg.get("text"), 200),
@@ -1987,6 +1990,7 @@ def _read_run(
             msg["answer"] = msg.get("answer") or note
         elif paused:
             msg.update(state="failed", answer=final, cloudInput=True)
+            t["cloudPaused"] = msg["id"]         # queued messages wait for a new message, not the end of this run
             t.pop("autoContinue", None)
             t.pop("limit", None)
         elif sandbox_down:
@@ -2076,7 +2080,9 @@ def _read_run(
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
-        summ = textrules.parse_summary("" if msg.get("stalled") else msg["answer"])
+        # a paused turn's answer is the board's own note with the remote question: summary lines inside the
+        # question (GOAL REACHED, OPTION, ...) are the remote agent's text, never this thread's state or buttons
+        summ = textrules.parse_summary("" if msg.get("stalled") or paused else msg["answer"])
         if msg.get("review"):
             pass                                   # a reviewer's lines don't replace the thread's own state
         elif summ.get("done") or summ.get("left") or summ.get("needs"):
@@ -2247,10 +2253,11 @@ def _read_run(
         # later answers go on to the reviewed thread (below)
         hands_back = ((t.get("kind") == "probe" and not t.get("probeDone"))
                       or (t.get("kind") == "review" and not t.get("reviewDone")))
-        if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review") and not moved:
+        if t.get("kind") == "probe" and not t.get("probeDone") and not msg.get("review") and not moved and not paused:
             handback = probes.probe_handback(tid, t, msg, live)
         # (a run the user stopped hands back as broken off: its parent must not wait for it forever)
-        if t.get("kind") == "review" and not t.get("reviewDone") and not moved and not unresolved:
+        # (a paused turn is no verdict and no break-off: the review waits for the answer to its question)
+        if t.get("kind") == "review" and not t.get("reviewDone") and not moved and not unresolved and not paused:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
@@ -2271,6 +2278,8 @@ def _read_run(
             nxt = None                       # closed, at the limit, or beside the current run: don't start next
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
+        if paused:
+            nxt = None                       # the remote thread waits for its question: a queued turn would be refused
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
@@ -2784,7 +2793,8 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") \
-                or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t):
+                or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
+                or t.get("cloudPaused"):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
                                              # observer or the user
@@ -2832,7 +2842,7 @@ def _sweep_waits(tid: str) -> bool:
     """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
     t = store.state["threads"].get(tid) or {}
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
-                or status.cloud_blocked(t) or stop_held(t) or t.get("status") == "done")
+                or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t) or t.get("status") == "done")
 
 
 def sweep_queue() -> list[str]:

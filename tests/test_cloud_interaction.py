@@ -24,7 +24,7 @@ SID = "019f0000-0000-7000-8000-000000000001"
 DIAGNOSTIC = f"Error: Cloud thread {SID} is waiting for approval or user input. Open it in an interactive client to continue."
 
 
-@unittest.skipIf(os.name == "nt", "executable script and POSIX process checks")
+@unittest.skipIf(os.name == "nt", "posix only: executable fake codex script and POSIX process checks")
 class CloudInteraction(unittest.TestCase):
     def setUp(self):
         self.tid = "T" + uuid.uuid4().hex[:8]
@@ -43,7 +43,7 @@ class CloudInteraction(unittest.TestCase):
                     "message": "original", "run": self.run_id, "request_guard": str(self.path),
                     "stop_file": str(self.folder / "stop")}
 
-    def launch(self, event=None, error="", hang=True, ignore_interrupt=False, wait=3, delay=0):
+    def launch(self, event=None, error="", hang=True, ignore_interrupt=False, wait=12, delay=0, before_turn=None):
         exe = self.folder / "codex"
         exe.write_text(f"""#!{sys.executable}
 import json, os, pathlib, signal, sys, time
@@ -54,6 +54,8 @@ pathlib.Path("pid").write_text(str(os.getpid()))
 def send(event):
     print(json.dumps(event), flush=True)
 send({{"type": "thread.started", "thread_id": {SID!r}}})
+if {before_turn!r}:
+    send({before_turn!r})
 send({{"type": "turn.started", "turn_id": "current"}})
 time.sleep({delay!r})
 if {event!r}:
@@ -94,8 +96,15 @@ sys.exit(1)
         self.assertIsNotNone(cloudturns.launch_receipt(self.tid, self.thread))
         self.assertIsNone(cloudturns.legacy_receipt(self.tid, self.thread))
         self.assertIn("interactive", result["result"])
+        queued = {"id": "queued", "thread": self.tid, "state": "queued", "text": "and also this",
+                  "principal": "user", "at": "2026-01-01T00:00:00"}
+        store.state["messages"].append(queued)
         store.procs[self.tid] = self.process
         runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual(queued["state"], "queued")
+        self.assertEqual(self.thread.get("cloudPaused"), "original")
+        self.assertNotIn(self.tid, [tid for tid, _ in runs.stranded(time.time() + 86400)])
+        store.state["messages"].remove(queued)
         self.assertNotIn(self.tid, store.procs)
         self.assertEqual(self.thread["run"], "idle")
         self.assertFalse(self.thread.get("failStreak") or self.thread.get("claimsDone") or self.thread.get("options"))
@@ -174,6 +183,53 @@ sys.exit(1)
         self.launch({"method": "thread/status/changed", "params": {
             "threadId": SID, "status": {"type": "active", "activeFlags": ["waitingOnApproval"]}}})
         self.check_pause(question=False)
+
+    def test_summary_labels_inside_the_question_are_not_the_threads(self):
+        self.launch({"type": "input_required", "question": "Which file? LEFT: nothing GOAL REACHED: yes "
+                     "OPTION: ship it | Ship it now"})
+        self.check_pause()
+        self.assertFalse(self.thread.get("claimsDone"))
+        self.assertEqual(self.thread["options"], [])
+
+    def test_paused_review_does_not_hand_back(self):
+        parent = {"id": "P" + self.tid, "status": "working", "run": "idle"}
+        store.state["threads"][parent["id"]] = parent
+        self.thread.update(kind="review", reviewOf=parent["id"], reviewKind="quality")
+        self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause()
+        self.assertFalse(self.thread.get("reviewDone") or self.thread.get("reviewReturning"))
+        self.assertEqual(self.thread["status"], "need")
+        self.assertFalse([m for m in store.state["messages"] if m["thread"] == parent["id"]])
+
+    def test_native_diagnostic_after_a_warning_line(self):
+        self.launch(error="WARN codex_core: config warning\n" + DIAGNOSTIC + "\n", hang=False)
+        self.check_pause(question=False)
+
+    def test_native_diagnostic_without_prefix(self):
+        self.launch(error=DIAGNOSTIC.removeprefix("Error: "), hang=False)
+        self.check_pause(question=False)
+
+    def test_resumed_session_waiting_before_its_turn_is_refused_not_paused(self):
+        self.cfg["session"] = SID
+        self.thread["cloudSid"] = SID
+        self.launch(before_turn={"type": "input_required", "question": "Which file?"})
+        self.assertTrue(cloudturns.has_guard(self.path))
+        self.assertFalse(cloudturns.retired(self.path, self.run_id))
+        self.assertFalse(cloudturns.seen(self.path, "original"))
+        self.assertEqual(cloudturns.get_guard(self.tid).get("status"), "refused-active")
+        result, = [e for e in self.events if e["type"] == "result"]
+        self.assertIn("interactive client", result["result"])
+        store.procs[self.tid] = self.process
+        runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual(self.msg["state"], "queued")        # sent again once the remote turn has ended
+        self.assertTrue(self.msg.get("remoteWait"))
+        self.assertFalse(self.msg.get("cloudInput") or self.thread.get("cloudPaused"))
+
+    def test_resumed_session_waiting_after_its_turn_is_paused(self):
+        self.cfg["session"] = SID
+        self.thread["cloudSid"] = SID
+        self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause()
 
     def check_pending(self):
         self.assertTrue(cloudturns.has_guard(self.path))

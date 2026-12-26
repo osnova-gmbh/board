@@ -229,8 +229,12 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             if not ended and not reported_error and cfg["native_session"]:
                 question = _interaction(event, cfg["native_session"], turn)
                 if question is not None:
-                    cfg["interaction"] = question
-                    _interrupt(child, grace=0.5)
+                    # A resumed session that already waits before this run's turn went out never got this message:
+                    # it is refused like an active turn, not retired as delivered.
+                    cfg["interaction" if cfg["turn_submitted"] or not resumed else "interaction_unsent"] = question
+                    # No interrupt: SIGINT could cancel the remote turn the user is asked to answer.
+                    kill_child_tree(child)
+                    child.wait(timeout=5)
                     return False, False
             if etype in ("board.submitting", "board.submitted", "turn.started", "turn.completed"):
                 cfg["turn_submitted"] = True
@@ -301,6 +305,8 @@ def run(cfg: dict[str, Any]) -> int:
     env = dict(os.environ, BOARD_NATIVE_RECEIPTS="1")
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
         env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
+    for key in ("RUST_BACKTRACE", "RUST_LIB_BACKTRACE"):
+        env.pop(key, None)               # keep the CLI's own diagnostic the last line of its error output
     error_file = pathlib.Path(cfg["stop_file"]).parent / "cloud-stderr.log"
     error_file.parent.mkdir(parents=True, exist_ok=True)
     with error_file.open("w", encoding="utf-8") as errors:
@@ -329,16 +335,25 @@ def run(cfg: dict[str, Any]) -> int:
     if result or not ended or reported_error:
         session = cfg["native_session"]
         stderr = error_file.read_text(encoding="utf-8", errors="replace")
-        diagnostic = (f"Error: Cloud thread {session} is waiting for approval or user input. "
+        diagnostic = (f"Cloud thread {session} is waiting for approval or user input. "
                       "Open it in an interactive client to continue.")
-        if session and not ended and not reported_error and (
-            cfg["interaction"] is not None or (result == 1 and stderr.strip() == diagnostic)
-        ):
+        # Only the CLI's own final error line counts (warnings may come before it); never a line quoted in output.
+        last = next((ln.strip() for ln in reversed(stderr.splitlines()) if ln.strip()), "")
+        waiting = bool(session) and not ended and not reported_error and (
+            cfg["interaction"] is not None or cfg.get("interaction_unsent") is not None
+            or (result == 1 and last in (diagnostic, "Error: " + diagnostic)))
+        unsent = waiting and bool(cfg.get("session")) and not cfg.get("turn_submitted")
+        if waiting and not unsent:
             return _pause(request, cfg, session, cfg["interaction"] or "")
         reason = stderr[-1500:].strip()
         if not ended and cfg.get("session") and not cfg.get("turn_submitted"):
-            if any(_is_active_turn_refusal(txt) for txt in (reason, *cfg.get("reported_errors", ()))):
+            if unsent or any(_is_active_turn_refusal(txt) for txt in (reason, *cfg.get("reported_errors", ()))):
                 cloudturns.receipt(request, status="refused-active")
+        if unsent:
+            emit({"type": "result", "is_error": True, "result": "the run ended with an error: "
+                  f"Codex Cloud thread {session} is waiting for approval or user input. Open it in an interactive "
+                  "client to answer; this message was not sent and waits for that turn to end."})
+            return 1
         match = cloudturns.CHECK.search(reason)
         if match:
             cloudturns.receipt(request, session=match[1], client_message=match[2])
