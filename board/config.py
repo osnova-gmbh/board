@@ -14,6 +14,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from . import hostmem
 from .engines import git as _engine_git
 
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
@@ -194,6 +195,7 @@ def setting(name: str, default: Any = None) -> Any:
       auto_accept_complete_after_minutes  minutes before guarded auto-accept closes a verified complete thread (0 = off unless auto_accept_complete is true)
       local_worktree  true: fetch origin and isolate new local Git work threads; false/missing: existing checkout
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
+      local_free_mb_min  no further local run starts while free memory is under this many MB; the first always may (LOCAL_FREE_MB_MIN; 0: off)
       cloud_helper     false: every look at a Claude cloud session starts a `claude -p` of its own; true or missing: one process per board makes them all (cloudhelper.py)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
@@ -227,6 +229,7 @@ def per_kind(section: str, kind: str, default: str) -> str:
 
 
 LOCAL_RUNS_MAX = 16                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
+LOCAL_FREE_MB_MIN = 2048             # no further local run starts while free memory is under this (setting local_free_mb_min; 0: no floor)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 
@@ -467,7 +470,7 @@ for _k in INHERITED_AGENT_ENV:
         os.environ.pop(_k, None)
 
 
-TEST_WORKERS = 6        # pytest workers for local checks: -n auto meant 32 on the owner's PC, ~10 GB a run
+TEST_WORKERS = hostmem.MAX_DEFAULT_WORKERS  # most pytest workers by default (-n auto meant 32 on the owner's PC, ~10 GB a run); fewer on a small host
 # Git Bash rewrites an argument that starts with / into a Windows path ("/trunk merge" -> "C:/Program Files/Git/trunk
 # merge" in a PR comment): these prefixes are left alone in every agent the board starts
 MSYS_KEEP = ("/trunk", "/api/")
@@ -475,12 +478,15 @@ MSYS_KEEP = ("/trunk", "/api/")
 
 def test_workers() -> int:
     """How many pytest workers local checks use: BOARD_TEST_WORKERS (the OS env or .env), else board-settings.json
-    "test_workers" (the Settings sheet), else TEST_WORKERS. Always 1..64."""
-    raw = os.environ.get("BOARD_TEST_WORKERS") or setting("test_workers", TEST_WORKERS)
+    "test_workers" (the Settings sheet), else what this host's RAM fits (hostmem.default_workers: one per 4 GB, at
+    most TEST_WORKERS). Always 1..64. Agents get it as PYTEST_XDIST_AUTO_NUM_WORKERS, so their -n auto follows it."""
+    raw = os.environ.get("BOARD_TEST_WORKERS") or setting("test_workers", None)
+    if raw in (None, "", 0, "0"):
+        return hostmem.default_workers()
     try:
         return max(1, min(64, int(raw)))
     except (TypeError, ValueError):
-        return TEST_WORKERS
+        return hostmem.default_workers()
 
 
 def agent_defaults(env: dict[str, str]) -> dict[str, str]:
