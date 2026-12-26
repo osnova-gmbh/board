@@ -47,6 +47,44 @@ class EmptyLeft(unittest.TestCase):
         self.assertEqual(textrules.not_finished(a), "it has no LEFT line")
 
 
+class ScopedCompletion(unittest.TestCase):
+    REPORT = "DONE: implementation and tests complete\nLEFT: {}\nNEEDS YOU: {}\nGOAL REACHED: yes"
+
+    def test_explicit_scope_notes_and_no_action_phrases_close(self):
+        for left, needs in (
+            ("Nothing (skipped fixtures are unrelated to this scope)", "No action required"),
+            ("Nothing; out-of-scope items noted above", "No user action required."),
+            ("None (legacy tests are out of scope).", "No action needed"),
+            ("None; legacy fixtures are outside this task.", "No further action needed"),
+        ):
+            with self.subTest(left=left, needs=needs):
+                answer = self.REPORT.format(left, needs)
+                self.assertEqual(textrules.not_finished(answer), "")
+                self.assertEqual(textrules.asks_user(answer), "")
+                self.assertEqual(textrules.waits_note(answer), "")
+
+    def test_exceptions_and_missing_verification_keep_the_report_open(self):
+        for left in (
+            "Nothing except pushing the PR",
+            "Nothing, but tests haven't run yet",
+            "Unproven: nothing was built",
+            "None (tests still need to run)",
+            "Nothing (skipped fixtures are unrelated, but run the smoke test)",
+            "Nothing (must run tests and skipped fixtures are unrelated)",
+            "Nothing; out-of-scope items noted above; push the PR",
+        ):
+            with self.subTest(left=left):
+                self.assertTrue(textrules.not_finished(self.REPORT.format(left, "No action required")))
+
+    def test_no_action_wording_cannot_hide_a_request(self):
+        for needs in ("No action required except approval", "No action needed yet", "No further action needed?",
+                      "No user action required. Please deploy."):
+            with self.subTest(needs=needs):
+                answer = self.REPORT.format("Nothing", needs)
+                self.assertTrue(textrules.not_finished(answer))
+                self.assertTrue(textrules.asks_user(answer))
+
+
 class BareGoalReached(unittest.TestCase):
     def test_bare_label_at_the_end_is_yes(self):
         a = "The review is delivered and both pull requests are merged. LEFT: nothing. GOAL REACHED"

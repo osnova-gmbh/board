@@ -5,6 +5,12 @@ from typing import Any
 _NOTE = re.compile(r"^From (T\d+) \((?:a thread's note, not the user's words|another thread's message:)")
 
 
+def reopens_closed(m: dict[str, Any]) -> bool:
+    """Only saved owner or verified supervisor authorship permits an automatic queue to reopen a thread."""
+    principal = str(m.get("principal") or "")
+    return principal == "user" or bool(re.fullmatch(r"supervisor:[a-z0-9][a-z0-9-]{0,31}", principal))
+
+
 def internal(m: dict[str, Any]) -> str:
     decider = m.get("decider")
     if decider == "engine":

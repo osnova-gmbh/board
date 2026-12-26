@@ -372,12 +372,66 @@ class CloudMerge(CloudMergeCase):
         self.assertFalse(pending)
         self.assertNotIn(f"{self.REPO}#20", pr_sweep.next_steps())   # not open any more: its step goes
 
+    def test_green_sweep_records_approval_conflict_and_refused_merge(self):
+        from board import events, pr_sweep
+        self.write_policy(admin=False)
+        self.own_orgs(["osnova-gmbh"])
+        self.store.state["threads"]["T9"].pop("waitingProbe")
+        (self.data / "settings.json").write_text(json.dumps({
+            "review_gate": False, "merge_queue": "direct", "target_branches": {self.REPO: "main"},
+        }), encoding="utf-8")
+        raw = dict(self.pr, number=12, isDraft=False, updatedAt="2025-01-01T00:00:00Z")
+        pr = dict(number=12, head=self.sha, branch=raw["headRefName"], raw=raw, fork=False, draft=False)
+        watch = {"cwd": str(self.repo), "branches": {pr["branch"]: "T9"}, "prs": {}}
+        key = f"{self.REPO}#12"
+
+        def look(**updates):
+            self.pr = dict(raw, **updates)
+            self.publish_github_state()
+            pr_sweep.sweep(self.REPO, watch, [pr], time.time())
+            step = pr_sweep.next_steps()[key]
+            self.assertEqual((step["owner"], step["head"]), ("T9", self.sha))
+            return step
+
+        for _ in range(2):
+            approval = look(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+            self.assertTrue(approval["stuck"])
+            self.assertIn("approval", approval["next"])
+        pending = [e for e in events.events_box()["pending"] if e["decision"] == "pr-recovery"]
+        self.assertEqual(len(pending), 1)
+        self.assertIn("head changed", look(headRefOid=self.base)["next"])
+        self.assertIn("non-draft", look(isDraft=True, mergeable="CONFLICTING")["next"])
+        self.assertIn("merge conflict", look(mergeable="CONFLICTING")["next"])
+        self.assertEqual(self.mutations, [])
+        self.protection = False
+        self.remote_error = "rejected outside text"
+        refused = look()
+        self.assertTrue(refused["stuck"])
+        self.assertIn("refused the merge", refused["next"])
+        self.assertNotIn(self.remote_error, refused["next"])
+        self.assertEqual(len(self.mutations), 1)
+        self.store.state["threads"]["ORCH"] = {"id": "ORCH", "hold": True}
+        pr_sweep.sweep(self.REPO, watch, [pr], time.time())
+        self.assertEqual(pr_sweep.next_steps()[key]["next"], refused["next"])
+        pr.update(head=self.base, raw=dict(raw, headRefOid=self.base))
+        pr_sweep.sweep(self.REPO, watch, [pr], time.time())
+        moved = pr_sweep.next_steps()[key]
+        self.assertEqual(moved["head"], self.base)
+        self.assertIn("the sweep is off", moved["next"])
+        self.assertFalse(moved["stuck"])
+
     def test_a_sweep_that_cannot_act_still_gives_every_pull_request_an_owner_and_a_step(self):
         from board import pr_sweep
         self.enterContext(patch.dict(os.environ, BOARD_TARGET_BRANCH="staging"))
         key = f"{self.REPO}#30"
         pr, w = self.sweep_one(30, "feat/z", "staging")
         self.assertIn("waiting for its checks", pr_sweep.next_steps()[key]["next"])
+        pr["raw"]["statusCheckRollup"] = [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        self.assertIn("configured delay", pr_sweep.next_steps()[key]["next"])
+        pr["raw"]["autoMergeRequest"] = {"enabledAt": self.store.now()}
+        pr_sweep.sweep(self.REPO, w, [pr], time.time())
+        self.assertIn("automatic merge", pr_sweep.next_steps()[key]["next"])
         self.store.state["threads"]["ORCH"] = {"id": "ORCH", "hold": True}      # the orchestrator on hold: the sweep is off
         pr_sweep.sweep(self.REPO, w, [pr], time.time())
         step = pr_sweep.next_steps()[key]
