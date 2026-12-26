@@ -15,7 +15,7 @@ Only the thread's own session id (its cloudSid) is ever sent to: nothing goes to
 import threading
 from typing import Any
 
-from . import cloud, engines, status, store
+from . import cloud, engines, senders, status, store
 
 # how a finished message says its cloud turn may still be working in the session
 _ENDED = ("brokeOff", "stalled")
@@ -148,8 +148,7 @@ def report_queued(older_than_s: float = 0) -> list[str]:
             t = threads.get(tid)
             if not t or tid == "ORCH" or not _claude_sid(t) or tid in store.procs or t.get("run") == "running":
                 continue
-            p = str(m.get("principal") or "")
-            if t.get("status") == "done" and (p == "user" or p.startswith("supervisor:")):
+            if t.get("status") == "done" and senders.reopens_closed(m):
                 continue                     # an order reopens the thread: the queue sweep starts it
             why = _undeliverable(tid, t)
             if not why:
