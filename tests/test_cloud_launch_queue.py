@@ -194,14 +194,16 @@ class BurstRefusal(Queue):
         # a live trial on 22 Dec: five launches refused in one burst counted as five refusals in a row, and the first
         # probe waited 16 times the first wait (with the real 60 s: the 600 s maximum after every burst)
         self.control(busy_creates=3)                       # the three launches below are refused together
-        procs = [self.runner(k) for k in ("A", "B", "C")]
+        first = 8                                          # long next to what a loaded runner adds (9.4 s were seen for 3)
+        procs = [self.runner(k, {"BOARD_CLOUD_BUSY_WAIT_S": str(first)}) for k in ("A", "B", "C")]
         for p, _ in procs:
-            p.wait(timeout=180)
+            p.wait(timeout=240)
         at = self.create_times()
         burst = sorted(t for k in at for t in at[k][:1])
         probe = min(t for k in at for t in at[k][1:])
-        # the probe goes after one first wait (3 s here, plus the runs' polling), not after 4 x 3 s
-        self.assertLess(probe - burst[-1], 9, at)
+        # the probe goes after one first wait (plus the runs' polling and their start), not after 4 x as long
+        self.assertGreaterEqual(probe - burst[0], first - 1, at)
+        self.assertLess(probe - burst[-1], 2.5 * first, at)
         for _, log in procs:
             self.assertFalse(self.events(log)[-1]["is_error"])
         self.assertEqual(self.queue(), {})

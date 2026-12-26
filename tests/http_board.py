@@ -369,9 +369,18 @@ class HTTPBoard(unittest.TestCase):
     def evaluate(self, code, *args, timeout=30):
         """Run real offline production functions in a fresh interpreter on the same store."""
         code = 'import json,sys; sys.path.insert(0,sys.argv[1]); ' + code
-        result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), *map(str, args)],
-                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=timeout, check=True)
-        return json.loads(result.stdout)
+        for attempt in range(4):
+            result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), *map(str, args)],
+                                    env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+            if result.returncode == 0:
+                return json.loads(result.stdout)
+            # the database is being written by the board at this moment (Windows: a locked file is refused, not waited for)
+            if attempt < 3 and any(w in result.stderr.lower() for w in ("locked", "busy", "permissionerror", "being used")):
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            break
+        raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout,
+                                            "\n".join(("", result.stderr[-1500:])))
 
     def git(self, cwd, *args):
         return self.evaluate('import subprocess; from board import config; '
