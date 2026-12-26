@@ -981,8 +981,8 @@ class H(BaseHTTPRequestHandler):
                     store.clear_expired_snoozes()
                     out = payload.page_state(store.state, only_tid=tid)
                 return self._json(200, out)
-            if tab not in ("done", "all", "waiting", "paused"):
-                return self._json(400, {"error": "tab must be done, all, waiting, or paused"})
+            if tab not in ("need", "working", "waiting", "paused", "done", "all"):
+                return self._json(400, {"error": "tab must be need, working, waiting, paused, done, or all"})
             with store.lock:
                 store.clear_expired_snoozes()
                 out = payload.page_state(store.state, tabs={tab})
@@ -1075,7 +1075,8 @@ class H(BaseHTTPRequestHandler):
                         or not t.get("complete") or not updated or t.get("updated") != updated
                         or tid in busy or tid in store.procs or t.get("run") == "running" or status.deciding(t)
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                        or status.waiting_review(t) or status.asks_user(tid, t)):
+                        or status.waiting_review(t) or status.asks_user(tid, t)
+                        or status.board_tab(t, store.state["messages"], store.state["permissions"]) != "need"):
                     continue
                 from . import delivery
                 if delivery.pending(tid):
@@ -3109,7 +3110,8 @@ class H(BaseHTTPRequestHandler):
                 running = [
                     tid for tid, t in store.state["threads"].items()
                     if (t.get("run") == "running" or tid in store.procs)
-                    and (wanted_set is None or tid in wanted_set)
+                    and (wanted_set is None or (tid != "ORCH" and tid in wanted_set
+                         and status.board_tab(t, store.state["messages"], store.state["permissions"]) == "working"))
                 ]
                 if wanted_set is None and "ORCH" not in running and intake.running():
                     running.append("ORCH")       # only its intake run goes: that is stopped too
@@ -3151,6 +3153,8 @@ class H(BaseHTTPRequestHandler):
                 for tid, t in list(store.state["threads"].items()):
                     if t.get("driver") != "board":
                         continue
+                    if wanted_set is not None and (tid == "ORCH" or tid not in wanted_set):
+                        continue
                     if tid == "ORCH":
                         h = holds.hold_of(t)
                         if not (h or t.get("held")):
@@ -3168,7 +3172,7 @@ class H(BaseHTTPRequestHandler):
                         continue
                     if t.get("status") == "done":
                         continue
-                    if wanted_set is not None and tid not in wanted_set:
+                    if body.get("tab") == "paused" and status.board_tab(t, store.state["messages"], store.state["permissions"], now_s) != "paused":
                         continue
                     if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
                         continue

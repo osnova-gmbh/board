@@ -161,6 +161,9 @@ def test_standing_sweep(tmp_path):
         for line in (tmp_path / "data" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    requests = [d for d in decisions if d.get("decision") == "pr-merge-deferred" and d.get("pr") == 8]
+    assert len(requests) == 1 and requests[0]["head"] == "8" * 40, requests
+    assert "requested changes" in requests[0]["reason"]
     land_entries = [d for d in decisions if d.get("decision") in ("cloud-merge", "cloud-merge-queued")]
     assert land_entries and all(d.get("thread") == "BOARD" for d in land_entries), land_entries
 
@@ -468,6 +471,14 @@ def _run_owned_and_modes_scenario():
     # Limit sweep to PRs 11..18 and 21 first via real ciwatch.run_watch (91/92 tested below with budget=1).
     orig_batch = pr_recovery.BATCH
     ciwatch.run_watch(force=True)
+
+    steps = pr_sweep.next_steps()
+    for number, owner, reason in ((12, "T_ASK", "user's answer"), (13, "T_DONE", "closed"),
+                                  (15, "T_PARK_USER", "parked"), (18, "T_CHECKS_SKIP", "stale")):
+        step = steps[f"{REPO}#{number}"]
+        assert step["owner"] == owner and reason in step["next"], step
+    assert steps[f"{protected_other}#21"]["next"] == "merged directly"
+    assert "queued to merge" in steps[f"{REPO}#11"]["next"]
 
     # Verify parked conflicting thread was NOT auto-enqueued (allow_parked=False for repairs).
     assert not any(m["thread"] == "T_PARK_CONFLICT" for m in store.state["messages"]), store.state["messages"]
