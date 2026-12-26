@@ -2,7 +2,7 @@
 #   update-board.ps1 [-NonInteractive] [-Check] [-WaitTimeoutSeconds N]
 # BOARD_PORT (7820) and BOARD_DATA (.\data) work as for start-board.cmd. The branch is the checkout's own upstream (main or staging).
 # Steps: refuse a dirty tree, wait until no thread has a live run (read from BOARD_DATA\board.db), fetch, fast-forward only,
-# py_compile + node --check, restart, wait for /api/health, confirm the threads that were active are still there.
+# validate locked dependencies and syntax, request a durable stop, switch and restart, verify health or roll back.
 # -Check changes nothing. Without -NonInteractive it pauses before closing, so a double-click window stays readable.
 param([switch]$NonInteractive, [switch]$Check, [int]$WaitTimeoutSeconds = $(if ($env:BOARD_UPDATE_WAIT) { [int]$env:BOARD_UPDATE_WAIT } else { 10800 }))
 $ErrorActionPreference = "Continue"
@@ -10,9 +10,21 @@ $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $dir
 $port = if ($env:BOARD_PORT) { [int]$env:BOARD_PORT } else { 7820 }
 $data = if ($env:BOARD_DATA) { $env:BOARD_DATA } else { Join-Path $dir "data" }
+$previousData = $env:BOARD_DATA
+$previousLaunch = $env:BOARD_UPDATE_LAUNCH
+$previousBrowser = $env:BOARD_NO_BROWSER
+$previousEnvironment = $env:UV_PROJECT_ENVIRONMENT
 $env:BOARD_DATA = $data
+$env:UV_PROJECT_ENVIRONMENT = $null
+$cli = 'import os,sys; os.environ.update(BOARD_CANARY=str(1)); sys.path.insert(0,sys.argv.pop(1)); from board.selfupdate import updater_cli; updater_cli()'
+$tries = 90
+if ($env:BOARD_UPDATE_HEALTH_TRIES -match '^[1-9][0-9]*$') { $tries = [int]$env:BOARD_UPDATE_HEALTH_TRIES }
 
 function Finish([int]$code) {
+  $env:BOARD_DATA = $previousData
+  $env:BOARD_UPDATE_LAUNCH = $previousLaunch
+  $env:BOARD_NO_BROWSER = $previousBrowser
+  $env:UV_PROJECT_ENVIRONMENT = $previousEnvironment
   if (-not $NonInteractive -and [Environment]::UserInteractive) { try { [void](Read-Host "Press Enter to close") } catch {} }
   exit $code
 }
@@ -27,19 +39,42 @@ if (-not $py -and (Get-Command py -ErrorAction SilentlyContinue)) { $py = & py -
 if (-not $py) { $py = "python" }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "git is not installed" }
 
-function Get-Health {
-  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$port/api/health"; if ($r.StatusCode -eq 200) { return ($r.Content | ConvertFrom-Json) } } catch {}
-  return $null
-}
 function Get-Active {   # Ok = $false when board.db is unreadable; Ids = thread codes with a live run (possibly none)
   $out = & $py -I (Join-Path $dir "scripts\running_threads.py") --data $data 2>$null
   if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Ok = $false; Ids = @() } }
   return [pscustomobject]@{ Ok = $true; Ids = @($out | Where-Object { $_ }) }
 }
-function Start-Board {   # start-board.cmd clears the CODEX_* variables of an agent's shell, as for any other start
-  New-Item -ItemType Directory -Force -Path (Join-Path $data "logs") | Out-Null
+function Sync-Board {
+  & uv sync --locked | Out-Host
+  if ($LASTEXITCODE -ne 0) { return $false }
+  return (Test-Path -LiteralPath $venv -PathType Leaf)
+}
+function Start-Board($sha) {
+  $logs = Join-Path $data "logs"
   $env:BOARD_NO_BROWSER = "1"
-  Start-Process -FilePath (Join-Path $dir "start-board.cmd") -WorkingDirectory $dir -WindowStyle Hidden
+  $token = [guid]::NewGuid().ToString("N")
+  $env:BOARD_UPDATE_LAUNCH = $token
+  try {
+    New-Item -ItemType Directory -Force -Path $logs -ErrorAction Stop | Out-Null
+    $child = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c start-board.cmd' -WorkingDirectory $dir -WindowStyle Hidden -PassThru -ErrorAction Stop -RedirectStandardOutput (Join-Path $logs "update-$token.log") -RedirectStandardError (Join-Path $logs "update-$token.err")
+  } catch {
+    Say "launch failed: $_"
+    return $false
+  } finally {
+    $env:BOARD_UPDATE_LAUNCH = $null
+  }
+  for ($i = 0; $i -lt $tries; $i++) {
+    Start-Sleep -Seconds 2
+    if ($child.HasExited) { break }
+    & $venv -I -c $cli $dir healthy $sha $token | Out-Null
+    if ($LASTEXITCODE -eq 0 -and -not $child.HasExited) { return $true }
+  }
+  # A different listener must never be stopped or mistaken for our launch.
+  & $venv -I -c $cli $dir cleanup $sha $token | Out-Null
+  if ($LASTEXITCODE -ne 0 -or -not $child.WaitForExit(10000)) {
+    Fail "cannot confirm shutdown of the failed launch; refusing to switch files under a live process"
+  }
+  return $false
 }
 function Short($s) { $s.Substring(0, 7) }
 
@@ -57,7 +92,9 @@ if ($LASTEXITCODE -ne 0) { Fail "cannot fast-forward $branch to $upstream (local
 if ($old -eq $new) { Say "already up to date at $(Short $old)" } else { Say "update waiting: $(Short $old) -> $(Short $new)" }
 
 # 2. what is running
-$up = [bool](Get-Health)
+$identity = & $py -I -c $cli $dir probe $old
+if ($LASTEXITCODE -ne 0 -or -not $identity -or @($identity).Count -ne 1) { Fail "cannot verify Board identity or persistence on port $port" }
+$up = $identity -ne "stopped"
 $act = Get-Active
 if (-not $act.Ok -and $up) { Fail "the board is running but $data\board.db is unreadable; not touching it" }
 $ids = @($act.Ids)
@@ -76,52 +113,43 @@ while ($up -and $ids.Count -gt 0) {
 }
 $before = @($ids)
 
-# 4. fast-forward, validate, roll back if broken
+# 4. Validate the exact candidate before disturbing the running checkout.
+if ($up -and $old -eq $new) { Say "nothing new; the board keeps running"; Finish 0 }
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Fail "uv is required to install locked dependencies" }
+$venv = Join-Path $dir ".venv\Scripts\python.exe"
 if ($old -ne $new) {
-  git merge --ff-only --quiet "@{u}"
-  if ($LASTEXITCODE -ne 0) { Fail "fast-forward failed" }
-  $bad = $null
-  & $py -I -m compileall -q -x "(tests|node_modules|\.git)" server.py board *> $null
-  if ($LASTEXITCODE -ne 0) { $bad = "python files do not compile" }
-  if (-not $bad) {
-    if (Get-Command node -ErrorAction SilentlyContinue) { & node --check static/board.js *> $null; if ($LASTEXITCODE -ne 0) { $bad = "static/board.js fails node --check" } }
-    else { Say "node not found: skipping the board.js syntax check" }
-  }
-  if ($bad) { git reset --keep $old *> $null; Fail "$bad in $(Short $new); rolled back to $(Short $old), board left as it was" }
-  Say "updated to $(git rev-parse --short HEAD), syntax checks passed"
+  & $py -I -c $cli $dir prepare $new
+  if ($LASTEXITCODE -ne 0) { Fail "validation failed on $(Short $new); rolled back to $(Short $old), board left as it was" }
 }
-
-# 5. restart
 if ($up) {
-  if ($old -eq $new) { Say "nothing new; the board keeps running"; Finish 0 }
   $act = Get-Active
   if (-not $act.Ok) { Fail "board.db became unreadable" }
-  $ids = @($act.Ids)
-  if ($ids.Count) { $before = @($ids); Say "a run started meanwhile ($($ids -join ',')); the board resumes it after the restart" }
-  # stop the server that owns the port (agents re-attach after a restart), then start it again. The board's own restart
-  # request answers only to the board page's session, so a script cannot use it. Its state is written moments after
-  # every change; wait a few seconds so the last answer is saved before the process goes.
-  Start-Sleep -Seconds 5
-  $owner = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-  if (-not $owner.Count) { Fail "cannot find the process listening on port $port; restart the board by hand" }
-  foreach ($id in $owner) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-  Start-Sleep -Seconds 2
-  if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Fail "port $port is still in use after stopping the server; not starting a second one" }
-  Start-Board
-} else {
-  Start-Board
+  if ($act.Ids.Count) { $before = @($act.Ids); Say "a run started meanwhile; the board resumes it after the restart" }
 }
+& $py -I -c $cli $dir stop $old $identity
+if ($LASTEXITCODE -ne 0) { Fail "could not confirm a durable stop on port $port; checkout unchanged" }
 
-# 6. health
-$want = Short (git rev-parse HEAD)
-$ok = $false
-for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
-  Start-Sleep -Seconds 2
-  $h = Get-Health
-  if ($h -and $h.running -eq $want) { $ok = $true }
+# 5. Switch only after acknowledgment. Restore both the revision and its dependencies on failure.
+$failure = $null
+if ($old -ne $new) {
+  git merge --ff-only --quiet $new
+  if ($LASTEXITCODE -ne 0) { $failure = "fast-forward failed" }
 }
-if (-not $ok) { Fail "the board did not report health on commit $want within 3 minutes (see $data\logs)" }
-Say "board healthy on port $port at $want"
+if (-not $failure -and -not (Sync-Board)) { $failure = "locked dependency sync failed" }
+if (-not $failure -and -not (Start-Board $new)) { $failure = "health check failed on $(Short $new)" }
+if ($failure) {
+  if ($old -eq $new) { Fail "$failure (see $data\logs)" }
+  $current = git rev-parse HEAD
+  if ($current -eq $new) {
+    git reset --keep $old
+    if ($LASTEXITCODE -ne 0) { Fail "$failure; rollback failed" }
+  } elseif ($current -ne $old) { Fail "$failure; checkout changed unexpectedly; refusing rollback" }
+  if (-not (Sync-Board)) { Fail "$failure; could not restore dependencies for $(Short $old)" }
+  if (-not (Start-Board $old)) { Fail "$failure; rolled back to $(Short $old), but it is not healthy either (see $data\logs)" }
+  Fail "$failure; rolled back to $(Short $old) and the board runs there again (see $data\logs)"
+}
+$py = $venv
+Say "board healthy on port $port at $(Short $new)"
 
 # 7. previously active threads: each must still exist, and one that was running must run again (agent process alive)
 if ($before.Count) {

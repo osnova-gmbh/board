@@ -4,11 +4,13 @@ A separate process watches a restarted release so startup crashes can be rolled 
 from __future__ import annotations
 
 import copy
+import hashlib
 import http.client
 import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -338,6 +340,9 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
 
 def tick(now: float | None = None, force: bool = False) -> str:
     """One look: fetch the tracked branch, and apply what came when nothing stands in the way. Returns the state it left."""
+    if store.has_save_problem():
+        _set("held", "state persistence is degraded")
+        return "held"
     now = time.time() if now is None else now
     fetch = force or now - _s["checked"] >= CHECK_EVERY
     if not fetch and not _s["target"]:
@@ -781,6 +786,9 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
             or _git("status", "--porcelain", "--untracked-files=no") != (0, "")):
         _set("held", "the folder changed during the canary", target, True)
         return "held"
+    if store.has_save_problem():
+        _set("held", "state persistence is degraded")
+        return "held"
     # the fetched commit itself, fast-forward only: a second pull would read FETCH_HEAD, which another git command
     # in the same folder may be writing at that moment ("Cannot fast-forward to multiple branches", 13 Dec)
     rc, out = _git("merge", "--ff-only", "-q", target, timeout=120)
@@ -849,6 +857,7 @@ def _restart_card(new: str, why: str) -> None:
 def _restart(new: str, restart: Any) -> None:
     """runs.restart_board, and what it raised in the log: a restart that fails leaves this process running."""
     try:
+        _flush_for_update()
         restart()
     except Exception as exc:                          # any failure leaves the old code running
         _s["restartError"] = f"{type(exc).__name__}: {exc}"[:240]
@@ -858,6 +867,9 @@ def _restart(new: str, restart: Any) -> None:
 
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     global ROLLBACK_SHA
+    if store.has_save_problem():
+        _set("held", "state persistence is degraded")
+        return "held"
     old = START or old
     tries = failed_restarts(old, new)
     if tries >= RESTART_TRIES:
@@ -879,8 +891,92 @@ def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> 
     return "restarting"
 
 
+# A unique start identity, even after PID reuse. Health is read-only: only a
+# writer in the matching data directory can ask this process to exit.
+_INSTANCE = secrets.token_hex(16)
+_STOP_TIMEOUT = 30.0
+
+
+def path_identity(path: pathlib.Path) -> str:
+    return hashlib.sha256(os.fsencode(os.path.normcase(str(path.resolve())))).hexdigest()
+
+
+def _stop_path(pid: int, instance: str) -> pathlib.Path:
+    if type(pid) is not int or pid <= 0 or not re.fullmatch("[0-9a-f]{32}", instance):
+        raise ValueError("invalid Board process identity")
+    return config.DATA / "runtime" / f"update-{config.PORT}-{pid}-{instance}.stop"
+
+
+def request_stop(pid: int, instance: str) -> None:
+    """Wait for this particular Board to acknowledge a synchronous SQLite commit."""
+    request = _stop_path(pid, instance)
+    request.parent.mkdir(parents=True, exist_ok=True)
+    nonce = secrets.token_hex(16)
+    ack = request.with_suffix(f".{nonce}.ack")
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    with request.open("x", encoding="ascii") as out:
+        out.write(f"{nonce} {deadline}")
+    try:
+        while time.monotonic() < deadline and request.exists():
+            time.sleep(0.1)
+        if not ack.exists():
+            raise ValueError("Board did not acknowledge a durable save and stop")
+    finally:
+        request.unlink(missing_ok=True)
+        ack.unlink(missing_ok=True)
+
+
+def _flush_for_update() -> None:
+    # Block newer snapshot generations until this one's commit is confirmed.
+    with store.lock:
+        if store.has_save_problem():
+            raise ValueError("state persistence is degraded")
+        store.flush()
+        if store.has_save_problem():
+            raise ValueError("state persistence is degraded")
+
+
+def _accept_stop(request: pathlib.Path) -> None:
+    from . import peers, quiet, runs
+    nonce, deadline = request.read_text(encoding="ascii").split()
+    if not re.fullmatch("[0-9a-f]{32}", nonce) or not 0 < float(deadline) - time.monotonic() <= _STOP_TIMEOUT:
+        raise ValueError("invalid or expired stop request")
+    with _lock, runs._restart_lock:
+        quiet.RESTARTING.set()
+        try:
+            if quiet.wait_quiet(10, auto=True):
+                raise ValueError("Board is busy")
+            with store.lock:
+                _flush_for_update()
+                if time.monotonic() >= float(deadline):
+                    raise ValueError("stop request expired")
+                peers.detach_for_restart()
+                # Atomic acknowledgement also claims the request. If the
+                # client cancelled while we flushed, rename fails and we stay up.
+                request.replace(request.with_suffix(f".{nonce}.ack"))
+                os._exit(0)
+        finally:
+            quiet.RESTARTING.clear()
+
+
+def _watch_stop() -> None:
+    from . import quiet
+    quiet.STARTED.wait()
+    request = _stop_path(os.getpid(), _INSTANCE)
+    while True:
+        time.sleep(0.5)
+        try:
+            if request.is_file() and request.stat().st_size:
+                _accept_stop(request)
+        except Exception as exc:
+            with suppress(OSError):
+                request.unlink(missing_ok=True)
+            print("update stop refused:", exc, flush=True)
+
+
 def loop() -> None:
     """The board's own thread for this (a fetch can take seconds: the board's loop of watches doesn't wait for it)."""
+    threading.Thread(target=_watch_stop, daemon=True, name="update-stop").start()
     if os.environ.pop("BOARD_SUPERVISED", "") == "1":
         time.sleep(PROBATION)  # the external monitor owns health checks and promotion for this restart
     elif enabled() and _healthy():
@@ -1062,10 +1158,17 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     effective_mode = mode(cfg)
     tracked = target_branch(upstream, cfg)
     wrong = bool(folder) and (mode(cfg) == "auto" or bool(_explicit_branch(cfg))) and branch != tracked
+    launch = os.environ.get("BOARD_UPDATE_LAUNCH", "")
     return {
         "ok": True,
         "port": config.PORT,
+        "launch": launch if re.fullmatch("[0-9a-f]{32}", launch) else "",
+        "revision": START,
         "dataDir": config.DATA.name,
+        "pid": os.getpid(),
+        "instance": _INSTANCE,
+        "checkout": path_identity(config.HERE),
+        "dataIdentity": path_identity(config.DATA),
         "running": START[:7],
         "folder": folder[:7],
         "github": remote[:7],
@@ -1096,3 +1199,74 @@ def view() -> dict[str, Any]:
             "saveFault": store.save_fault_view(),
             "watches": orch.watch_health(),
             "watchdog": watchdog.health()}
+
+
+def _prepare_update(revision: str) -> None:
+    """Check the exact incoming tree and locked runtime without changing the live installation."""
+    with tempfile.TemporaryDirectory(prefix="board-prepare-") as tmp:
+        tree = pathlib.Path(tmp) / "candidate"
+        rc, error = _git_safe("worktree", "add", "--detach", str(tree), revision, timeout=120)
+        if rc:
+            raise ValueError(error)
+        try:
+            env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(tree / ".venv"))
+            subprocess.run(["uv", "sync", "--locked", "--quiet"], cwd=tree, env=env, check=True, timeout=300)
+            python = tree / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            subprocess.run([str(python), "-I", "-m", "compileall", "-q", "server.py", "board"],
+                           cwd=tree, check=True, timeout=120)
+            if shutil.which("node"):
+                subprocess.run(["node", "--check", "static/board.js"], cwd=tree, check=True, timeout=60)
+        finally:
+            _git_safe("worktree", "remove", "--force", str(tree), timeout=120)
+
+
+def _update_identity(revision: str, launch: str = "") -> str:
+    try:
+        body, _ = _get(config.PORT, "/api/health", time.monotonic() + 3)
+    except ConnectionRefusedError:
+        return "stopped"
+    info = json.loads(body)
+    if not isinstance(info, dict) or info.get("ok") is not True or info.get("canary") is not False or (
+        info.get("port") != config.PORT or info.get("revision") != revision
+        or info.get("checkout") != path_identity(config.HERE) or info.get("dataIdentity") != path_identity(config.DATA)
+        or (launch and info.get("launch") != launch)
+    ):
+        raise ValueError("unexpected listener or Board instance")
+    if info.get("saveProblem") is not False:
+        raise ValueError("state persistence is degraded or unknown")
+    pid, instance = info.get("pid"), info.get("instance")
+    if type(pid) is not int or pid <= 0 or not isinstance(instance, str) or not re.fullmatch("[0-9a-f]{32}", instance):
+        raise ValueError("unknown process identity")
+    return f"{pid}-{instance}"
+
+
+def updater_cli() -> None:
+    """Shared updater protocol. Only the matching Board can acknowledge and exit."""
+    action, revision, *args = sys.argv[1:]
+    try:
+        if action == "prepare":
+            _prepare_update(revision)
+            return
+        launch = args[0] if action in ("healthy", "cleanup") else ""
+        identity = _update_identity(revision, launch)
+        if action == "probe":
+            print(identity)
+            return
+        if action == "healthy":
+            if identity == "stopped":
+                raise SystemExit(1)
+            return
+        if action not in ("stop", "cleanup") or (action == "stop" and identity != args[0]):
+            raise ValueError("Board process changed during update")
+        if identity != "stopped":
+            pid, instance = identity.split("-")
+            request_stop(int(pid), instance)
+            for _ in range(100):
+                try:
+                    with socket.create_connection(("127.0.0.1", config.PORT), timeout=1):
+                        time.sleep(0.1)
+                except ConnectionRefusedError:
+                    return
+            raise ValueError("port still occupied after acknowledged stop")
+    except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as exc:
+        raise SystemExit(f"update-board: {exc}") from exc

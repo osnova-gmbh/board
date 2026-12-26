@@ -153,15 +153,7 @@ class UpdateBoardTest(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
         self.env.update(BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
                         BOARD_CLEANUP="0", BOARD_SETTINGS=str(tmp / "settings.json"), BOARD_AUTHORITY=str(tmp / "authority.md"))
-        # start-board.sh asks uv for a Python; hand it the interpreter running this test (it has the board's dependencies)
-        shim = tmp / "bin"
-        shim.mkdir()
-        if WINDOWS:
-            (shim / "uv.cmd").write_text(f'@echo off\r\nif "%1 %2"=="python find" echo {sys.executable}\r\nexit /b 0\r\n', encoding="utf-8")
-        else:
-            (shim / "uv").write_text(f'#!/bin/sh\n[ "$1 $2" = "python find" ] && echo {sys.executable}\n', encoding="utf-8")
-            (shim / "uv").chmod(0o755)
-        self.env["PATH"] = f"{shim}{os.pathsep}{self.env.get('PATH', '')}"
+        self.env.pop("UV_PROJECT_ENVIRONMENT", None)
         self.server = None
         self.addCleanup(self.stop_server)
 
@@ -278,6 +270,56 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
         self.assertTrue(health(self.port))
 
+    def test_unrelated_listener_is_left_running(self):
+        before = git(self.clone, "rev-parse", "HEAD")
+        self.push_commit({"NOTE.txt": "new"})
+        with subprocess.Popen([sys.executable, "-I", "-m", "http.server", str(self.port), "--bind", "127.0.0.1"],
+                              cwd=self.tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as other:
+            try:
+                for _ in range(100):
+                    try:
+                        with socket.create_connection(("127.0.0.1", self.port), timeout=1):
+                            break
+                    except OSError:
+                        time.sleep(.05)
+                else:
+                    self.fail("test listener did not start")
+                done = self.update()
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("identity", done.stderr)
+                self.assertIsNone(other.poll())
+                self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
+            finally:
+                other.terminate()
+
+    def test_reused_port_cannot_stop_a_different_board_start(self):
+        self.start_server()
+        first = health(self.port)
+        self.server.kill()
+        self.server.wait(timeout=10)
+        self.start_server()
+        second = health(self.port)
+        self.assertNotEqual(first["instance"], second["instance"])
+        for pid in (first["pid"], second["pid"]):
+            result = subprocess.run([
+                sys.executable, "-I", "-c",
+                "import sys; sys.path.insert(0,'.'); from board.selfupdate import updater_cli; updater_cli()",
+                "stop", first["revision"], f"{pid}-{first['instance']}",
+            ], cwd=self.clone, env=dict(self.env, BOARD_CANARY="1"), capture_output=True, text=True, timeout=10)
+            self.assertIn("process changed", result.stderr)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(health(self.port)["instance"], second["instance"])
+
+    def test_invalid_lock_leaves_active_board_and_checkout_intact(self):
+        self.start_server()
+        first = health(self.port)
+        self.push_commit({"uv.lock": "invalid lock file"})
+        done = self.update()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("validation failed", done.stderr)
+        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), first["revision"])
+        self.assertEqual(health(self.port)["instance"], first["instance"])
+
     def test_broken_upstream_is_rolled_back(self):
         self.push_commit({"server.py": "def broken(:\n"})
         before = git(self.clone, "rev-parse", "HEAD")
@@ -286,8 +328,8 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertIn("rolled back", done.stderr)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
 
-    @unittest.skipIf(WINDOWS, "update-board.sh only: the PowerShell script has its own restart path")
     def test_an_update_that_does_not_come_up_healthy_is_rolled_back_and_the_old_board_restarted(self):
+        self.make_venv()
         self.start_server()
         old = health(self.port)["running"]
         before = git(self.clone, "rev-parse", "HEAD")
