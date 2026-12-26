@@ -12,13 +12,13 @@ import tempfile
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-engine-per-thread-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 from board import agents, config, engines, runs, store, threads, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 sys.path.insert(0, str(HERE / "tests"))
 from test_index_ui import NODE, PAGE, func, const, HTML       # the page's real code, run in node
 

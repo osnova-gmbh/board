@@ -1201,6 +1201,11 @@ class H(BaseHTTPRequestHandler):
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
 
+    def _dispatch_refused(self, tid: str, reason: str, by: str) -> dict[str, str]:
+        store.log_decision({"thread": tid, "decision": "thread-dispatch-refused", "source": by,
+                            "message": reason})
+        return {"error": reason}
+
     def _wait(self, body):
         """POST /api/threads/wait {thread, until, then, why}: the thread waits on conditions the board checks (the same
         as start_when: another thread done / goal reached / answered, a PR merged or green, a CI run, a time) and the
@@ -1317,7 +1322,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": f"{tid} doesn't wait to start (it has started, or was discarded)"})
             if by != "user" and action in ("change", "discard") and startwhen.users_hold(t):
                 return self._json(409, {"error": f"the user put {tid} on hold: only the user changes or discards it now"})
-            if action == "change":
+            change_refused = (action == "change" and not self._page_or_supervisor()
+                              and followups.needs_start_approval(t.get("followUpOf")))
+            if action == "change" and not change_refused:
                 conds, why = startwhen.check(body.get("start_when"), tid)
                 otherwise, bad = startwhen.otherwise_of(body)
                 if why or bad:
@@ -1325,6 +1332,8 @@ class H(BaseHTTPRequestHandler):
                 old = t["startWhen"].get("conds")
                 startwhen.put(t, conds, by, otherwise)
                 text = t["startWhen"]["text"]
+        if change_refused:
+            return self._json(409, self._dispatch_refused(tid, followups.START_APPROVAL, by))
         if action == "change":
             store.log_decision({"thread": tid, "decision": "start-when-changed", "source": by, "conditions": conds,
                                 "before": old, "reason": "waits to start: " + text})
@@ -2677,6 +2686,10 @@ class H(BaseHTTPRequestHandler):
                 cwd = threads.default_folder()
             if cwd and (not _local_path(cwd)):
                 return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
+            if cwd and not self._authed:
+                cwd, why = threads.dispatch_folder(cwd)
+                if why:
+                    return (400, self._dispatch_refused("BOARD", why, self._creator()))
             if cwd and not pathlib.Path(cwd).is_dir():
                 return (400, {"error": "cwd must be an existing folder"})
             # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
@@ -2762,8 +2775,9 @@ class H(BaseHTTPRequestHandler):
             research = body.get("research") if isinstance(body.get("research"), bool) else followups.looks_like_research(title, goal)
             tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {}),
                                             **({"research": True} if research else {})}
+            fup = body.get("follow_up_of")
             with store.lock:
-                why = followups.check(body.get("follow_up_of"))
+                why = followups.check(fup)
             if why:
                 return (400, {"error": why})
             conds = None
@@ -2772,7 +2786,11 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
-                    conds, why = startwhen.check(body.get("start_when"))
+                    approval_needed = not self._page_or_supervisor() and followups.needs_start_approval(fup)
+                    if not approval_needed:
+                        conds, why = startwhen.check(body.get("start_when"))
+                if approval_needed:
+                    return (409, self._dispatch_refused("BOARD", followups.START_APPROVAL, self._creator()))
                 if why:
                     return (400, {"error": why})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
@@ -2786,7 +2804,6 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
-            fup = body.get("follow_up_of")
             if fup and isinstance(first, str) and cwd:
                 # a follow-up's pull request goes to the repository's integration branch (staging, where it has one),
                 # never straight into main (board/openwork.py)

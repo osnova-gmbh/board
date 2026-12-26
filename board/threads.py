@@ -487,6 +487,24 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
+def dispatch_folder(cwd: str) -> tuple[str, str]:
+    """Resolve a proposed working folder before using it. Outside the lock."""
+    from . import scratch
+
+    try:
+        path = pathlib.Path(cwd).resolve(strict=True)
+        here, data = config.HERE.resolve(), config.DATA.resolve()
+        if path != here and path != data:
+            if path.is_relative_to(data):
+                if scratch.is_managed_workspace(path, data):
+                    return str(path), ""
+            elif not path.is_relative_to(here):
+                return str(path), ""
+    except (OSError, RuntimeError, ValueError):
+        return "", "could not resolve cwd to an existing folder"
+    return "", "cwd is in the running Board checkout or its data folder. Choose a separate work folder, repo or scratch folder"
+
+
 SIZES = ("tiny", "small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
 # tiny: a chore (a status text, a label, a one-line doc fix): Sonnet by default (Haiku when the brief names it), and the
 # review gate treats it as small

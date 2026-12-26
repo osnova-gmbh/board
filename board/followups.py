@@ -12,8 +12,8 @@ have no idea what was or was not going on with that research"). Now:
   its answers, keeps it on the thread (t["followups"]: the page shows it as the thread's result) and sorts every action:
   "starts" (inside the user's policy) or "user" (the agent named a choice, or the action names a step the policy keeps
   for the user). The orchestrator hears it once, as a "followups" event with the list: it makes one thread per action
-  that starts (deferred with start_when where an action waits for another) and asks the user once, with the list, about
-  the rest.
+  that can start now and asks the user once, with the list, about the rest. Conditional dispatch of research follow-ups
+  requires a direct request from the user or a verified supervisor.
 - A thread made by the orchestrator with "follow_up_of": {"thread": "T12", "action": "3"} is linked to that action, so
   the source's result shows which thread does what.
 - A research thread that finished without the block: the orchestrator hears that once, and asks it for the list.
@@ -33,6 +33,7 @@ from . import events, policy, store, textrules
 ACTIONS_MAX = 20
 FIELD_MAX = 400
 KINDS = ("research", "report", "review")
+START_APPROVAL = "Only the user or a verified supervisor can set start_when for a research follow-up"
 
 # a title that is the research itself: "research: guardrails", "board: catalogue every way ...", "architecture review
 # of ...", "audit the ..."; a fix of the review gate ("fix review gate") is not one
@@ -307,3 +308,12 @@ def check(of: Any) -> str:
     if src == "ORCH" or src not in store.state["threads"]:
         return f"follow_up_of: no thread {src}"
     return ""
+
+
+def needs_start_approval(of: Any) -> bool:
+    """Whether a link is to a report or named report action. Under the lock."""
+    src, aid = _ref(of)
+    if not src:
+        return False
+    parent = store.state["threads"].get(src) or {}
+    return bool(aid or parent.get("followups") or is_research(parent))

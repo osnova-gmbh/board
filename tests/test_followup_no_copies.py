@@ -14,13 +14,13 @@ import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-followup-copies-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import config, events, ghcalls, orch, runs, store, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import real_post

@@ -11,7 +11,7 @@ import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-policy-flow-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
@@ -19,7 +19,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import (agents, config, decider, decisions, grants, orch, permissions, policy, prompts, runs, steps,
                    store, summaries, textrules, threads, web)
 policy.SECOND_LOOK = False   # what a card does once shown; the second look before it: test_second_look.py
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 # usage-limit tests here wait for the reset: continuity stays off whatever the folder's board-settings.json says
 # (on the live board it is on, and a run at the limit would move to the next engine instead; tests/test_continuity.py)
 _setting = config.setting
