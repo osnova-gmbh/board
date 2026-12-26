@@ -193,6 +193,15 @@ print(json.dumps(t))''', json.dumps(first))
         self.assertEqual(set(groups), {("ultrafast", "medium"), ("priority", "medium"), ("unreported", "unreported")})
         ultra = groups["ultrafast", "medium"]
         self.assertEqual(ultra["stages"]["endToEnd"]["median"], 12)
+        # Each tier x complexity cohort reports its own exact n, unreported count, median and p90.
+        for key, (threads, n, unreported, median) in {("ultrafast", "medium"): (1, 1, 0, 12),
+                                                      ("priority", "medium"): (1, 1, 0, 14),
+                                                      ("unreported", "unreported"): (1, 0, 1, None)}.items():
+            group = groups[key]
+            end = group["stages"]["endToEnd"]
+            self.assertEqual((group["threads"], group["episodes"]), (threads, threads), key)
+            self.assertEqual((end["n"], end["unreported"], end["median"], end["p90"]), (n, unreported, median, median), key)
+            self.assertEqual(end["status"], "measured" if n else "not measured", key)
         burn = ultra["burn"]
         self.assertEqual((burn["starts"], burn["threads"], burn["tokens"], burn["activeMinutes"], burn["wallMinutes"]),
                          (2, 1, 4000, 5, 4))
