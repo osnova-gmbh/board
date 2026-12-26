@@ -478,7 +478,8 @@ def free_slots() -> list[str]:
                 break
             t = store.state["threads"][tid]
             want = t["slotWait"].get("msg")
-            queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+            queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
+                      and not federation_guard.waits(tid, m)]
             m = next((m for m in queued if m.get("id") == want), None) or \
                 next((m for m in queued if m.get("now")), queued[0] if queued else None)
             if m is None or stop_held(t):
@@ -663,6 +664,10 @@ def _start_run(tid, msg):
     # only a steerable Codex run sets these again below: a thread moved to Claude must not keep Codex's steering, or
     # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
     with store.lock:
+        # Placement can change during preflight. Check the same row we snapshot for launch.
+        if federation_guard.is_remote(msg) and (store.state["threads"].get(tid) is not t
+                                                or federation_guard.waits(tid, msg)):
+            return
         t["runner"] = False
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
