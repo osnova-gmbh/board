@@ -89,29 +89,46 @@ def accounts(settings: dict[str, Any]) -> set[str]:
 
 
 def _scheduled(account: str, now: float, settings: dict[str, Any], live: tuple[float, ...]) -> Iterable[float]:
+    for stamps in _by_entry(account, now, settings, live):
+        yield from stamps
+
+
+def _by_entry(account: str, now: float, settings: dict[str, Any], live: tuple[float, ...]) -> list[list[float]]:
     try:
         tz, calendar = _calendar(settings.get("reset_schedule", {}))
     except ValueError:
-        return
-    for window in calendar.get(account, []):
-        if "interval_hours" in window:
-            anchor = _instant(window["anchor"]) if "anchor" in window else max(live, default=0)
-            if anchor:
-                period = window["interval_hours"] * 3600
-                before = anchor + math.floor((now - anchor) / period) * period
-                yield before
-                yield before + period
-        else:
-            today = dt.datetime.fromtimestamp(now, tz).date()
-            offset = (WEEKDAYS.index(window["weekday"]) - today.weekday()) % 7
-            clock = dt.time.fromisoformat(window["time"])
-            for days in (offset - 7, offset, offset + 7):
-                yield dt.datetime.combine(today + dt.timedelta(days=days), clock, tz).timestamp()
+        return []
+    return [list(_entry_resets(window, now, tz, live)) for window in calendar.get(account, [])]
+
+
+def _entry_resets(window: dict[str, Any], now: float, tz: dt.tzinfo, live: tuple[float, ...]) -> Iterable[float]:
+    if "interval_hours" in window:
+        anchor = _instant(window["anchor"]) if "anchor" in window else max(live, default=0)
+        if anchor:
+            period = window["interval_hours"] * 3600
+            before = anchor + math.floor((now - anchor) / period) * period
+            yield before
+            yield before + period
+    else:
+        today = dt.datetime.fromtimestamp(now, tz).date()
+        offset = (WEEKDAYS.index(window["weekday"]) - today.weekday()) % 7
+        clock = dt.time.fromisoformat(window["time"])
+        for days in (offset - 7, offset, offset + 7):
+            yield dt.datetime.combine(today + dt.timedelta(days=days), clock, tz).timestamp()
 
 
 def reported_resets(windows: dict[str, Any]) -> tuple[float, ...]:
     """Passed timestamps still count for probing and can anchor a rolling estimate."""
     return tuple(stamp for w in windows.values() if isinstance(w, dict) and (stamp := _instant(w.get("resets"))) > 0)
+
+
+def last_scheduled(account: str, now: float, *, settings: dict[str, Any], live: tuple[float, ...] = ()) -> float | None:
+    """When every calendar entry of the account has reset once more: the latest of the entries' next resets. None
+    without entries, or while one of them cannot be placed yet (a rolling window with no anchor and no reported reset)."""
+    upcoming = [min((s for s in stamps if s > now), default=None) for stamps in _by_entry(account, now, settings, live)]
+    if not upcoming or any(s is None for s in upcoming):
+        return None
+    return max(s for s in upcoming if s is not None)
 
 
 def next_expected_reset(account: str, now: float, *, settings: dict[str, Any], live: tuple[float, ...] = ()) -> Reset:

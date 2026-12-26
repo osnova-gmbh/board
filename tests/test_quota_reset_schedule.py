@@ -1,5 +1,6 @@
 """Reset-driven quota checks against real command-line programs and an isolated settings file."""
 
+import itertools
 import json
 import os
 import pathlib
@@ -54,7 +55,7 @@ def put(engine, used, reset=0, window="weekly", status=""):
 
 
 @pytest.mark.parametrize("source", ["live", "schedule"])
-def test_quota_probes_fresh_readings_every_five_minutes_near_reset_and_waits_forty_five_away(board, monkeypatch, tmp_path, source):
+def test_quota_probes_fresh_readings_every_five_minutes_near_reset(board, monkeypatch, tmp_path, source):
     clock, settings, _ = board
     if source == "schedule":
         settings(reset_schedule={"accounts": {"antigravity": WEEKLY}})
@@ -79,15 +80,89 @@ print(json.dumps({{'limits': [{reported!r}]}}))
     clock.now += 60
     quota.tick()
     assert len(log.read_text().splitlines()) == 2  # Five minutes after last attempt despite fresh readings.
-    clock.now = RESET + 90 * 60
+    clock.now += 4 * 60
     quota.tick()
-    assert len(log.read_text().splitlines()) == 3
-    clock.now += 44 * 60
-    quota.tick()
-    assert len(log.read_text().splitlines()) == 3
+    assert len(log.read_text().splitlines()) == 2  # A fresh reading is not read again sooner inside the window.
     clock.now += 60
     quota.tick()
-    assert len(log.read_text().splitlines()) == 4
+    assert len(log.read_text().splitlines()) == 3
+
+
+def usage_command(tmp_path, monkeypatch, reply="", fail=False):
+    log = tmp_path / "calls"
+    body = f"import pathlib, sys\nwith pathlib.Path({str(log)!r}).open('a') as f:\n    f.write('probe\\n')\n"
+    body += "sys.exit(1)\n" if fail else f"print({reply!r})\n"
+    monkeypatch.setenv("BOARD_AGY", command(tmp_path, "usage", body))
+    monkeypatch.setattr(agents, "find_codex", lambda: "")
+    return lambda: len(log.read_text().splitlines()) if log.exists() else 0
+
+
+def test_red_reading_stays_red_between_calm_probes_away_from_resets(board, monkeypatch, tmp_path):
+    clock, _, _ = board
+    far = continuity._stamp(RESET + 3 * 86400)
+    calls = usage_command(tmp_path, monkeypatch, json.dumps({"limits": [
+        {"name": "weekly", "remaining_fraction": 0.03, "reset_time": far}]}))
+    start = clock.now
+    quota.tick()
+    assert calls() == 1 and quota.level("antigravity") == "red"
+    while clock.now < start + 31 * 60:
+        clock.now += 30
+        assert quota.level("antigravity") == "red", f"green {clock.now - start:.0f}s after the first probe"
+        quota.tick()
+        if clock.now - start == 780:
+            assert calls() == 1  # A fresh reading is not read again away from a reset.
+        if clock.now - start == 810:
+            assert calls() == 2  # Refreshed while the fifteen-minute idle reading is still fresh.
+    assert calls() == 3
+
+
+@pytest.mark.parametrize("near", [False, True])
+def test_failed_probes_wait_one_five_then_fifteen_minutes_and_at_most_the_reset_interval_near_one(
+        board, monkeypatch, tmp_path, near):
+    clock, settings, _ = board
+    if near:
+        settings(reset_schedule={"accounts": {"antigravity": WEEKLY}})
+    calls = usage_command(tmp_path, monkeypatch, fail=True)
+    clock.now = RESET - 10 * 60 if near else RESET + 3 * 3600
+    seen, attempts = 0, []
+    while len(attempts) < 5:
+        quota.tick()
+        if calls() > seen:
+            seen = calls()
+            attempts.append(clock.now)
+        clock.now += 30
+    gaps = [b - a for a, b in itertools.pairwise(attempts)]
+    assert gaps == ([60, 300, 300, 300] if near else [60, 300, 900, 900])
+    assert quota.view()["probes"]["antigravity"]["consecutiveFailures"] == 5
+
+
+@pytest.mark.parametrize("near", [True, False])
+def test_idle_claude_checks_wait_the_reset_interval_near_a_reset_and_probe_minutes_elsewhere(
+        board, monkeypatch, tmp_path, near):
+    clock, settings, _ = board
+    log = tmp_path / "claude-calls"
+    answer = "print('{\"type\":\"result\", \"subtype\":\"success\", \"result\":\"OK\"}')" if near else "sys.exit(1)"
+    exe = command(tmp_path, "claude", f"import pathlib, sys\nwith pathlib.Path({str(log)!r}).open('a') as f:\n"
+                                      f"    f.write('probe\\n')\n{answer}\n")
+    monkeypatch.setattr(config, "CLAUDE", exe)
+    monkeypatch.setattr(agents, "find_codex", lambda: "")
+    monkeypatch.setenv("BOARD_AGY", str(tmp_path / "missing"))
+    if near:
+        settings(reset_schedule={"accounts": {"claude": WEEKLY}})
+        clock.now = RESET - 10 * 60
+    else:
+        put("claude", 93, RESET - 3 * 3600, status="allowed_warning")
+        clock.now = RESET + 3600
+    pace = 5 * 60 if near else 45 * 60
+    start, seen, attempts = clock.now, 0, []
+    while clock.now <= start + pace + 60:
+        quota.tick()
+        calls = len(log.read_text().splitlines()) if log.exists() else 0
+        if calls > seen:
+            seen = calls
+            attempts.append(clock.now - start)
+        clock.now += 30
+    assert attempts == [0, pace]  # A paid check never runs every minute, after success or failure.
 
 
 @pytest.mark.parametrize("source", ["live", "schedule"])
@@ -186,7 +261,7 @@ def test_burn_hints_distinguish_measured_usage_from_estimated_reset_and_route_on
     calendar = {"accounts": {"antigravity": WEEKLY}}
     settings(reset_schedule=calendar)
     put("codex", 50, RESET + 3600)
-    put("codex", 78, RESET + 86400, "other")
+    put("codex", 40, RESET + 4 * 3600, "other")
     put("claude", 10, RESET + 86400)
     account = quota.view()["accounts"]["antigravity"]
     assert (account["resetSource"], account["unusedPct"], account["burnSoon"]) == ("schedule", None, False)
@@ -207,6 +282,78 @@ def test_burn_hints_distinguish_measured_usage_from_estimated_reset_and_route_on
     assert quota.route("claude") == "codex"
     put("codex", 76, RESET + 3600)
     assert not quota.view()["accounts"]["codex"]["burnSoon"]
+    assert quota.route("claude") == "claude"
+
+
+def test_burn_soon_needs_room_in_every_window_and_all_of_them_resetting_soon(board):
+    clock, _, _ = board
+    now = clock.now
+    put("claude", 40, now + 3600, "five_hour")
+    put("claude", 30, now + 4 * 86400, "seven_day")
+    account = quota.view()["accounts"]["claude"]
+    assert (account["resetSource"], round(account["hoursToReset"], 2)) == ("live", 1)
+    assert (account["unusedPct"], round(account["fullResetHours"]), account["burnSoon"]) == (60, 96, False)
+    assert "claude green" not in quota.note()  # Only the five-hour window resets soon; the weekly allowance stays.
+    put("claude", 30, now + 3 * 3600, "seven_day")
+    account = quota.view()["accounts"]["claude"]
+    assert (round(account["fullResetHours"], 2), account["fullResetSource"], account["burnSoon"]) == (3, "live", True)
+    assert round(account["hoursToReset"], 2) == 1
+    assert "claude green with 60% unused (reported reset in 3.0h)" in quota.note()
+    put("claude", 78, now + 3600, "five_hour")
+    account = quota.view()["accounts"]["claude"]
+    assert (account["level"], account["unusedPct"], account["burnSoon"]) == ("green", 22, False)
+    put("claude", 40, now + 3600, "five_hour")
+    put("claude", 78, now + 3 * 3600, "seven_day")
+    account = quota.view()["accounts"]["claude"]
+    assert (account["unusedPct"], account["burnSoon"]) == (22, False)  # The later-resetting window has the least room.
+    put("claude", 30, now + 3 * 3600, "seven_day")
+    put("claude", 40, now + 3600, "five_hour")
+    put("claude", 10, 0, "extra")
+    account = quota.view()["accounts"]["claude"]
+    assert (account["fullResetHours"], account["fullResetSource"], account["burnSoon"]) == (None, "none", False)
+
+
+def test_burn_soon_ignores_stale_windows_and_waits_for_every_calendar_entry(board):
+    clock, settings, _ = board
+    now = clock.now
+    clock.now = now - 1900
+    put("claude", 78, now + 3 * 86400, "seven_day")
+    clock.now = now
+    put("claude", 10, now + 2 * 3600, "five_hour")
+    account = quota.view()["accounts"]["claude"]
+    assert account["windows"]["seven_day"]["stale"]
+    assert (account["level"], account["unusedPct"], round(account["fullResetHours"])) == ("green", 90, 72)
+    assert not account["burnSoon"]  # A stale weekly reading is not proof of spare weekly allowance.
+    settings(reset_schedule={"accounts": {"antigravity": [*WEEKLY, {"interval_hours": 5, "anchor": "2026-01-01T00:00:00Z"}]}})
+    clock.now = RESET + 2 * 3600
+    put("antigravity", 30)
+    account = quota.view()["accounts"]["antigravity"]
+    assert (account["resetSource"], round(account["hoursToReset"])) == ("schedule", 4)
+    assert (account["fullResetSource"], round(account["fullResetHours"]), account["burnSoon"]) == ("schedule", 166, False)
+    store.state["quota"].clear()
+    settings(reset_schedule={"accounts": {"antigravity": WEEKLY}})
+    clock.now = RESET - 600
+    put("antigravity", 30, 0, "a")
+    put("antigravity", 40, RESET + 3 * 3600, "b")
+    account = quota.view()["accounts"]["antigravity"]
+    assert (account["fullResetSource"], round(account["fullResetHours"], 1), account["burnSoon"]) == ("live", 3.2, True)
+    assert "antigravity green with 60% unused (reported reset in 3.2h)" in quota.note()
+
+
+def test_expiring_quota_routing_orders_by_the_last_window_reset_not_the_short_window(board, monkeypatch, tmp_path):
+    clock, settings, _ = board
+    settings(prefer_expiring_quota=True)
+    exe = command(tmp_path, "available-engine", "")
+    monkeypatch.setattr(agents, "find_codex", lambda: exe)
+    monkeypatch.setenv("BOARD_AGY", exe)
+    now = clock.now
+    put("codex", 10, now + 3600, "300m")
+    put("codex", 20, now + 5 * 3600, "10080m")
+    put("antigravity", 50, now + 2 * 3600)
+    assert quota.route("claude") == "antigravity"
+    put("antigravity", 50, now + 4 * 86400)
+    assert quota.route("claude") == "codex"
+    put("codex", 20, now + 4 * 86400, "10080m")
     assert quota.route("claude") == "claude"
 
 
