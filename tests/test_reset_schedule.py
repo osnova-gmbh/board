@@ -19,7 +19,7 @@ def calendar(*windows, timezone="UTC"):
     ("2026-10-25T06:00:00Z", "2026-10-31T07:00:00Z", 145),
 ])
 def test_weekly_reset_keeps_local_time_across_week_rollover_and_dst(now, expected, hours):
-    settings = calendar({"weekday": "sat", "time": "08:00"}, timezone="CET")
+    settings = calendar({"weekday": "sat", "time": "08:00"}, timezone="Europe/Paris")
     assert schedule.next_expected_reset("claude", at(now), settings=settings) == (expected, hours, "schedule")
 
 
@@ -29,7 +29,7 @@ def test_weekly_reset_keeps_local_time_across_week_rollover_and_dst(now, expecte
     ("2026-10-25T00:45:00Z", "2026-11-01T01:30:00Z"),
 ])
 def test_weekly_reset_resolves_missing_and_repeated_local_times(now, expected):
-    settings = calendar({"weekday": "sun", "time": "02:30"}, timezone="CET")
+    settings = calendar({"weekday": "sun", "time": "02:30"}, timezone="Europe/Paris")
     assert schedule.next_expected_reset("claude", at(now), settings=settings).stamp == expected
 
 
