@@ -2,19 +2,25 @@
 import nothing from the board, and the board's old names are the same objects. Run:  python -I tests/test_engine_text_helpers.py
 """
 import ast
+import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-engine-text-test-")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import config, textrules
-from board.engines import events, git, text
+import stand_in
+from board import agents, config, peers, runs, textrules
+from board.engines import base, codex, events, git, text
 
 
 def board_imports(path: pathlib.Path) -> list[str]:
@@ -70,6 +76,62 @@ class EngineTextHelpers(unittest.TestCase):
         self.assertIn("--no-optional-locks", git.GIT_SAFE)
         self.assertIn("core.fsmonitor=false", git.GIT_SAFE)
         self.assertIn("core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null", git.GIT_SAFE)
+
+    def test_codex_set_title_kills_stuck_child_tree_without_using_runs_or_windows_jobs(self) -> None:
+        codex_tree = ast.parse((HERE / "board" / "engines" / "codex.py").read_text(encoding="utf-8"))
+        imported_names = {
+            a.name
+            for n in ast.walk(codex_tree)
+            if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("runs")
+            for a in n.names
+        }
+        self.assertNotIn("kill_tree", imported_names)
+        with tempfile.TemporaryDirectory(prefix="board-codex-title-test-") as td:
+            root = pathlib.Path(td)
+            pids_file = root / "pids.json"
+            script = root / "fake_codex.py"
+            script.write_text(
+                "import json, os, pathlib, subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"pathlib.Path({str(pids_file)!r}).write_text(json.dumps({{'server': os.getpid(), 'child': child.pid}}), encoding='utf-8')\n"
+                "for line in sys.stdin:\n"
+                "    pkt = json.loads(line)\n"
+                "    if 'id' in pkt:\n"
+                "        print(json.dumps({'id': pkt['id'], 'result': {}}), flush=True)\n"
+                "        if pkt.get('method') == 'thread/name/set':\n"
+                "            break\n"
+                "time.sleep(60)\n",
+                encoding="utf-8",
+            )
+            exe = stand_in.make_python_cli(root / "bin", script, name="codex")
+            with mock.patch.object(agents, "find_codex", return_value=exe):
+                self.assertTrue(codex.Codex.set_title("sid-1", "Renamed thread"))
+            pids = json.loads(pids_file.read_text(encoding="utf-8"))
+            self.assertNotIn(pids["server"], peers._job_roots.values())
+            self.assertNotIn(pids["child"], peers._job_roots.values())
+            with mock.patch.object(sys, "platform", "win32"):
+                self.assertFalse(peers.terminate_job(pids["server"]))
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and (runs.pid_alive(pids["server"]) or runs.pid_alive(pids["child"])):
+                time.sleep(0.05)
+            self.assertFalse(runs.pid_alive(pids["server"]))
+            self.assertFalse(runs.pid_alive(pids["child"]))
+
+    def test_kill_child_tree_matches_runs_kill_tree_on_windows_without_job(self) -> None:
+        proc = mock.Mock(pid=4444)
+        proc.poll.return_value = None
+        proc.kill.side_effect = ProcessLookupError
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("taskkill", 15)) as run:
+            self.assertFalse(peers.terminate_job(proc.pid))
+            base.kill_child_tree(proc)
+            run.assert_called_once_with(
+                ["taskkill", "/PID", "4444", "/T", "/F"],
+                capture_output=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            proc.kill.assert_called_once_with()
 
 
 if __name__ == "__main__":
