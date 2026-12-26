@@ -377,8 +377,7 @@ class CloudMerge(CloudMergeCase):
         self.enterContext(patch.dict(os.environ, BOARD_TARGET_BRANCH="staging"))
         key = f"{self.REPO}#30"
         pr, w = self.sweep_one(30, "feat/z", "staging")
-        from board import store as _s  # DIAG-TEMP
-        self.assertIn("waiting for its checks", pr_sweep.next_steps()[key]["next"], repr((time.time(), pr["raw"]["updatedAt"], _s.ts(pr["raw"]["updatedAt"]), pr_sweep.threshold("pr_stale_hours", 24), pr_sweep.classify(pr["raw"], time.time(), {}), self.store is _s)))  # DIAG-TEMP
+        self.assertIn("waiting for its checks", pr_sweep.next_steps()[key]["next"])
         self.store.state["threads"]["ORCH"] = {"id": "ORCH", "hold": True}      # the orchestrator on hold: the sweep is off
         pr_sweep.sweep(self.REPO, w, [pr], time.time())
         step = pr_sweep.next_steps()[key]

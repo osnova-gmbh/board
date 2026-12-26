@@ -36,7 +36,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: nightly-windows
       - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pytest-repeat --with pip --with pyyaml python -m pytest tests/test_closed_rows_status.py tests/test_cloud_merge.py tests/test_diskjobs.py --count=4 -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results.xml -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results.xml -p no:cacheprovider
 
       - uses: actions/upload-artifact@v4
         if: always()

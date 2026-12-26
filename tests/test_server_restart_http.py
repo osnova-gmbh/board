@@ -101,8 +101,8 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         headers, _ = self.until(lambda: self.request('/login', expected=303, auth=False))
         self.cookie = headers['Set-Cookie'].split(';', 1)[0]
 
-    def until(self, read, predicate=lambda value: True):
-        deadline = time.monotonic() + 40
+    def until(self, read, predicate=lambda value: True, timeout=40):
+        deadline = time.monotonic() + timeout
         last = None
         while time.monotonic() < deadline:
             try:
