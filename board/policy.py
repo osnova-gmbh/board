@@ -17,6 +17,7 @@ import pathlib
 import posixpath
 import re
 import shlex
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -4733,6 +4734,35 @@ def file_names_keys(path: str) -> bool:
     return names_keys(path)
 
 
+def _workspace_write(path: str, cwd: str, data_folder: str) -> bool:
+    """Only exempt files below the thread's own checkout, in both spellings."""
+    try:
+        root = pathlib.Path(data_folder).absolute()
+        base = pathlib.Path(cwd).absolute()
+        real_root = root.resolve(strict=True)
+        real_base = base.resolve(strict=True)
+        relative = real_base.relative_to(real_root)
+        if len(relative.parts) < 2 or relative.parts[0] not in ("clones", "scratch"):
+            return False
+        # Allow aliases of the data root while rejecting redirected workspaces.
+        if base not in (real_base, root / relative) or ".." in path.replace("\\", "/").split("/"):
+            return False
+        target = base / path
+        resolved = target.resolve()
+        if base not in target.parents or real_base not in resolved.parents:
+            return False
+        # The file tools use literal paths. Reject ambiguous spellings and hard links to other files.
+        if resolved != pathlib.Path(never_spelled(path, cwd)):
+            return False
+        try:
+            info = resolved.stat()
+            return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        except FileNotFoundError:
+            return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
     """Classify a file mutation without interpreting its content as a shell command.
 
@@ -4751,13 +4781,17 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
         return Verdict("user", ["flagged-step"], "the Windows file path cannot be resolved on this host")
     forms = never_forms(path, cwd)
-    data = never_spelled(data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data"))
+    data_folder = data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data")
+    data_roots = never_forms(data_folder)
     rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in PRESETS:
         rights.add(never_spelled(pfile))
-    if any(f == data or f.startswith(data.rstrip("/") + "/") for f in forms):
-        return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
+    # Normalizing traversal can put both target spellings outside the data folder.
+    checked = forms + never_forms(cwd) if ".." in path.replace("\\", "/").split("/") else forms
+    if any(f == data or f.startswith(data.rstrip("/") + "/") for data in data_roots for f in checked):
+        if not _workspace_write(path, cwd, data_folder):
+            return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
     if any(f in rights or re.search(r"(?:^|/)\.git/(?:config$|hooks(?:/|$))", f) for f in forms):
         return Verdict("user", ["machine-setup"], "the file is protected board rights or Git setup")
     if not inside_folder(path, cwd) or not forms:
