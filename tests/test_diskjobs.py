@@ -61,6 +61,16 @@ def age_tree(path, days):
         set_time(p, t)
 
 
+class LaterHost(memjobs.Host):
+    """This PC with its clock `ahead` seconds on."""
+
+    def __init__(self, ahead):
+        self.ahead = ahead
+
+    def now(self):
+        return time.time() + self.ahead
+
+
 class Repo:
     """A board folder (a clone) with a remote, one commit pushed, and its own data folder."""
 
@@ -363,7 +373,11 @@ class OldBackups(unittest.TestCase):
         link = self.folder / "snap-link"
         link.symlink_to(outside, target_is_directory=True)
         set_time(link, time.time() - 90 * DAY)
-        res = diskjobs.old_backups(self.r.ctx({}), dry=False)
+        ctx = self.r.ctx({})
+        if os.utime not in os.supports_follow_symlinks:
+            # Windows can't age a link itself: the PC's clock is a year ahead instead, so the link is old there too
+            ctx.host = LaterHost(365 * DAY)
+        res = diskjobs.old_backups(ctx, dry=False)
         self.assertFalse(folder.exists())
         self.assertTrue(link.is_symlink() and (outside / "keep.db").is_file())
         self.assertEqual(left_map(res), {"backups/snap-link": "a link or outside the board's folder"})
