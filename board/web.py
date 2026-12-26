@@ -166,7 +166,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
 # the board's own GitHub call counts and limits (board/ghcalls.py); non-sensitive server health (/api/health); and the
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/stats/cycle-times", "/api/github", "/api/health",
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
                "/api/housekeeping"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")

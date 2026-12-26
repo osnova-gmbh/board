@@ -98,20 +98,29 @@ class Closing(unittest.TestCase):
         self.assertTrue(all(rows[tid]["status"] == "need" for tid in body["threads"] if tid != "T01"))
 
     def test_the_words_close_the_thread_as_the_click_does(self):
+        def recorded_close(t, before, after):
+            self.assertLessEqual(before, t["closedAt"])
+            self.assertLessEqual(t["closedAt"], after)
+            self.assertEqual(t["acceptedAt"], t["closedAt"])
+            self.assertEqual(t["outcome"], "closed")
+            return {k: v for k, v in t.items() if k not in ("updated", "acceptedAt", "closedAt")}
+
         click = json.loads(json.dumps(store.state["threads"]["T01"]))
+        before = time.time()
         code, out = post("/api/status", {"thread": "T01", "status": "done", "by": "you"})
         self.assertEqual((code, out), (200, {"ok": True}))
-        by_click = dict(store.state["threads"]["T01"])
+        by_click = recorded_close(store.state["threads"]["T01"], before, time.time())
         store.state["threads"]["T01"] = click
         for words in ("close this", "accept as done", "Schließ das"):
             with self.subTest(words):
                 store.state["threads"]["T01"] = json.loads(json.dumps(click))
+                before = time.time()
                 code, out = post("/api/send", {"thread": "T01", "text": words})
                 self.assertEqual((code, out), (200, {"ok": True}))
                 t = store.state["threads"]["T01"]
                 self.assertEqual((t["status"], t["complete"]), ("done", False))
                 self.assertNotIn("parked", t)
-                self.assertEqual({k: v for k, v in t.items() if k != "updated"}, {k: v for k, v in by_click.items() if k != "updated"})
+                self.assertEqual(recorded_close(t, before, time.time()), by_click)
                 self.assertEqual(self.messages(), [])                         # nothing is sent to the agent
                 self.assertEqual(self.started, [])
         d = [json.loads(x) for x in (config.DATA / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
