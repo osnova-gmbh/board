@@ -17,8 +17,10 @@ import pathlib
 import posixpath
 import re
 import shlex
+import threading
 import time
 from collections.abc import Callable
+from itertools import pairwise
 from typing import Any, NamedTuple
 
 # the board's own folder; the command hook runs this file from a copy (board/agents.py runtime) and names the folder
@@ -201,6 +203,7 @@ LISTS = {
 }
 
 _cache: dict[str, Any] = {}
+_cache_lock = threading.Lock()
 
 
 def policy_file() -> pathlib.Path:
@@ -210,43 +213,80 @@ def policy_file() -> pathlib.Path:
     return pathlib.Path(p) if p and p not in PRESETS else POLICY_FILE
 
 
-def _read() -> tuple[dict[str, Any], list[str]]:
-    """The user's file as written (or its example while there is none), with what is wrong with it. Tests fix the
-    policy without a file: FORCED here, or a preset's name in env BOARD_POLICY."""
+def load() -> dict[str, Any]:
+    """Publish only validated file changes. A fresh command hook may have no previous snapshot."""
     if FORCED is not None:
-        return dict(FORCED), []
-    if os.environ.get("BOARD_POLICY") in PRESETS:
-        return {"preset": os.environ["BOARD_POLICY"]}, []
-    f = policy_file() if policy_file().exists() else EXAMPLE_FILE
-    try:
-        st = f.stat()
-    except OSError:
-        return {}, []
-    key = f"{f}|{st.st_mtime_ns}|{st.st_size}"
-    if _cache.get("key") != key:
+        return _validated(FORCED, [])
+    preset = os.environ.get("BOARD_POLICY")
+    if preset in PRESETS:
+        return _build({"preset": preset}, [])
+    with _cache_lock:
+        path = policy_file().absolute()
+        if _cache.get("path") != path:
+            _cache.clear()
+            _cache["path"] = path
+        previous = _cache.get("valid")
         try:
-            raw = json.loads(f.read_text(encoding="utf-8"))
-            problems = [] if isinstance(raw, dict) else ["policy.json is not a JSON object"]
-        except (OSError, ValueError) as e:
-            raw, problems = {}, [f"policy.json can't be read ({type(e).__name__}): the {DEFAULT_PRESET} preset applies"]
-        _cache.update(key=key, raw=raw if isinstance(raw, dict) else {}, problems=problems, built=None)
-    return dict(_cache["raw"]), list(_cache["problems"])
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                if _cache.get("seen") or path.is_symlink():
+                    raise
+                path = EXAMPLE_FILE
+                try:
+                    st = path.stat()
+                except FileNotFoundError:
+                    return _build({}, [])
+            else:
+                _cache["seen"] = True
+            key = (path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+            if _cache.get("key") == key:
+                return _cache["built"]
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError) as e:
+            return _validated({}, [f"policy.json can't be read ({type(e).__name__})"], previous)
+        pol = _validated(raw, [], previous)
+        if not pol["problems"]:
+            _cache["valid"] = pol
+        _cache.update(key=key, built=pol)
+        return pol
+
+
+def _validated(raw: Any, problems: list[str], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        problems.append("policy.json is not a JSON object")
+        raw = {}
+    pol = _build(raw, problems)
+    if not problems:
+        return pol
+    if previous is not None:
+        return {**previous, "problems": [*problems, "Keeping the last valid policy."]}
+    # Strict alone still delegates some steps. Suppress exceptions and guard even unclassified
+    # commands because a missing custom pattern could have protected them.
+    closed = _build({"preset": "strict"}, problems)
+    closed["tiers"] = {c.id: U if not c.fixed else c.tiers[-1] for c in CLASSES}
+    closed["moved"] = {c.id: U for c in CLASSES if not c.fixed and c.tiers[-1] != U}
+    closed["suspended"] = True
+    closed["never_touch"] = pol["never_touch"]
+    closed["repo_rules"] = pol["repo_rules"]  # still visible for repair
+    return closed
 
 
 def _obj(v: Any) -> dict[str, Any]:
     return v if isinstance(v, dict) else {}
 
 
-def load() -> dict[str, Any]:
-    """The policy in force: the preset, every class's tier, the limits, the name lists and the extra command patterns.
-    Anything unknown or malformed in the file is left out and named in "problems"; the rest still applies."""
-    raw, problems = _read()
-    fixed = FORCED is not None or os.environ.get("BOARD_POLICY") in PRESETS
-    if not fixed and _cache.get("built") is not None:
-        return _cache["built"]
-    preset = raw.get("preset") if raw.get("preset") in PRESETS else DEFAULT_PRESET
-    if raw.get("preset") not in (None, *PRESETS):
-        problems.append(f"unknown preset {raw.get('preset')!r}: {DEFAULT_PRESET} applies")
+def _build(raw: dict[str, Any], problems: list[str]) -> dict[str, Any]:
+    """Parse all fields so the settings page can report every problem in one pass."""
+    preset = raw.get("preset", DEFAULT_PRESET)
+    if preset not in PRESETS:
+        problems.append(f"unknown preset {preset!r}")
+        preset = "strict"
+    for field in ("classes", "limits", "commands"):
+        if field in raw and not isinstance(raw[field], dict):
+            problems.append(f"{field} must be an object")
+    if "protected_setup" in raw and not isinstance(raw["protected_setup"], str):
+        problems.append("protected_setup must be text")
     i = PRESETS.index(preset)
     tiers = {c.id: c.tiers[i] for c in CLASSES}
     for cid, tier in _obj(raw.get("classes")).items():
@@ -259,7 +299,7 @@ def load() -> dict[str, Any]:
             tiers[c.id] = tier
     limits: dict[str, float] = {k: v[i] for k, v in LIMITS.items()}
     for k, v in _obj(raw.get("limits")).items():
-        if k in limits and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+        if k in limits and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < float("inf"):
             limits[k] = v
         else:
             problems.append(f"limits: {k!r} must be one of {', '.join(LIMITS)} and a number")
@@ -271,7 +311,7 @@ def load() -> dict[str, Any]:
         if k == "production_names" and isinstance(v, list):
             v = [x.get("name") if isinstance(x, dict) else x for x in v]
         extra = [str(x).strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
-        if v is not None and not isinstance(v, list):
+        if k in raw and (not isinstance(v, list) or not all(isinstance(x, str) for x in v)):
             problems.append(f"{k} must be a list of names")
         lists[k] = [*default, *[x for x in extra if x not in default]]
     commands: dict[str, list[re.Pattern[str]]] = {}
@@ -280,9 +320,12 @@ def load() -> dict[str, Any]:
             problems.append(f"commands: {cid!r} must be a known class with a list of patterns")
             continue
         for p in pats:
+            if not isinstance(p, str):
+                problems.append(f"commands: {cid}: patterns must be strings")
+                continue
             try:
-                commands.setdefault(cid, []).append(re.compile(str(p), re.I))
-            except re.error as e:
+                commands.setdefault(cid, []).append(re.compile(p, re.I))
+            except (re.error, OverflowError, RecursionError) as e:
                 problems.append(f"commands: {cid}: pattern {p!r} is not valid ({e})")
     repo_rules, why = _repo_rules(raw.get("repo_rules"))
     problems.extend(why)
@@ -294,8 +337,6 @@ def load() -> dict[str, Any]:
            "never_touch": never,
            "protected_setup": " ".join(protected.split()) if isinstance(protected, str) else "",
            "moved": {k: v for k, v in tiers.items() if v != BY_ID[k].tiers[i]}, "problems": problems}
-    if not fixed:
-        _cache["built"] = pol
     return pol
 
 
@@ -513,7 +554,8 @@ def _write_file(raw: dict[str, Any]) -> str:
         except OSError:
             pass
         return f"{target.name} could not be written ({e.strerror or type(e).__name__}): nothing was saved"
-    _cache.clear()
+    with _cache_lock:
+        _cache.clear()
     return ""
 
 
@@ -738,6 +780,8 @@ def rules_for(cwd: str = "", repo: str = "", pol: dict[str, Any] | None = None) 
     ident = repo_identity(cwd)
     if not ident or (repo and repo.lower() != ident):
         return []
+    if pol.get("suspended"):
+        return []
     return [r for r in pol.get("repo_rules") or [] if r["repo"].lower() == ident]
 
 
@@ -757,7 +801,10 @@ def repo_rules_text(cwd: str) -> str:
 
 def repo_rules_summary(pol: dict[str, Any] | None = None) -> str:
     """Every active rule in a few lines, for the orchestrator and the decision engine: '' when there are none."""
-    rules = (pol or load()).get("repo_rules") or []
+    pol = pol or load()
+    if pol.get("suspended"):
+        return ""
+    rules = pol.get("repo_rules") or []
     return "\n".join(f"- {r['repo']}: {'; '.join(REPO_STEPS[a]['what'] for a in r['allow'])} is the agents' own step "
                      f"there, and nowhere else (added by {r['added_by'] or 'the user'}"
                      + (f", {r['added_at'][:10]}" if r.get("added_at") else "") + f"; id {r['id']})"
@@ -1324,7 +1371,11 @@ SECRET = re.compile(
 HTTP_TOOL = r"(?:curl|wget|http|https|xh|invoke-webrequest|iwr|invoke-restmethod|irm)(?:\.exe)?"
 HTTP_WRITE = re.compile(r"(?i)(\s(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json|--post-data|--post-file|--body-file)"
                         r"(\s|=)|\s-X\s*['\"]?(POST|PUT|PATCH|DELETE)|\s--request\s+['\"]?(POST|PUT|PATCH|DELETE)|"
-                        r"\s-Method\s+['\"]?(Post|Put|Patch|Delete)|\s-InFile\s|\s-Body\s|\s(POST|PUT|PATCH|DELETE)\s+https?://)")
+                        r"\s-Method\s+['\"]?(Post|Put|Patch|Delete)|\s-InFile\s|\s-Body\s|\s(POST|PUT|PATCH|DELETE)\s+https?://|"
+                        r"^\s+(?:http|https|xh)(?:\.exe)?\s+(POST|PUT|PATCH|DELETE)\s)")
+BARE_HTTP_HOST = re.compile(r"(?i)(?:--url=)?[\"']?((?:[\w-]+\.)+[\w-]+|\[[0-9a-f:]+\])(?::\d+)?(?:[/?#]|$)")
+HTTP_PAYLOAD = re.compile(r"(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json|--post-data|--post-file|--body-file|"
+                          r"(?i:-InFile|-Body|-OutFile|\(Get-Content)|[<>]|-K|--config|-o|--output|-H|--header)")
 URL = re.compile(r"(?i)https?://([^/\s\"'<>:@]+@)?(\[[0-9a-f:]+\]|[\w.-]+)")
 
 
@@ -2605,9 +2656,14 @@ def _http(seg: str, pol: dict[str, Any], cwd: str = "", here: str = "") -> list[
     """The classes of a call to an HTTP tool. A send to an AI service is external-ai only when what it uploads is the
     project's own: a file from outside the thread's folder (cwd) gives it no class (the normal check decides)."""
     hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
+    write = bool(HTTP_WRITE.search(" " + seg + " "))
+    if write:
+        # A send may mix URLs and bare destinations. File and payload arguments can look like host names too.
+        for prev, word in pairwise(_words(seg)):
+            if not HTTP_PAYLOAD.fullmatch(prev) and (host := BARE_HTTP_HOST.match(word)):
+                hosts.append(host.group(1).strip("[]").lower())
     if not hosts:
         return []
-    write = bool(HTTP_WRITE.search(" " + seg + " "))
     out: list[tuple[str, bool]] = []
     for h in hosts:
         if LOCAL_HOST.match(h):
@@ -4589,6 +4645,8 @@ def _trunk_refusal(command: str, cwd: str) -> str:
 
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
+    if pol.get("suspended"):
+        return Verdict("refuse", ["flagged-step"], "Fix the invalid policy before running commands.", True)
     named = never_names(pol.get("never_touch") or [], command, cwd)
     if named:
         # the user's never-touch list (policy.json): no go-ahead moves it. A speed bump: a path made up when the
