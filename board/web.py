@@ -2670,6 +2670,7 @@ class H(BaseHTTPRequestHandler):
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
+            explicit_cwd = bool(cwd)
             if not first:
                 return (400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
@@ -2687,7 +2688,7 @@ class H(BaseHTTPRequestHandler):
                 cwd = threads.default_folder()
             if cwd and (not _local_path(cwd)):
                 return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
-            if cwd and not self._authed:
+            if cwd and not (self._authed and explicit_cwd):
                 cwd, why = threads.dispatch_folder(cwd)
                 if why:
                     return (400, self._dispatch_refused("BOARD", why, self._creator()))
@@ -2777,6 +2778,7 @@ class H(BaseHTTPRequestHandler):
             tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {}),
                                             **({"research": True} if research else {})}
             fup = body.get("follow_up_of")
+            autonomous = not self._page_or_supervisor()
             with store.lock:
                 why = followups.check(fup)
             if why:
@@ -2787,13 +2789,27 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
-                    approval_needed = not self._page_or_supervisor() and followups.needs_start_approval(fup)
+                    approval_needed = autonomous and followups.needs_start_approval(fup)
                     if not approval_needed:
                         conds, why = startwhen.check(body.get("start_when"))
                 if approval_needed:
                     return (409, self._dispatch_refused("BOARD", followups.START_APPROVAL, self._creator()))
                 if why:
                     return (400, {"error": why})
+            dependency_refusal = ""
+
+            def dependencies_finished() -> bool:
+                nonlocal dependency_refusal
+                dependency_refusal = followups.immediate_start_refusal(fup)
+                return not dependency_refusal
+
+            verify_dependencies = dependencies_finished if autonomous and fup and not conds else None
+            if verify_dependencies:
+                # Refuse before preparing a workspace. Creation rechecks under the lock.
+                with store.lock:
+                    verify_dependencies()
+                if dependency_refusal:
+                    return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
@@ -2831,13 +2847,19 @@ class H(BaseHTTPRequestHandler):
                                          own_folder=not cwd,
                                          **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
-                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud,
+                                         eligible=verify_dependencies, start_when=conds, start_by=self._creator(),
+                                         start_otherwise=otherwise,
                                          **tuned_fields, **({"batch": batch} if batch else {}),
                                          **({"size": tsize} if tsize else {}))
             except BaseException:
                 if made_clone:                   # nothing took the clone: it goes again
                     scratch.discard(made_clone["path"])
                 raise
+            if not tid:
+                if made_clone:
+                    scratch.discard(made_clone["path"])
+                return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
