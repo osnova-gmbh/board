@@ -1325,6 +1325,9 @@ def _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, re
                        "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns,
                        "fresh": tokens.fresh, "resumedCodex": tokens.resumed_codex, "codexCum": tokens.codex_cum,
                        "sessionId": tokens.session_id, "modelHint": tokens.model_hint,
+                       "serviceTier": tokens.service_tier, "cloudZero": tokens.cloud_zero,
+                       "usageEvents": sorted(tokens.usage_events),
+                       "priceSources": {model: sorted(sources) for model, sources in tokens.price_sources.items()},
                        "seenBoardUsage": tokens.seen_board_usage, "useSource": tokens.use_source},
             "remotePending": act.remote_pending,
             "tools": sorted(act.tools)[:200], "finished": bool(act.finished_at), "commanded": bool(act.command_at),
@@ -1378,6 +1381,8 @@ def _restore(carry, tokens, act, watch):
     tk = carry["tokens"]
     if "use" not in tk:
         raise ValueError("pre-token-share carry requires replay")
+    if tokens.engine() == engines.CODEX and "priceSources" not in tk:
+        raise ValueError("Codex carry requires pricing provenance")
     tokens.use = {str(k): dict(v) for k, v in tk["use"].items()}
     tokens.use_ok = tk["useOk"]
     tokens.claude = None if tk.get("total") is None else int(tk["total"])
@@ -1391,6 +1396,10 @@ def _restore(carry, tokens, act, watch):
     tokens.codex_cum = bool(tk.get("codexCum"))
     tokens.session_id = str(tk.get("sessionId") or "")
     tokens.model_hint = str(tk.get("modelHint") or "")
+    tokens.service_tier = str(tk.get("serviceTier") or "")
+    tokens.cloud_zero = bool(tk.get("cloudZero"))
+    tokens.usage_events = set(tk.get("usageEvents") or [])
+    tokens.price_sources = {str(k): set(v) for k, v in (tk.get("priceSources") or {}).items()}
     tokens.seen_board_usage = bool(tk.get("seenBoardUsage"))
     tokens.use_source = str(tk.get("useSource") or "")
     act.tools = {str(x) for x in carry.get("tools") or []}
@@ -1467,7 +1476,9 @@ def _read_run(
         if run_account_gen is None and not resume:
             run_account_gen = continuity.account_generation(_start_eng)
         run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
-    tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session)
+    token_where, token_at = "cloud" if cloud_run else "local", store.ts(run_started_at)
+    tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
+                              engine=_start_eng, where=token_where, at=token_at)
     local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
     sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
@@ -1493,7 +1504,8 @@ def _read_run(
                 helper_calls = {str(k): dict(v) for k, v in carry["helperCalls"].items() if isinstance(v, dict)}
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = (
-                0, None, usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session), set(), {}, set())
+                0, None, usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
+                                          engine=_start_eng, where=token_where, at=token_at), set(), {}, set())
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
     # is there now is read once to know what the run said ("quiet"), without saves, ledger lines, reminders or
     # decisions for each old line. Steered messages' replies are still put in (once each: they are kept as they were)
@@ -1964,7 +1976,7 @@ def _read_run(
         if own is not None:
             msg["runCost"] = own                     # this run's own spend: msg["cost"] is its session's running total
         if codex_sid:
-            usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
+            usage.seen(run_id, {"type": "board.engine", "engine": engines.CODEX, **usage.codex_reported(codex_sid)})
             if not cloud_run:      # codex exec writes its usage windows only into its session file (token_count)
                 quota.record(eng, quota.codex_session(agents.codex_session_file(codex_sid)), "codex-session")
             # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.

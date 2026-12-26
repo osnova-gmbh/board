@@ -6,11 +6,14 @@ import tempfile
 import errno
 import time
 
+SLOT_WAIT_SECONDS = 600
 
-def acquire_slot(folder: pathlib.Path):
+
+def acquire_slot(folder: pathlib.Path, *, timeout: float = SLOT_WAIT_SECONDS):
     """Keep one of two OS locks until exit. A killed controller frees its slot too."""
     folder.mkdir(parents=True, exist_ok=True)
-    while True:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         for index in range(2):
             handle = (folder / f"pytest-{index}.lock").open("a+b")
             try:
@@ -26,7 +29,10 @@ def acquire_slot(folder: pathlib.Path):
                 handle.close()
                 if exc.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
-        time.sleep(0.25)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.25, remaining))
+    raise TimeoutError(f"Timed out after {timeout:g} seconds waiting for a pytest slot in {folder}")
 
 
 # Shared across worktrees and Board data directories. Workers and nested test

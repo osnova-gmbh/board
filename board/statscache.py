@@ -30,7 +30,6 @@ from . import cleanup, config, periods, stats, store, usage, measurements, gener
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
                   '"cost_usd"', '"cloud-merge"', '"trunk-pr-merged"')
 # the lines the decider split and the refusal count read (scorecard.py): the engine's own entries, a supervisor's, a refusal
-SPLIT_MARKS = ('"source": "engine"', '"supervisor:', '-refused"', '"queue-gave-up"', '"verdict": "deny"')
 SPLIT_KEYS = ("_at", "at", "thread", "decision", "source", "by", "verdict", "check")
 WATCH_S = 4.0                # how often the background thread looks for a change
 VIEWED_S = 600.0             # it rebuilds only while the stats were looked at within this time
@@ -162,21 +161,20 @@ class Inputs:
                 lines.clear()
                 sp.clear()
             for line in new_d:
-                if any(m in line for m in SPLIT_MARKS):
-                    try:
-                        d = json.loads(line)
-                    except ValueError:
-                        d = None
-                    if isinstance(d, dict):
-                        sp.append({k: d[k] for k in SPLIT_KEYS if k in d} | {"_at": store.ts(d.get("at"))})
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                d["_at"] = store.ts(d.get("at"))
+                decision = str(d.get("decision") or "")
+                source = str(d.get("source") or d.get("by") or "")
+                if (source in ("engine", "orchestrator") or source.startswith("supervisor:")
+                        or decision.endswith("-refused") or decision == "queue-gave-up" or d.get("verdict") == "deny"):
+                    sp.append({k: d[k] for k in SPLIT_KEYS if k in d})
                 if any(m in line for m in DECISION_MARKS):
-                    try:
-                        d = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(d, dict):
-                        d["_at"] = store.ts(d.get("at"))
-                        lines.append(d)
+                    lines.append(d)
             moved = moved or bool(new_d or again_d)
         if progress:
             progress(2)
@@ -265,7 +263,7 @@ def build(force: bool = False) -> dict[str, Any]:
         facts["gens"] = {r["gen"]: {k: r.get(k) for k in ("commit","dirty","policy_sig","prompts_hash","skills_verified")}
                          for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
         facts["legacy"] = quality.summary()
-        facts["usage"] = usage.summary(runs)
+        facts["usage"] = usage.summary()
         facts["cleanup"] = cleanup.totals()
         facts["archive"] = stats.archived_messages()
         scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] in ("call", "call-end")],

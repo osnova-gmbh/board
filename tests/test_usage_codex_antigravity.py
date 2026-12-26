@@ -26,10 +26,10 @@ def run_runner(script: str, cfg: dict, env: dict, tmp: Path) -> list[dict]:
     return [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
 
 
-def codex_log(tmp: Path, model: str = "", served: str = "gpt-5.5-codex") -> tuple[Path, list[dict]]:
+def codex_log(tmp: Path, model: str = "", served: str = "gpt-5.5-codex", tier: str = "") -> tuple[Path, list[dict]]:
     tmp.mkdir(parents=True, exist_ok=True)
     cfg = {"codex": str(FIX / "fake_codex.py"), "cwd": str(tmp), "text": "go", "model": model, "steer_dir": str(tmp / "steer"),
-           "stop_file": str(tmp / "stop")}
+           "stop_file": str(tmp / "stop"), "tier": tier}
     events = run_runner("codex_runner.py", cfg, {"FIXTURE": str(FIX / "codex_app_server_turn.jsonl"), "SERVED_MODEL": served}, tmp)
     log = tmp / "codex.log"
     log.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
@@ -73,6 +73,20 @@ class RunnerStreams(unittest.TestCase):
         got = self.usage.log_tokens(log)
         self.assertIsNone(got["use"]["gpt-private-9"]["usd"])
         self.assertNotIn("spend", got)
+
+    def test_codex_pricing_uses_recorded_call_context_and_requested_tier(self):
+        at = 1_798_329_600
+        for tier, factor in (("normal", 1), ("priority", 2), ("ultrafast", 3)):
+            path, events = codex_log(self.tmp / tier, served="gpt-6.2-sol", tier=tier)
+            fresh = self.usage.log_tokens(path, at=at)
+            resumed = self.usage.TokenCount(resumed_codex=True, at=at)
+            for event in [*events, *events]:
+                resumed.see(event)
+            self.assertEqual(fresh, resumed.fields())
+            component = fresh["use"]["gpt-6.2-sol"]
+            expected = round(factor * (258 * 2 + 48072 * 0.1 + 309 * 10) / 1e6, 6)
+            self.assertEqual((fresh["serviceTier"], component["usd"], component["priceSource"]), (tier, expected, "list price"))
+            self.assertEqual((fresh["tokens"], fresh["processedTokens"], component["re"]), (567, 48639, 200))
 
     def test_antigravity_acp_counts_one_report_with_all_six_fields(self):
         log, events = agy_log(self.tmp / "a", "agy_acp_cache_read.jsonl")
@@ -130,7 +144,8 @@ print(json.dumps(True))
         cx, ag, pi = rows["codex"], rows["antigravity"], rows["pi"]
         self.assertEqual((cx["input_tokens"], cx["cached_input_tokens"], cx["output_tokens"], cx["reasoning_tokens"]), (258, 48072, 309, 200))
         self.assertEqual((ag["input_tokens"], ag["cached_input_tokens"], ag["output_tokens"], ag["reasoning_tokens"]), (20042, 15063, 625, 468))
-        self.assertGreater(cx["estimated_spend"], 0)
+        self.assertIsNone(cx["estimated_spend"])
+        self.assertGreater(cx["priceBySource"]["engine default list price"], 0)
         self.assertGreater(ag["estimated_spend"], 0)
         for r in (cx, ag):
             self.assertEqual(r["billing"], "subscription")
@@ -143,6 +158,32 @@ print(json.dumps(True))
         why = self.evaluate("from board import continuity; print(json.dumps([continuity.over_cap('codex','T5'), continuity.over_cap('antigravity','T6')]))")
         self.assertIn("codex reached its cost cap per day", why[0])
         self.assertEqual(why[1], "", "no cap set for antigravity: a subscription engine is not capped by default")
+
+    def test_cloud_placeholder_and_historical_fallback_reconcile_across_stats(self):
+        self.ledger()
+        self.evaluate('''
+from board import usage
+from pathlib import Path
+for i, log in enumerate(json.loads(sys.argv[2])):
+    run = "cloud-" + str(i)
+    usage.record_start("T5", run, {"cloud": True}, engine="codex", model="gpt-6.1-sol", effort="unknown (cloud)")
+    usage._append([{"ev": "end", "run": run, "end": usage.now_s(), **usage.log_tokens(Path(log))}])
+usage.record_start("T5", "legacy", {}, engine="codex", model="gpt-6.2-sol", effort="high")
+usage._append([{"ev": "end", "run": "legacy", "end": usage.now_s(), "tokens": 2000, "spend": 0.01125,
+                "use": {"gpt-6.2-sol": {"in": 1000, "cr": 0, "cw": 0, "out": 1000, "usd": 0.01125}}}])
+print(json.dumps(True))
+''', json.dumps([str(p) for p in (FIX / "dec_2026_incident" / "logs").glob("codexcloud*.jsonl")]))
+        cloud = self.get("/api/stats/tokens?engine=codex&where=cloud")["windows"][0]
+        period = self.get("/api/stats/period?days=1")
+        summary = self.get("/api/stats")["usage"]["engines"][0]
+        self.assertEqual(cloud["coverage"][0]["unreported"], 2)
+        self.assertEqual(tuple(cloud["totals"][k] for k in ("tokens", "processedTokens", "knownUSD", "spend")), (None,) * 4)
+        self.assertEqual(period["consumption"]["runsWithoutFiguresByEngine"], {"codex cloud": 2})
+        self.assertEqual(summary["unreported_runs"], 2)
+        self.assertEqual(summary["priceBySource"]["historical fallback"], 0.01125)
+        window = period["consumption"]["totals"]
+        self.assertEqual(window["fallbackUSD"], round(sum(summary["priceBySource"].values()), 6))
+        self.assertEqual(window["priceBySource"]["historical fallback"], 0.01125)
 
 
 if __name__ == "__main__":

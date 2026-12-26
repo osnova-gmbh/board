@@ -1,6 +1,7 @@
 """Registered orchestrator creation starts a real child under each policy preset."""
 import json
 
+from http_board import scratch_dir
 from test_policy_decisions_real import PolicyDecisionBoard
 
 
@@ -14,8 +15,9 @@ class ThreadCreationBoard(PolicyDecisionBoard):
 
     def check_creation(self):
         orch = self.caller('ORCH')
+        work = self.enterContext(scratch_dir("board-creation-work-"))
         result = self.post_as(orch, '/api/threads/new', {
-            'title': 'fix parser', 'goal': 'parser tests pass', 'cwd': str(self.data),
+            'title': 'fix parser', 'goal': 'parser tests pass', 'cwd': str(work),
             'first_message': 'Fix the parser.', 'cloud': False, 'engine': 'claude', 'size': 'small'})
         tid = result['thread']
         self.addCleanup(self.request, '/api/stop', {'thread': tid})

@@ -262,6 +262,7 @@ def test_pre_push_hook_is_light_for_feature_branches_and_wide_for_main(tmp_path:
         'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong-light"\n    return "miss"\n',
         encoding="utf-8",
     )
+    _touch_test(local, "tests/test_widget_caller.py")
     _git(local, "commit", "-am", "light change")
     feature = _git(local, "push", "-u", "origin", "feat/light-push", check=False, safe=False)
     out = feature.stdout + feature.stderr
@@ -269,6 +270,7 @@ def test_pre_push_hook_is_light_for_feature_branches_and_wide_for_main(tmp_path:
     assert "light run" in out
     assert "the changed and new test files" in out, out
     feature_batches = [line for line in out.splitlines() if "-m pytest" in line]
+    assert any("tests/test_widget_caller.py" in line for line in feature_batches), out
     assert all("tests/test_app.py" not in line for line in feature_batches), out
     # A feature branch is compared with staging, where it lands, when the clone knows origin/staging.
     evidence_doc = json.loads((local / ".git" / "pre-pr-evidence.json").read_text(encoding="utf-8"))
@@ -1067,6 +1069,35 @@ def test_cache_zero_file_receipt_never_covers_the_full_suite(tmp_path: pathlib.P
     assert zero.returncode == 0, zero.stdout + zero.stderr
     assert "full unit coverage requested; the receipt covers 0 of 3 test file(s)" in zero.stdout
     assert json.loads(cache.read_text(encoding="utf-8"))["covered"]["full_unit"] is True
+
+
+def test_uncovered_code_change_fails_with_or_without_a_zero_test_receipt(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "uncovered.py", "ANSWER = 42\n", "add code without tests")
+
+    before_cache = _run_check(local)
+    assert before_cache.returncode == 1, before_cache.stdout + before_cache.stderr
+    assert not pre_pr_check.pass_cache_path(local).exists()
+
+    _receipt(local, [])
+    for mode in [(), ("--light",), ("--light", "--touched")]:
+        run = _run_check(local, "--cached", *mode)
+        assert run.returncode == 1, run.stdout + run.stderr
+        assert "No unit test files selected for changed code" in run.stderr
+        assert "Pass cache hit" not in run.stdout
+        doc = json.loads(pre_pr_check.evidence_path(local).read_text(encoding="utf-8"))
+        assert doc["result"] == "failed"
+        assert doc["selected_tests"] == []
+
+
+def test_touched_check_runs_an_affected_test_when_no_test_was_edited(tmp_path: pathlib.Path) -> None:
+    _origin, local = _setup_mini_repo(tmp_path)
+    app = local / "app.py"
+    _commit_change(local, "app.py", app.read_text(encoding="utf-8").replace("value + 1", "value + 99"), "break calculation")
+
+    run = _run_check(local, "--light", "--touched")
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "FAILED tests/test_app.py::test_compute_total" in run.stdout
 
 
 def test_cache_reuses_identical_focused_run_and_partial_never_authorizes_full(tmp_path: pathlib.Path) -> None:

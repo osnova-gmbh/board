@@ -253,7 +253,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             out.append(("blocked", f"its start condition ({textrules.short(sw.get('text'), 120)}) can no longer happen: "
                                    f"{textrules.short(sw.get('blocked'), 160)}"))
         return None if not out else out              # not started: nothing else about it is open
-    if t.get("handoff"):
+    if t.get("handoff") and not t.get("complete"):
         return [("handoff", "still unresolved with the orchestrator: " + textrules.short(t["handoff"].get("item"), 200))]
     if any(m["state"] == "queued" for m in _thread_msgs(tid)):
         return None                                  # something waits to run there already
@@ -427,6 +427,16 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
     """
     seen = box()["seen"]
     before = dict(seen)
+    retired = False
+    # Completion is the decision path's guarded result, not claimsDone. An old
+    # handoff must not escalate that result back into work or an owner question.
+    for tid, t in store.state["threads"].items():
+        if t.get("complete") and t.get("handoff"):
+            t.pop("handoff", None)
+            if (t.get("parked") or {}).get("on") == "orchestrator":
+                t.pop("parked", None)
+            seen.pop(tid, None)
+            retired = True
     messages = {m.get("id"): m for m in store.state["messages"]}
     for tid, entry in list(seen.items()):
         t = store.state["threads"].get(tid) or {}
@@ -474,7 +484,7 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
         else:
             # Keep the bounded count, but remove the old signature/message suppression.
             seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
-    return seen != before
+    return retired or seen != before
 
 
 def _fall_back(tid: str, t: dict[str, Any], messages: dict[Any, dict[str, Any]],

@@ -65,7 +65,9 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
                              r"exhausted (?:your|the) quota|"
                              r"out of quota|resource_exhausted|model_capacity_exhausted|exhausted your capacity|"
                              r"quota (?:will )?reset)\b")),
-        ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
+        # A refresh timeout can include the same sign-in instructions as a genuine logout.
+        ("auth", re.compile(r"(?is)^(?!(?=.*\bauthentication\s+required\b).*\btimed\s+out\b)"
+                            r".*?\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
                             r"login required)\b")),
         # the account's cap on cloud environments running at once (15 VMs): antigravity_cloud_runner's own words
         ("capacity", re.compile(r"(?i)\breached its running-environment limit\b")),

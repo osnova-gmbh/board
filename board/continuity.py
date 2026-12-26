@@ -23,7 +23,8 @@ The design is docs/continuity.md.
 Off until the user turns it on in board-settings.json:
   "continuity": {"enabled": true, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
                  "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
-                 "wait_minutes": 45, "return": "stay"}"""
+                 "wait_minutes": 45, "return": "stay", "rehome_max_age_hours": 24}
+  Set rehome_max_age_hours to 0 to disable the age cutoff for the background rehome scan."""
 import calendar
 import json
 import os
@@ -68,6 +69,7 @@ RESUME_FLOOR_SECS = 300   # an outage wait lasts at least this long (a lost sess
 OUT_SECS = {"limit": 1800, "quota": 6 * 3600, "auth": 6 * 3600, "model": 6 * 3600,
             "capacity": 900}   # environments free up as runs end: the engine is tried again soon   # out this long when no reset is named
 WAIT_MINUTES = 45
+REHOME_MAX_AGE_HOURS = 24
 UNCLASSIFIED = "unclassified-endings.jsonl"
 
 # (kind, signature) per engine. Real samples, each with a fixture: tests/fixtures/continuity/<engine>-<kind>*.json
@@ -1191,10 +1193,11 @@ def pending_message(tid: str, t: Thread) -> Message | None:
 
 
 def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str] | None = None,
-               now: str | None = None) -> dict[str, Any]:
+               now: str | None = None, pending_since: float | None = None) -> dict[str, Any]:
     """Moves one idle thread whose engine is out to the engine of the user's order that is in (or back) sooner. {}
     when it stays; else {"engine", "from", "back", "msg", "start"}: start is True when its message may start now,
-    False when it waits (a usage-limit wait) for the new engine's reset. Under the lock."""
+    False when it waits (a usage-limit wait) for the new engine's reset. The background scan can supply a cutoff
+    for pending work. Under the lock."""
     now = now or store.now()
     if not enabled() or tid == "ORCH" or t.get("kind") in ("probe", "review"):
         return {}                                    # the orchestrator, reviews and probes have their own fallbacks
@@ -1216,6 +1219,11 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     msg = pending_message(tid, t)
     if not msg or msg.get("state") not in ("queued", "failed"):
         return {}
+    if pending_since is not None:
+        failed_at = _secs(msg.get("answeredAt") or "") if msg["state"] == "failed" else 0
+        pending_at = failed_at or _secs(msg.get("at") or "")
+        if not pending_at or pending_at < pending_since:
+            return {}
     reset = max(back_at(old, now), str((lim or {}).get("until") or "") if isinstance(lim, dict) else "")
     if wait_instead({"kind": "limit", "until": reset}, _secs(now)):
         return {}                                    # it resets within the user's wait: it stays (and keeps its conversation)
@@ -1276,6 +1284,14 @@ def rehome_due(now: str | None = None) -> list[str]:
     row hears 'claude is back: N threads moved to it' once per round and engine. Returns the threads moved."""
     if not enabled():
         return []
+    now = now or store.now()
+    try:
+        max_age = float(settings().get("rehome_max_age_hours", REHOME_MAX_AGE_HOURS))
+    except (TypeError, ValueError, OverflowError):
+        max_age = REHOME_MAX_AGE_HOURS
+    if not 0 <= max_age < float("inf"):
+        max_age = REHOME_MAX_AGE_HOURS
+    pending_since = _secs(now) - max_age * 3600 if max_age else None
     with store.lock:
         candidates = [tid for tid, t in store.state["threads"].items()
                       if t.get("cloud") and t.get("status") != "done" and is_out(engine_of(t), now)]
@@ -1283,7 +1299,7 @@ def rehome_due(now: str | None = None) -> list[str]:
     moved: list[tuple[str, dict[str, Any]]] = []
     with store.lock:
         for tid, t in list(store.state["threads"].items()):
-            r = rehome_one(tid, t, available_cloud=ready, now=now)
+            r = rehome_one(tid, t, available_cloud=ready, now=now, pending_since=pending_since)
             if r:
                 moved.append((tid, r))
         by: dict[str, list[str]] = {}

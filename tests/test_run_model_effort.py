@@ -74,9 +74,9 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(f([config.CLAUDE, "-p", "--model", "claude-sonnet-5-5", "--effort", "medium"]),
                          {"engine": "claude", "model": "claude-sonnet-5-5", "effort": "medium"})
         self.assertEqual(f(["codex", "exec", "--json", "-m", "gpt-y", "-c", "model_reasoning_effort=xhigh", "p"]),
-                         {"engine": "codex", "model": "gpt-y", "effort": "xhigh"})
-        self.assertEqual(f([], {"codex": "codex", "model": "gpt-q", "effort": "medium"}),
-                         {"engine": "codex", "model": "gpt-q", "effort": "medium"})
+                         {"engine": "codex", "model": "gpt-y", "effort": "xhigh", "serviceTier": "normal"})
+        self.assertEqual(f([], {"codex": "codex", "model": "gpt-q", "effort": "medium", "tier": "ultrafast"}),
+                         {"engine": "codex", "model": "gpt-q", "effort": "medium", "serviceTier": "ultrafast"})
         self.assertEqual(f([], {"engine": "pi", "argv": ["node", "cli.js", "--thinking", "xhigh", "--model", "openrouter/x/y"]}),
                          {"engine": "pi", "model": "openrouter/x/y", "effort": "xhigh"})
         self.assertEqual(f(["node", "cli.js", "-p", "--model", "openrouter/x/y", "--thinking", "low"])["engine"], "pi")

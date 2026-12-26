@@ -864,7 +864,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/stats/tokens":
             from . import tokenstats
             try:
-                return self._json(200, tokenstats.report())
+                pq = parse_qs(url.query)
+                return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
@@ -1201,6 +1202,11 @@ class H(BaseHTTPRequestHandler):
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
 
+    def _dispatch_refused(self, tid: str, reason: str, by: str) -> dict[str, str]:
+        store.log_decision({"thread": tid, "decision": "thread-dispatch-refused", "source": by,
+                            "message": reason})
+        return {"error": reason}
+
     def _wait(self, body):
         """POST /api/threads/wait {thread, until, then, why}: the thread waits on conditions the board checks (the same
         as start_when: another thread done / goal reached / answered, a PR merged or green, a CI run, a time) and the
@@ -1317,7 +1323,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": f"{tid} doesn't wait to start (it has started, or was discarded)"})
             if by != "user" and action in ("change", "discard") and startwhen.users_hold(t):
                 return self._json(409, {"error": f"the user put {tid} on hold: only the user changes or discards it now"})
-            if action == "change":
+            change_refused = (action == "change" and not self._page_or_supervisor()
+                              and followups.needs_start_approval(t.get("followUpOf")))
+            if action == "change" and not change_refused:
                 conds, why = startwhen.check(body.get("start_when"), tid)
                 otherwise, bad = startwhen.otherwise_of(body)
                 if why or bad:
@@ -1325,6 +1333,8 @@ class H(BaseHTTPRequestHandler):
                 old = t["startWhen"].get("conds")
                 startwhen.put(t, conds, by, otherwise)
                 text = t["startWhen"]["text"]
+        if change_refused:
+            return self._json(409, self._dispatch_refused(tid, followups.START_APPROVAL, by))
         if action == "change":
             store.log_decision({"thread": tid, "decision": "start-when-changed", "source": by, "conditions": conds,
                                 "before": old, "reason": "waits to start: " + text})
@@ -2660,6 +2670,7 @@ class H(BaseHTTPRequestHandler):
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
+            explicit_cwd = bool(cwd)
             if not first:
                 return (400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
@@ -2677,6 +2688,10 @@ class H(BaseHTTPRequestHandler):
                 cwd = threads.default_folder()
             if cwd and (not _local_path(cwd)):
                 return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
+            if cwd and not (self._authed and explicit_cwd):
+                cwd, why = threads.dispatch_folder(cwd)
+                if why:
+                    return (400, self._dispatch_refused("BOARD", why, self._creator()))
             if cwd and not pathlib.Path(cwd).is_dir():
                 return (400, {"error": "cwd must be an existing folder"})
             # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
@@ -2762,8 +2777,10 @@ class H(BaseHTTPRequestHandler):
             research = body.get("research") if isinstance(body.get("research"), bool) else followups.looks_like_research(title, goal)
             tuned_fields: dict[str, Any] = {**tuned, **({"briefNotes": notes} if notes else {}),
                                             **({"research": True} if research else {})}
+            fup = body.get("follow_up_of")
+            autonomous = not self._page_or_supervisor()
             with store.lock:
-                why = followups.check(body.get("follow_up_of"))
+                why = followups.check(fup)
             if why:
                 return (400, {"error": why})
             conds = None
@@ -2772,9 +2789,27 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
-                    conds, why = startwhen.check(body.get("start_when"))
+                    approval_needed = autonomous and followups.needs_start_approval(fup)
+                    if not approval_needed:
+                        conds, why = startwhen.check(body.get("start_when"))
+                if approval_needed:
+                    return (409, self._dispatch_refused("BOARD", followups.START_APPROVAL, self._creator()))
                 if why:
                     return (400, {"error": why})
+            dependency_refusal = ""
+
+            def dependencies_finished() -> bool:
+                nonlocal dependency_refusal
+                dependency_refusal = followups.immediate_start_refusal(fup)
+                return not dependency_refusal
+
+            verify_dependencies = dependencies_finished if autonomous and fup and not conds else None
+            if verify_dependencies:
+                # Refuse before preparing a workspace. Creation rechecks under the lock.
+                with store.lock:
+                    verify_dependencies()
+                if dependency_refusal:
+                    return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
@@ -2786,7 +2821,6 @@ class H(BaseHTTPRequestHandler):
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
             cloud_hook: Callable[[str], None] | None = in_cloud
             made = cloud_hook
-            fup = body.get("follow_up_of")
             if fup and isinstance(first, str) and cwd:
                 # a follow-up's pull request goes to the repository's integration branch (staging, where it has one),
                 # never straight into main (board/openwork.py)
@@ -2813,13 +2847,19 @@ class H(BaseHTTPRequestHandler):
                                          own_folder=not cwd,
                                          **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
-                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                         on_created=made, admission=(repository, seq), cloud_launch=to_cloud,
+                                         eligible=verify_dependencies, start_when=conds, start_by=self._creator(),
+                                         start_otherwise=otherwise,
                                          **tuned_fields, **({"batch": batch} if batch else {}),
                                          **({"size": tsize} if tsize else {}))
             except BaseException:
                 if made_clone:                   # nothing took the clone: it goes again
                     scratch.discard(made_clone["path"])
                 raise
+            if not tid:
+                if made_clone:
+                    scratch.discard(made_clone["path"])
+                return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)

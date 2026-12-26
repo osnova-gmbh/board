@@ -13,13 +13,13 @@ import unicodedata
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-batches-test-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import batches, config, events, orch, peers, prompts, runs, store, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 REAL_PR_STATE = batches.pr_state     # setUp stubs it: the real one asks GitHub through the board's start-when code
 ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
 PLAN = "Plan: build the shop. Task 1: the cart API. Task 2: the cart page. Task 3: the checkout."
