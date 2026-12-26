@@ -119,7 +119,7 @@ def board(tmp_path, monkeypatch):
                                          "orchEvents": {"pending": [], "sent": []}})
     monkeypatch.setattr(store, "procs", {})
     monkeypatch.setattr(quota, "_health", {})
-    monkeypatch.setattr(quota, "_pool_seen", {})
+    monkeypatch.setattr(quota, "_local_seen", None)
     monkeypatch.setattr(comeback, "_booted", set())
     clock = SimpleNamespace(now=MONDAY)
     monkeypatch.setattr(quota, "time", SimpleNamespace(time=lambda: clock.now))
@@ -240,6 +240,14 @@ def test_a_week_of_supervised_build_cycling_parks_on_exhaustion_and_wakes_on_eac
     assert quota.prefer(["claude", "antigravity"]) == ["antigravity"]
     w3 = board.new_work("docs", "codex")
     assert board.launched[-1] == (w3, "antigravity")
+    # a work thread already on the supervisor leaves it at its next turn boundary, its work committed first
+    (red_repo / "half.txt").write_text("one more edit\n", encoding="utf-8")
+    with store.lock:
+        assert quota.red_handover(r1, thread(r1), first_message(r1)["id"]) == "antigravity"
+    moved = thread(r1)["failovers"][-1]
+    assert (moved["from"], moved["to"], moved["kind"]) == ("claude", "antigravity", "reserve") and moved.get("wip")
+    assert decisions("red-handover")[-1]["why"] == "kept for supervision (its usage reserve is reached)"
+    assert "kept for supervision" in thread(r1)["handoverNote"]
 
     # Wednesday 09:00: Antigravity at 91 % is Red too: every build engine is spent and new work parks, nobody is paged
     clock.now = MONDAY + 48 * HOUR
@@ -356,17 +364,28 @@ def test_the_reserve_gives_way_before_its_reset_and_as_a_last_resort_only_when_a
     store.state["accounts"]["antigravity"] = {"kind": "limit", "until": continuity._stamp(clock.now + 2 * 86400)}
     board.supervisor_run_reports(0.72)
     assert quota.reserved("claude")
+    # a short window about to reset mostly unused makes the account burnSoon, but the weekly window holds the reserve
+    quota.see("claude", {"type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed", "rateLimitType": "five_hour", "utilization": 0.10, "resetsAt": int(clock.now + HOUR)}})
+    assert quota.view()["accounts"]["claude"]["burnSoon"]
+    assert quota.reserved("claude")
     assert quota.route("codex") == "codex"                  # Red, but the reserved supervisor is worse without fallback
     assert quota.route("claude", "orch") == "claude"        # (orchestration never looks at the reserve)
+    later = continuity._stamp(clock.now + 3 * 86400)
     with store.lock:
         t = {"id": "T9", "engine": "codex", "status": "working", "cwd": str(board.work)}
         assert quota._successor("T9", t, "codex", cloud_only=False, available_cloud=None) == ""
+        # the failover and rehome paths (an engine out) keep build work off the supervisor the same way
+        assert continuity.next_engine(t, "codex", "work", "T9") == ""
+        assert continuity.rehome_target(t, "codex", "work", "T9", before=later)[0] == "antigravity"
     board.settings(**CYCLING, supervisor_allow_work_fallback=True)
     assert quota.route("codex") == "claude"
     assert quota.build_pool() == {"codex": 2, "claude": 1.5, "antigravity": 3}
     assert not quota.exhausted(quota.build_pool())
     with store.lock:
         assert quota._successor("T9", t, "codex", cloud_only=False, available_cloud=None) == "claude"
+        assert continuity.next_engine(t, "codex", "work", "T9") == "claude"
+        assert continuity.rehome_target(t, "codex", "work", "T9", before=later) == ("claude", "")
     # its spare allowance is about to reset unused (burnSoon): the reserve gives way
     board.settings(**CYCLING)
     clock.now = CLAUDE_RESET - 3 * HOUR
@@ -407,6 +426,9 @@ def test_only_board_work_parks_and_turning_cycling_off_releases_it(board):
     msg = {"id": "rv1", "thread": "RV", "state": "queued", "principal": "board"}
     assert not quota.hold_for_reset("RV", msg)              # reviews have their own fallbacks
     assert "parked" not in store.state["threads"]["RV"]
+    store.state["threads"]["P1"] = {"id": "P1", "engine": "pi", "status": "working"}
+    assert not quota.hold_for_reset("P1", {"id": "p1", "thread": "P1", "state": "queued", "principal": "board"})
+    assert "parked" not in store.state["threads"]["P1"]     # an engine outside the work order is not the pool's
     tid = board.new_work("wait", "codex")
     assert thread(tid)["parked"]["on"] == "quota-reset"
     # the user writes to it: their message starts the thread, whatever the pool says
@@ -415,11 +437,42 @@ def test_only_board_work_parks_and_turning_cycling_off_releases_it(board):
     assert not thread(tid).get("parked") and not thread(tid).get("limit")
     store.state["messages"][-1]["state"] = "answered"
     assert quota.hold_for_reset(tid, first_message(tid))
+    # the user starts it past its park (Run all or a forced start take the park and its rest off): it runs once
+    with store.lock:
+        thread(tid).pop("parked")
+        thread(tid).pop("limit")
+    assert not quota.hold_for_reset(tid, first_message(tid))
+    assert quota.hold_for_reset(tid, first_message(tid))   # a later start by the board parks it again
+    # its rest's mark taken off (another message of the thread went on): it still counts as parked for its wake
+    with store.lock:
+        thread(tid).pop("limit")
+        assert quota.waiting_for_reset(tid, thread(tid))
+    assert quota.view()["parkedWorkCount"] == 1
     # pool cycling turned off while it waits: the next round starts it where it is
     board.settings(**{**CYCLING, "pool_cycling": False})
     assert quota.wake_parked_work() == [tid]
     assert board.launched[-1] == (tid, "codex")
     assert any(line.startswith("pool cycling is off: 1 parked work thread") for line in orch_lines())
+
+
+def test_a_woken_thread_keeps_its_cloud_session_on_a_red_provider_and_an_engine_somebody_chose(board):
+    """A cloud session is never dropped on a provider that is only Red: it starts there and hands over at the turn
+    boundary with its work pushed. A local thread moves to the greenest engine, unless somebody moved it meanwhile."""
+    board.codex(91, CODEX_RESET)
+    board.agy(30)
+    board.round()
+    settings, now = continuity.settings(), board.clock.now
+    pool = quota.build_pool(check_caps=False)
+    assert pool == {"codex": 2, "claude": 0, "antigravity": 0}
+    park = {"on": "quota-reset", "onEngine": "codex"}
+    on_cloud = {"cloud": True, "cloudProvider": "codex", "engine": "codex", "parked": park}
+    with store.lock:
+        assert quota._wake_target(on_cloud, pool, now, settings) == "codex"
+        assert quota._wake_target({"engine": "codex", "parked": park}, pool, now, settings) == "claude"
+        assert quota._wake_target({"engine": "antigravity", "parked": park}, pool, now, settings) == "antigravity"
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": continuity._stamp(now + 86400),
+                             "when": "tomorrow"})
+        assert quota._wake_target(on_cloud, quota.build_pool(check_caps=False), now, settings) == "claude"
 
 
 def test_the_rests_own_timer_moves_the_thread_when_no_wake_came(board):
@@ -607,8 +660,19 @@ def test_a_live_board_parks_new_work_on_a_spent_pool_reports_it_and_releases_it(
     assert parked in [d["thread"] for d in live.decisions("quota-reset-park")]   # (and any board work on the first)
     code, why = live.post("/api/settings", {"key": "continuity.supervisor_reserve_pct", "value": 150})
     assert code == 400 and "from 0 to 100" in why["error"]
-    code, _ = live.post("/api/settings", {"key": "continuity.pool_cycling", "value": False})
+    # Red moved to 95 %: the engine at 93 % is Yellow, so the pool can take work again and the parked thread runs
+    code, _ = live.post("/api/settings", {"key": "continuity.red", "value": 95})
     assert code == 200
     live.until(lambda: [m for m in live.messages(parked) if m["state"] == "answered"])
     assert parked in [d["thread"] for d in live.decisions("quota-reset-wake")]
+    assert live.get("/api/quota")[1]["poolExhausted"] is False
+    # back at 90 %: new work parks again, and turning pool cycling off releases it where it is
+    code, _ = live.post("/api/settings", {"key": "continuity.red", "value": 90})
+    assert code == 200
+    again = live.new_thread("waits once more")
+    assert live.get("/api/state")[1]["threads"][again]["parked"]["on"] == "quota-reset"
+    code, _ = live.post("/api/settings", {"key": "continuity.pool_cycling", "value": False})
+    assert code == 200
+    live.until(lambda: [m for m in live.messages(again) if m["state"] == "answered"])
+    assert again in [d["thread"] for d in live.decisions("quota-reset-wake")]
     assert live.get("/api/quota")[1]["parkedWorkCount"] == 0

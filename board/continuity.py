@@ -595,13 +595,16 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     """The next engine after the failed one in the user's order (then from its start) that this PC can run, that
     isn't out itself, whose model is available and that is within its cost cap; '' when none is left.
     With cloud_only=True, only eligible subscription cloud providers (claude, codex, antigravity) are returned:
-    never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`."""
+    never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`.
+    Work and reviews skip a supervisor engine kept for supervision (quota.reserved), unless it is the last one left
+    and continuity.supervisor_allow_work_fallback lets build work onto it."""
     o = order(kind)
     out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("until") or "") > store.now()}
     at = o.index(failed) if failed in o else -1
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
     ro = agents.read_only(t)
+    spare = ""
     for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
         if cloud_only and e not in cloud.PROVIDERS:
             continue                                 # a cloud thread never fails over onto paid/metered pi
@@ -616,8 +619,22 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
         else:
             if agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
                 continue
+        if _kept_for_supervision(e, kind):
+            spare = spare or e
+            continue
         return e
-    return ""
+    return spare if spare and _supervisor_fallback() else ""
+
+
+def _kept_for_supervision(engine: str, kind: str) -> bool:
+    """Build work (a work thread or a review) stays off the protected supervisor engine while its reserve holds."""
+    from . import quota                          # (quota imports continuity)
+    return kind in quota.BUILD_KINDS and quota.reserved(engine)
+
+
+def _supervisor_fallback() -> bool:
+    from . import quota
+    return quota.work_fallback()
 
 
 def back_at(engine: str, now: str | None = None) -> str:
@@ -634,7 +651,8 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     user's order (after the failed one, then from its start) that is in now; else the one of them that is back
     soonest, when that is before `before`. ('', '') when none is. The same rules as next_engine: read-only threads,
     cloud_only (never paid pi, never local), cost caps, a model the account has and an engine this PC can run.
-    When it is in: ''. Under the lock: callers pass pre-probed `available_cloud` for cloud threads."""
+    When it is in: ''. Under the lock: callers pass pre-probed `available_cloud` for cloud threads. A supervisor engine
+    kept for supervision is skipped for work and reviews as in next_engine."""
     now = now or store.now()
     o = order(kind)
     at = o.index(failed) if failed in o else -1
@@ -648,6 +666,7 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
             gone[k] = u
     ro = agents.read_only(t)
     later: list[tuple[str, str]] = []
+    spare = ""
     for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
         if e == failed or account(e) == account(failed):
             continue
@@ -663,10 +682,15 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
         elif agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
             continue
         back = max(back_at(e, now), gone.get(account(e), ""))
+        if _kept_for_supervision(e, kind):
+            spare = spare or ("" if back else e)
+            continue
         if not back:
             return e, ""
         if back < before:
             later.append((back, e))
+    if spare and _supervisor_fallback():
+        return spare, ""                         # the last resort that is in now beats waiting for another one
     if later:
         back, e = min(later)
         return e, back
