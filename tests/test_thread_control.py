@@ -38,7 +38,7 @@ HOST = r'''
 import json, os, pathlib, sys, threading, time
 sys.path.insert(0, sys.argv[1])
 control = pathlib.Path(sys.argv[2])
-from board import app, config, relay, runs, store, threadcontrol, web
+from board import app, config, peers, relay, runs, store, threadcontrol, web
 relay.key()
 seed = control / "seed.json"
 if seed.exists():
@@ -67,6 +67,7 @@ while not (control / "stop").exists():
     time.sleep(0.5)
 server.shutdown()
 store.flush()
+peers.detach_for_restart()      # a graceful restart lets the runs go on: on Windows their job would end them with the board
 '''
 
 
@@ -124,6 +125,14 @@ class StandInCloud(unittest.TestCase):
     def cleanup(self):
         self.stop_board()
         # the runs outlive the board on purpose: end them, and the stand-in processes they started
+        if os.name == "nt":
+            find = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
+                    + str(self.dir).replace("'", "''") + "*' -and $_.ProcessId -ne " + str(os.getpid())
+                    + " } | ForEach-Object { $_.ProcessId }")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", find], capture_output=True, text=True).stdout.split()
+            for pid in out:
+                subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True)
+            return
         out = subprocess.run(["pgrep", "-f", str(self.dir)], capture_output=True, text=True).stdout.split()
         for pid in out:
             try:

@@ -94,7 +94,9 @@ class ClosedRows(FullBoard):
         self.assertEqual(tabs['T5'], 'done')
         self.until(lambda: (self.tabs(), self.counts()), lambda pair: pair[1]['working'] == sum(1 for v in pair[0].values() if v == 'working'))
         self.request('/api/stop', {'thread': 'D2'})
-        tabs = self.until(self.tabs, lambda t: t['D2'] != 'working')
+        # a stop asks the run softly and ends it by force after 20 s: on a loaded runner that, and the board seeing the
+        # run end, took longer than the 40 s every other wait here has (45 s in the full Windows suite)
+        tabs = self.until(self.tabs, lambda t: t['D2'] != 'working', timeout=150)
         self.assertEqual(tabs['T5'], 'done')
         self.until(lambda: (self.tabs(), self.counts()), lambda pair: pair[1]['working'] == sum(1 for v in pair[0].values() if v == 'working'))
 
