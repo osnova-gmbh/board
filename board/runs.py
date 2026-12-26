@@ -20,6 +20,7 @@ from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, cont
                status, steer, store, summaries, textrules, usage)
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, skills_check, winverify
 from . import federation_guard
+from . import hostmem
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -277,12 +278,35 @@ def local_running_fast() -> int:
 
 
 def slot_text(n) -> str:
-    return f"waits for a free local slot ({n} running)"
+    return f"waits for a free local slot ({n} running)" + (f"; free memory under {memory_floor_mb()} MB" if memory_short() else "")
+
+
+def memory_floor_mb() -> int:
+    """Free memory a new local run leaves at least (board-settings.json "local_free_mb_min", config.LOCAL_FREE_MB_MIN;
+    0: no floor)."""
+    try:
+        return max(0, int(config.setting("local_free_mb_min", config.LOCAL_FREE_MB_MIN)))
+    except (TypeError, ValueError):
+        return config.LOCAL_FREE_MB_MIN
+
+
+def memory_short() -> bool:
+    """True while this host's free memory is under the floor (False where it can't be read). 26 Dec: a 16 GB VPS
+    board without swap ran out of memory twice in an hour with four local runs testing at once."""
+    floor = memory_floor_mb()
+    free = hostmem.available_mb() if floor else None
+    return free is not None and free < floor
 
 
 def capacity(tid, t) -> tuple[str, int, int]:
     if not t.get("cloud"):
-        return "local", local_cap() if counts_locally(tid, t) else 0, local_running(but=tid)
+        if not counts_locally(tid, t):
+            return "local", 0, local_running(but=tid)
+        n = local_running(but=tid)
+        local = local_cap()
+        if n and memory_short():               # memory is short: no further local run (the first one always may start)
+            local = min(local, n)
+        return "local", local, n
     provider = cloud.provider(t)
     caps = config.setting("cloud_runs_max", {})
     cap = caps.get(provider) if isinstance(caps, dict) else None
