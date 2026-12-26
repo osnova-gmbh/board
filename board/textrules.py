@@ -375,9 +375,10 @@ def close_request(text: str) -> bool:
 # "LEFT: nothing" in the agent's own words: nothing, none or a dash, at most with what it is nothing for ("Nothing for
 # this thread", "Nothing required", "No open items"). Anything more is something left, and the thread is not done:
 # "nothing for this question", "Optional: redirect the old link" (a board restart alone is the exception: RESTART_ONLY).
-_NOTHING = (r"(?i)^\W*(nothing|none|n/?a|-|no(\s+(more|further|remaining|open|outstanding))*\s+(work|items?|tasks?|steps?))"
+_WORK_KIND = r"(?:(?:assessment|audit|review|report|cli|command-line)\s+)?"
+_NOTHING = (r"(?i)^\W*(nothing|none|n/?a|-|no(\s+(more|further|remaining|open|outstanding))*\s+" + _WORK_KIND + r"(work|items?|tasks?|steps?))"
             r"(\s+(is|more|else|left|open|required|remaining|remains|further|needed|pending|outstanding|to do))*"
-            r"(\s+(for|in|on|within)\s+(this\s+|the\s+)?(whole\s+)?(thread|task|goal|work|t\d+))?")
+            r"(\s+(for|in|on|within)\s+(this\s+|the\s+)?((?:whole|original)\s+)?" + _WORK_KIND + r"(thread|task|goal|work|t\d+))?")
 NOTHING_LEFT = re.compile(_NOTHING + r"\W*$")
 # the same after a label in a sentence, where "Needs you: nothing right now." is nothing too. "Unproven: nothing was
 # built or run" is not: it names what is unproven.

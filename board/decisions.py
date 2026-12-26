@@ -1453,7 +1453,11 @@ def has_non_empty_left(t: Thread, answer: str, summ: Summary | None = None) -> s
     """Hard guard 1: return remaining LEFT text, or '' only when LEFT is empty/nothing."""
     parsed = textrules.parse_summary(answer or "")
     report = assessments.report_only(t)
-    for candidate in (parsed.get("left"), (summ or {}).get("left"), t.get("left")):
+    # The report is authoritative; cached thread fields may describe an older turn,
+    # and a review summary describes the reviewer, not the underlying work.
+    candidates = ([parsed["left"]] if "left" in parsed else
+                  [(summ or {})["left"]] if "left" in (summ or {}) else [t.get("left")])
+    for candidate in candidates:
         # a read-only report thread's scope notes and could-not-check disclosures name no open work
         left = _non_empty_left_value(textrules.left_without_scope_notes(str(candidate or "")) if report else candidate)
         if left:
@@ -2227,6 +2231,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             elif kind == "complete":
                 now_stamp = store.now()
                 t["complete"] = True
+                t.pop("handoff", None)
+                t.pop("parked", None)
                 t["completedAt"] = now_stamp
                 # the board draws "accept as done" itself; the agent's or engine's own close button would be a second one
                 opts = status.without_close(opts)
