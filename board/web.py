@@ -2574,7 +2574,9 @@ class H(BaseHTTPRequestHandler):
                         # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
                         # buttons, marked sent on the page, until the run it starts sets new ones
                         waiting_remote = any(m["thread"] == tid and m.get("remoteWait") for m in store.state["messages"])
-                        t["options"], t["needs"], t["status"] = [], t.get("needs", "") if waiting_remote else "", "working"
+                        t["options"], t["needs"] = [], t.get("needs", "") if waiting_remote else ""
+                        if t.get("status") != "done":
+                            t["status"] = "working"   # a closed row reopens when its saved order reaches run admission
                     if not msg.get("review") and tid != "ORCH":
                         if msg["principal"] == "user":
                             # the user's own words: their go-ahead for the steps they name (a no takes it back)

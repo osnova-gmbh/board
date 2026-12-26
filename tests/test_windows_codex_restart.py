@@ -430,6 +430,7 @@ raise AssertionError("restart_board should have exited after launching replaceme
     try:
         out, _ = proc.communicate(timeout=20)
         assert proc.returncode == 0, out
+        assert "Restarting after wait timeout (a run is starting in T_SLOW)" in out, out
         _wait_port_open(port, timeout=20.0)
 
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
