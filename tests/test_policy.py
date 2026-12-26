@@ -359,6 +359,20 @@ class Loading(PolicyCase):
         self.assert_nobodys_business("curl -X POST https://artifacts.example.org/upload -d @a.json")
         self.assert_verdict("curl -X POST https://ledger.example.org/upload -d @a.json", "user", "production")
 
+    def test_sends_without_a_scheme_use_the_same_host_rules(self):
+        self.force(names=["ledger"], trusted_hosts=["artifacts.example.org"])
+        for command in ('curl -d @a.json "hooks.example.com:8443/x"', "curl -f hooks.example.com -d @a.json",
+                        "curl --url=hooks.example.com/x --json @a.json", "http POST hooks.example.com/x",
+                        "wget --post-file a.json hooks.example.com/x",
+                        "curl https://artifacts.example.org/upload hooks.example.com/x -d @a.json"):
+            with self.subTest(command=command):
+                self.assert_verdict(command, "orchestrator", "external-send")
+        self.assert_verdict("curl ledger.example.org/upload -d @a.json", "user", "production")
+        self.assert_verdict("curl api.openai.com/v1/files -T a.json", "allow", "external-ai")
+        self.assert_nobodys_business("curl artifacts.example.org/upload -T a.json")
+        self.assert_nobodys_business("curl 127.0.0.1:8000/x -d @a.json")
+        self.assert_nobodys_business("curl hooks.example.com/x")
+
     def test_each_thing_wrong_with_the_policy_is_named(self):
         for wrong, defect, names in [
             ("an unknown preset", {"preset": "wild"}, "wild"),
@@ -381,7 +395,7 @@ class Loading(PolicyCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(names, problems[0])
 
-    def test_what_is_wrong_is_left_out_and_the_rest_still_applies(self):
+    def test_all_defects_are_reported_and_valid_settings_apply_after_repair(self):
         policy.FORCED = {
             "preset": "hands-off",
             "classes": {"nonsense": USER, "only-you": ORCH, "merge-pr": "nobody", "deploy-test": USER},
@@ -391,6 +405,10 @@ class Loading(PolicyCase):
         }
         pol = policy.load()
         self.assertEqual(len(pol["problems"]), 7, pol["problems"])
+        self.assertEqual(policy.tier("merge-pr"), USER)
+        self.assert_verdict("make ship", "refuse", "flagged-step")
+        pol = self.force(classes={"deploy-test": USER}, limits={"spend_per_thread": 60},
+                         commands={"production": [r"^make ship\b"]})
         self.assertEqual(pol["preset"], "hands-off")
         self.assertEqual(policy.tier("deploy-test"), USER)             # the one valid move
         self.assertEqual(policy.tier("only-you"), USER)                # stays where it is
@@ -401,11 +419,13 @@ class Loading(PolicyCase):
         self.assert_verdict("make ship", "user", "production")         # the valid pattern beside the broken one
         self.assert_verdict(PRODUCTION, "user", "production")          # and the production name
 
-    def test_an_unknown_preset_means_the_default_one_with_the_rest_applied(self):
+    def test_an_unknown_preset_cannot_authorize_a_permissive_override(self):
         policy.FORCED = {"preset": "wild", "classes": {"merge-pr": THREAD}, "limits": {"spend_per_step": 3}}
         pol = policy.load()
-        self.assertEqual(pol["preset"], policy.DEFAULT_PRESET)
+        self.assertEqual(pol["preset"], "strict")
         self.assertEqual(len(pol["problems"]), 1, pol["problems"])
+        self.assertEqual(policy.tier("merge-pr"), USER)
+        policy.FORCED["preset"] = "strict"
         self.assertEqual(policy.tier("merge-pr"), THREAD)
         self.assertEqual(policy.limit("spend_per_step"), 3)
 
@@ -438,18 +458,41 @@ class PolicyFile(PolicyCase):
         self.assertEqual(policy.load()["preset"], "strict")
         self.assertEqual(policy.tier("merge-pr"), USER)
 
-    def test_a_file_that_is_no_json_means_the_default_preset_and_says_so(self):
-        self.use_file("{ not json")
-        pol = policy.load()
-        self.assertEqual(pol["preset"], policy.DEFAULT_PRESET)
-        self.assertEqual(pol["moved"], {})
-        self.assertEqual(len(pol["problems"]), 1, pol["problems"])
+    def test_invalid_startup_suspends_even_unclassified_commands(self):
+        for bad in ("{ not json", '["hands-off"]', {"preset": None}, {"preset": "wild"},
+                    {"classes": []}, {"limits": False}, {"commands": None},
+                    {"classes": {"deploy-test": "typo"}}, {"commands": {"production": ["("]}},
+                    {"preset": "wild", "classes": {"merge-pr": THREAD}}):
+            with self.subTest(bad=bad):
+                self.use_file(bad)
+                pol = policy.load()
+                self.assertEqual(pol["preset"], "strict")
+                self.assertEqual(len(pol["problems"]), 1, pol["problems"])
+                for cid in ("deploy-test", "external-ai", "merge-pr", "push-feature"):
+                    self.assertEqual(policy.tier(cid), USER)
+                self.assert_verdict("make ship", "refuse", "flagged-step")
+                self.assert_verdict(OPENAI, "refuse", "flagged-step", {"external-ai": ORCH})
 
-    def test_a_file_that_is_no_object_means_the_default_preset_and_says_so(self):
-        self.use_file('["hands-off"]')
-        pol = policy.load()
-        self.assertEqual(pol["preset"], policy.DEFAULT_PRESET)
-        self.assertEqual(len(pol["problems"]), 1, pol["problems"])
+    def test_invalid_reload_keeps_the_whole_valid_policy_until_repaired(self):
+        path = self.use_file({"preset": "strict", "classes": {"push-feature": USER},
+                              "commands": {"production": ["^make ship"]}, "limits": {"spend_per_step": 3}})
+        original = policy.load()
+        for bad in ("{", "null", '{"preset":"wild"}', '{"preset":"hands-off","classes":[]}', None):
+            with self.subTest(bad=bad):
+                if bad is None:
+                    path.unlink()
+                else:
+                    path.write_text(bad, encoding="utf-8")
+                pol = policy.load()
+                self.assertTrue(pol["problems"])
+                self.assertEqual({**pol, "problems": []}, original)
+                self.assert_verdict("make ship", "user", "production")
+                self.assert_verdict(OPENAI, "user", "external-ai")
+        path.write_text('{"preset":"hands-off"}', encoding="utf-8")
+        self.assertEqual(policy.load()["problems"], [])
+        self.assert_verdict(OPENAI, "allow", "external-ai")
+        os.environ["BOARD_POLICY"] = str(self.tmp)  # unreadable as a file, no snapshot for this path
+        self.assert_verdict(OPENAI, "refuse", "flagged-step")
 
     def test_without_the_users_file_the_example_applies(self):
         self.use_file()                                                # names a file that does not exist
@@ -710,6 +753,7 @@ class Signature(PolicyCase):
     def test_it_changes_with_a_tier_a_limit_or_a_production_name(self):
         base = self.sig()
         for what, other in [
+            ("a class that does not exist", self.sig(classes={"nonsense": USER})),
             ("another preset", self.sig("balanced")),
             ("a class moved", self.sig(classes={"merge-pr": USER})),
             ("a limit", self.sig(limits={"spend_per_step": 30})),
@@ -728,7 +772,6 @@ class Signature(PolicyCase):
             ("a command pattern", self.sig(commands={"production": ["^make ship\\b"]})),
             ("a class named where the preset has it", self.sig(classes={"merge-pr": ORCH})),
             ("a limit at the preset's value", self.sig(limits={"spend_per_step": policy.LIMITS["spend_per_step"][0]})),
-            ("a class that does not exist", self.sig(classes={"nonsense": USER})),
         ]:
             with self.subTest(unchanged=what):
                 self.assertEqual(other, base)
@@ -773,7 +816,7 @@ class Describe(PolicyCase):
     def test_it_names_what_is_wrong_with_the_policy(self):
         policy.FORCED = {"preset": "wild", "classes": {"nonsense": USER}}
         d = policy.describe()
-        self.assertEqual(d["preset"], policy.DEFAULT_PRESET)
+        self.assertEqual(d["preset"], "strict")
         self.assertEqual(len(d["problems"]), 2, d["problems"])
 
     def test_it_goes_to_the_page_as_json(self):
@@ -1776,6 +1819,8 @@ def _an_upload_from_outside_the_folder_has_no_class(case: PolicyCase) -> None:
 
 # What stood in KNOWN_GAPS and is closed: each entry is asserted as it is meant (ClosedGaps below)
 CLOSED_GAPS = [
+    # A POST to a host written without http:// still leaves the PC
+    _verdict_gap("post_to_a_host_without_a_scheme", "curl -X POST hooks.example.com/x -d @a.json", "orchestrator", "external-send"),
     # A docker command pointed at another machine is a step on that machine
     _verdict_gap("docker_pointed_at_another_machine", "DOCKER_HOST=ssh://root@prod-box docker compose up -d", "user", "production"),
     # More that can stand in front of the program
@@ -1840,8 +1885,6 @@ CLOSED_GAPS = [
 ]
 
 KNOWN_GAPS = [
-    # A POST to a host written without http:// still leaves the PC
-    _verdict_gap("post_to_a_host_without_a_scheme", "curl -X POST hooks.example.com/x -d @a.json", "orchestrator", "external-send"),
     # push-feature is a plain push of branch names to a named remote of the repository. A push to a remote given as a
     # URL or a path has no class: the normal check, then the orchestrator, decide (deleting or force-pushing a branch
     # that is not the folder's own is rewrite-history: tests/test_command_kinds.py)
