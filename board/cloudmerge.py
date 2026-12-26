@@ -313,7 +313,7 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
                         head=sha,
                         state="OPEN" if res["queued"] else "MERGED",
                         merge_commit=str(res.get("commit") or ""),
-                        verified=True,
+                        verified=True, pr_times=info,
                     )
         if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):
             from . import trunk_webhooks
@@ -541,13 +541,13 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
             if policy.repo_identity(cwd) != repo.lower():
                 continue
             info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits,mergeCommit,mergedAt,url"], cwd)
+                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,updatedAt,closedAt,author,commits,mergeCommit,mergedAt,url"], cwd)
             meta = VIEW(["api", f"repos/{repo}"], cwd)
             pr_state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
             default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
             target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd) if default else ""
             if (isinstance(info, dict) and isinstance(meta, dict)
-                    and pr_state in ("OPEN", "MERGED") and target
+                    and pr_state in ("OPEN", "MERGED", "CLOSED") and target
                     and info.get("baseRefName") == target and info.get("headRefName") not in (default, target)):
                 from . import pr_recovery
                 branch = str(info.get("headRefName") or "")
@@ -568,7 +568,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                             status.bind_pr(
                                 live_t, repo, pr,
                                 branch=branch, head=head, state=pr_state,
-                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True,
+                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True, pr_times=info,
                             )
                     if pr_state == "OPEN":
                         pr_recovery.track(repo, pr, tid, branch, str(info.get("baseRefName") or target))
@@ -589,7 +589,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                             status.bind_pr(
                                 live_t, repo, pr,
                                 head=head, state=pr_state,
-                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=False,
+                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=False, pr_times=info,
                             )
                     if pr_state == "MERGED":
                         from . import decisions

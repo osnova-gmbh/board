@@ -3,7 +3,7 @@ its fallback buttons."""
 import re
 import time
 from typing import Any, cast
-from . import brakes, holds, store, textrules
+from . import brakes, holds, lifecycle, store, textrules
 from .shapes import Thread, Message, Option
 
 def read_only_probe(t: Thread) -> bool:
@@ -244,6 +244,7 @@ def bind_pr(
     merged_at: str = "",
     url: str = "",
     verified: bool = False,
+    pr_times: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Bind or update canonical PR metadata on t['pr'] without downgrading verified or MERGED state.
 
@@ -326,6 +327,10 @@ def bind_pr(
         rec["mergedAt"] = now_iso
 
     t["pr"] = rec
+    if is_verified:
+        times = pr_times or {}
+        lifecycle.pull_request(t, ref, effective_state, created=times.get("createdAt"), merged=merged_at,
+                               closed=times.get("closedAt"), updated=times.get("updatedAt"), observed=now_iso)
     return rec
 
 

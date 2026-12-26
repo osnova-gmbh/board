@@ -384,7 +384,7 @@ def queue(repo, cwd, p, tid, *, default_branch=""):
             with store.lock:
                 live_t = store.state["threads"].get(tid)
                 if isinstance(live_t, dict):
-                    status.bind_pr(live_t, repo, number, branch=p["headRefName"], head=head, state="OPEN", verified=True)
+                    status.bind_pr(live_t, repo, number, branch=p["headRefName"], head=head, state="OPEN", verified=True, pr_times=p)
         parsed = trunk_webhooks.parse_pr_status(repo, info)
         if parsed["status"] == "queued":
             trunk_webhooks.record_queued(
@@ -480,7 +480,7 @@ def refresh_bindings(repo, open_numbers):
         if ghcalls.low("core") or ghcalls.low("graphql"):
             break
         info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
-                                             "state,headRefOid,headRefName,mergeCommit,mergedAt,url"])
+                                             "state,headRefOid,headRefName,mergeCommit,mergedAt,createdAt,closedAt,updatedAt,url"])
         state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
         if state not in ("MERGED", "CLOSED"):
             continue                                   # still open (the list was cut short) or unreadable: leave it
@@ -490,7 +490,7 @@ def refresh_bindings(repo, open_numbers):
             if isinstance(live, dict):
                 status.bind_pr(live, repo, number, head=str(info.get("headRefOid") or ""), state=state,
                                merge_commit=str(mc.get("oid") or "") if isinstance(mc, dict) else "",
-                               merged_at=str(info.get("mergedAt") or ""), url=str(info.get("url") or ""), verified=True)
+                               merged_at=str(info.get("mergedAt") or ""), url=str(info.get("url") or ""), verified=True, pr_times=info)
         done += 1
         if state == "MERGED":
             from . import decisions
@@ -613,7 +613,7 @@ def sweep(repo, w, prs, now):
                     status.bind_pr(
                         live_t, repo, pr["number"],
                         branch=pr["branch"], head=pr["head"], state="OPEN",
-                        url=str(pr.get("url") or ""), verified=True,
+                        url=str(pr.get("url") or ""), verified=True, pr_times=p,
                     )
         if pr["draft"]:
             age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))

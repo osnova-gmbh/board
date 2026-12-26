@@ -282,16 +282,21 @@ def header(facts: dict[str, Any], **extra: Any) -> dict[str, Any]:
 
 def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] | None = None,
                  engine: str | None = None, model: str | None = None, effort: str | None = None,
-                 kind: str | None = None) -> None:
+                 kind: str | None = None, service_tier: str = "", started_at: float | None = None) -> None:
     """A run's "start" line. engine, model and effort: what its command line asks for (facts_of); given, they are
     recorded as they are, also when empty (missing() then names them), never filled in from the thread's settings."""
     def go():
         cwd = str(t.get("cwd") or "")
-        row = {"ev": "start", "run": run_id, "thread": tid, "at": now_s(), "engine": engine or engine_of(t),
+        row = {"ev": "start", "run": run_id, "thread": tid, "at": started_at if started_at is not None else now_s(),
+               "engine": engine or engine_of(t),
                "model": model if model is not None else model_of(t),
                "effort": effort if effort is not None else effort_of(t),
                "where": "cloud" if t.get("cloud") else "local", "cwd": cwd, "repo": repo_of(cwd),
                "kind": kind or kind_of(tid, t)}
+        if t.get("uuid"):
+            row["threadUuid"] = t["uuid"]
+        if service_tier:
+            row["service_tier"] = service_tier
         if t.get("reviewOf"):
             row["budget_thread"] = t["reviewOf"]
         row.update(episodeId=t.get("episodeId", tid), size=t.get("size") or t.get("sizeEstimate"),

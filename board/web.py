@@ -24,7 +24,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cloudend
 from . import federation_guard
-from . import cycle, measurements, scorecard, statscache, threadcontrol
+from . import cycle, lifecycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
@@ -166,7 +166,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
 # the board's own GitHub call counts and limits (board/ghcalls.py); non-sensitive server health (/api/health); and the
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/stats/cycle-times", "/api/github", "/api/health",
                "/api/housekeeping"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
@@ -861,6 +861,14 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
+        elif url.path == "/api/stats/cycle-times":
+            try:
+                report = measurements.cycle_times(config.DATA, parse_qs(url.query, keep_blank_values=True))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except OSError:
+                return self._json(503, {"error": "cycle time snapshot unavailable"})
+            return self._json(200, report)
         elif url.path == "/api/stats/tokens":
             from . import tokenstats
             try:
@@ -1142,6 +1150,7 @@ class H(BaseHTTPRequestHandler):
                 cycle.close(tid, t, acceptance or ("relay" if actor else "manual"), bool(acceptance), actor=actor)
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
+                lifecycle.reopen(t)
                 t["reopenedAt"] = store.now()
                 scratch.restore(t)
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
@@ -1200,6 +1209,26 @@ class H(BaseHTTPRequestHandler):
             return "user"
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
+
+    def _thread_request(self, *, scheduled=False, actor=None):
+        actor = actor or self._creator()
+        request = {"requestedAt": self._requested_at, "requestedBy": actor, "entryChannel": "agent"}
+        if self._relayed:
+            request["entryChannel"] = "supervisor-relay"
+        elif self._authed:
+            request["entryChannel"] = "page-typed"
+        elif actor == "orchestrator":
+            request["entryChannel"] = "orch-intake" if getattr(self, "_lane", "") == "intake" else "orchestrator"
+            if request["entryChannel"] == "orch-intake":
+                with store.lock:
+                    ids = (intake.running() or {}).get("msgs") or []
+                    original = next((m for m in store.state["messages"] if len(ids) == 1 and m.get("id") == ids[0]), None)
+                    if original and (original_at := lifecycle.timestamp(original.get("requestedAt") or original.get("at"))):
+                        request.update(requestedAt=original_at, requestedBy=original.get("requestedBy") or original.get("principal") or "unreported",
+                                       requestMessageId=original["id"], dispatchedBy=actor)
+        if scheduled:
+            request.update(scheduledVia=request["entryChannel"], entryChannel="scheduled")
+        return request
 
     def _dispatch_refused(self, tid: str, reason: str, by: str) -> dict[str, str]:
         store.log_decision({"thread": tid, "decision": "thread-dispatch-refused", "source": by,
@@ -1706,6 +1735,7 @@ class H(BaseHTTPRequestHandler):
                                 "force_started": force_started, "errors": errors})
 
     def do_POST(self):
+        self._requested_at = time.time()
         if store.CANARY:
             return self._refuse(403, "read-only canary")
         with quiet.doing("request", self.path):
@@ -2381,6 +2411,7 @@ class H(BaseHTTPRequestHandler):
             compact = runs.COMPACT_RE.match(text)
             caller = None if self._page_or_supervisor() else self._agent()
             flags = self._message_flags(body, caller, tid)
+            provenance = self._thread_request(actor=flags["principal"])
             sender = (caller or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
             if sender and sender != "ORCH":
                 # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
@@ -2521,6 +2552,7 @@ class H(BaseHTTPRequestHandler):
                                 t["options"], t["needs"], t["status"] = [], "", "working"
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
+                           **provenance, "receivedAt": time.time(),
                            **flags}       # not the user: see do_POST
                     if stale:
                         store.log_decision({"thread": tid, "decision": "held-superseded", "by": approver, "source": approver,
@@ -2566,6 +2598,7 @@ class H(BaseHTTPRequestHandler):
                     t.pop("escalated", None)
                     if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
                         t["episodeId"] = uuid.uuid4().hex
+                        lifecycle.reopen(t)
                         measurements.emit("created", thread=tid, episodeId=t["episodeId"])
                     if msg["principal"] == "user" and not msg.get("review"):
                         t.update(complete=False, claimsDone=False)
@@ -2607,6 +2640,9 @@ class H(BaseHTTPRequestHandler):
                     t.update(before)
                     return (503, {"error": "capacity_unavailable"})
                 store.state["messages"].append(msg)
+                if tid != "ORCH" and msg["principal"] == "orchestrator":
+                    store.log_decision({"thread": tid, "decision": "message-sent", "source": "orchestrator",
+                                        "pointId": msg["ref"], "messageId": msg["id"]})
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
                 snap_msg = copy.deepcopy(msg)
@@ -2650,7 +2686,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     store.state["threads"][new]["localWhy"] = local_why
             tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}",
-                                     on_created=put_where, admission=(repository, seq))
+                                     on_created=put_where, admission=(repository, seq), request=self._thread_request())
             return (200, {"ok": True, "thread": tid})
         if self.path == "/api/threads/new":
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
@@ -2828,6 +2864,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                          own_folder=not cwd,
+                                         request=self._thread_request(scheduled=bool(conds)),
                                          **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                          on_created=made, admission=(repository, seq), cloud_launch=to_cloud, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,

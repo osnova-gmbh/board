@@ -146,6 +146,7 @@ def launch(tid, msg, args, cwd, prompt=None):
             env.update(gate["env"])
         facts = launch_facts(args)
         p = spawn(args, cwd, log_path, env, prompt)
+        started = time.time()
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     with store.lock:
@@ -160,12 +161,14 @@ def launch(tid, msg, args, cwd, prompt=None):
             msg.pop("providerAt", None)
             msg.update(state="running", startedAt=store.now(), live="",
                        answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+            if not msg.get("review"):
+                t.setdefault("firstStartedAt", started)
             _start_cloud = cloud.provider(t) if t.get("cloud") else ""
             _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
             _run_account_gen[run_id] = continuity.account_generation(_start_eng)
     if late:
         return _stopped_while_starting(p)
-    usage.record_start(tid, run_id, t, msg, **facts)     # the run ledger (board/usage.py)
+    usage.record_start(tid, run_id, t, msg, started_at=started, **facts)     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
@@ -193,7 +196,14 @@ def launch_facts(args, cfg=None):
     if runner == "antigravity_cloud_runner.py":
         return {"engine": engines.ANTIGRAVITY, "model": str((cfg or {}).get("model") or ""),
                 "effort": str((cfg or {}).get("effort") or "")}
-    return usage.facts_of(args, cfg)
+    facts = usage.facts_of(args, cfg)
+    if facts["engine"] == engines.CODEX:
+        if runner == "codex_runner.py" and cfg is not None and "tier" in cfg:
+            facts["service_tier"] = str(cfg["tier"] or "normal")
+        elif not runner:
+            facts["service_tier"] = next((arg.split("=", 1)[1] for arg in reversed(args)
+                                          if arg.startswith("service_tier=")), "normal")
+    return facts
 
 
 def opening(tid, msg):
@@ -768,6 +778,7 @@ def _start_run(tid, msg):
         facts = launch_facts(args)
         extra = {"codex_config": plan.codex_config} if engine == engines.CODEX and plan.codex_config else {}
         p = spawn(args, t["cwd"], log_path, env, prompt, **extra)
+        started = time.time()
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     pid_started = peers.started(p.pid)        # read process start time outside store.lock
@@ -794,12 +805,14 @@ def _start_run(tid, msg):
             grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
             msg.update(state="running", startedAt=store.now(), live="",
                        answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+            if not msg.get("review"):
+                t.setdefault("firstStartedAt", started)
             _start_cloud = cloud.provider(t) if t.get("cloud") else ""
             _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
             _run_account_gen[run_id] = continuity.account_generation(_start_eng)
     if late:
         return _stopped_while_starting(p)
-    usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
+    usage.record_start(tid, run_id, t, msg, started_at=started, **facts)  # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 

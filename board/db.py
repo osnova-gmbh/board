@@ -922,7 +922,7 @@ class SqliteBoardStore:
         """Thread bodies and queued message bodies of a board database opened read-only; None when it cannot be
         read. The fleet autoscaler (board/fleet_autoscale.py) reads Main's demand this way."""
         try:
-            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+            con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         except sqlite3.Error:
             return None
         with closing(con):

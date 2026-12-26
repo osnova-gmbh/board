@@ -6,12 +6,13 @@ import queue
 import threading
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
+from statistics import median
 from typing import Any
 
-from . import generations, pricing, quality
+from . import generations, lifecycle, pricing, quality
 
 Row = dict[str, Any]
 DAY = 86400
@@ -308,6 +309,177 @@ def union(spans: Iterable[tuple[float, float]]) -> float:
         total += max(0, b - max(a, end))
         end = max(end, b)
     return total
+
+
+_CYCLE_STAGES = {
+    "requestToReceived": ("requestedAt", "receivedAt"),
+    "receivedToStart": ("receivedAt", "firstStartedAt"),
+    "startToFirstPr": ("firstStartedAt", "firstPrAt"),
+    "firstToLastPr": ("firstPrAt", "lastPrAt"),
+    "lastPrToOutcome": ("lastPrAt", "terminalAt"),
+    "endToEnd": ("requestedAt", "terminalAt"),
+}
+
+
+def _distribution(values: list[float], total: int, *, invalid: int = 0) -> Row:
+    return {"n": len(values), "unreported": total - len(values), "invalid": invalid,
+            "median": median(values) if values else None, "p90": percentile(values, 0.9),
+            "status": "measured" if values else "not measured"}
+
+
+def _cycle_stages(threads: list[Row]) -> dict[str, Row]:
+    result = {}
+    for name, (start, end) in _CYCLE_STAGES.items():
+        values = []
+        invalid = 0
+        for t in threads:
+            a, b = lifecycle.timestamp(t.get(start)), lifecycle.timestamp(t.get(end))
+            if a is not None and b is not None:
+                if b < a:
+                    invalid += 1
+                else:
+                    values.append((b - a) / 60)
+        result[name] = _distribution(values, len(threads), invalid=invalid)
+    return result
+
+
+def _cycle_rows(paths: Iterable[Path], coverage: Row) -> Iterable[Row]:
+    for path in paths:
+        # A concurrent append can leave a partial last line. An offline snapshot uses the same reader.
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    row = None
+                if isinstance(row, dict):
+                    yield row
+                else:
+                    coverage["invalidLines"] += 1
+
+
+def _cycle_outcome(thread: Row) -> tuple[str, Any]:
+    outcome = thread.get("outcome")
+    if outcome is None:
+        pr = thread.get("pr") or {}
+        if pr.get("verified") is True and pr.get("state") == "MERGED":
+            # Older bindings may have used poll time as mergedAt.
+            return "merged", None
+        if thread.get("status") == "done" or (pr.get("verified") is True and pr.get("state") == "CLOSED"):
+            return "closed", None
+        return "open", None
+    fields = {"merged": "mergedAt", "rejected": "rejectedAt", "closed": "prClosedAt"}
+    return outcome, thread.get(fields.get(outcome, "")) or (thread.get("closedAt") if outcome == "closed" else None)
+
+
+def _run_burn(runs: list[Row], own: dict[str, tuple[float | None, Any]]) -> Row:
+    observed = []
+    for run in runs:
+        start, end = lifecycle.timestamp(run.get("at")), lifecycle.timestamp(run.get("end"))
+        tokens, _ = own[run["runId"]]
+        if start is not None and end is not None and start < end and tokens is not None and number(tokens):
+            observed.append((start, end, tokens, run.get("outcome") or "unreported"))
+    active = sum((b - a) / 60 for a, b, _, _ in observed)
+    tokens = sum(t for _, _, t, _ in observed)
+    rates = [t * 60 / (b - a) for a, b, t, _ in observed]
+    return {"starts": len(runs), "threads": len({r["thread"] for r in runs}),
+            "tokens": tokens if observed else None, "activeMinutes": active if observed else None,
+            "wallMinutes": union((a, b) for a, b, _, _ in observed) / 60 if observed else None,
+            "outcomes": dict(Counter(outcome for _, _, _, outcome in observed)),
+            "pooledTokensPerMinute": tokens / active if active else None,
+            "pooledMinutesPerMillionTokens": active * 1_000_000 / tokens if tokens else None,
+            "tokensPerMinute": _distribution(rates, len(runs)),
+            "minutesPerMillionTokens": _distribution([1_000_000 / r for r in rates if r > 0], len(runs))}
+
+
+def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
+    """Reduce a read-only SQLite snapshot and the two ledgers. Durations use minutes.
+
+    Optional UTC from/to bounds select threads by request time, inclusive/exclusive.
+    A cycle has a tier only when all its measured launch facts agree. Burn cohorts
+    use the individual run's requested tier and triaged size, including failed runs.
+    """
+    from . import store, threads, usage
+    from .db import SqliteBoardStore
+
+    query = query or {}
+    bounds = []
+    for key in ("from", "to"):
+        raw = query.get(key, [])
+        at = lifecycle.timestamp(raw[0]) if len(raw) == 1 else None
+        if key in query and at is None:
+            raise ValueError(f"{key} must be an ISO 8601 timestamp with a time zone")
+        bounds.append(at)
+    lo, hi = bounds
+    if lo is not None and hi is not None and lo >= hi:
+        raise ValueError("from must precede to")
+    bodies = SqliteBoardStore.read_thread_bodies_readonly(folder / "board.db")
+    if bodies is None:
+        raise OSError("board.db unavailable")
+    work = {}
+    for tid, body in bodies:
+        t = json.loads(body)
+        if tid == "ORCH" or t.get("kind") in ("review", "probe"):
+            continue
+        at = lifecycle.timestamp(t.get("requestedAt"))
+        if (lo is not None and (at is None or at < lo)) or (hi is not None and (at is None or at >= hi)):
+            continue
+        t["outcome"], t["terminalAt"] = _cycle_outcome(t)
+        work[tid] = t
+
+    ledger_path = folder / "usage.jsonl"
+    decision_paths = store.log_files(folder)
+    coverage = {"usageLedger": ledger_path.is_file(), "decisionLedger": bool(decision_paths), "invalidLines": 0}
+    ledger: dict[str, Row] = {}
+    started = set()
+    if coverage["usageLedger"]:
+        for row in _cycle_rows([ledger_path], coverage):
+            if isinstance(row.get("run"), str) and usage.merge_row(ledger, row) and row.get("ev") == "start":
+                started.add(row["run"])
+    own = usage.resolve_own_runs(ledger)
+    run_groups: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    thread_tiers: dict[str, set[str]] = defaultdict(set)
+    for rid in sorted(started):
+        run = ledger[rid]
+        run_tid = run.get("thread")
+        if not isinstance(run_tid, str):
+            continue
+        t = work.get(run_tid)
+        if not t or run.get("kind") != "work" or (run.get("threadUuid") and run["threadUuid"] != t.get("uuid")):
+            continue
+        tier = run.get("service_tier")
+        tier = tier if tier in lifecycle.TIERS else "unreported"
+        size = run.get("size")
+        size = size if size in threads.SIZES and run.get("sizeSource") == "triage" else "unreported"
+        thread_tiers[run_tid].add(tier)
+        run_groups[tier, size].append(dict(run, runId=rid))
+
+    thread_groups: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    points = {tid: dict(t.get("decisionPoints") or {}) for tid, t in work.items()}
+    for tid, t in work.items():
+        tiers = thread_tiers[tid]
+        tier = "unreported" if not tiers or "unreported" in tiers else "mixed" if len(tiers) > 1 else next(iter(tiers))
+        size = t.get("size") if t.get("size") in threads.SIZES else "unreported"
+        thread_groups[tier, size].append(t)
+    for index, row in enumerate(_cycle_rows(decision_paths, coverage)):
+        decision_tid = row.get("thread")
+        if isinstance(decision_tid, str) and decision_tid in points and lifecycle.decision_source(row) and lifecycle.timestamp(row.get("at")):
+            key = row.get("pointId") or row.get("id") or f"ledger:{index}"
+            points[decision_tid].setdefault(key, row)
+    decisions: Counter[str] = Counter()
+    for rows in points.values():
+        decisions.update(row["source"] for row in rows.values())
+
+    return {
+        "version": 1, "from": lo, "to": hi, "durationUnit": "minutes", "tierSource": "requested",
+        "tokenBasis": "run-owned tokens excluding cache reads", "coverage": coverage,
+        "threads": len(work), "outcomes": dict(Counter(t["outcome"] for t in work.values())),
+        "decisionPoints": dict(decisions), "stages": _cycle_stages(list(work.values())),
+        "groups": [{"serviceTier": tier, "complexity": size,
+                    "threads": len(thread_groups[tier, size]), "stages": _cycle_stages(thread_groups[tier, size]),
+                    "burn": _run_burn(run_groups[tier, size], own)}
+                   for tier, size in sorted(thread_groups.keys() | run_groups.keys())],
+    }
 
 
 def metric(lo: float, hi: float, unit: str, source: str, n: float, value: float | None, numerator: float | None = None, denominator: float | None = None, missing: float = 0, **extra: Any) -> Row:

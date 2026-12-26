@@ -459,6 +459,7 @@ def start(tid: str, why: str, source: str) -> bool:
         t["needs"], t["updated"] = "", store.now()
         if msg:
             t["status"] = "working"
+            t["enqueuedAt"] = time.time()
             msg["state"], msg["startedBecause"] = "queued", why
             facts = start_facts(tid, sw)
             if facts:
@@ -531,7 +532,7 @@ def discard(tid: str, source: str, why: str = "") -> bool:
             msg["state"] = "deleted"
         t["options"], t["needs"] = [], ""
         from . import cycle
-        cycle.close(tid, t, "discard", False)
+        cycle.close(tid, t, "discard", False, rejected=source in ("user", "orchestrator"))
         t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
         _drop_events(tid)
     store.log_decision({"thread": tid, "decision": "start-when-discarded", "source": source,

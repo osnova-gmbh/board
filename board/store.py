@@ -1465,6 +1465,10 @@ def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, 
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
     thread = entry.get("thread")
+    from . import lifecycle
+    point_source = lifecycle.decision_source(entry)
+    if point_source:
+        entry.setdefault("pointId", entry.get("id") or uuid.uuid4().hex)
     if entry.get("decision") in ("continue", "approve", "answer", "review", "ask-user", "complete", "park", "pause", "spawn"):
         with lock:
             entry["userMessageId"] = last_user_message(thread, state["messages"]).get("id")
@@ -1485,6 +1489,15 @@ def log_decision(entry: dict[str, Any]) -> None:
         tid = entry.get("thread")
         if isinstance(tid, str):
             _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(entry)
+    if point_source:
+        with lock:
+            target = state["threads"].get(thread)
+            if target:
+                target.setdefault("decisionPoints", {})[entry["pointId"]] = {
+                    "at": entry["at"], "source": point_source, "decision": entry["decision"],
+                }
+                if background:
+                    _dirty.set()
 
 
 _once_lock = threading.Lock()
