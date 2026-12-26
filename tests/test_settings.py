@@ -241,6 +241,19 @@ class StartScript(unittest.TestCase):
         self.assertIn('exec "$PY" -I server.py', text)
 
     @unittest.skipIf(sys.platform == "win32" or not shutil.which("sh"), "needs a POSIX shell")
+    def test_unix_script_prefers_project_venv(self):
+        with tempfile.TemporaryDirectory(prefix="board launch ", dir=TMP) as root:
+            d = pathlib.Path(root)
+            shutil.copy(HERE / "start-board.sh", d)
+            (d / "server.py").write_text("import sys\nprint(sys.prefix)\n")
+            python = shutil.which("python3.12") or sys.executable
+            subprocess.run([python, "-I", "-m", "venv", "--without-pip", str(d / ".venv")], check=True, timeout=60)
+            out = subprocess.run(["sh", str(d / "start-board.sh")], cwd="/", capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "BOARD_NO_BROWSER": "1"})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(pathlib.Path(out.stdout.strip()).resolve(), d.resolve() / ".venv")
+
+    @unittest.skipIf(sys.platform == "win32" or not shutil.which("sh"), "needs a POSIX shell")
     def test_unix_script_starts_server_isolated(self):
         import subprocess
         d = pathlib.Path(tempfile.mkdtemp(prefix="board-start-sh-", dir=TMP))
