@@ -50,6 +50,8 @@ from .startwhen_models import OutcomeSpec, PrInfo, RunInfo, condition_dict, pars
 from . import config, events, ghcalls, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
+PR_KEEP = 60                      # seconds to cache replacement pull requests
+PR_TIMEOUT = 30                   # one gh call at most this long
 FINISHED_EVERY = 900              # seconds between two checks of a closed pull request or a finished run
 PR_BACKGROUND = True              # gh runs on its own thread, so a slow gh never holds up the board's loop (tests: off)
 _pr_busy = threading.Lock()
