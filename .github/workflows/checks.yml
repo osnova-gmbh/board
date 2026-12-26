@@ -59,7 +59,7 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-          if grep -zEq '^(board/gates/(policy_hook|pi_gate)\.py|(board/runners/)?[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py|tests/test_cloud_merge(_repeated_[a-z]+)?\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
+          if grep -zEq '^(pyproject\.toml$|uv\.lock$|board/gates/(policy_hook|pi_gate)\.py|(board/runners/)?[^/]*_runner\.py|board/(local_worktree|winverify|cloudmerge)\.py|tests/test_cloud_merge(_repeated_[a-z]+)?\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
           fi
           if grep -zEq '^(board/(startwhen|startwhen_models|waits|shapes|config|store)\.py|tests/(test_start_when|test_waits)\.py|\.github/workflows/checks\.yml)$' "$RUNNER_TEMP/changed"; then
@@ -76,10 +76,11 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
           cache-suffix: lint
+      - run: uv lock --check
       - name: ruff
-        run: uvx ruff check .
+        run: uv run --locked --python 3.11 ruff check .
       - name: mypy
         run: |
           uvx --with pydantic mypy==2.5.0
@@ -98,11 +99,11 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
           cache-suffix: ui-gate
       - name: Resolve Playwright version
         id: pw-ver
-        run: echo "ver=$(uv run --python 3.11 --with playwright python -c 'import importlib.metadata; print(importlib.metadata.version("playwright"))')" >> "$GITHUB_OUTPUT"
+        run: echo "ver=$(uv run --locked --python 3.11 python -c 'import importlib.metadata; print(importlib.metadata.version("playwright"))')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: pw-cache
         with:
@@ -111,12 +112,12 @@ jobs:
       - name: Install Chromium
         run: |
           if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
-            uv run --python 3.11 --with playwright python -m playwright install-deps chromium
+            uv run --locked --python 3.11 python -m playwright install-deps chromium
           else
-            uv run --python 3.11 --with playwright python -m playwright install --with-deps chromium
+            uv run --locked --python 3.11 python -m playwright install --with-deps chromium
           fi
       - name: Browser contracts
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright python -m pytest tests/browser -n auto --dist worksteal -v -p no:cacheprovider
+        run: uv run --locked --python 3.11 python -m pytest tests/browser -n auto --dist worksteal -v -p no:cacheprovider
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -135,7 +136,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
           cache-suffix: pydantic-compat
       - name: Assert isolated Pydantic versions and test legacy APIs
         run: |
@@ -162,7 +163,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
           cache-suffix: unit-tests
       - name: affected unit tests
         run: |
@@ -170,7 +171,7 @@ jobs:
           python3 -I -c 'import json, sys; print("\n".join(t["path"] for t in json.load(open(sys.argv[1]))["selected_tests"]))' "$RUNNER_TEMP/evidence.json" > "$RUNNER_TEMP/tests.txt"
           if ! grep -q . "$RUNNER_TEMP/tests.txt"; then echo "the light run selects no unit test file for this change; deferred risks:"; python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["deferred_risks"]) or "none")' "$RUNNER_TEMP/evidence.json"; exit 0; fi
           cat "$RUNNER_TEMP/tests.txt"
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest $(cat "$RUNNER_TEMP/tests.txt") -n auto --dist loadfile -q -p no:cacheprovider
+          uv run --locked --python 3.11 python -m pytest $(cat "$RUNNER_TEMP/tests.txt") -n auto --dist loadfile -q -p no:cacheprovider
 
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/3)
@@ -186,10 +187,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
           cache-suffix: ubuntu-tests
       - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 3 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+        run: uv run --locked --python 3.11 python scripts/test_shard.py --shard ${{ matrix.shard }} --total 3 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
 
   tests-ubuntu:
     name: tests (ubuntu-latest)
@@ -215,7 +216,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-dependency-glob: pyproject.toml
+          cache-dependency-glob: uv.lock
           cache-suffix: windows-tests
       - name: Windows smoke tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --windows-smoke --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+        run: uv run --locked --python 3.11 python scripts/test_shard.py --windows-smoke --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider

@@ -1,3 +1,4 @@
+import hashlib
 """The cloud-client build may normalize upstream workspace versions, never external dependency pins."""
 import importlib.util
 import pathlib
@@ -95,6 +96,23 @@ class BuildFolders(unittest.TestCase):
         self.assertEqual(self.calls, 1)
         self.assertEqual(self.folders(), ["codex-cloud-build-not-ours"])
 
+    def test_missing_or_inputs_only_stamp_requires_rebuild(self):
+        client = pathlib.Path(builder.ensure_installed(self.root)["path"])
+        stamp = client.with_suffix(".stamp")
+        stamp.unlink()
+        self.assertFalse(builder.is_installed(self.root))
+        stamp.write_bytes(builder.expected_stamp().encode())
+        self.assertFalse(builder.is_installed(self.root))
+        self.assertEqual(builder.ensure_installed(self.root)["status"], "installed")
+
+    def test_same_size_replacement_requires_rebuild(self):
+        client = pathlib.Path(builder.ensure_installed(self.root)["path"])
+        client.write_bytes(b"edited")
+        self.assertFalse(builder.is_installed(self.root))
+        self.assertEqual(builder.ensure_installed(self.root)["status"], "installed")
+        self.assertEqual(client.read_bytes(), b"binary")
+        self.assertTrue(builder.is_installed(self.root))
+
     def test_failed_build_is_cleaned_and_not_retried_every_launch(self):
         self.fail = True
         with self.assertRaises(RuntimeError):
@@ -186,7 +204,7 @@ class BuildCommand(unittest.TestCase):
             self.assertEqual(first.stderr, "")
             destination = root / ".cloud-clients" / builder.CLIENT_NAME
             self.assertEqual(destination.read_bytes(), b"fixture binary")
-            self.assertEqual(destination.with_suffix(".stamp").read_text().strip(), builder.expected_stamp())
+            self.assertEqual(destination.with_suffix(".stamp").read_text().strip(), f"{builder.expected_stamp()} {hashlib.sha256(destination.read_bytes()).hexdigest()}")
             second = self.run_command(root, fail=True)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn("already installed:", second.stdout)
