@@ -34,9 +34,15 @@ def test_stop_requires_a_fresh_durable_commit(tmp_path, mode):
             assert store.has_save_problem()
             assert selfupdate.tick(force=True) == "held"
             assert selfupdate.restart_now("a", "b") == "held"
-        (config.DATA / "instance").write_text(selfupdate._INSTANCE)
+        (config.DATA / "instance").write_text(f"{os.getpid()} {selfupdate._INSTANCE}")
         quiet.STARTED.set()
-        selfupdate._watch_stop()
+        import threading
+        threading.Thread(target=selfupdate._watch_stop, daemon=True).start()
+        import time
+        for _ in range(600):
+            if (config.DATA / "done").exists():
+                break
+            time.sleep(.1)
     """)
     client = _command("""
         import os, time
@@ -47,9 +53,10 @@ def test_stop_requires_a_fresh_durable_commit(tmp_path, mode):
             if instance.exists() and instance.stat().st_size:
                 break
             time.sleep(.1)
+        pid, token = instance.read_text().split()
         healthy = os.environ["SAVE_CASE"] == "healthy"
         if os.environ["SAVE_CASE"] == "expired":
-            request = selfupdate._stop_path(int(sys.argv[1]), instance.read_text())
+            request = selfupdate._stop_path(int(pid), token)
             request.parent.mkdir(parents=True, exist_ok=True)
             request.write_text("a" * 32 + " " + str(time.monotonic() - 1))
             for _ in range(50):
@@ -60,7 +67,7 @@ def test_stop_requires_a_fresh_durable_commit(tmp_path, mode):
             assert not request.with_suffix("." + "a" * 32 + ".ack").exists()
             sys.exit(0)
         try:
-            selfupdate.request_stop(int(sys.argv[1]), instance.read_text())
+            selfupdate.request_stop(int(pid), token)
         except ValueError as exc:
             assert not healthy and "acknowledge" in str(exc), exc
         else:
@@ -72,11 +79,12 @@ def test_stop_requires_a_fresh_durable_commit(tmp_path, mode):
     """)
     with subprocess.Popen(server, env=env) as proc:
         try:
-            subprocess.run([*client, str(proc.pid)], env=dict(env, BOARD_CANARY="1"), check=True, timeout=50)
+            subprocess.run(client, env=dict(env, BOARD_CANARY="1"), check=True, timeout=50)
             if mode == "healthy":
                 assert proc.wait(timeout=5) == 0
             else:
                 assert proc.poll() is None
         finally:
             if proc.poll() is None:
-                proc.kill()
+                (tmp_path / "done").touch()
+                proc.wait(timeout=10)

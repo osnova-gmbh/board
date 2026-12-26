@@ -1220,13 +1220,13 @@ def _prepare_update(revision: str) -> None:
             _git_safe("worktree", "remove", "--force", str(tree), timeout=120)
 
 
-def _update_identity(revision: str, launch: str = "") -> str:
+def _update_identity(revision: str, launch: str = "", *, cleanup: bool = False) -> str:
     try:
         body, _ = _get(config.PORT, "/api/health", time.monotonic() + 3)
     except ConnectionRefusedError:
         return "stopped"
     info = json.loads(body)
-    if not isinstance(info, dict) or info.get("ok") is not True or info.get("canary") is not False or (
+    if not isinstance(info, dict) or (not cleanup and info.get("ok") is not True) or info.get("canary") is not False or (
         info.get("port") != config.PORT or info.get("revision") != revision
         or info.get("checkout") != path_identity(config.HERE) or info.get("dataIdentity") != path_identity(config.DATA)
         or (launch and info.get("launch") != launch)
@@ -1248,7 +1248,7 @@ def updater_cli() -> None:
             _prepare_update(revision)
             return
         launch = args[0] if action in ("healthy", "cleanup") else ""
-        identity = _update_identity(revision, launch)
+        identity = _update_identity(revision, launch, cleanup=action == "cleanup")
         if action == "probe":
             print(identity)
             return

@@ -157,22 +157,24 @@ class UpdateBoardTest(unittest.TestCase):
         self.server = None
         self.addCleanup(self.stop_server)
 
+    def control(self, *args):
+        return subprocess.run([
+            sys.executable, "-I", "-c",
+            "import sys; sys.path.insert(0,'.'); from board.selfupdate import updater_cli; updater_cli()", *args,
+        ], cwd=self.clone, env=dict(self.env, BOARD_CANARY="1"), capture_output=True, text=True, timeout=50)
+
     def stop_server(self):
-        for _ in range(3):
+        # The test might have restarted Board. Never kill a process based on a port lookup.
+        info = health(self.port)
+        if info and info.get("launch"):
+            result = self.control("cleanup", info["revision"], info["launch"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+        if self.server and self.server.poll() is None:
             if WINDOWS:
-                subprocess.run([POWERSHELL, "-NoProfile", "-Command",
-                                f"Get-NetTCPConnection -LocalPort {self.port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}"],
-                               capture_output=True)
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.server.pid)], capture_output=True)
             else:
-                pids = subprocess.run(["sh", "-c", f"lsof -t -iTCP:{self.port} -sTCP:LISTEN 2>/dev/null"], capture_output=True, text=True).stdout.split()
-                for pid in pids:
-                    try:
-                        os.kill(int(pid), 9)
-                    except OSError:
-                        pass
-            if self.server and self.server.poll() is None:
                 self.server.kill()
-            time.sleep(.2)
+            self.server.wait(timeout=10)
 
     def start_server(self):
         self.server = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=self.clone, env=self.env,
@@ -295,17 +297,14 @@ class UpdateBoardTest(unittest.TestCase):
     def test_reused_port_cannot_stop_a_different_board_start(self):
         self.start_server()
         first = health(self.port)
-        self.server.kill()
+        stop = self.control("stop", first["revision"], f"{first['pid']}-{first['instance']}")
+        self.assertEqual(stop.returncode, 0, stop.stderr)
         self.server.wait(timeout=10)
         self.start_server()
         second = health(self.port)
         self.assertNotEqual(first["instance"], second["instance"])
         for pid in (first["pid"], second["pid"]):
-            result = subprocess.run([
-                sys.executable, "-I", "-c",
-                "import sys; sys.path.insert(0,'.'); from board.selfupdate import updater_cli; updater_cli()",
-                "stop", first["revision"], f"{pid}-{first['instance']}",
-            ], cwd=self.clone, env=dict(self.env, BOARD_CANARY="1"), capture_output=True, text=True, timeout=10)
+            result = self.control("stop", first["revision"], f"{pid}-{first['instance']}")
             self.assertIn("process changed", result.stderr)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(health(self.port)["instance"], second["instance"])
@@ -327,6 +326,22 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("rolled back", done.stderr)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
+
+    def test_unhealthy_live_candidate_is_stopped_and_rolled_back(self):
+        self.start_server()
+        before = health(self.port)
+        (self.pusher / "board").mkdir()
+        source = (self.clone / "board/selfupdate.py").read_text(encoding="utf-8")
+        bad = self.push_commit({"board/selfupdate.py": source.replace('"ok": True,', '"ok": False,')})
+        self.env["BOARD_UPDATE_HEALTH_TRIES"] = "5"
+        done = self.update()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f"health check failed on {bad[:7]}; rolled back", done.stderr)
+        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before["revision"])
+        restored = health(self.port)
+        self.assertTrue(restored["ok"])
+        self.assertEqual(restored["revision"], before["revision"])
+        self.assertNotEqual(restored["instance"], before["instance"])
 
     def test_an_update_that_does_not_come_up_healthy_is_rolled_back_and_the_old_board_restarted(self):
         self.make_venv()
