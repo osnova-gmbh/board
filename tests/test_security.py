@@ -17,7 +17,7 @@ import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-security-test-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 os.environ["BOARD_SESSION"] = "inherited-session-for-the-test"
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -26,7 +26,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import agents, app, config, permissions, runs, store, threads, web
 sys.path.insert(0, str(HERE / "tests"))
 import brief_fill
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 from http.server import ThreadingHTTPServer
 
 HOST = f"127.0.0.1:{config.PORT}"
