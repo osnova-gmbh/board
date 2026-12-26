@@ -148,6 +148,15 @@ RESET_SETTINGS = {s["key"]: s for s in (
     _s("continuity.burn_before_reset_hours", "Limits & Safety", "Spare quota run-up (hours)",
        "number", reset_schedule.BURN_BEFORE_RESET_HOURS, min=0),
     _s("continuity.prefer_expiring_quota", "Limits & Safety", "Prefer expiring Green quota", "bool", False),
+    # Supervisor reserve and build-pool cycling are off until set: 0 % keeps the supervisor engine open to all work.
+    _s("continuity.supervisor_reserve_pct", "Limits & Safety", "Supervisor reserve · no new work on it from (%, 0 = off)",
+       "int", 0, min=0, max=100),
+    _s("continuity.supervisor_engine", "Limits & Safety", "Supervisor engine (empty = orchestrator's first engine)",
+       "choice", "", options=["", *ENGINES]),
+    _s("continuity.supervisor_allow_work_fallback", "Limits & Safety",
+       "Supervisor takes work when every other build engine is Red or out", "bool", False),
+    _s("continuity.pool_cycling", "Limits & Safety", "Park work until a reset when every build engine is Red or out",
+       "bool", False),
 )}
 
 

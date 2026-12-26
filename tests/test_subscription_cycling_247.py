@@ -1,0 +1,614 @@
+"""24/7 subscription cycling (board/quota.py): one low-burn subscription supervises while build work cycles through the
+others. The supervisor engine is kept for supervision once its usage reaches the reserve, Yellow and Red at custom
+thresholds move new work and running threads along the work order, work parks (waiting for a reset, nobody asked)
+while every build subscription is Red or out, and the first reset wakes it within minutes.
+
+The usage readings come from real programs: stand-in `codex app-server` and `agy usage --json` executables answer the
+board's own probes from a file the test rewrites as the simulated days pass, and the supervisor's readings arrive as
+the rate_limit_event lines of its runs. A thread's folder is a real git repository; the clock is simulated.
+Run:  python -I -m pytest tests/test_subscription_cycling_247.py
+"""
+import json
+import os
+import pathlib
+import runpy
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="cycling-247-"))
+os.environ["BOARD_DATA"] = str(TMP)
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
+from board import (agents, comeback, config, continuity, events, limits, ownbranches, quota, runs, runsettings,
+                   status, store, threads)
+
+assert config.DATA == TMP, "tests must never touch the real data folder"
+FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "continuity" / "stand_in.py"
+
+
+def at(stamp: str) -> float:
+    return datetime.fromisoformat(stamp).timestamp()
+
+
+MONDAY = at("2026-12-28T09:00:00Z")
+CODEX_RESET = at("2026-12-31T08:00:00Z")          # Thursday
+AGY_RESET = at("2027-01-02T08:00:00Z")            # Saturday
+CLAUDE_RESET = at("2027-01-03T10:00:00Z")         # Sunday, the supervisor's own week
+HOUR = 3600
+CALENDAR = {"timezone": "UTC", "accounts": {"codex": [{"weekday": "thu", "time": "08:00"}],
+                                            "antigravity": [{"weekday": "sat", "time": "08:00"}]}}
+CYCLING = {"enabled": True, "yellow": 75, "red": 90, "supervisor_reserve_pct": 70, "pool_cycling": True,
+           "probe_claude": False, "reset_schedule": CALENDAR,
+           "order": {"work": ["codex", "claude", "antigravity"], "orch": ["claude"],
+                     "review": ["codex", "claude", "antigravity"]}}
+
+
+CODEX = """import json, pathlib, sys
+assert sys.argv[1:] == ['app-server']
+with pathlib.Path({log!r}).open('a') as f:
+    f.write('probe\\n')
+reading = json.loads(pathlib.Path({state!r}).read_text())
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get('id') == 0:
+        print(json.dumps({{'id': 0, 'result': {{}}}}), flush=True)
+    elif req.get('id') == 2:
+        print(json.dumps({{'id': 2, 'result': {{'rateLimits': {{'primary': {{
+            'usedPercent': reading['used'], 'windowDurationMins': 10080, 'resetsAt': reading['resets']}}}}}}}}), flush=True)
+        break
+"""
+
+AGY = """import json, pathlib, sys
+assert sys.argv[1:] == ['usage', '--json']
+with pathlib.Path({log!r}).open('a') as f:
+    f.write('probe\\n')
+reading = json.loads(pathlib.Path({state!r}).read_text())
+print(json.dumps({{'limits': [{{'name': 'weekly', 'remaining_fraction': 1 - reading['used'] / 100}}]}}))
+"""
+
+
+def make_cli(tmp: pathlib.Path, name: str, body: str) -> str:
+    script = tmp / f"{name}.py"
+    script.write_text(body, encoding="utf-8")
+    return runpy.run_path(str(FIXTURE))["make_python_cli"](tmp / "bin", script, name=name)
+
+
+class Board(SimpleNamespace):
+    """The scratch board of one test: its clock, its settings file, the stand-in programs and what started."""
+
+    def settings(self, **continuity_settings):
+        self.path.write_text(json.dumps({"continuity": continuity_settings}), encoding="utf-8")
+
+    def codex(self, used, resets):
+        (self.tmp / "codex.json").write_text(json.dumps({"used": used, "resets": int(resets)}), encoding="utf-8")
+
+    def agy(self, used):
+        (self.tmp / "agy.json").write_text(json.dumps({"used": used}), encoding="utf-8")
+
+    def probes(self, name):
+        log = self.tmp / f"{name}.log"
+        return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+    def supervisor_run_reports(self, utilization):
+        """A line of the supervisor's own run (the orchestrator on Claude): its rate_limit_event."""
+        quota.see("claude", {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "rateLimitType": "seven_day", "utilization": utilization, "resetsAt": int(CLAUDE_RESET)}})
+
+    def round(self):
+        """One round of the board's events loop, in the order app.py registers these watches."""
+        limits.resume_due()
+        quota.tick()
+        comeback.tick(self.clock.now)
+        return quota.wake_parked_work()
+
+    def new_work(self, title, engine, cwd=None):
+        return threads.new_thread(title, "build it", str(cwd or self.work), f"Build {title}.", engine=engine)
+
+
+@pytest.fixture
+def board(tmp_path, monkeypatch):
+    path = tmp_path / "board-settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    (config.DATA / "decisions.jsonl").unlink(missing_ok=True)      # (this module's own scratch data folder)
+    monkeypatch.setattr(store, "state", {**store.state, "threads": {}, "messages": [], "quota": {}, "accounts": {},
+                                         "orchEvents": {"pending": [], "sent": []}})
+    monkeypatch.setattr(store, "procs", {})
+    monkeypatch.setattr(quota, "_health", {})
+    monkeypatch.setattr(quota, "_pool_seen", {})
+    monkeypatch.setattr(comeback, "_booted", set())
+    clock = SimpleNamespace(now=MONDAY)
+    monkeypatch.setattr(quota, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(store, "now", lambda: continuity._stamp(clock.now))
+    monkeypatch.setattr(continuity, "CODEX_MODELS", tmp_path / "no-models-cache.json")
+    b = Board(tmp=tmp_path, path=path, clock=clock, work=tmp_path / "work", launched=[])
+    b.work.mkdir()
+    for name, body in (("codex", CODEX), ("agy", AGY)):
+        exe = make_cli(tmp_path, name, body.format(log=str(tmp_path / f"{name}.log"), state=str(tmp_path / f"{name}.json")))
+        if name == "codex":
+            monkeypatch.setattr(agents, "find_codex", lambda exe=exe: exe)
+        else:
+            monkeypatch.setenv("BOARD_AGY", exe)
+    monkeypatch.setattr(config, "CLAUDE", make_cli(tmp_path, "claude", "raise SystemExit(1)\n"))
+    b.real_start = runs.start_run
+
+    def start(tid, msg):
+        """The rest of a run's start after its first guard: the agent's turn is taken as done at once."""
+        if quota.hold_for_reset(tid, msg):
+            return
+        with store.lock:
+            t = store.state["threads"][tid]
+            b.launched.append((tid, continuity.engine_of(t)))
+            msg.update(state="answered", answer="Built the next part.\n\nGOAL REACHED: no", answeredAt=store.now())
+            t["run"] = "idle"
+
+    b.start = start
+    monkeypatch.setattr(runs, "start_run", start)
+    b.settings(**CYCLING)
+    b.codex(40, CODEX_RESET)
+    b.agy(30)
+    return b
+
+
+def repo(tmp: pathlib.Path) -> pathlib.Path:
+    d = tmp / "repo"
+    d.mkdir()
+    g = ["git", *config.GIT_SAFE, "-C", str(d)]
+    subprocess.run([*g, "init", "-q", "-b", "work"], check=True)
+    subprocess.run([*g, "config", "user.name", "t"], check=True)
+    subprocess.run([*g, "config", "user.email", "t@t"], check=True)
+    subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    (d / "half.txt").write_text("half done\n", encoding="utf-8")
+    return d
+
+
+def decisions(kind):
+    path = config.DATA / "decisions.jsonl"
+    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    return [r for r in rows if r.get("decision") == kind]
+
+
+def orch_lines():
+    return [e["line"] for e in events.events_box()["pending"]]
+
+
+def thread(tid):
+    return store.state["threads"][tid]
+
+
+def first_message(tid):
+    return next(m for m in store.state["messages"] if m["thread"] == tid)
+
+
+def tab(tid):
+    return status.board_tab(thread(tid), store.state["messages"], store.state["permissions"])
+
+
+def test_a_week_of_supervised_build_cycling_parks_on_exhaustion_and_wakes_on_each_reset(board, monkeypatch):
+    clock = board.clock
+    store.state["threads"]["ORCH"] = {"id": "ORCH", "engine": "claude", "status": "working", "run": "idle"}
+
+    # Monday 09:00: every subscription is Green; the supervisor (Claude, the orchestrator's engine) is far below its reserve
+    board.supervisor_run_reports(0.20)
+    board.round()
+    assert board.probes("codex") == 1 and board.probes("agy") == 1
+    view = quota.view()
+    assert (view["yellow"], view["red"]) == (75, 90)
+    assert view["supervisor"] == {"engine": "claude", "reservePct": 70, "usedPct": pytest.approx(20), "reserved": False,
+                                  "allowWorkFallback": False}
+    assert view["buildPool"] == {"codex": "green", "claude": "green", "antigravity": "green"}
+    assert (view["poolExhausted"], view["parkedWorkCount"], view["nextBuildReset"]) == (False, 0, None)
+    w1 = board.new_work("api", "codex")
+    red_repo = repo(board.tmp)
+    r1 = board.new_work("schema", "codex", red_repo)
+    ownbranches.record(r1, "git checkout -b work")
+    assert board.launched == [(w1, "codex"), (r1, "codex")]
+
+    # Monday 15:00: Codex at 76 % is Yellow at the custom threshold (Green under the default 80 %): new work goes to Claude
+    clock.now = MONDAY + 6 * HOUR
+    board.codex(76, CODEX_RESET)
+    board.round()
+    assert quota.view()["accounts"]["codex"]["level"] == "yellow"
+    w2 = board.new_work("ui", "codex")
+    assert board.launched[-1] == (w2, "claude")
+
+    # Tuesday 09:00: Codex at 91 % is Red: the thread on it hands over to Claude at its turn boundary, its work committed
+    clock.now = MONDAY + 24 * HOUR
+    board.codex(91, CODEX_RESET)
+    board.round()
+    assert quota.view()["accounts"]["codex"]["level"] == "red"
+    (red_repo / "half.txt").write_text("latest edit\n", encoding="utf-8")
+    with store.lock:
+        assert quota.red_handover(r1, thread(r1), first_message(r1)["id"]) == "claude"
+    assert thread(r1)["engine"] == "claude" and thread(r1)["failovers"][-1]["kind"] == "red"
+    assert thread(r1)["failovers"][-1].get("wip"), "the work in progress was not committed before the hand-over"
+    assert [d["to"] for d in decisions("red-handover") if d["thread"] == r1] == ["claude"]
+
+    # Tuesday 15:00: the supervisor reaches its 70 % reserve: Antigravity fills; orchestration keeps the supervisor
+    clock.now = MONDAY + 30 * HOUR
+    board.supervisor_run_reports(0.72)
+    board.round()
+    view = quota.view()
+    assert view["supervisor"]["reserved"] and view["supervisor"]["usedPct"] == pytest.approx(72)
+    assert view["accounts"]["claude"]["level"] == "green"           # below Yellow: only the reserve keeps work off it
+    assert quota.route("codex") == "antigravity"
+    assert quota.route("claude", "orch") == "claude"
+    assert quota.prefer(["claude", "antigravity"]) == ["antigravity"]
+    w3 = board.new_work("docs", "codex")
+    assert board.launched[-1] == (w3, "antigravity")
+
+    # Wednesday 09:00: Antigravity at 91 % is Red too: every build engine is spent and new work parks, nobody is paged
+    clock.now = MONDAY + 48 * HOUR
+    board.agy(91)
+    board.round()
+    view = quota.view()
+    assert view["buildPool"] == {"codex": "red", "claude": "reserved for the supervisor", "antigravity": "red"}
+    assert view["poolExhausted"] is True
+    assert view["nextBuildReset"] == {"engine": "codex", "at": continuity._stamp(CODEX_RESET), "source": "live",
+                                      "hoursToReset": 23.0}
+    monkeypatch.setattr(runs, "start_run", board.real_start)        # the board's real start path parks them
+    p1 = board.new_work("billing", "codex")
+    p2 = board.new_work("search", "antigravity")
+    monkeypatch.setattr(runs, "start_run", board.start)
+    for tid in (p1, p2):
+        t = thread(tid)
+        assert t["parked"]["on"] == "quota-reset"
+        assert t["parked"]["engine"] == "codex" and t["parked"]["until"] == continuity._stamp(CODEX_RESET)
+        assert t["limit"]["rest"] == "quota-reset" and t["limit"]["msg"] == first_message(tid)["id"]
+        assert first_message(tid)["state"] == "queued"
+        assert t["needs"] == "" and tab(tid) == "waiting"
+        assert tid not in store.procs and t["run"] == "idle"
+    assert thread(p2)["engine"] == "antigravity"
+    with store.lock:
+        assert not [tid for tid, _ in runs.stranded(clock.now + 3600) if tid in (p1, p2)]
+    assert len(decisions("quota-reset-park")) == 2
+    assert [line for line in orch_lines() if "every build engine is Red or out" in line] == [orch_lines()[-1]]
+    view = quota.view()
+    assert view["parkedWorkCount"] == 2
+    assert "2 work threads parked until a build subscription resets (next: codex" in quota.note()
+    # the supervisor stays alive: the orchestrator is never parked and its routing is not restricted
+    assert not quota.hold_for_reset("ORCH", {"id": "o1", "thread": "ORCH", "state": "queued", "principal": "board"})
+    assert quota.route("claude", "orch") == "claude"
+
+    # Wednesday to Thursday morning: rounds every six hours; old readings still hold (no reset since), nothing wakes
+    for hours in (54, 60, 66):
+        clock.now = MONDAY + hours * HOUR
+        assert quota.wake_parked_work() == []                # before the round's probes: six-hour-old readings
+        assert board.round() == []
+    assert all(thread(t)["parked"]["on"] == "quota-reset" for t in (p1, p2))
+    assert len(board.launched) == 4
+
+    # Thursday 07:30-08:10: Codex's reset window: probes every five minutes; the one after the reset reads Green
+    woken_at, near = None, []
+    for minutes in range(-30, 11, 5):
+        clock.now = CODEX_RESET + minutes * 60
+        if clock.now >= CODEX_RESET:
+            board.codex(3, CODEX_RESET + 7 * 86400)
+        before = board.probes("codex")
+        board.round()
+        near.append((minutes, board.probes("codex") - before))
+        if woken_at is None and not thread(p1).get("parked"):
+            woken_at = minutes
+    assert near[3:7] == [(-15, 1), (-10, 1), (-5, 1), (0, 1)]       # every five minutes from 15 minutes before
+    assert woken_at == 0
+    assert board.launched[4:] == [(p1, "codex"), (p2, "codex")]
+    assert thread(p2)["engine"] == "codex" and "handoverNote" not in thread(p2)   # it had never run: nothing to hand over
+    assert not thread(p1).get("limit") and not thread(p2).get("limit")
+    assert quota.view()["accounts"]["codex"]["windows"]["10080m"]["source"] == "probe"
+    assert [line for line in orch_lines() if "woke" in line] == [
+        f"codex reset (Green): woke 2 parked work threads ({p1}, {p2}); they run on codex. Nothing for the user to do"]
+    assert [(d["thread"], d["from"], d["to"]) for d in decisions("quota-reset-wake")] == [
+        (p1, "codex", "codex"), (p2, "antigravity", "codex")]
+    assert quota.view()["parkedWorkCount"] == 0
+
+    # Thursday afternoon: building resumes on the reset subscription
+    clock.now = CODEX_RESET + 6 * HOUR
+    board.round()
+    w4 = board.new_work("export", "codex")
+    assert board.launched[-1] == (w4, "codex")
+    assert quota.view()["supervisor"]["reserved"]
+
+
+def test_cycling_parks_again_and_the_calendar_reset_of_another_subscription_wakes_it(board):
+    """The Saturday half of the week: Codex filled up again after its Thursday reset, the supervisor is still kept, and
+    only the reset calendar knows when Antigravity resets (its usage command names no reset)."""
+    clock = board.clock
+    clock.now = CODEX_RESET + 28 * HOUR                     # Friday 12:00
+    board.supervisor_run_reports(0.72)
+    board.codex(92, CODEX_RESET + 7 * 86400)
+    board.agy(91)
+    board.round()
+    p3 = board.new_work("reports", "codex")
+    assert thread(p3)["parked"]["on"] == "quota-reset"
+    nxt = quota.view()["nextBuildReset"]
+    assert (nxt["engine"], nxt["at"], nxt["source"]) == ("antigravity", continuity._stamp(AGY_RESET), "schedule")
+    for hours in (6, 12):                                   # Friday evening and night: Antigravity's reading ages
+        clock.now = CODEX_RESET + (28 + hours) * HOUR
+        assert quota.wake_parked_work() == []
+        assert board.round() == []
+    near = []
+    for minutes in range(-20, 11, 5):
+        clock.now = AGY_RESET + minutes * 60
+        if clock.now >= AGY_RESET:
+            board.agy(4)
+        before = board.probes("agy")
+        board.round()
+        near.append((minutes, board.probes("agy") - before))
+    assert near[1:5] == [(-15, 1), (-10, 1), (-5, 1), (0, 1)]
+    assert board.launched == [(p3, "antigravity")]
+    assert thread(p3)["engine"] == "antigravity" and not thread(p3).get("parked")
+    assert any(line.startswith(f"antigravity reset (Green): woke 1 parked work thread ({p3})") for line in orch_lines())
+    assert quota.view()["supervisor"]["reserved"]           # supervision stays protected until its own reset on Sunday
+    assert quota.route("claude", "orch") == "claude"
+    w = board.new_work("next", "codex")
+    assert board.launched[-1] == (w, "antigravity")
+
+
+def test_the_reserve_gives_way_before_its_reset_and_as_a_last_resort_only_when_allowed(board):
+    clock = board.clock
+    board.codex(91, CODEX_RESET)
+    board.agy(30)
+    board.round()
+    store.state["accounts"]["antigravity"] = {"kind": "limit", "until": continuity._stamp(clock.now + 2 * 86400)}
+    board.supervisor_run_reports(0.72)
+    assert quota.reserved("claude")
+    assert quota.route("codex") == "codex"                  # Red, but the reserved supervisor is worse without fallback
+    assert quota.route("claude", "orch") == "claude"        # (orchestration never looks at the reserve)
+    with store.lock:
+        t = {"id": "T9", "engine": "codex", "status": "working", "cwd": str(board.work)}
+        assert quota._successor("T9", t, "codex", cloud_only=False, available_cloud=None) == ""
+    board.settings(**CYCLING, supervisor_allow_work_fallback=True)
+    assert quota.route("codex") == "claude"
+    assert quota.build_pool() == {"codex": 2, "claude": 1.5, "antigravity": 3}
+    assert not quota.exhausted(quota.build_pool())
+    with store.lock:
+        assert quota._successor("T9", t, "codex", cloud_only=False, available_cloud=None) == "claude"
+    # its spare allowance is about to reset unused (burnSoon): the reserve gives way
+    board.settings(**CYCLING)
+    clock.now = CLAUDE_RESET - 3 * HOUR
+    board.codex(91, CLAUDE_RESET + 86400)
+    board.round()
+    board.supervisor_run_reports(0.72)
+    assert quota.view()["accounts"]["claude"]["burnSoon"]
+    assert not quota.reserved("claude")
+    assert quota.route("codex") == "claude"
+
+
+def test_an_outage_cleared_by_the_comeback_probe_wakes_parked_work(board, monkeypatch):
+    """The fixture-agent engine's real one-shot answers comeback's probe; parked work goes on on it at once."""
+    monkeypatch.setenv("BOARD_FIXTURE_AGENT", "1")
+    monkeypatch.setenv("BOARD_FIXTURE_DECIDER_MODE", "stub")
+    engine = "fixture-agent"
+    board.settings(enabled=True, pool_cycling=True, quota_probes=False, order={"work": [engine]})
+    with store.lock:
+        continuity.mark_out({"engine": engine, "kind": "limit", "until": continuity._stamp(board.clock.now + 3 * 86400),
+                             "when": "in 3 days"})
+    monkeypatch.setattr(comeback, "STARTED", board.clock.now + 1)
+    tid = board.new_work("probe me", engine)
+    assert thread(tid)["parked"]["on"] == "quota-reset"
+    assert quota.view()["nextBuildReset"]["source"] == "out"
+    assert comeback.tick(board.clock.now + 60) == [engine]
+    assert board.launched == [(tid, engine)]
+    assert not thread(tid).get("parked")
+    assert any(line.startswith(f"{engine} reset (Green): woke 1 parked work thread") for line in orch_lines())
+
+
+def test_only_board_work_parks_and_turning_cycling_off_releases_it(board):
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.supervisor_run_reports(0.95)
+    board.round()
+    assert quota.exhausted(quota.build_pool())
+    store.state["threads"]["RV"] = {"id": "RV", "kind": "review", "engine": "codex", "status": "working"}
+    msg = {"id": "rv1", "thread": "RV", "state": "queued", "principal": "board"}
+    assert not quota.hold_for_reset("RV", msg)              # reviews have their own fallbacks
+    assert "parked" not in store.state["threads"]["RV"]
+    tid = board.new_work("wait", "codex")
+    assert thread(tid)["parked"]["on"] == "quota-reset"
+    # the user writes to it: their message starts the thread, whatever the pool says
+    store.state["messages"].append({"id": "u1", "thread": tid, "state": "queued", "principal": "user", "text": "go"})
+    assert not quota.hold_for_reset(tid, first_message(tid))
+    assert not thread(tid).get("parked") and not thread(tid).get("limit")
+    store.state["messages"][-1]["state"] = "answered"
+    assert quota.hold_for_reset(tid, first_message(tid))
+    # pool cycling turned off while it waits: the next round starts it where it is
+    board.settings(**{**CYCLING, "pool_cycling": False})
+    assert quota.wake_parked_work() == [tid]
+    assert board.launched[-1] == (tid, "codex")
+    assert any(line.startswith("pool cycling is off: 1 parked work thread") for line in orch_lines())
+
+
+def test_the_rests_own_timer_moves_the_thread_when_no_wake_came(board):
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.supervisor_run_reports(0.95)
+    board.round()
+    tid = board.new_work("late", "codex")
+    until = thread(tid)["limit"]["until"]
+    with store.lock:                                        # Antigravity reset (its own run said so), no wake ran
+        quota.record("antigravity", [{"window": "weekly", "used": 10, "resets": 0}], "stream")
+        store.state["threads"][tid]["limit"]["until"] = store.now()
+    assert until > store.now()
+    limits.resume_due()
+    assert board.launched == [(tid, "antigravity")]
+    assert thread(tid)["engine"] == "antigravity" and not thread(tid).get("parked")
+    assert [(d["from"], d["to"]) for d in decisions("quota-reset-wake") if d["thread"] == tid] == [("codex", "antigravity")]
+
+
+def test_cycling_settings_are_validated_strictly_and_hand_edited_values_fail_safe(board):
+    for key, bad in (("continuity.supervisor_reserve_pct", 101), ("continuity.supervisor_reserve_pct", -1),
+                     ("continuity.supervisor_reserve_pct", True), ("continuity.supervisor_reserve_pct", 70.5),
+                     ("continuity.supervisor_engine", "gpt"), ("continuity.supervisor_engine", None),
+                     ("continuity.pool_cycling", "yes"), ("continuity.supervisor_allow_work_fallback", 1)):
+        assert runsettings.save(key, bad), (key, bad)
+    for key, good in (("continuity.supervisor_reserve_pct", 75), ("continuity.supervisor_engine", "codex"),
+                      ("continuity.supervisor_allow_work_fallback", True), ("continuity.pool_cycling", True)):
+        assert runsettings.save(key, good) == "", (key, good)
+    saved = json.loads(board.path.read_text(encoding="utf-8"))["continuity"]
+    assert {k: saved[k] for k in ("supervisor_reserve_pct", "supervisor_engine", "supervisor_allow_work_fallback",
+                                  "pool_cycling")} == {"supervisor_reserve_pct": 75, "supervisor_engine": "codex",
+                                                       "supervisor_allow_work_fallback": True, "pool_cycling": True}
+    assert (quota.reserve_pct(), quota.supervisor()) == (75, "codex")
+    for raw in ("70", True, 0, 150, None, float("nan")):
+        board.settings(**{**CYCLING, "supervisor_reserve_pct": raw})
+        assert quota.reserve_pct() == (70 if raw == "70" else 0) and (quota.supervisor() == "") == (raw != "70")
+    board.settings(**{**CYCLING, "supervisor_engine": "nonsense"})
+    assert quota.supervisor() == "claude"                   # the orchestrator's first engine
+    board.settings(**{**CYCLING, "pool_cycling": "true"})
+    assert not quota.pool_cycling()
+
+
+def _free_port() -> int:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class LiveBoard:
+    """A real server.py on a scratch board whose only build engine is the fixture agent; its runs report 93 % used."""
+
+    def __init__(self, tmp: pathlib.Path):
+        import time
+        self.tmp, self.data, self.work = tmp, tmp / "data", tmp / "work"
+        self.data.mkdir()
+        self.work.mkdir()
+        claude = make_cli(tmp, "claude", "raise SystemExit(1)\n")      # a real program the supervisor names; never run
+        corpus = tmp / "corpus.json"
+        corpus.write_text(json.dumps([{"turns": [{
+            "response": "Did the first part.\n\nGOAL REACHED: no",
+            "events": [{"type": "rate_limit_event", "rate_limit_info": {
+                "status": "allowed_warning", "rateLimitType": "five_hour", "utilization": 0.93,
+                "resetsAt": int(time.time() + 3 * HOUR)}}]}]}]), encoding="utf-8")
+        self.settings = self.data / "board-settings.json"
+        self.settings.write_text(json.dumps({
+            "agents": "fixture-agent", "default_where": "local", "self_update": {"mode": "off"}, "review_gate": False,
+            "fixture_agent": {"enabled": True, "decider_mode": "stub", "decision": "ask-user"},
+            "continuity": {"enabled": True, "order": {"work": ["fixture-agent"]}, "yellow": 75, "red": 90,
+                           "pool_cycling": True, "supervisor_reserve_pct": 70, "supervisor_engine": "claude",
+                           "quota_probes": False}}), encoding="utf-8")
+        auth = self.data / "authority.md"
+        auth.write_text((pathlib.Path(__file__).resolve().parent.parent / "authority.example.md").read_text(encoding="utf-8"),
+                        encoding="utf-8")
+        self.port = _free_port()
+        env = {k: v for k, v in os.environ.items() if k not in ("BOARD_SESSION", "BOARD_SESSION_FILE")}
+        env.update({"BOARD_DATA": str(self.data), "BOARD_PORT": str(self.port), "BOARD_SETTINGS": str(self.settings),
+                    "BOARD_AUTHORITY": str(auth), "BOARD_POLICY": "strict", "BOARD_SELF_UPDATE": "0",
+                    "BOARD_CANARY": "0", "BOARD_NO_BROWSER": "1", "BOARD_FIXTURE_AGENT": "1",
+                    "BOARD_FIXTURE_DECIDER_MODE": "stub", "BOARD_FIXTURE_CORPUS": str(corpus), "BOARD_CLAUDE": claude})
+        here = pathlib.Path(__file__).resolve().parent.parent
+        self.log = open(tmp / "server.log", "w", encoding="utf-8")
+        self.proc = subprocess.Popen([sys.executable, "-I", str(here / "server.py")], cwd=str(here), env=env,
+                                     stdout=self.log, stderr=subprocess.STDOUT)
+        self.cookie = ""
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and not self.cookie:
+            try:
+                _, headers, _ = self._call("GET", "/login")
+                self.cookie = str(headers.get("Set-Cookie") or "").split(";", 1)[0]
+            except OSError:
+                time.sleep(0.2)
+        assert self.cookie, self.tail()
+
+    def _call(self, method, path, body=None):
+        from http.client import HTTPConnection
+        headers = {"Host": f"127.0.0.1:{self.port}", "Cookie": self.cookie}
+        raw = None
+        if body is not None:
+            headers.update({"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"})
+            raw = json.dumps(body).encode()
+        c = HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            c.request(method, path, raw, headers)
+            r = c.getresponse()
+            data = r.read()
+            return r.status, dict(r.getheaders()), data
+        finally:
+            c.close()
+
+    def get(self, path):
+        code, _, data = self._call("GET", path)
+        return code, json.loads(data) if data else {}
+
+    def post(self, path, body):
+        code, _, data = self._call("POST", path, body)
+        return code, json.loads(data) if data else {}
+
+    def new_thread(self, title):
+        code, made = self.post("/api/threads/new", {"size": "small", "cloud": False, "title": title, "goal": "g",
+                                                    "cwd": str(self.work), "engine": "fixture-agent", "where": "local",
+                                                    "first_message": f"Build {title}."})
+        assert code == 200, made
+        return str(made["thread"])
+
+    def until(self, check, seconds=45):
+        import time
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            got = check()
+            if got:
+                return got
+            time.sleep(0.3)
+        raise AssertionError(self.tail())
+
+    def messages(self, tid):
+        return self.get(f"/api/messages?thread={tid}")[1]["messages"]
+
+    def decisions(self, kind):
+        f = self.data / "decisions.jsonl"
+        rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        return [r for r in rows if r.get("decision") == kind]
+
+    def tail(self):
+        self.log.flush()
+        return (self.tmp / "server.log").read_text(encoding="utf-8", errors="replace")[-3000:]
+
+    def stop(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.log.close()
+
+
+@pytest.fixture
+def live(tmp_path):
+    b = LiveBoard(tmp_path)
+    yield b
+    b.stop()
+
+
+def test_a_live_board_parks_new_work_on_a_spent_pool_reports_it_and_releases_it(live):
+    import time
+    first = live.new_thread("first part")
+    live.until(lambda: live.get("/api/quota")[1]["accounts"].get("fixture-agent", {}).get("level") == "red")
+    live.until(lambda: [m for m in live.messages(first) if m["state"] == "answered"])
+    parked = live.new_thread("waits for a reset")
+    t = live.get("/api/state")[1]["threads"][parked]
+    assert t["parked"]["on"] == "quota-reset" and t["limit"]["rest"] == "quota-reset", t
+    assert [m["state"] for m in live.messages(parked)] == ["queued"]
+    code, q = live.get("/api/quota")
+    assert code == 200
+    reading = q["accounts"]["fixture-agent"]
+    assert (q["yellow"], q["red"], q["poolCycling"], q["poolExhausted"], q["parkedWorkCount"]) == (75, 90, True, True, 1)
+    assert q["buildPool"] == {"fixture-agent": "red"}
+    assert q["nextBuildReset"]["engine"] == "fixture-agent" and q["nextBuildReset"]["source"] == "live"
+    assert q["nextBuildReset"]["at"] == reading["windows"]["five_hour"]["resets"]
+    assert q["supervisor"]["engine"] == "claude" and q["supervisor"]["reservePct"] == 70
+    time.sleep(12)                                    # a round of the board's loop: nothing starts it, nobody is asked
+    t = live.get("/api/state")[1]["threads"][parked]
+    assert t["parked"]["on"] == "quota-reset" and not t.get("needs")
+    assert [m["state"] for m in live.messages(parked)] == ["queued"]
+    assert parked in [d["thread"] for d in live.decisions("quota-reset-park")]   # (and any board work on the first)
+    code, why = live.post("/api/settings", {"key": "continuity.supervisor_reserve_pct", "value": 150})
+    assert code == 400 and "from 0 to 100" in why["error"]
+    code, _ = live.post("/api/settings", {"key": "continuity.pool_cycling", "value": False})
+    assert code == 200
+    live.until(lambda: [m for m in live.messages(parked) if m["state"] == "answered"])
+    assert parked in [d["thread"] for d in live.decisions("quota-reset-wake")]
+    assert live.get("/api/quota")[1]["parkedWorkCount"] == 0

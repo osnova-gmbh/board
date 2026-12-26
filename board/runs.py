@@ -636,6 +636,8 @@ def _start_run(tid, msg):
                 t.pop("limit", None)
         store.save_and_push()
         return
+    if quota.hold_for_reset(tid, msg):
+        return                                   # every build subscription is spent: it waits for a reset (pool_cycling)
     held, first = engine_known_out(tid, msg)
     if held:
         return

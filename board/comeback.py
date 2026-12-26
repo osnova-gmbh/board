@@ -187,4 +187,7 @@ def tick(now: float | None = None) -> list[str]:
             continue
         if probe(eng):
             back.append(eng)
+    if back:
+        from . import quota
+        quota.wake_parked_work(now_s)             # work parked for a reset goes on on the engine that came back
     return back
