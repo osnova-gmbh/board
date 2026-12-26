@@ -84,6 +84,7 @@ GENERIC_FILENAMES = frozenset({
     "pyproject.toml",
 })
 JS_CHECK_TRIGGER_FILES = frozenset({"static/board.js", "eslint.config.mjs", "package.json", "package-lock.json"})
+CODE_SUFFIXES = (".py", ".js", ".mjs", ".ts", ".css", ".html", ".htm", ".sh", ".ps1", ".cmd", ".bat")
 GENERIC_SYMBOLS = frozenset({
     "main", "init", "setup", "teardown", "setUp", "tearDown", "setUpClass", "tearDownClass",
     "run", "start", "stop", "open", "close", "load", "save", "read", "write", "send", "post",
@@ -598,13 +599,15 @@ def _is_active_recursive_invocation(root: Path) -> bool:
     )
 
 
-def collect_changed_files(root: Path, merge_base: str) -> list[str]:
-    paths: set[str] = set()
+def collect_tracked_changed_files(root: Path, merge_base: str) -> set[str]:
     net = _run_git(
         root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", merge_base, check=False
     )
-    if net.returncode == 0:
-        paths.update(p for p in net.stdout.split("\0") if p and not _is_cache_path(p))
+    return {p for p in net.stdout.split("\0") if p and not _is_cache_path(p)} if net.returncode == 0 else set()
+
+
+def collect_changed_files(root: Path, merge_base: str) -> list[str]:
+    paths = collect_tracked_changed_files(root, merge_base)
     untracked = _run_git(root, "ls-files", "--others", "--exclude-standard", "-z", check=False)
     if untracked.returncode == 0:
         paths.update(p for p in untracked.stdout.split("\0") if p and not _is_cache_path(p))
@@ -2785,16 +2788,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--light",
         action="store_true",
-        help="Run lint, types and only the tests of the change (changed or new tests, tests that call a changed "
-        "symbol or route, and tests that use a changed test helper): no plain imports, name mentions, import-only "
-        "chains, domain tests or browser tests; the evidence names what is left. The pre-push hook uses it "
-        "for feature branches and CI for pull requests into staging; the wide run stays for main.",
+        help="Run lint, types, changed or new tests, tests that call a changed symbol or route, and tests that use "
+             "a changed test helper. If tracked code would have zero tests, keep the highest-ranked affected test "
+             "file. The evidence names what is left. The pre-push hook uses light mode for feature branches and "
+             "CI uses it for pull requests into staging.",
     )
     parser.add_argument(
         "--touched",
         action="store_true",
-        help="With --light: only the test files the change edits or creates (and the users of a changed test helper), "
-        "no callers of a changed symbol or route; those run in CI of the pull request. The pre-push hook uses it.",
+        help="With --light: prefer the test files the change edits or creates and users of a changed test helper. "
+             "The pre-push hook uses this to leave other affected tests to CI.",
     )
     parser.add_argument(
         "--max-tests",
@@ -2875,15 +2878,38 @@ def main(argv: list[str] | None = None) -> int:
     elif light:
         tier = TOUCHED_TIER if args.touched else LIGHT_TIER
         tests_to_run, truncated = light_tests(list(discovery.test_files), reasons, tier), 0
-        what = "the changed and new test files" if args.touched else "the tests of the touched files"
-        print(f"[pre-pr-check] light run: {len(tests_to_run)} of {len(discovery.test_files)} affected test file(s), "
-              f"{what}; the wide run is for main.", file=sys.stderr, flush=True)
     else:
         domain_added, domain_gaps = bounded_domain_tests(discovery, all_unit_test_files(root))
         for t, domain_why in domain_added.items():
             reasons.setdefault(t, []).extend(domain_why)
         merged = list(dict.fromkeys([*discovery.test_files, *sorted(domain_added)]))
         tests_to_run, truncated = _apply_max_tests_cap(merged, reasons, args.max_tests)
+
+    missing_unit_coverage = ""
+    fallback = ""
+    if not tests_to_run:
+        code_changes = {
+            p for p in discovery.functional_files
+            if not p.startswith("docs/") and p != "eslint.config.mjs"
+            and (p.startswith(".githooks/") or p.endswith(CODE_SUFFIXES))
+        }
+        tracked_changes = sorted(code_changes & collect_tracked_changed_files(root, merge_base)) if code_changes else []
+        if tracked_changes:
+            if light and discovery.test_files:
+                fallback = discovery.test_files[0]
+                tests_to_run = [fallback]
+                reasons[fallback].insert(0, "highest-ranked affected test kept because light selection was empty")
+            else:
+                missing_unit_coverage = (
+                    f"No unit test files selected for changed code ({', '.join(tracked_changes)}). "
+                    "Add a test for the change or use --full to run the unit suite."
+                )
+    if light:
+        what = "the changed and new test files" if args.touched else "the tests of the touched files"
+        if fallback:
+            what = "one affected test kept because the light selection was empty"
+        print(f"[pre-pr-check] light run: {len(tests_to_run)} of {len(discovery.test_files)} affected test file(s), "
+              f"{what}; the wide run is for main.", file=sys.stderr, flush=True)
     all_browser = all_browser_test_files(root)
     browser_targets = (all_browser if args.browser else list(discovery.browser_tests)) if require_browser else []
     requested = build_requested(
@@ -2907,6 +2933,8 @@ def main(argv: list[str] | None = None) -> int:
         left = light_left_risk(list(discovery.test_files), tests_to_run)
         if left:
             risks.append(left)
+    if missing_unit_coverage:
+        risks.append(missing_unit_coverage)
 
     def evidence(result: str, reason: str, observations: dict[str, Any] | None = None) -> dict[str, Any]:
         return build_evidence(
@@ -2932,6 +2960,11 @@ def main(argv: list[str] | None = None) -> int:
         if truncated > 0:
             print(f"  ... ({truncated} lower-priority test file(s) capped by --max-tests={args.max_tests}; pass --max-tests 0 for all)")
         return 0
+
+    if missing_unit_coverage:
+        print(f"[pre-pr-check] FAILED: {missing_unit_coverage}", file=sys.stderr, flush=True)
+        save_evidence(evidence("failed", missing_unit_coverage))
+        return 1
 
     rejection = ""
     if use_cache and not args.force:
