@@ -23,7 +23,7 @@ TEST_SHELL = str(TMP / "trusted" / "Microsoft" / "WindowsApps" / "pwsh.exe")
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, config, runs
+from board import agents, config, runs, scratch, store
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -130,6 +130,77 @@ class TheGateOfARun(unittest.TestCase):
                 self.assertIn("check of this step failed", said["permissionDecisionReason"])
         out = start_hook(cmd, b"{not json".decode(), dict(os.environ, **self.gate["env"]))
         self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+class ManagedWorkspaceWrites(unittest.TestCase):
+    def setUp(self):
+        self.clone = TMP / "clones" / "123456abcdef" / "app"
+        self.sibling_clone = TMP / "clones" / "abcdef123456" / "app"
+        self.clone.mkdir(parents=True, exist_ok=True)
+        self.sibling_clone.mkdir(parents=True, exist_ok=True)
+        self.scratch = pathlib.Path(scratch.make("T92"))
+        self.sibling_scratch = pathlib.Path(scratch.make("T93"))
+        threads = {"T94": {"cwd": str(self.clone)}}
+        for tid, cwd, kind in (("T90", self.clone, "clone"), ("T91", self.sibling_clone, "clone"),
+                               ("T92", self.scratch, "scratch"), ("T93", self.sibling_scratch, "scratch")):
+            record = {"kind": kind, "path": str(cwd.parent if kind == "clone" else cwd)}
+            threads[tid] = {"cwd": str(cwd), "scratch": record}
+        store.board_store().write_state({"threads": threads, "messages": [], "permissions": []})
+
+    def patch(self, tid, cwd, *targets):
+        env = agents.pi_gate(tid, "workspace")
+        argv = json.loads(env["BOARD_PI_GATE"])["argv"]
+        changes = "".join(f"*** Add File: {target}\n+work\n" for target in targets)
+        patch = "*** Begin Patch\n" + changes + "*** End Patch"
+        call = event("apply_patch", {"command": patch}, str(cwd))
+        result = subprocess.run([*argv, "--codex"], input=json.dumps(call), capture_output=True, text=True, timeout=30,
+                                env=dict(os.environ, **env))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def assert_blocked(self, tid, cwd, *targets):
+        decision = json.loads(self.patch(tid, cwd, *targets))["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertRegex(decision["permissionDecisionReason"], "live data|git hook")
+
+    def test_thread_can_write_inside_its_registered_clone_or_scratch(self):
+        for tid, root in (("T90", self.clone), ("T92", self.scratch)):
+            with self.subTest(kind=root.parent.name):
+                nested = root / "nested"
+                nested.mkdir()
+                self.assertEqual(self.patch(tid, nested, "notes.txt", root / "readme.txt"), "")
+
+    def test_unowned_paths_traversal_and_protected_board_files_are_denied(self):
+        for tid, root, sibling in (("T90", self.clone, self.sibling_clone), ("T92", self.scratch, self.sibling_scratch)):
+            for path in ("notes/../readme.txt", "../../../outside.txt", sibling / "notes.txt", TMP / "board.db",
+                         TMP / "runtime" / "hook.py", TMP / "runs" / "run.json", ".git", ".git/config", ".git/hooks/pre-push"):
+                with self.subTest(tid=tid, path=path):
+                    self.assert_blocked(tid, root, "valid.txt", path)
+            self.assert_blocked(tid, sibling, "notes.txt")
+        self.assert_blocked("T94", self.clone, "notes.txt")
+
+    def test_links_cannot_leave_the_workspace_even_if_the_final_path_returns(self):
+        outside = self.enterContext(tempfile.TemporaryDirectory(dir=TMP.parent))
+        for tid, root, sibling in (("T90", self.clone, self.sibling_clone), ("T92", self.scratch, self.sibling_scratch)):
+            inside = root / "local"
+            inside.mkdir()
+            cwd_alias = pathlib.Path(outside) / tid
+            try:
+                (root / "inside-link").symlink_to(inside, target_is_directory=True)
+                (root / "outside-link").symlink_to(sibling, target_is_directory=True)
+                (root / "external-link").symlink_to(outside, target_is_directory=True)
+                (sibling / "return-link").symlink_to(root, target_is_directory=True)
+                cwd_alias.symlink_to(root, target_is_directory=True)
+            except OSError as exc:
+                if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("creating symlinks requires Windows Developer Mode or privileges")
+                raise
+            with self.subTest(tid=tid):
+                self.assertEqual(self.patch(tid, root, "inside-link/notes.txt"), "")
+                self.assert_blocked(tid, root, "outside-link/notes.txt")
+                self.assert_blocked(tid, root, "external-link/notes.txt")
+                self.assert_blocked(tid, root, "outside-link/return-link/notes.txt")
+                self.assert_blocked(tid, cwd_alias, "../../../../../outside.txt")
 
 
 class WhatTheCheckDecides(unittest.TestCase):
