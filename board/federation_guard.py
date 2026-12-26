@@ -74,10 +74,10 @@ def release(tid: str) -> list[dict[str, Any]]:
     """The owner's click: the thread's held federated messages may start. Returns them; the caller starts the first."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or tid == "ORCH":
+        if not t or tid == "ORCH" or t.get("cloud"):
             return []
         held = [m for m in store.state["messages"]
-                if m.get("thread") == tid and m.get("state") == "queued" and is_remote(m)]
+                if m.get("thread") == tid and m.get("state") == "queued" and m.get("federationHeld") and is_remote(m)]
         for m in held:
             m["federationReleasedBy"] = "user"
             m.pop("federationHeld", None)

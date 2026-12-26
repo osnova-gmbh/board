@@ -2412,6 +2412,8 @@ class SqliteBoardStore:
                               (thread_id, thread_id)).fetchone()
             if row is not None:
                 thread_id = str(row[3])
+            if op == "thread.send" and thread_id == "ORCH":
+                raise PermissionError("cannot send to reserved ORCH thread remotely")
             uid = str(row[2]) if row else ""
             actual_rev = int(row[0]) if row else 0
             if expected_rev is not None and actual_rev != expected_rev:
@@ -2425,7 +2427,7 @@ class SqliteBoardStore:
             if op == "thread.create":
                 if thread_id == "ORCH":
                     raise PermissionError("cannot create reserved ORCH thread remotely")
-                if row is not None and expected_rev is None:
+                if row is not None:
                     raise RevisionConflict(thread_id, expected_rev=0, actual_rev=actual_rev)
                 raw_thread = payload.get("thread")
                 src: dict[str, Any] = dict(raw_thread) if isinstance(raw_thread, dict) else dict(payload)
@@ -2508,8 +2510,6 @@ class SqliteBoardStore:
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body}
             elif op == "thread.send":
-                if thread_id == "ORCH":
-                    raise PermissionError("cannot send to reserved ORCH thread remotely")
                 if row is None:
                     raise KeyError(f"thread not found: {thread_id}")
                 disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)
