@@ -861,7 +861,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
-        elif url.path == "/api/stats/cycle-times":
+        elif url.path in ("/api/stats/cycle-times", "/api/stats/cycles"):
             try:
                 report = measurements.cycle_times(config.DATA, parse_qs(url.query, keep_blank_values=True))
             except ValueError as exc:
@@ -1222,6 +1222,8 @@ class H(BaseHTTPRequestHandler):
             if request["entryChannel"] == "orch-intake":
                 with store.lock:
                     ids = (intake.running() or {}).get("msgs") or []
+                    if ids:
+                        request["sourceMessageIds"] = list(ids)
                     original = next((m for m in store.state["messages"] if len(ids) == 1 and m.get("id") == ids[0]), None)
                     if original and (original_at := status.lifecycle_timestamp(original.get("requestedAt") or original.get("at"))):
                         request.update(requestedAt=original_at, requestedBy=original.get("requestedBy") or original.get("principal") or "unreported",
@@ -2632,6 +2634,8 @@ class H(BaseHTTPRequestHandler):
                             msg["classes"] = gave
                     if body.get("by") == "you" and msg["principal"] == "user" and not msg.get("review"):
                         msg["notifyOrch"] = True
+                msg.setdefault("receivedAt", time.time())
+                msg.update(enqueuedAt=msg["receivedAt"], lifecycleEpisode=t.get("episodeId") or tid)
                 try:
                     receipt = {"ok": True, "queued": True, "id": msg["id"], **({"compact": True} if compact else {})}
                     store.record_send(repository, seq, msg, before, t, receipt)

@@ -341,7 +341,8 @@ def test_core_schema_and_connection_configuration(tmp_path):
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert tables == {"threads", "messages", "permissions", "kv", "principals", "capability_grants",
                           "inbox", "outbox", "changes", "remote_threads", "audit_events", "runs", "fleet_machines",
-                          "fleet_autoscale_state", "fleet_decisions", "fleet_drains", "fleet_snapshots", "sqlite_sequence"}
+                          "fleet_autoscale_state", "fleet_decisions", "fleet_drains", "fleet_snapshots", "sqlite_sequence",
+                          "lifecycle_events"}
         runs_columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(runs)")}
         assert runs_columns["id"] == "TEXT" and runs_columns["payload_json"] == "TEXT"
         assert runs_columns["thread_hash"] == "TEXT" and runs_columns["rev"] == "INTEGER"
@@ -349,7 +350,11 @@ def test_core_schema_and_connection_configuration(tmp_path):
         indexes = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs'")}
         assert {"runs_active_thread", "runs_thread_kind_state", "runs_thread_hash_kind",
                 "runs_thread_run", "runs_thread_message", "runs_compact_due"} <= indexes
-        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 9
+        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND tbl_name <> 'lifecycle_events'").fetchone()[0] == 9
+        lifecycle_triggers = {name for name, in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='lifecycle_events'"
+        )}
+        assert lifecycle_triggers == {"lifecycle_no_update", "lifecycle_no_delete"}
         for table in ("threads", "messages", "permissions"):
             columns = {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}
             assert columns["id"] == "TEXT" and columns["body_json"] == "TEXT"

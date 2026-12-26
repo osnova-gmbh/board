@@ -459,7 +459,7 @@ def start(tid: str, why: str, source: str) -> bool:
         t["needs"], t["updated"] = "", store.now()
         if msg:
             t["status"] = "working"
-            t["enqueuedAt"] = time.time()
+            t["enqueuedAt"] = msg["enqueuedAt"] = msg["releasedAt"] = time.time()
             msg["state"], msg["startedBecause"] = "queued", why
             facts = start_facts(tid, sw)
             if facts:

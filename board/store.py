@@ -1495,6 +1495,8 @@ def log_decision(entry: dict[str, Any]) -> None:
             if target:
                 target.setdefault("decisionPoints", {})[entry["pointId"]] = {
                     "at": entry["at"], "source": point_source, "decision": entry["decision"],
+                    "episodeId": target.get("episodeId") or thread,
+                    **{key: entry[key] for key in ("requestedAt", "decidedAt", "appliedAt", "messageId") if entry.get(key) is not None},
                 }
                 if background:
                     _dirty.set()

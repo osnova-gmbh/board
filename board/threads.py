@@ -200,6 +200,10 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
                 msg.setdefault("principal", senders.internal(msg))
+                received = time.time()
+                msg.update(requestedAt=received, receivedAt=received, enqueuedAt=received,
+                           requestedBy=msg["principal"], entryChannel="board",
+                           lifecycleEpisode=(current or {}).get("episodeId") or tid)
                 if on_admit:
                     on_admit()
                 if expected_wait is not None and current:
@@ -222,6 +226,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
             status.reopen_lifecycle(t)
+            msg["lifecycleEpisode"] = t["episodeId"]
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
         waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
                    or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
@@ -600,14 +605,16 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             th.pop("size", None)
             th["sizeEstimate"] = estimate_size(first)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
-               **{field: th[field] for field in ("requestedAt", "receivedAt", "requestedBy", "entryChannel")},
+               **{field: th[field] for field in ("requestedAt", "receivedAt", "requestedBy", "entryChannel",
+                                                "dispatchedBy", "scheduledVia", "sourceMessageIds", "requestMessageId") if field in th},
+               "lifecycleEpisode": th.get("episodeId") or tid,
                "principal": "board", **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
-            th["scheduledAt"] = received
+            th["scheduledAt"] = msg["scheduledAt"] = received
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
         else:
-            th["enqueuedAt"] = received
+            th["enqueuedAt"] = msg["enqueuedAt"] = received
         store.state["messages"].append(msg)
         if th.get("kind") not in ("review", "probe"):
             from . import measurements

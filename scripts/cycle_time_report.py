@@ -17,8 +17,19 @@ def main() -> None:
     parser.add_argument("--data", type=Path, required=True, help="directory containing the snapshot")
     parser.add_argument("--from", dest="since", help="inclusive request timestamp in ISO 8601")
     parser.add_argument("--to", help="exclusive request timestamp in ISO 8601")
+    parser.add_argument("--as-of", help="last occurrence included, in ISO 8601")
+    parser.add_argument("--endpoint", help="cycle stage to include")
+    parser.add_argument("--tier-source", choices=("requested", "served"))
+    for field in ("tier", "size", "engine", "model", "effort", "where", "kind", "outcome"):
+        parser.add_argument(f"--{field}", action="append", help=f"filter by {field} (repeatable)")
+    parser.add_argument("--reconcile", action="store_true", help="report evidence coverage and timestamp conflicts")
     args = parser.parse_args()
-    query = {key: [value] for key, value in (("from", args.since), ("to", args.to)) if value is not None}
+    query = {key: [value] for key, value in (("from", args.since), ("to", args.to), ("asOf", args.as_of),
+                                            ("endpoint", args.endpoint), ("tierSource", args.tier_source),
+                                            ("reconcile", "true" if args.reconcile else None)) if value is not None}
+    for field in ("tier", "size", "engine", "model", "effort", "where", "kind", "outcome"):
+        if values := getattr(args, field):
+            query[field] = values
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         # Board's shared modules initialize their configured data directory on import.

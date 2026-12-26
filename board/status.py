@@ -1,11 +1,10 @@
 """Where a thread stands: whether a message is still its latest turn, moving it to "needs you", its original task,
 its fallback buttons."""
-import datetime as dt
-import math
 import re
 import time
 from typing import Any, cast
 from . import brakes, holds, store, textrules
+from .db import occurrence_time as lifecycle_timestamp
 from .shapes import Thread, Message, Option
 
 def read_only_probe(t: Thread) -> bool:
@@ -331,25 +330,12 @@ def bind_pr(
     t["pr"] = rec
     if is_verified:
         times = pr_times or {}
-        _lifecycle_pr(t, ref, effective_state, created=times.get("createdAt"), merged=merged_at,
-                      closed=times.get("closedAt"), updated=times.get("updatedAt"), observed=now_iso)
+        _lifecycle_pr(t, ref, effective_state, times=times, merged=merged_at, head=eff_head, observed=time.time())
     return rec
 
 
 _ORCH_POINTS = {"card-answered", "continue", "discarded-on-user-words", "message-sent", "start-when-changed",
                 "start-when-discarded", "start-when-met", "thread-created", "wait-set"}
-
-
-def lifecycle_timestamp(value: Any) -> float | None:
-    if isinstance(value, str):
-        try:
-            stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return stamp.timestamp() if stamp.tzinfo else None
-        except (ValueError, OverflowError):
-            return None
-    if type(value) in (float, int) and 0 < value < math.inf:
-        return float(value)
-    return None
 
 
 def lifecycle_decision_source(entry: dict[str, Any]) -> str | None:
@@ -361,16 +347,20 @@ def lifecycle_decision_source(entry: dict[str, Any]) -> str | None:
     return None
 
 
-def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, created: Any, merged: Any,
-                  closed: Any, updated: Any, observed: str) -> None:
+def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[str, Any], merged: Any,
+                  head: str, observed: float) -> None:
     """Store verified PR evidence by identity. Poll time is kept separate from occurrence time."""
     prs = thread.setdefault("lifecyclePrs", {})
     previous = prs.get(ref, {})
-    record = dict(previous)
-    if (created_at := lifecycle_timestamp(created)) is not None:
+    record = dict(previous) if previous else {"episodeId": thread.get("episodeId") or thread.get("id"), "origin": "verified"}
+    if head:
+        record["head"] = head
+    if (created_at := lifecycle_timestamp(times.get("createdAt"))) is not None:
         record["createdAt"] = created_at
-    merged_at, closed_at = lifecycle_timestamp(merged), lifecycle_timestamp(closed)
-    revision = lifecycle_timestamp(updated) or merged_at or closed_at
+        start = lifecycle_timestamp(thread.get("firstStartedAt"))
+        record["relationship"] = "preexisting" if start is not None and created_at < start else "linked"
+    merged_at, closed_at = lifecycle_timestamp(merged), lifecycle_timestamp(times.get("closedAt"))
+    revision = lifecycle_timestamp(times.get("updatedAt")) or merged_at or closed_at
     old_revision = previous.get("eventAt")
     fresh = old_revision is None or (revision is not None and revision >= old_revision)
     old_state = previous.get("state")
@@ -383,8 +373,13 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, created: Any,
             record["mergedAt"] = merged_at
         if state == "CLOSED" and closed_at is not None and fresh:
             record["closedAt"] = closed_at
+            record["closedTimes"] = sorted(set(previous.get("closedTimes", [])) | {closed_at})
         elif state in ("OPEN", "MERGED"):
             record.pop("closedAt", None)
+            if old_state == "CLOSED" and state == "OPEN":
+                record["reopenObservedAt"] = observed
+                if (reopened := lifecycle_timestamp(times.get("reopenedAt"))) is not None:
+                    record["reopenedTimes"] = sorted(set(previous.get("reopenedTimes", [])) | {reopened})
     if record != previous or ref not in prs:
         record["observedAt"] = observed
         prs[ref] = record
@@ -400,6 +395,8 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, created: Any,
     latest = max(prs.values(), key=lambda p: p.get("createdAt", 0)) if len(prs) == 1 or all(dates) else None
     thread.pop("mergedAt", None)
     thread.pop("prClosedAt", None)
+    if merged_times := [p["mergedAt"] for p in prs.values() if "mergedAt" in p]:
+        thread["firstMergedAt"] = min(merged_times)
     if latest and latest.get("state") == "MERGED":
         thread["outcome"] = "merged"
         if "mergedAt" in latest:
@@ -411,6 +408,8 @@ def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, created: Any,
 
 
 def reopen_lifecycle(thread: dict[str, Any]) -> None:
+    thread["lifecycleReopenedAt"] = time.time()
+    thread.pop("acceptedAt", None)
     if thread.get("outcome") in ("closed", "rejected"):
         thread["outcome"] = "open"
         thread.pop("closedAt", None)

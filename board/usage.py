@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import config, engines, generations, pricing, store
+from .db import SqliteBoardStore
 from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
@@ -287,7 +288,7 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
     recorded as they are, also when empty (missing() then names them), never filled in from the thread's settings."""
     def go():
         cwd = str(t.get("cwd") or "")
-        row = {"ev": "start", "run": run_id, "thread": tid, "at": started_at if started_at is not None else now_s(),
+        row: dict[str, Any] = {"ev": "start", "run": run_id, "thread": tid, "at": started_at if started_at is not None else now_s(),
                "engine": engine or engine_of(t),
                "model": model if model is not None else model_of(t),
                "effort": effort if effort is not None else effort_of(t),
@@ -295,11 +296,13 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                "kind": kind or kind_of(tid, t)}
         if t.get("uuid"):
             row["threadUuid"] = t["uuid"]
+        if t.get("id") and t["id"] != tid:
+            row["threadDisplayId"] = t["id"]
         if service_tier:
             row["service_tier"] = service_tier
         if t.get("reviewOf"):
             row["budget_thread"] = t["reviewOf"]
-        row.update(episodeId=t.get("episodeId", tid), size=t.get("size") or t.get("sizeEstimate"),
+        row.update(episodeId=t.get("episodeId") or t.get("id") or tid, size=t.get("size") or t.get("sizeEstimate"),
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
@@ -313,7 +316,22 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
         if gone:
             row["missing"] = gone
         _append([row])
+        _safe(lambda: _record_run_lifecycle(row, "process-started", row["at"]))
     _safe(go)
+
+
+def _record_run_lifecycle(facts: dict[str, Any], kind: str, at: float, *, outcome: str | None = None) -> None:
+    if not facts.get("threadUuid"):
+        return
+    repository = store.board_store()
+    if isinstance(repository, SqliteBoardStore):
+        repository.lifecycle_run(facts, kind, at, outcome=outcome)
+
+
+def record_first_activity(run_id: str) -> None:
+    with _lock:
+        facts = _active.get(run_id, {}).copy()
+    _safe(lambda: _record_run_lifecycle(facts, "first-model-activity", now_s()))
 
 
 def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "", call_id: str | None = None) -> str:
@@ -877,6 +895,7 @@ def _audit_end(run_id: str, msg: dict[str, Any], row: dict[str, Any]) -> None:
         "duration_ms": max(0, round((row["end"] - start) * 1000)) if start is not None else None,
     }
     store.board_store().event(tid, "peer:" + tid, "run.finished", run_id, str(msg.get("id") or run_id), ext)
+    _record_run_lifecycle(facts, "ended", row["end"], outcome=row["outcome"])
 
 
 def _wake_stats() -> None:

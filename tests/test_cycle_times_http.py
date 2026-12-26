@@ -18,6 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 class LifecycleDispatch(DecisionAdmission):
     ratio = 0
 
+    def lifecycle_events(self, thread):
+        return self.evaluate('''
+from pathlib import Path
+from board.db import SqliteBoardStore
+_, events, _ = SqliteBoardStore.lifecycle_snapshot(Path(sys.argv[2]))
+print(json.dumps([e for e in events if e["display_id"] == sys.argv[3]]))
+''', str(self.data / "board.db"), thread)
+
     def test_scheduled_release_rejection_and_decisions_persist(self):
         orch = self.caller("ORCH")
         work = self.enterContext(scratch_dir("lifecycle-work-"))
@@ -48,17 +56,39 @@ class LifecycleDispatch(DecisionAdmission):
         self.assertLessEqual(started["enqueuedAt"], started["firstStartedAt"])
         [run] = [r for r in self.records(self.data / "usage.jsonl") if r.get("thread") == tid and r["ev"] == "start"]
         self.assertEqual((run["at"], run["threadUuid"]), (started["firstStartedAt"], started["uuid"]))
+        events = {e["kind"]: e for e in self.lifecycle_events(tid)}
+        for kind, at in (("requested", pending["requestedAt"]), ("received", pending["receivedAt"]),
+                         ("scheduled", pending["scheduledAt"]), ("released", started["enqueuedAt"]),
+                         ("enqueued", started["enqueuedAt"]), ("process-started", run["at"])):
+            self.assertEqual(events[kind]["occurred_at"], at)
+            self.assertEqual(events[kind]["thread_id"], started["uuid"])
+            self.assertEqual(events[kind]["message_id"], run["msg"])
+        self.assertEqual(events["process-started"]["run_id"], run["run"])
+        self.assertEqual(events["process-started"]["episode_id"], tid)
+        activity = self.until(lambda: self.lifecycle_events(tid),
+                              lambda rows: any(e["kind"] == "first-model-activity" for e in rows))
+        [first_activity] = [e for e in activity if e["kind"] == "first-model-activity"]
+        self.assertEqual(first_activity["run_id"], run["run"])
+        self.assertLessEqual(run["at"], first_activity["occurred_at"])
         dropped = saved[rejected]
         self.assertEqual((dropped["outcome"], dropped["rejectedAt"]), ("rejected", dropped["closedAt"]))
         self.assertLess(dropped["receivedAt"], dropped["rejectedAt"])
         self.assertNotIn("firstStartedAt", dropped)
+        self.assertEqual({e["kind"]: e["occurred_at"] for e in self.lifecycle_events(rejected)}["rejected"], dropped["rejectedAt"])
 
         result = self.command(op="decide", thread="T5", message="previous-answer")
         self.addCleanup(self.request, "/api/stop", {"thread": "T5"})
         self.assertEqual(result["decision"], "continue")
         engine = self.snapshot()["threads"]["T5"]["decisionPoints"]
         [entry] = [r for r in self.decisions() if r.get("thread") == "T5" and r.get("pointId")]
-        self.assertEqual(engine, {entry["id"]: {"at": entry["at"], "source": "engine", "decision": "continue"}})
+        [point_id] = engine
+        self.assertEqual(point_id, entry["id"])
+        self.assertEqual({key: engine[point_id][key] for key in ("at", "source", "decision")},
+                         {"at": entry["at"], "source": "engine", "decision": "continue"})
+        points = {e["kind"]: e for e in self.lifecycle_events("T5") if e["decision_id"] == point_id}
+        self.assertEqual(set(points), {"decision-requested", "decided", "decision-applied"})
+        self.assertLessEqual(points["decision-requested"]["occurred_at"], points["decided"]["occurred_at"])
+        self.assertLessEqual(points["decided"]["occurred_at"], points["decision-applied"]["occurred_at"])
 
     def test_authenticated_request_channels_persist(self):
         work = self.enterContext(scratch_dir("lifecycle-work-"))
@@ -121,10 +151,12 @@ print(json.dumps(t))''', json.dumps(first))
         runs = [
             {"ev": "start", "run": "one", "thread": "T5", "engine": "codex", "session": "same",
              "service_tier": "ultrafast", "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 120},
-            {"ev": "end", "run": "one", "end": BASE + 240, "tokens": 1000, "outcome": "answered"},
+            {"ev": "end", "run": "one", "end": BASE + 240, "tokens": 1000, "outcome": "answered",
+             "use": {"model": {"in": 900, "cw": 0, "out": 100, "cr": 1000, "re": 40}}},
             {"ev": "start", "run": "two", "thread": "T5", "engine": "codex", "session": "same",
              "service_tier": "ultrafast", "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 180},
-            {"ev": "end", "run": "two", "end": BASE + 360, "tokens": 4000, "cum": True, "outcome": "failed"},
+            {"ev": "end", "run": "two", "end": BASE + 360, "tokens": 4000, "cum": True, "outcome": "failed",
+             "use": {"model": {"in": 3700, "cw": 0, "out": 300, "cr": 3000, "re": 90}}},
             {"ev": "start", "run": "three", "thread": "T6", "service_tier": "priority",
              "size": "medium", "sizeSource": "triage", "kind": "work", "at": BASE + 300},
             {"ev": "start", "run": "four", "thread": "T7", "kind": "work", "at": BASE + 300},
@@ -154,7 +186,9 @@ print(json.dumps(t))''', json.dumps(first))
         }
         for name, (n, unreported, median, p90) in stages.items():
             self.assertEqual(report["stages"][name], {"n": n, "unreported": unreported, "invalid": 0,
-                                                      "median": median, "p90": p90, "status": "measured"})
+                                                      "median": median, "p90": p90, "status": "measured",
+                                                      "pending": 0, "censored": 0, "missing": unreported,
+                                                      "sufficientForDistribution": n > 1})
         groups = {(g["serviceTier"], g["complexity"]): g for g in report["groups"]}
         self.assertEqual(set(groups), {("ultrafast", "medium"), ("priority", "medium"), ("unreported", "unreported")})
         ultra = groups["ultrafast", "medium"]
@@ -163,11 +197,19 @@ print(json.dumps(t))''', json.dumps(first))
         self.assertEqual((burn["starts"], burn["threads"], burn["tokens"], burn["activeMinutes"], burn["wallMinutes"]),
                          (2, 1, 4000, 5, 4))
         self.assertEqual((burn["pooledTokensPerMinute"], burn["pooledMinutesPerMillionTokens"]), (800, 1250))
+        self.assertEqual((burn["parallelThroughputTokensPerMinute"], burn["parallelThroughputMinutesPerMillionTokens"]),
+                         (1000, 1000))
         self.assertEqual(burn["outcomes"], {"answered": 1, "failed": 1})
         self.assertEqual(burn["tokensPerMinute"]["median"], 750)
         self.assertEqual(burn["tokensPerMinute"]["p90"], 1000)
         self.assertEqual(burn["minutesPerMillionTokens"]["median"], 1500)
         self.assertEqual(burn["minutesPerMillionTokens"]["p90"], 2000)
+        self.assertEqual((burn["measuredRuns"], burn["measuredThreads"], burn["completions"]), (2, 1, 2))
+        self.assertEqual({key: stats["tokens"] for key, stats in burn["components"].items()},
+                         {"freshInput": 3700, "cacheWrites": 0, "output": 300, "cacheReads": 3000, "reasoning": 90})
+        combined = burn["includingCacheReads"]
+        self.assertEqual((combined["tokens"], combined["pooledTokensPerMinute"]), (7000, 1400))
+        self.assertAlmostEqual(combined["pooledMinutesPerMillionTokens"], 5_000_000 / 7_000)
         missing = groups["priority", "medium"]["burn"]["tokensPerMinute"]
         self.assertEqual(missing, {"status": "not measured", "n": 0, "unreported": 1, "median": None,
                                    "p90": None, "invalid": 0})
@@ -182,3 +224,35 @@ print(json.dumps(t))''', json.dumps(first))
         self.assertEqual(subset["threads"], 1)
         self.assertEqual(subset["outcomes"], {"rejected": 1})
         self.request(REPORT + "?from=yesterday", expected=400)
+
+        bounded = json.loads(self.request(REPORT + "?asOf=2026-01-01T00%3A05%3A00Z&endpoint=endToEnd")[1])
+        self.assertEqual(set(bounded["stages"]), {"endToEnd"})
+        self.assertEqual(bounded["stages"]["endToEnd"]["censored"], 2)
+        empty = json.loads(self.request(REPORT + "?tier=normal&size=hierarchical")[1])
+        [group] = empty["groups"]
+        self.assertEqual((group["serviceTier"], group["complexity"], group["burn"]["starts"]), ("normal", "hierarchical", 0))
+        self.assertIsNone(group["burn"]["tokensPerMinute"]["p90"])
+
+        recon = [sys.executable, "-I", str(ROOT / "scripts/cycle_time_report.py"), "--data", str(self.data), "--reconcile"]
+        once = subprocess.check_output(recon, env=self.env, timeout=30, text=True)
+        twice = subprocess.check_output(recon, env=self.env, timeout=30, text=True)
+        self.assertEqual(once, twice)
+        self.assertEqual(json.loads(once)["reconciliation"]["runStarts"], 5)
+        self.assertEqual({p: p.read_bytes() for p in paths}, before)
+
+    def test_saved_local_launch_tier_separates_mixed_cycles_from_run_burn(self):
+        run = "0123abcd"
+        cfg = self.data / "runs" / f"T5-{run}" / "run.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"tier": "priority"}), encoding="utf-8")
+        with (self.data / "usage.jsonl").open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps({"ev": "start", "run": run, "thread": "T5", "kind": "work", "engine": "codex",
+                                     "where": "local", "size": "medium", "sizeSource": "triage", "at": BASE + 420}) + "\n")
+        report = json.loads(self.request("/api/stats/cycles")[1])
+        groups = {g["serviceTier"]: g for g in report["groups"]}
+        self.assertEqual(groups["mixed"]["stages"]["endToEnd"]["median"], 12)
+        self.assertEqual(groups["mixed"]["burn"]["starts"], 0)
+        self.assertEqual(groups["priority"]["burn"]["starts"], 2)
+        self.assertEqual(groups["ultrafast"]["burn"]["measuredRuns"], 2)
+        served = json.loads(self.request(REPORT + "?tierSource=served")[1])
+        self.assertEqual({g["serviceTier"] for g in served["groups"]}, {"unreported"})

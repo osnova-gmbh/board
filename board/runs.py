@@ -1460,6 +1460,7 @@ def _read_run(
 ) -> None:
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
+    activity_recorded = False
     call_id = call_kind = ""
     helper_calls: dict[str, dict[str, Any]] = {}
     run_id, told = usage.run_id_of(log_path), False
@@ -1587,6 +1588,9 @@ def _read_run(
                     cloud_driver.check_step(tid, store.state["threads"][tid], msg, e.command)
         parts = [e for e in events.read(ev) if e.kind in ("say", "work", "think")]     # what the agent said and did
         if parts:
+            if not quiet and not activity_recorded:
+                usage.record_first_activity(run_id)
+                activity_recorded = True
             replies: list[tuple[str, str]] = []
             nudges: list[tuple[str, int, str]] = []
             for e in parts:
