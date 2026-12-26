@@ -1465,8 +1465,8 @@ def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, 
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
     thread = entry.get("thread")
-    from . import lifecycle
-    point_source = lifecycle.decision_source(entry)
+    from .status import lifecycle_decision_source
+    point_source = lifecycle_decision_source(entry)
     if point_source:
         entry.setdefault("pointId", entry.get("id") or uuid.uuid4().hex)
     if entry.get("decision") in ("continue", "approve", "answer", "review", "ask-user", "complete", "park", "pause", "spawn"):

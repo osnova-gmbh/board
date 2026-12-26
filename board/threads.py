@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, engines, events, grants, holds, lifecycle, orders, runs, senders, startwhen, status, store, textrules
+from . import agents, config, engines, events, grants, holds, orders, runs, senders, startwhen, status, store, textrules
 from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
@@ -221,7 +221,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
         if flags.get("reviewFix") and t.get("status") == "done":
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
-            lifecycle.reopen(t)
+            status.reopen_lifecycle(t)
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
         waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
                    or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))

@@ -24,7 +24,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cloudend
 from . import federation_guard
-from . import cycle, lifecycle, measurements, scorecard, statscache, threadcontrol
+from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
@@ -1150,7 +1150,7 @@ class H(BaseHTTPRequestHandler):
                 cycle.close(tid, t, acceptance or ("relay" if actor else "manual"), bool(acceptance), actor=actor)
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
-                lifecycle.reopen(t)
+                status.reopen_lifecycle(t)
                 t["reopenedAt"] = store.now()
                 scratch.restore(t)
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
@@ -1223,7 +1223,7 @@ class H(BaseHTTPRequestHandler):
                 with store.lock:
                     ids = (intake.running() or {}).get("msgs") or []
                     original = next((m for m in store.state["messages"] if len(ids) == 1 and m.get("id") == ids[0]), None)
-                    if original and (original_at := lifecycle.timestamp(original.get("requestedAt") or original.get("at"))):
+                    if original and (original_at := status.lifecycle_timestamp(original.get("requestedAt") or original.get("at"))):
                         request.update(requestedAt=original_at, requestedBy=original.get("requestedBy") or original.get("principal") or "unreported",
                                        requestMessageId=original["id"], dispatchedBy=actor)
         if scheduled:
@@ -2598,7 +2598,7 @@ class H(BaseHTTPRequestHandler):
                     t.pop("escalated", None)
                     if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
                         t["episodeId"] = uuid.uuid4().hex
-                        lifecycle.reopen(t)
+                        status.reopen_lifecycle(t)
                         measurements.emit("created", thread=tid, episodeId=t["episodeId"])
                     if msg["principal"] == "user" and not msg.get("review"):
                         t.update(complete=False, claimsDone=False)

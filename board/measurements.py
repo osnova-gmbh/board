@@ -12,7 +12,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-from . import generations, lifecycle, pricing, quality
+from . import generations, pricing, quality
 
 Row = dict[str, Any]
 DAY = 86400
@@ -319,6 +319,7 @@ _CYCLE_STAGES = {
     "lastPrToOutcome": ("lastPrAt", "terminalAt"),
     "endToEnd": ("requestedAt", "terminalAt"),
 }
+_CYCLE_TIERS = ("ultrafast", "priority", "normal")
 
 
 def _distribution(values: list[float], total: int, *, invalid: int = 0) -> Row:
@@ -328,12 +329,14 @@ def _distribution(values: list[float], total: int, *, invalid: int = 0) -> Row:
 
 
 def _cycle_stages(threads: list[Row]) -> dict[str, Row]:
+    from .status import lifecycle_timestamp
+
     result = {}
     for name, (start, end) in _CYCLE_STAGES.items():
         values = []
         invalid = 0
         for t in threads:
-            a, b = lifecycle.timestamp(t.get(start)), lifecycle.timestamp(t.get(end))
+            a, b = lifecycle_timestamp(t.get(start)), lifecycle_timestamp(t.get(end))
             if a is not None and b is not None:
                 if b < a:
                     invalid += 1
@@ -373,9 +376,11 @@ def _cycle_outcome(thread: Row) -> tuple[str, Any]:
 
 
 def _run_burn(runs: list[Row], own: dict[str, tuple[float | None, Any]]) -> Row:
+    from .status import lifecycle_timestamp
+
     observed = []
     for run in runs:
-        start, end = lifecycle.timestamp(run.get("at")), lifecycle.timestamp(run.get("end"))
+        start, end = lifecycle_timestamp(run.get("at")), lifecycle_timestamp(run.get("end"))
         tokens, _ = own[run["runId"]]
         if start is not None and end is not None and start < end and tokens is not None and number(tokens):
             observed.append((start, end, tokens, run.get("outcome") or "unreported"))
@@ -401,12 +406,13 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
     """
     from . import store, threads, usage
     from .db import SqliteBoardStore
+    from .status import lifecycle_decision_source, lifecycle_timestamp
 
     query = query or {}
     bounds = []
     for key in ("from", "to"):
         raw = query.get(key, [])
-        at = lifecycle.timestamp(raw[0]) if len(raw) == 1 else None
+        at = lifecycle_timestamp(raw[0]) if len(raw) == 1 else None
         if key in query and at is None:
             raise ValueError(f"{key} must be an ISO 8601 timestamp with a time zone")
         bounds.append(at)
@@ -421,7 +427,7 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
         t = json.loads(body)
         if tid == "ORCH" or t.get("kind") in ("review", "probe"):
             continue
-        at = lifecycle.timestamp(t.get("requestedAt"))
+        at = lifecycle_timestamp(t.get("requestedAt"))
         if (lo is not None and (at is None or at < lo)) or (hi is not None and (at is None or at >= hi)):
             continue
         t["outcome"], t["terminalAt"] = _cycle_outcome(t)
@@ -448,7 +454,7 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
         if not t or run.get("kind") != "work" or (run.get("threadUuid") and run["threadUuid"] != t.get("uuid")):
             continue
         tier = run.get("service_tier")
-        tier = tier if tier in lifecycle.TIERS else "unreported"
+        tier = tier if tier in _CYCLE_TIERS else "unreported"
         size = run.get("size")
         size = size if size in threads.SIZES and run.get("sizeSource") == "triage" else "unreported"
         thread_tiers[run_tid].add(tier)
@@ -463,7 +469,7 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None) -> Row:
         thread_groups[tier, size].append(t)
     for index, row in enumerate(_cycle_rows(decision_paths, coverage)):
         decision_tid = row.get("thread")
-        if isinstance(decision_tid, str) and decision_tid in points and lifecycle.decision_source(row) and lifecycle.timestamp(row.get("at")):
+        if isinstance(decision_tid, str) and decision_tid in points and lifecycle_decision_source(row) and lifecycle_timestamp(row.get("at")):
             key = row.get("pointId") or row.get("id") or f"ledger:{index}"
             points[decision_tid].setdefault(key, row)
     decisions: Counter[str] = Counter()
