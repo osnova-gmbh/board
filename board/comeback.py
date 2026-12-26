@@ -1,5 +1,5 @@
 """Engines come back by themselves: while an engine's account is marked out (continuity.mark_out), the board tries one
-tiny read-only call on it every PROBE_MINUTES and once right after a start, and clears the mark when the call works.
+tiny read-only call on it periodically and once right after a start, and clears the mark when the call works.
 
 Before this, only a successful run cleared the mark (continuity.clear), and no run starts on an engine that is out:
 an account that reset before the time its notice named stayed blocked until then (Codex, 19 Dec: reset early, blocked
@@ -18,10 +18,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import agents, continuity, engines, store
+from . import agents, continuity, engines, reset_schedule, store
 
-PROBE_MINUTES = 45                    # between two probes of an engine that is still out (the owner: every 30-60 minutes)
-MIN_MINUTES, MAX_MINUTES = 30, 60
 PROMPT = "Reply with the single word OK."
 LOG = logging.getLogger("board.comeback")
 
@@ -35,14 +33,7 @@ STARTED = time.time()                 # a mark older than this start is probed a
 
 def minutes() -> float:
     """Minutes between probes: the setting, held within 30-60; 0 when the user turned the probe off."""
-    raw = continuity.settings().get("probe_minutes", PROBE_MINUTES)
-    try:
-        m = float(raw)
-    except (TypeError, ValueError):
-        m = PROBE_MINUTES
-    if m <= 0:
-        return 0.0
-    return min(max(m, MIN_MINUTES), MAX_MINUTES)
+    return reset_schedule.probe_minutes(continuity.settings())
 
 
 def _ask(engine: str) -> tuple[str, dict[str, Any]]:
@@ -78,12 +69,19 @@ def out_engines(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
 def due(eng: str, mark: dict[str, Any], now_s: float) -> bool:
     """A mark the board found when it started is probed at once; then every minutes() after the last probe, or after
     the engine went out (a mark found while the board runs is not probed right away: the run that set it just failed)."""
-    every = minutes()
+    settings = continuity.settings()
+    every = reset_schedule.probe_minutes(settings)
     if not every:
         return False
     went = continuity._secs(str(mark.get("at") or ""))
     if eng not in _booted and (not went or went < STARTED):
         return True
+    acc = continuity.account(eng)
+    live = reset_schedule.reported_resets((store.state.get("quota") or {}).get(acc) or {})
+    if mark.get("kind") == "limit" and mark.get("when"):
+        live += (continuity._secs(str(mark.get("until") or "")),)
+    if reset_schedule.in_reset_window(acc, now_s, settings=settings, live=live):
+        every = reset_schedule.near_probe_minutes(settings)
     last = continuity._secs(str(mark.get("probedAt") or "")) or went
     return not last or now_s - last >= every * 60
 
