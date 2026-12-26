@@ -14,6 +14,8 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEAD_PID = 2 ** 30 + 91
 
@@ -399,6 +401,143 @@ def test_cloud_observe_recovers_guard_releases_orphan_reconciles_tombstone_and_c
         """,
         extra_env=extra_env,
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="observer fixture uses a POSIX shebang and inherited pipe")
+@pytest.mark.parametrize(("holder", "collector", "tombstone"), [
+    ("user", "worker", False),
+    ("orchestrator", "watchdog", True),
+])
+def test_held_cloud_observe_collects_exact_history_and_defers_followup(
+    tmp_path: pathlib.Path, holder: str, collector: str, tombstone: bool,
+) -> None:
+    data = tmp_path / "data"
+    response = tmp_path / "history.json"
+    client = tmp_path / "codex-exec"
+    client.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import pathlib, sys
+        assert sys.stdin.read() == ""
+        assert sys.argv[1] == "--board-observe"
+        print("board-history-v1" if len(sys.argv) == 2 else pathlib.Path({str(response)!r}).read_text())
+    """), encoding="utf-8")
+    client.chmod(0o755)
+    env = {"BOARD_CODEX_CLOUD": str(client)}
+    settings = {"agents": "codex"}
+    expire_guards = "UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'"
+    report = ("MERGE REQUEST: sample/project#12 " if tombstone else
+              "WINDOWS VERIFY REQUEST: sample/project@feature ") + "1" * 40
+    _run_isolated(data, f"""
+        import json, os, pathlib, sqlite3, time
+        from board import cloudobserve, cloudturns, config, holds, runs, store, watchdog
+
+        stdin_read, stdin_write = os.pipe()
+        os.dup2(stdin_read, 0)
+        os.close(stdin_read)
+        # Retain the pipe writer so an observer inheriting stdin waits indefinitely.
+        tid = "T_HELD"
+        worktree = config.DATA / "missing-worktree"
+        t = store.state["threads"][tid] = dict(id=tid, driver="board", cloud=True, cloudProvider="codex",
+            engine="codex", run="idle", runId="run-held", status="need", cwd=str(worktree),
+            cloudSid="native", title="held cloud recovery")
+        msg = dict(id="original", thread=tid, state="queued", text="Finish the outstanding work",
+                   principal="user", at="2020-01-01T00:00:00Z")
+        queued = dict(msg, id="next", text="A different instruction")
+        store.state["messages"].extend([msg, queued])
+        holds.put(tid, t, "wait for release", {holder!r}, stop={not tombstone!r})
+        hold_fields = {{key: t[key] for key in ("hold", "options", "needs", "status")}}
+        path = cloudturns.claim(dict(thread=tid, message="original", run="run-held", session="native",
+                                     request_guard=str(cloudturns.guard(tid))))
+        cloudturns.receipt(path, client_message="exact-client", watcher_pid={DEAD_PID})
+        if {tombstone!r}:
+            cloudturns.completed(path)
+
+        def sweep():
+            if {collector!r} == "worker":
+                assert cloudobserve._busy.acquire(False)
+                cloudobserve.worker()
+            else:
+                watchdog.check_cloud_observe()
+
+        def history(session, client_id, status):
+            pathlib.Path({str(response)!r}).write_text(json.dumps({{
+                "session": session, "history": [{{
+                    "turn": {{"id": "turn", "status": status}},
+                    "items": [
+                        {{"turnId": "turn", "item": {{"type": "userMessage", "clientId": client_id, "text": msg["text"]}}}},
+                        {{"turnId": "turn", "item": {{"type": "agentMessage", "phase": "final_answer", "text": {report!r}}}}},
+                    ],
+                }}],
+            }}), encoding="utf-8")
+            sweep()
+
+        for session, client_id, status in [("native", "other", "completed"),
+                                            ("other", "exact-client", "completed"),
+                                            ("native", "exact-client", "inProgress")]:
+            history(session, client_id, status)
+            assert msg["state"] == "queued", msg
+            assert cloudturns.has_guard(tid) == {not tombstone!r}
+        history("native", "exact-client", "completed")
+        assert msg["state"] == "answered" and msg["observedRun"] == "run-held", msg
+        assert cloudturns.collected_receipt(tid, "original")["status"] == "completed"
+        assert not cloudturns.has_guard(tid)
+        for key, value in hold_fields.items():
+            assert t[key] == value, t
+        assert t["cloudObservedPending"] == msg["id"]
+        assert not msg.get("winVerifyAsked") and not msg.get("mergeAsked") and not msg.get("summarizing")
+        runs.start_run(tid, queued)
+        assert not runs.stranded(time.time() + 60)
+        assert queued["state"] == "queued" and tid not in store.procs
+
+        if not {tombstone!r}:
+            for other, session, status in [("no-session", "", "unknown"), ("refused", "native", "refused-active")]:
+                row = store.state["threads"][other] = dict(t, id=other, runId=other, cloudSid=session)
+                row.pop("cloudObservedPending")
+                item = dict(queued, thread=other, id=other, remoteWait=time.time())
+                store.state["messages"].append(item)
+                guard = cloudturns.claim(dict(thread=other, run=other, session=session, message=other,
+                    request_guard=str(cloudturns.guard(other))))
+                cloudturns.receipt(guard, status=status, watcher_pid={DEAD_PID})
+            with sqlite3.connect(config.DATA / "board.db") as db:
+                db.execute({expire_guards!r})
+            sweep()
+            assert cloudturns.has_guard("no-session") and cloudturns.has_guard("refused")
+            assert item["state"] == "queued" and item["remoteWait"]
+        store.flush()
+        os.close(stdin_write)
+    """, extra_env=env, settings=settings, timeout=25)
+
+    _run_isolated(data, f"""
+        import pathlib, time
+        from board import config, holds, store, watchdog
+        tid = "T_HELD"
+        t = store.state["threads"][tid]
+        msg = next(m for m in store.state["messages"] if m["id"] == "original")
+        watchdog.check_cloud_observe(exe="")
+        assert t["cloudObservedPending"] == msg["id"]
+        assert not msg.get("winVerifyAsked") and not msg.get("mergeAsked")
+        with store.lock:
+            holds.lift(t, {holder!r})
+            # Keep the real test follow-up receipt from starting an unrelated cloud run.
+            t["startWhen"] = {{"kind": "test", "state": "waiting"}}
+        for _ in range(3):
+            watchdog.check_cloud_observe(exe="")
+        assert "cloudObservedPending" not in t
+        marker = {"'mergeAsked'" if tombstone else "'winVerifyAsked'"}
+        assert msg[marker] is True, msg
+        receipt = config.DATA / "win-verify" / f"{{tid}}.jsonl"
+        deadline = time.monotonic() + 5.0
+        if {tombstone!r}:
+            while not t.get("mergeRefusals") and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert len(t["mergeRefusals"]) == 1, t
+        else:
+            while not t.get("winVerify") and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert len(receipt.read_text(encoding="utf-8").splitlines()) == 1
+        store.flush()
+        assert next(m for m in store.board_store().read_state()["messages"] if m["id"] == "original")[marker]
+    """, settings=settings)
 
 
 def test_delivery_receipts_replays_pending_inbox_runs_backfill_and_clears_orphan_remote_wait(tmp_path: pathlib.Path) -> None:

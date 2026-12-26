@@ -359,9 +359,9 @@ def main() -> None:
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
                                   {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
                                  + [dict(o, rec=False) for o in (_t.get("options") or [])])[:textrules.MAX_BUTTONS]
-        for _tid in list(store.state["threads"]):
+        for _tid, _t in store.state["threads"].items():
             _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
-            if _last and not _last.get("subtitle"):
+            if _last and not _last.get("subtitle") and _last.get("id") != _t.get("cloudObservedPending"):
                 pending_summaries.append(_last)
         # a restart never takes buttons away. a waiting thread without any gets them back from its last answer:
         # after a review "fix the findings", otherwise the agent's own next steps, and at least "continue".

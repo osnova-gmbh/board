@@ -10,7 +10,15 @@ The observer calls only `thread/turns/list` and `thread/items/list` using the su
 latest five turns and at most 50 recent items per turn. It never uses exec resume to inspect state.
 It accepts one terminal final answer bound to the saved session and exact turn ID, or to the client message
 ID when acknowledgement was lost. Board persists the recovered answer before retiring the submission guard.
-User holds, stopped messages, changed runs and closed threads stay untouched.
+History probes use closed stdin and can run from Board's folder if the original worktree is missing.
+
+On a user or orchestrator hold, Board can save a completed answer with an exact session and turn or
+client-message match for the current run. It preserves the hold, its controls and the queued instructions.
+Queued native Codex Cloud turns stay queued until the hold is lifted.
+Prompt-text similarity and older receipts without a turn or client-message ID cannot recover a held answer.
+The observer leaves unknown and refused requests guarded while held. Windows verification and merge handling
+for an answer collected on hold are deferred until release. Closed threads, proposed work and messages
+explicitly stopped by the user remain outside recovery.
 
 ## Active-turn refusals and delivery
 
