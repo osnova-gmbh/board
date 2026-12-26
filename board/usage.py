@@ -308,8 +308,8 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
             row["budget_thread"] = t["reviewOf"]
         if row["engine"] == engines.CODEX:
             row["requestedModel"] = row["model"]
-            if serviceTier in pricing.TIERS:
-                row["serviceTier"] = serviceTier
+            # The requested tier; "normal" when the launch sends none (a cloud launch has no tier to send).
+            row["serviceTier"] = serviceTier if serviceTier in pricing.TIERS else "normal"
         row.update(episodeId=t.get("episodeId") or t.get("id") or tid, size=t.get("size") or t.get("sizeEstimate"),
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
