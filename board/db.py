@@ -801,7 +801,11 @@ class SqliteBoardStore:
                 if tid not in ids:
                     ids[tid] = thread_ids.identity(threads[tid].get("uuid"))
             for tid, item in changed.items():
-                self._put_thread(con, tid, item, ids, lifecycle_before=before.get(tid))
+                self._put_thread(con, tid, item, ids)
+                previous = before.get(tid) or {}
+                lifecycle_fields = ("lifecyclePrs", "decisionPoints", "closedAt", "lifecycleReopenedAt")
+                if any(item.get(k) and item[k] != previous.get(k) for k in lifecycle_fields):
+                    self._lifecycle_thread(con, ids[tid], tid, item)
 
             for table, rid, seq, item, tid, body in updates:
                 tid = ids.get(tid) if tid is not None else None
@@ -865,7 +869,7 @@ class SqliteBoardStore:
                 )
             con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
-    def _put_thread(self, con, code, item, ids, *, force=False, lifecycle_before=None):
+    def _put_thread(self, con, code, item, ids, *, force=False):
         uid = ids[code]
         if item.get("uuid", uid) != uid or item.get("displayId", code) != code:
             raise ValueError("Thread identity mismatch")
@@ -874,10 +878,6 @@ class SqliteBoardStore:
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
                     (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
-        lifecycle_fields = ("lifecyclePrs", "decisionPoints", "closedAt", "lifecycleReopenedAt")
-        previous = lifecycle_before or {}
-        if any(item.get(k) and item[k] != previous.get(k) for k in lifecycle_fields):
-            self._lifecycle_thread(con, uid, code, item)
 
     @staticmethod
     def _insert_lifecycle(con, source, uid, code, episode, kind, at, *, observed=None, message=None, run=None,
