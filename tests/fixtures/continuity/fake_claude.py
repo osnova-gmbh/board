@@ -52,6 +52,44 @@ import sys
 import time
 import uuid
 
+
+def append_line(path, line):
+    """Adds one line to a file several fake processes share. A plain open("a") + write is not one atomic step: on
+    Windows the append is a seek and a write, so two processes lose or tear each other's lines, and a line over the
+    buffer size is written in pieces anywhere. Here the processes take turns (a lock file made exclusively) and the
+    whole line goes out in one write."""
+    path = pathlib.Path(path)
+    lock = path.with_name(path.name + ".lock")
+    data = (line.rstrip("\n") + "\n").encode("utf-8")
+    end = time.time() + 20
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 10:       # left by a process that died holding it
+                    lock.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.time() > end:
+                break
+            time.sleep(0.005)
+        except OSError:
+            time.sleep(0.005)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0))
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 CTL = pathlib.Path(os.environ.get("FAKE_CLAUDE_CTL") or "fake-claude.json")
 LOG_CUT = 2000                    # get_run_log's cut of assistant text (Dec 2026: answers end at 2,013-2,049 characters)
@@ -82,9 +120,8 @@ def record(c, kind, text, **extra):
     d = pathlib.Path(c.get("dir") or ".")
     try:
         d.mkdir(parents=True, exist_ok=True)
-        with open(d / "calls.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps({"at": time.time(), "kind": kind, "limited": limited(c), "cwd": os.getcwd(),
-                                "text": text, **extra}, ensure_ascii=False) + "\n")
+        append_line(d / "calls.jsonl", json.dumps({"at": time.time(), "kind": kind, "limited": limited(c),
+                                                   "cwd": os.getcwd(), "text": text, **extra}, ensure_ascii=False))
     except OSError:
         pass
 
@@ -402,12 +439,11 @@ def trigger_answer(c, inp, direct=False):
         made.parent.mkdir(parents=True, exist_ok=True)
         n = int(made.read_text() or 0) + 1 if made.exists() else 1
         made.write_text(str(n))
-        with (made.parent / "triggers.txt").open("a", encoding="utf-8") as f:     # the triggers made, in order
-            f.write(trig + "\n")
+        append_line(made.parent / "triggers.txt", trig)                          # the triggers made, in order
         body = inp.get("body") or {}
-        with (made.parent / "triggers.jsonl").open("a", encoding="utf-8") as f:   # ... as "list" shows them
-            f.write(json.dumps({"id": trig, "name": body.get("name"), "run_once_at": body.get("run_once_at"),
-                                "enabled": body.get("enabled", True)}) + "\n")
+        append_line(made.parent / "triggers.jsonl",                              # ... as "list" shows them
+                    json.dumps({"id": trig, "name": body.get("name"), "run_once_at": body.get("run_once_at"),
+                                "enabled": body.get("enabled", True)}))
         if n <= int(c.get("busy_creates") or 0) or full(c, now):   # the cloud refuses the sandbox: the session never runs
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
@@ -435,8 +471,7 @@ def trigger_answer(c, inp, direct=False):
     if action == "update":
         calls = pathlib.Path(c["dir"]) / "updates.jsonl"
         calls.parent.mkdir(parents=True, exist_ok=True)
-        with calls.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"trigger": inp.get("trigger_id"), "body": inp.get("body")}) + "\n")
+        append_line(calls, json.dumps({"trigger": inp.get("trigger_id"), "body": inp.get("body")}))
         return 200, json.dumps({"trigger": {"id": inp.get("trigger_id"), **(inp.get("body") or {})}}), None
     if action == "list_runs":
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
@@ -608,8 +643,7 @@ def take(c, sid, text):
     """The message goes into the session (cut to "arrive_cut" characters when the control says so)."""
     if c.get("arrive_cut"):
         text = text[:int(c["arrive_cut"])]
-    with open(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps({"at": time.time(), "text": text}, ensure_ascii=False) + "\n")
+    append_line(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", json.dumps({"at": time.time(), "text": text}, ensure_ascii=False))
     if text.startswith("BOARD STOP:"):                    # the board's stop order: the turn ends now
         now = time.time()
         s = load_session(c, sid)

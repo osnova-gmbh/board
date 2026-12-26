@@ -15,8 +15,36 @@ with open(os.environ["FAKE_GH_STATE"], encoding="utf-8") as handle:
 
 
 def log(entry):
-    with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry) + "\n")
+    """One whole line per call, the processes taking turns: a plain append is a seek and a write on Windows, so two
+    calls at once lose or tear each other's lines."""
+    path = os.environ["FAKE_GH_LOG"]
+    lock = path + ".lock"
+    end = time.time() + 20
+    while time.time() < end:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.stat(lock).st_mtime > 10:     # left by a process that died holding it
+                    os.unlink(lock)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.005)
+        except OSError:
+            time.sleep(0.005)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0))
+        try:
+            os.write(fd, (json.dumps(entry) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+    finally:
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
 
 
 def reply(data):

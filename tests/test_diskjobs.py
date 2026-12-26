@@ -3,6 +3,7 @@
 folders and files; no mocks. Nothing outside the temporary folders is ever read or changed.
 Run:  python -I -m pytest tests/test_diskjobs.py
 """
+import itertools
 import os
 import pathlib
 import shutil
@@ -46,17 +47,31 @@ def age(path, days):
             os.utime(p, (t, t))
 
 
+def set_time(path, t):
+    """Sets a file's or a link's own times; where the platform can't touch a link itself (Windows), a link is left."""
+    if os.utime in os.supports_follow_symlinks:
+        os.utime(path, (t, t), follow_symlinks=False)
+    elif not pathlib.Path(path).is_symlink():
+        os.utime(path, (t, t))
+
+
 def age_tree(path, days):
     t = time.time() - days * DAY
     for p in [path, *pathlib.Path(path).rglob("*")]:
-        os.utime(p, (t, t), follow_symlinks=False)
+        set_time(p, t)
 
 
 class Repo:
     """A board folder (a clone) with a remote, one commit pushed, and its own data folder."""
 
+    count = itertools.count()
+
     def __init__(self, name):
-        self.root = TMP / name
+        # A short folder per repo: the test's own name (80+ characters) under the run's temp folder pushed git's object
+        # paths past Windows' 260 characters. The name is kept in a file for whoever looks into a leftover folder.
+        self.root = TMP / f"r{os.getpid()}-{next(Repo.count)}"
+        self.root.mkdir(parents=True)
+        (self.root / "test-name.txt").write_text(name)
         self.remote = self.root / "remote.git"
         self.here = self.root / "board"
         self.data = self.root / "data"
@@ -347,7 +362,7 @@ class OldBackups(unittest.TestCase):
         age_tree(folder, 60)
         link = self.folder / "snap-link"
         link.symlink_to(outside, target_is_directory=True)
-        os.utime(link, (time.time() - 90 * DAY,) * 2, follow_symlinks=False)
+        set_time(link, time.time() - 90 * DAY)
         res = diskjobs.old_backups(self.r.ctx({}), dry=False)
         self.assertFalse(folder.exists())
         self.assertTrue(link.is_symlink() and (outside / "keep.db").is_file())

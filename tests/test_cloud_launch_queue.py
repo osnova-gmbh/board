@@ -279,7 +279,7 @@ class QueuedRunIsWaiting(unittest.TestCase):
         saved = (runs.STALL_QUIET, runs.WATCH_EVERY, runs.SLOT_MARGIN, runs.GIVE_UP)
         self.addCleanup(lambda: (setattr(runs, "STALL_QUIET", saved[0]), setattr(runs, "WATCH_EVERY", saved[1]),
                                  setattr(runs, "SLOT_MARGIN", saved[2]), setattr(runs, "GIVE_UP", saved[3])))
-        runs.STALL_QUIET, runs.WATCH_EVERY, runs.SLOT_MARGIN, runs.GIVE_UP = 12, 0.2, 2, 10
+        runs.STALL_QUIET, runs.WATCH_EVERY, runs.SLOT_MARGIN, runs.GIVE_UP = 30, 0.2, 2, 10
         store.state["threads"], store.state["messages"] = {}, []
         t = {"id": "T5", "title": "report", "engine": "claude", "run": "running", "status": "working",
              "cwd": str(TMP), "cloud": True}
@@ -302,8 +302,8 @@ class QueuedRunIsWaiting(unittest.TestCase):
         seen = {}
 
         def watch():
-            # held for well over the watchdog's silence (12 s) and slot margin (2 s): it stays a running, waiting run
-            time.sleep(25)
+            # held for well over the watchdog's silence (30 s, longer than a loaded Windows runner needs to start the runner) and slot margin (2 s): it stays a running, waiting run
+            time.sleep(45)
             with store.lock:
                 seen.update(state=msg.get("state"), live=msg.get("live") or "", stalled=msg.get("stalled"))
             # the other launch got through: the queue lets this one go
