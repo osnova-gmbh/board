@@ -8,7 +8,9 @@ import importlib
 import json
 import subprocess
 
+from http_board import scratch_dir
 from test_brakes_behavior import StateCase
+from test_relay_live import RelayBoard
 
 
 TASK = ("Conduct a read-only assessment of the installed skills. Blocked findings are acceptable. "
@@ -21,6 +23,24 @@ OFFLINE = ("Evidence: executed offline discovery; observed 10 enabled skills, 7 
 REPORTS = ("Delivered five reports: inventory.md, receipts.md, sources.md, tests.md, readiness.md.\n"
            "Evidence: inspected 5 reports; identified 4 gaps and 1 blocked finding.\n"
            "Finding: live queue verification was not performed; deployment access is absent.\nRelease: HOLD." + CLOSING)
+
+
+class SupervisorAssessment(RelayBoard):
+    def test_signed_dispatch_can_deliver_an_adverse_assessment(self):
+        work = self.enterContext(scratch_dir('board-assessment-work-'))
+        body = {'title': 'Read-only assessment', 'cwd': str(work), 'size': 'small',
+                'first_message': TASK, 'cloud': False, 'engine': 'claude'}
+        code, reply = self.call('--via', 'review-desk', 'post', '/api/threads/new', json.dumps(body))
+        self.assertEqual(code, 0, reply)
+        tid = json.loads(reply)['thread']
+        initial = next(m for m in self.snapshot()['messages'] if m['thread'] == tid)
+        self.assertEqual(initial['principal'], 'supervisor:review-desk')
+        result = self.evaluate(
+            'from board import assessments, decisions, store; '
+            'store.state.update(store.load()); tid, answer = sys.argv[2:]; '
+            'print(json.dumps([assessments.delivered(tid, answer), '
+            'decisions.auto_accept_guard_violation(tid, store.state["threads"][tid], answer)]))', tid, OFFLINE)
+        self.assertEqual(result, [True, ['', '']])
 
 
 class AssessmentCompletion(StateCase):

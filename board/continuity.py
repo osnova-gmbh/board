@@ -25,7 +25,6 @@ Off until the user turns it on in board-settings.json:
                  "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
                  "wait_minutes": 45, "return": "stay", "rehome_max_age_hours": 24}
   Set rehome_max_age_hours to 0 to disable the age cutoff for the background rehome scan."""
-import calendar
 import json
 import os
 import pathlib
@@ -34,32 +33,22 @@ import subprocess
 import time
 from typing import Any
 from . import agents, cloud, config, engines, ownbranches, store, usage
-from .engines import wording
+from .engines import limits as recognise
+from .engines.limits import (  # (re-exported: the recognition moved to engines/limits.py)
+    ACCOUNT as ACCOUNT, IN_MINUTES as IN_MINUTES, MAX_TEXT as MAX_TEXT, SESSION as SESSION, SESSION_LOST as SESSION_LOST,
+    SIGNATURES as SIGNATURES, TRAILING_SIGNATURES as TRAILING_SIGNATURES, account as account, log_errors as log_errors)
 from .shapes import Message, Thread
 
 SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
-ACCOUNT = {
-    "cloud": engines.CLAUDE,              # legacy/Claude cloud spends the Claude account
-    "cloud:claude": engines.CLAUDE,
-    "cloud:codex": engines.CODEX,
-    "cloud:antigravity": engines.ANTIGRAVITY,
-    "claude-cloud": engines.CLAUDE,
-    "codex-cloud": engines.CODEX,
-    "antigravity-cloud": engines.ANTIGRAVITY,
-}
-MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth", "model", "capacity")   # what ends a run on an account or its setting, not the work
 # what ends a run on the thread's own conversation or remote session, not on the account: the thread moves to the next
 # engine with a hand-over, and the account stays in for every other thread
-SESSION = "session"
 # a handoff the orchestrator left unresolved for three rounds: the thread's engine could not take it further
 GAVE_UP = "handoff"
 THREAD_SCOPE = "thread"             # a signal's "scope": the failure is the thread's own, the account is not marked out
 THREAD_KINDS = (SESSION, GAVE_UP)   # the thread's own, never the account's: nothing is marked out for other threads
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
        "capacity": "running-environment limit", SESSION: "session lost", GAVE_UP: "handoff left unresolved"}
-SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with session id|"
-                          r"cloud startup did not produce a verified remote session)\b")
 CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
 # what an engine or its account runs out of for a while: a chain spent on one of these waits for an engine of the order
 # to be in again instead of asking the user before routing an exhausted chain
@@ -72,125 +61,38 @@ WAIT_MINUTES = 45
 REHOME_MAX_AGE_HOURS = 24
 UNCLASSIFIED = "unclassified-endings.jsonl"
 
-# (kind, signature) per engine. Real samples, each with a fixture: tests/fixtures/continuity/<engine>-<kind>*.json
-SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    **wording.SIGNATURES,
-}
-SIGNATURES["cloud"] = SIGNATURES[engines.CLAUDE]       # legacy/Claude cloud: the runner writes its lines as Claude's
-SIGNATURES["cloud:claude"] = SIGNATURES[engines.CLAUDE]
-SIGNATURES["cloud:codex"] = SIGNATURES[engines.CODEX]
-SIGNATURES["cloud:antigravity"] = SIGNATURES[engines.ANTIGRAVITY]
-SIGNATURES["claude-cloud"] = SIGNATURES[engines.CLAUDE]
-SIGNATURES["codex-cloud"] = SIGNATURES[engines.CODEX]
-SIGNATURES["antigravity-cloud"] = SIGNATURES[engines.ANTIGRAVITY]
-
-TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    **wording.TRAILING_SIGNATURES,
-}
-TRAILING_SIGNATURES["cloud:antigravity"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
-TRAILING_SIGNATURES["antigravity-cloud"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
-
-IN_MINUTES = re.compile(r"(?i)\b(?:try again|reset)s?\s+(?:in|after)\s+~?(?:(?P<h>\d+)\s*h)?\s*(?:(?P<m>\d+)\s*(?:m|min))?")
-
 
 def _stamp(secs: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))
+    return recognise.stamp(secs)
 
 
 def _secs(stamp: str) -> float:
-    try:
-        return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
-    except (TypeError, ValueError):
-        return 0.0
+    return recognise.secs(stamp)
 
 
 # ---- detection -----------------------------------------------------------------------------------------------------
 
-def _match_notice(engine: str, kind: str, text: str) -> dict[str, Any]:
-    from . import limits                        # (limits imports runs, which imports this module)
-    rel = IN_MINUTES.search(text)
-    if rel and (rel.group("h") or rel.group("m")):
-        secs = int(rel.group("h") or 0) * 3600 + int(rel.group("m") or 0) * 60
-        return {"engine": engine, "kind": kind, "when": rel.group(0).strip(), "until": _stamp(time.time() + secs)}
-    when = limits.notice(text) if kind == "limit" else ""
-    when = "" if when == "unknown time" else when
-    return {"engine": engine, "kind": kind, "when": when, "until": limits.until(when, engine=engine) if when else ""}
+def _known(engine: str) -> str:
+    """When the engine's account is in again (back_at), read at the clock of the moment: what the recognition is given as
+    known_reset."""
+    return back_at(engine, _stamp(time.time()))
 
 
 def classify_trailing(engine: str, text: str | None) -> dict[str, Any]:
-    """Detect engine-specific quota/limit banners appended to the tail of a turn (even when len(text) > MAX_TEXT or
-    the runner closed with is_error=False). Only the final tail is inspected so ordinary prose never matches."""
-    raw = (text or "").replace("\r\n", "\n").rstrip()
-    if not raw:
-        return {}
-    tail = raw[-MAX_TEXT:]
-    for kind, sig in TRAILING_SIGNATURES.get(engine, []):
-        m = sig.search(tail)
-        if m:
-            matched = " ".join(m.group(0).split())
-            return _match_notice(engine, kind, matched)
-    return {}
+    """Detect engine-specific quota/limit banners appended to the tail of a turn (see engines/limits.py)."""
+    return recognise.classify_trailing(engine, text, known_reset=_known)
 
 
 def classify(engine: str, text: str | None) -> dict[str, Any]:
     """{} when text is no account notice of this engine; else {"engine", "kind", "when", "until"}: kind one of KINDS,
-    when the reset as the notice says it ('' when it names none), until when the board would try this engine again."""
-    trailing = classify_trailing(engine, text)
-    if trailing:
-        return trailing
-    collapsed = " ".join((text or "").split())
-    collapsed = re.sub(r"^the run ended with an error:\s*", "", collapsed)        # how the Pi runner reports a model error
-    if not collapsed or len(collapsed) > MAX_TEXT:
-        return {}
-    for kind, sig in SIGNATURES.get(engine, []):
-        if sig.search(collapsed):
-            found = _match_notice(engine, kind, collapsed)
-            named = wording.CLAUDE_MODEL.search(collapsed) if kind == "model" and account(engine) == engines.CLAUDE else None
-            return {**found, "model": named.group(0)} if named else found
-    return {}
-
-
-def log_errors(log: str | None) -> list[str]:
-    """The CLI's own error messages at the end of a run's log ({"type": "error"} and turn.failed lines), last first.
-    A message that is itself JSON (Codex passes the API's error on) gives its inner message too."""
-    if not log:
-        return []
-    try:
-        with open(log, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 16000))
-            tail = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    out: list[str] = []
-    for line in tail.splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        m = ev.get("message") if ev.get("type") == "error" else \
-            (ev.get("error") or {}).get("message") if ev.get("type") == "turn.failed" and isinstance(ev.get("error"), dict) else None
-        if isinstance(m, str) and m:
-            out.append(m)
-            try:
-                inner = json.loads(m)
-                im = ((inner.get("error") or {}) if isinstance(inner, dict) else {}).get("message")
-                if isinstance(im, str) and im:
-                    out.append(im)
-            except ValueError:
-                pass
-    return list(reversed(out))
+    when the reset as the notice says it ('' when it names none), until when the board would try this engine again
+    (engines/limits.py reads the notice; this account's known reset comes from back_at)."""
+    return recognise.classify(engine, text, known_reset=_known)
 
 
 def from_log(engine: str, log: str | None) -> dict[str, Any]:
     """The first account notice among the log's own error events, or {}."""
-    for m in log_errors(log):
-        s = classify(engine, m)
-        if s:
-            return s
-    return {}
+    return recognise.from_log(engine, log, known_reset=_known)
 
 
 FAILS_TO_SWITCH = 2   # failed runs in a row on one engine, whatever their ending says, before the next engine takes over
@@ -292,10 +194,6 @@ def wait_instead(sig: dict[str, Any], now: float | None = None) -> bool:
 _account_gen = 0
 
 
-def account(engine: str) -> str:
-    return ACCOUNT.get(engine, engine)
-
-
 def account_generation(engine: str) -> int:
     """Monotonic outage generation for an engine's account; 0 when no outage is recorded."""
     a = (store.state.get("accounts") or {}).get(account(engine))
@@ -355,10 +253,7 @@ def unknown_until(now: float | None = None) -> str:
     return _stamp((time.time() if now is None else now) + mins * 60)
 
 
-def session_lost(text: str | None) -> dict[str, Any]:
-    """{"kind": "session"} when a run ended because its conversation or remote session is gone, else {}."""
-    collapsed = " ".join((text or "").split())
-    return {"kind": SESSION, "when": "", "until": ""} if collapsed and SESSION_LOST.search(collapsed[-4000:]) else {}
+session_lost = recognise.session_lost
 
 
 def chain_spent(t: Thread, kind: str) -> bool:

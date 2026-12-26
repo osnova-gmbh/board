@@ -43,7 +43,7 @@ REPORT_FILE = re.compile(r"[\w][\w./-]*\.md\b")
 COUNTS = {word: i for i, word in enumerate(('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'))}
 REPORT_COUNT = re.compile(r"(?i)\b(?:deliver(?:ed)?|provid(?:e|ed)|produc(?:e|ed)|writ(?:e|ten))\s*:?\s+(?:all\s+)?"
                           r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+reports?\b")
-CONTEXT = ("ASSESSMENT CONTRACT: The recorded user assignment explicitly requests a read-only assessment and accepts "
+CONTEXT = ("ASSESSMENT CONTRACT: The recorded assignment explicitly requests a read-only assessment and accepts "
            "adverse findings. Judge delivery of every requested report, citation and measured evidence separately from "
            "the subject's readiness. Documented findings and a release HOLD can remain after delivery. Missing "
            "deliverables, unsupported claims, required trials, operational changes and approval gates still block "
@@ -79,18 +79,23 @@ def _assignment_messages(tid: str) -> list[dict]:
                 and not m.get("compact") and m.get("state") != "deleted"]
 
 
-def permitted(tid: str, answer: str = "", note: str = "") -> bool:
-    """Only a full, user-authored assignment can allow adverse assessment results.
+def _assignment_author(m: dict) -> bool:
+    return grants._mine(m) or (grants.is_supervisor(m.get("principal"))
+                              and not (m.get("by_orch") or m.get("auto") or m.get("from_agent") or m.get("event")))
 
-    A later substantive user instruction invalidates the narrow original contract
+
+def permitted(tid: str, answer: str = "", note: str = "") -> bool:
+    """A full assignment from the user or a signed supervisor can allow adverse assessment results.
+
+    A later substantive instruction from either invalidates the narrow original contract
     unless it repeats that contract. This is intentionally conservative; automatic
     retry messages and agents cannot grant or revoke user scope.
     """
     messages = _assignment_messages(tid)
-    if not messages or not grants._mine(messages[0]):
+    if not messages or not _assignment_author(messages[0]):
         return False
     for m in messages:
-        if not grants._mine(m):
+        if not _assignment_author(m):
             continue
         task = _assignment_text(str(m.get("text") or ""))
         if m is not messages[0] and re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", task):

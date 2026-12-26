@@ -2497,7 +2497,7 @@ def run_static_checks(
 def test_workers(root: Path | None = None) -> int:
     """pytest workers for this check, never -n auto (32 on the owner's PC, ~10 GB a run): BOARD_TEST_WORKERS or
     PYTEST_XDIST_AUTO_NUM_WORKERS, else board-settings.json "test_workers" (the Board's Settings sheet), else
-    BOARD_TEST_WORKERS in .env, else 6. Always 1..64."""
+    BOARD_TEST_WORKERS in .env, else what this host's RAM fits (board/hostmem.py: one per 4 GB, at most 6). Always 1..64."""
     root = root or Path(__file__).resolve().parent.parent
     raw: Any = os.environ.get("BOARD_TEST_WORKERS") or os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
     if not raw:
@@ -2513,9 +2513,25 @@ def test_workers(root: Path | None = None) -> int:
                     raw = value.split("#", 1)[0].strip().strip("'\"")
         except OSError:
             pass
+    if not raw:
+        return _host_default_workers(root)
     try:
-        return max(1, min(64, int(raw or 6)))
+        return max(1, min(64, int(raw)))
     except (TypeError, ValueError):
+        return _host_default_workers(root)
+
+
+def _host_default_workers(root: Path) -> int:
+    """board/hostmem.py's default for this host, loaded by path (this script imports nothing of the board); 6 if it
+    can't be loaded."""
+    try:
+        spec = importlib.util.spec_from_file_location("_board_hostmem", root / "board" / "hostmem.py")
+        if spec is None or spec.loader is None:
+            return 6
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return int(mod.default_workers())
+    except Exception:
         return 6
 
 
