@@ -24,7 +24,7 @@ def main() -> None:
         # Board's shared modules initialize their configured data directory on import.
         # Keep that initialization away from both the snapshot and any running Board.
         with tempfile.TemporaryDirectory(prefix="board-cycle-report-") as scratch:
-            os.environ.update(BOARD_DATA=scratch, BOARD_CANARY="1")
+            os.environ.update(BOARD_DATA=scratch, BOARD_CANARY="1", BOARD_DOTENV="0")
             os.environ.pop("BOARD_SESSION_FILE", None)
             from board import measurements
 
