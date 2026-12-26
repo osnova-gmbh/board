@@ -340,8 +340,7 @@ def test_quota_compares_selected_periods_across_resets_and_baselines():
     assert not saved["quota"]["Gemini"]
 
 
-def test_cost_per_clean_merge_for_merges_the_board_recorded_itself():
-    """A merge the board wrote has no hotfixThrough: it was watched since the merge, so a day later it counts as clean."""
+def test_cost_per_clean_merge_requires_observed_hotfix_coverage():
     rows = [
         row("merge", "o/r#1", 100, repo="o/r", pr=1, thread="T1", allocationComplete=True),
         row("allocation", "a", 90, repo="o/r", pr=1, weight=1, callId="run:a", usd=2.5, basis="api", priceSource="usage-ledger"),
@@ -350,8 +349,11 @@ def test_cost_per_clean_merge_for_merges_the_board_recorded_itself():
         row("allocation", "c", 90, repo="o/r", pr=2, weight=1, callId="run:c", usd=4, basis="api", priceSource="usage-ledger"),
     ]
     cost = m.delivery(rows, 100, 200, 100 + m.DAY)["costPerCleanMergedPR"]
-    assert cost["cleanMerges"] == 1 and cost["value"] == 6.5 and cost["status"] == "partial"
-    assert cost["unpricedAllocations"] >= 1
+    assert cost["cleanMerges"] == 0 and cost["value"] is None and cost["knownUSD"] == 6.5
+    assert cost["unpricedAllocations"] == 1
+    rows[0]["hotfixThrough"] = 100 + m.DAY
+    measured = m.delivery(rows, 100, 200, 100 + m.DAY)["costPerCleanMergedPR"]
+    assert measured["cleanMerges"] == 1 and measured["value"] == 6.5 and measured["status"] == "partial"
     assert m.delivery(rows, 100, 200, 100 + m.DAY - 1)["costPerCleanMergedPR"]["value"] is None
 
 
@@ -362,6 +364,7 @@ def _split_facts(now):
              dict(thread="T1", decision="step", source="engine", verdict="deny", at=iso(now - 30), _at=now - 30),
              dict(thread="T2", decision="hold", source="supervisor:desk", at=iso(now - 20), _at=now - 20),
              dict(thread="T2", decision="relayed", source="supervisor:desk", at=iso(now - 20), _at=now - 20),
+             dict(thread="T1", decision="continue", source="orchestrator", at=iso(now - 18), _at=now - 18),
              dict(thread="T2", decision="cloud-branch-attribution-refused", source="rule", at=iso(now - 10), _at=now - 10),
              dict(thread="T1", decision="continue", source="engine", at=iso(now - 9 * m.DAY), _at=now - 9 * m.DAY)]
     runs = [dict(run="r1", thread="T1", kind="work", at=now - 100, end=now - 90),
@@ -369,6 +372,7 @@ def _split_facts(now):
             dict(run="o1", thread="ORCH", kind="orchestrator", at=now - 60, end=now - 55),
             dict(run="o2", thread="ORCH", kind="orchestrator", at=now - 59, end=now - 54)]
     stats = {"events": [{"at": now - 5, "thread": "T1", "why": "engine"}], "answers": [], "sizes": {},
+             "ownerActions": [{"at": now - 440, "thread": "T1"}],
              "supervisorMessages": [{"at": now - 15, "thread": "T2"}, {"at": now - 14, "thread": "T2"}],
              "cards": [{"at": now - 600, "thread": "T1", "end": now - 300, "waiting": False},
                        {"at": now - 500, "thread": "T1", "end": now - 440, "waiting": False},
@@ -384,8 +388,8 @@ def test_decider_split_and_the_other_measures():
     metrics = scorecard.window(facts, now - m.DAY, now)["metrics"]
     split = metrics["deciderSplit"]
     # engine: 3 in the window (the 9-day-old one is out); supervisor: the hold and 2 messages (the relayed call is the same act)
-    assert split["counts"] == {"engine": 3, "orchestrator": 2, "supervisor": 3, "owner": 1}
-    assert split["shares"]["engine"] == round(100 * 3 / 9, 2) and split["shares"]["owner"] == round(100 / 9, 2)
+    assert split["counts"] == {"engine": 3, "orchestrator": 1, "supervisor": 3, "owner": 1}
+    assert split["shares"]["engine"] == 37.5 and split["shares"]["owner"] == 12.5
     assert split["targets"]["orchestrator"] == [10.0, 15.0] and split["targets"]["engine"] == [80.0, 80.0]
     assert metrics["refusalsPerStart"]["refusals"] == 2 and metrics["refusalsPerStart"]["starts"] == 4     # every run start, the orchestrator's too
     assert metrics["refusalsPerStart"]["value"] == 0.5
@@ -406,7 +410,7 @@ def test_decision_log_on_disk_feeds_the_decider_split_and_refusals():
                dict(thread="TX1", decision="queue-start-refused", source="rule", at=iso(now - 5)),
                dict(thread="TX1", decision="complete", source="rule", at=iso(now - 4))]
     with open(DATA / "decisions.jsonl", "a", encoding="utf-8") as f:
-        f.write("".join(json.dumps(e) + "\n" for e in entries))
+        f.write("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries))
     facts = statscache.build(force=True)
     mine = [d for d in facts["splitLines"] if d.get("thread") == "TX1"]
     assert {d["decision"] for d in mine} == {"step", "continue", "hold", "queue-start-refused"}   # only what the split reads

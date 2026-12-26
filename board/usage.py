@@ -27,7 +27,7 @@ from . import config, engines, generations, pricing, store
 from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
-DIMS = ("engine", "model", "effort", "repo", "where", "kind")
+DIMS = ("engine", "model", "effort", "repo", "where", "kind", "serviceTier")
 GUESS_FIELD = {"repo": "cwd"}                  # a repository is a guess when the folder it comes from is
 PERIODS = {"day": (24, 3600), "week": (7, 86400), "month": (30, 86400)}   # buckets, seconds per bucket
 _lock = threading.Lock()
@@ -37,7 +37,7 @@ _active: dict[str, dict[str, Any]] = {}
 
 
 class _LedgerCacheEntry:
-    __slots__ = ("filled", "identity", "line_count", "offset", "paid_calls", "runs", "sig", "summary", "tail_row")
+    __slots__ = ("filled", "identity", "line_count", "measured_calls", "offset", "paid_calls", "runs", "sig", "summary", "tail_row")
 
     def __init__(self) -> None:
         self.identity: tuple[int, int] | None = None
@@ -46,6 +46,7 @@ class _LedgerCacheEntry:
         self.runs: dict[str, dict[str, Any]] = {}
         self.filled = False
         self.paid_calls: dict[str, dict[str, Any]] = {}
+        self.measured_calls: dict[str, dict[str, Any]] = {}
         self.line_count = 0
         self.tail_row: tuple[int, dict[str, Any]] | None = None
         self.summary: dict[str, Any] | None = None
@@ -56,6 +57,7 @@ class _LedgerCacheEntry:
         self.runs = {}
         self.filled = False
         self.paid_calls = {}
+        self.measured_calls = {}
         self.line_count = 0
         self.tail_row = None
         self.summary = None
@@ -234,7 +236,8 @@ def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, st
     cfg = cfg or {}
     engine = str(cfg.get("engine") or (engines.CODEX if cfg.get(engines.CODEX) else ""))
     if engine == engines.CODEX:                            # codex_runner.py: turn/start takes its model and effort
-        return {"engine": engines.CODEX, "model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
+        return {"engine": engines.CODEX, "model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or ""),
+                "serviceTier": str(cfg.get("tier") or "normal")}
     a = [str(x) for x in (cfg.get("argv") or argv or [])]
     exe = pathlib.PurePath(a[0]).name.lower() if a else ""
     if engine == engines.FIXTURE or (not engine and any("fixture_agent" in x for x in a)):
@@ -250,7 +253,8 @@ def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, st
         return {"engine": engines.CLAUDE, "model": flag(a, "--model"), "effort": flag(a, "--effort")}
     if exe.startswith(engines.CODEX) or a[1:2] == ["exec"]:
         effort = next((x.split("=", 1)[1] for x in a if x.startswith("model_reasoning_effort=")), "")
-        return {"engine": engines.CODEX, "model": flag(a, "-m", "--model"), "effort": effort}
+        tier = next((x.split("=", 1)[1] for x in a if x.startswith("service_tier=")), "normal")
+        return {"engine": engines.CODEX, "model": flag(a, "-m", "--model"), "effort": effort, "serviceTier": tier}
     return {"engine": "", "model": "", "effort": ""}            # no agent the board knows: nothing to record
 
 
@@ -274,6 +278,8 @@ def header(facts: dict[str, Any], **extra: Any) -> dict[str, Any]:
         return {}
     row = {"type": "board.run", "engine": facts.get("engine") or "", "model": facts.get("model") or "",
            "effort": facts.get("effort") or "", "from": "command line", **extra}
+    if facts.get("serviceTier") in pricing.TIERS:
+        row["serviceTier"] = facts["serviceTier"]
     gone = missing(row)
     if gone:
         row["missing"] = gone
@@ -282,7 +288,7 @@ def header(facts: dict[str, Any], **extra: Any) -> dict[str, Any]:
 
 def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] | None = None,
                  engine: str | None = None, model: str | None = None, effort: str | None = None,
-                 kind: str | None = None) -> None:
+                 kind: str | None = None, serviceTier: str | None = None) -> None:
     """A run's "start" line. engine, model and effort: what its command line asks for (facts_of); given, they are
     recorded as they are, also when empty (missing() then names them), never filled in from the thread's settings."""
     def go():
@@ -294,6 +300,10 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                "kind": kind or kind_of(tid, t)}
         if t.get("reviewOf"):
             row["budget_thread"] = t["reviewOf"]
+        if row["engine"] == engines.CODEX:
+            row["requestedModel"] = row["model"]
+            if serviceTier in pricing.TIERS:
+                row["serviceTier"] = serviceTier
         row.update(episodeId=t.get("episodeId", tid), size=t.get("size") or t.get("sizeEstimate"),
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
@@ -323,6 +333,12 @@ def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "
         for k in ("model", "effort"):            # the engine's own report wins over what was asked for
             if rep.get(k):
                 row[k] = str(rep[k])
+        if row["engine"] == engines.CODEX:
+            row["requestedModel"] = str(facts.get("model") or "")
+            if rep.get("model"):
+                row["servedModel"] = str(rep["model"])
+            if facts.get("serviceTier") in pricing.TIERS:
+                row["serviceTier"] = facts["serviceTier"]
         if [k for k in ("model", "effort") if rep.get(k)]:
             row["reported"] = [k for k in ("model", "effort") if rep.get(k)]
         if isinstance(facts.get("cost_usd"), (int, float)):
@@ -349,6 +365,9 @@ def record_call_use(kind: str, facts: dict[str, Any], tc: TokenCount, thread: st
         use = {(m or asked): v for m, v in got["use"].items()}
         row = {"ev": "call-use", "kind": kind, "at": now_s(), "engine": facts.get("engine") or "", "model": asked,
                "tokens": got.get("tokens"), "use": use}
+        for key in ("serviceTier", "usageStatus"):
+            if key in got:
+                row[key] = got[key]
         if thread:
             row["thread"] = thread
         if got.get("spend") is not None:
@@ -430,6 +449,8 @@ def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, wa
                             continue
                         if r.get("ev") in {"call", "call-cost"} and isinstance(r.get("cost"), (int, float)):
                             entry.paid_calls[str(r.get("callId") or f"legacy:{idx}")] = r
+                        if r.get("ev") == "call-use" and r.get("use"):
+                            entry.measured_calls.setdefault(str(r.get("callId") or f"legacy-use:{idx}"), r)
                         rid = merge_row(entry.runs, r)
                         if rid == "backfill":
                             entry.filled = True
@@ -456,8 +477,11 @@ def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, wa
             runs_view = {rid: dict(cur) for rid, cur in entry.runs.items()}
             filled = entry.filled
             calls_map = dict(entry.paid_calls)
+            uses_map = dict(entry.measured_calls)
             if tr.get("ev") in {"call", "call-cost"} and isinstance(tr.get("cost"), (int, float)):
                 calls_map[str(tr.get("callId") or f"legacy:{tidx}")] = tr
+            if tr.get("ev") == "call-use" and tr.get("use"):
+                uses_map.setdefault(str(tr.get("callId") or f"legacy-use:{tidx}"), tr)
             trid = merge_row(runs_view, tr)
             if trid == "backfill":
                 filled = True
@@ -465,11 +489,11 @@ def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, wa
                 settle(runs_view[trid])
             calls_view = list(calls_map.values())
             if want_summary:
-                entry.summary = _build_summary(runs_view, calls_view)
+                entry.summary = _build_summary(runs_view, calls_view, list(uses_map.values()))
                 return {}, filled, [], {"engines": [dict(r) for r in entry.summary["engines"]], "note": entry.summary["note"]}
             return (runs_view if want_runs else {}), filled, ([dict(c) for c in calls_view] if want_calls else []), None
         if want_summary:
-            entry.summary = _build_summary(entry.runs, list(entry.paid_calls.values()))
+            entry.summary = _build_summary(entry.runs, list(entry.paid_calls.values()), list(entry.measured_calls.values()))
             return {}, entry.filled, [], {"engines": [dict(r) for r in entry.summary["engines"]], "note": entry.summary["note"]}
         runs_out = {rid: dict(cur) for rid, cur in entry.runs.items()} if want_runs else {}
         calls_out = [dict(c) for c in entry.paid_calls.values()] if want_calls else []
@@ -523,6 +547,8 @@ def seen(run_id: str, ev: dict[str, Any]) -> None:
                 row[k] = str(ev[k])
         if len(row) > 2:
             row["reported"] = [k for k in ("model", "effort") if k in row]
+            if ev.get("model") and (ev.get("engine") == engines.CODEX or (_active.get(run_id) or {}).get("engine") == engines.CODEX):
+                row["servedModel"] = row["model"]
             _safe(lambda: _append([row]))
     elif t == "board.model" and ev.get("model"):     # a run that went on on another model (Opus planned)
         was = str(ev.get("from") or "")
@@ -659,13 +685,20 @@ class TokenCount:
     model_usage_since_last_result (or per-run result.usage); a log without those gets its LAST result's modelUsage,
     which is already the running total of the whole log."""
 
-    def __init__(self, fresh: bool = False, resumed_codex: bool = False, session_id: str = "") -> None:
+    def __init__(self, fresh: bool = False, resumed_codex: bool = False, session_id: str = "", *,
+                 engine: str = "", where: str = "", model: str = "", service_tier: str = "", at: float = 0.0) -> None:
         self.fresh = fresh
         self.resumed_codex = resumed_codex
         self.codex_cum = False
         self.session_id = str(session_id or "")
-        self.model_hint = ""
-        self.provider = ""
+        self.model_hint = model
+        self.provider = engine
+        self.where = where
+        self.service_tier = service_tier
+        self.at = at
+        self.cloud_zero = False
+        self.usage_events: set[str] = set()
+        self.price_sources: dict[str, set[str]] = {}
         self.seen_board_usage = False
         self.use_source = ""
         self.claude: int | None = None
@@ -676,9 +709,15 @@ class TokenCount:
         self.use: dict[str, dict[str, Any]] = {}
         self.use_ok = True               # false once a Claude result has no own share to add (see the class doc)
 
-    def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None, n_re: int = 0) -> None:
+    def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None, n_re: int = 0,
+            *, single_call: bool = False) -> None:
         r = self.use.setdefault(model, _use_row(model, 0, 0, 0, 0, None))
-        if usd is None:                              # a CLI that reports tokens but no dollars: the API-equivalent estimate
+        codex = self.engine() == engines.CODEX
+        if codex:
+            usd, source = pricing.codex_price(model, self.service_tier, self.at or now_s(),
+                                              (n_in, n_cw, n_out, n_cr), single_call=single_call)
+            self.price_sources.setdefault(model, set()).add(source)
+        elif usd is None:                              # a CLI that reports tokens but no dollars: the API-equivalent estimate
             usd, _src = pricing.estimate_for(self.engine(), model, int(n_in), int(n_cw), int(n_out), int(n_cr))
         if n_re:
             r["re"] = r.get("re", 0) + int(n_re)
@@ -687,11 +726,11 @@ class TokenCount:
         r["out"] += int(n_out)
         r["cr"] += int(n_cr)
         if usd is not None:
-            r["usd"] = round((r["usd"] or 0.0) + float(usd), 6)
+            total = (r["usd"] or 0.0) + float(usd)
+            r["usd"] = total if codex else round(total, 6)
 
     def engine(self) -> str:
-        """The subscription engine whose default price stands in for a model with none (a resumed Codex run's model
-        key is empty): Codex or Antigravity, else "" (no stand-in)."""
+        """The subscription engine that reported tokens without API cost."""
         if self.provider in (engines.CODEX, engines.ANTIGRAVITY):
             return self.provider
         return engines.CODEX if self.resumed_codex else ""
@@ -722,6 +761,10 @@ class TokenCount:
 
     def see(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
+        if t in ("board.run", "board.usage") and ev.get("engine") == engines.CODEX:
+            self.provider = engines.CODEX
+        if self.engine() == engines.CODEX and t in ("board.run", "board.usage") and ev.get("serviceTier") in pricing.TIERS:
+            self.service_tier = ev["serviceTier"]
         if t == "event_msg" and isinstance(ev.get("payload"), dict) and ev["payload"].get("type") == "token_count":
             ev = ev["payload"]
             t = "token_count"
@@ -734,6 +777,7 @@ class TokenCount:
             self.session_id = str(ev.get("id") or self.session_id)
         if t == "board.cloud" and ev.get("provider"):
             self.provider = str(ev["provider"])
+            self.where = "cloud"
         if t == "board.cloud" and ev.get("session") and not self.session_id:
             self.session_id = str(ev["session"])
         elif t == "thread.started" and ev.get("thread_id") and not self.session_id:
@@ -793,28 +837,40 @@ class TokenCount:
             out_tok = int(u.get("output_tokens") or u.get("outputTokens") or 0)
             cw = int(u.get("cache_write_input_tokens") or u.get("cacheWriteInputTokens") or 0)
             if not any((new_in, cached, out_tok, cw)):
-                return  # an empty completion must not erase a preceding token_count
+                if self.engine() == engines.CODEX and self.where == "cloud":
+                    self.cloud_zero = True
+                    return  # native Cloud uses an all-zero placeholder
+                if self.engine() != engines.CODEX or self.use or not any(k in u for k in ("input_tokens", "inputTokens", "output_tokens", "outputTokens")):
+                    return  # an empty completion must not erase a preceding token_count
             self.session_id = str(ev.get("session") or self.session_id)
             if (self.resumed_codex or self.provider in (engines.CODEX, engines.ANTIGRAVITY)
                     or ev.get("session") or ev.get("cumulative") or t == "token_count") and ev.get("cumulative") is not False:
                 self.codex_cum = True
                 self.use.clear()
+                self.price_sources.clear()
             elif ev.get("cumulative") is not False and self.session_id:
                 # A fresh exec can become the first baseline when this session resumes.
                 self.use_source = "turn.completed"
             self.add(str(ev.get("model") or u.get("model") or self.model_hint), new_in, cw,
                      out_tok, cached, None, _reasoning(u))
         elif t == "board.usage" and not ev.get("kind"):                       # a runner's own line (Codex, Pi, Antigravity)
+            if isinstance(event_id := ev.get("usageEventId"), str):
+                if event_id in self.usage_events:
+                    return
+                self.usage_events.add(event_id)
             if self.codex_cum and not self.seen_board_usage:
                 self.use.clear()  # prefer runner deltas over a redundant stream snapshot
+                self.price_sources.clear()
                 self.codex_cum = False
             self.seen_board_usage = True
             if ev.get("scope") in ("session", "cumulative") or ev.get("cumulative"):
                 self.codex_cum = True
                 self.session_id = str(ev.get("session") or ev.get("thread_id") or self.session_id)
                 self.use.clear()
+                self.price_sources.clear()
             self.add(str(ev.get("model") or self.model_hint or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
-                     ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0)
+                     ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0,
+                     single_call=ev.get("singleCall") is True and not self.codex_cum)
         elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
             m = ev["message"]                                                  # Pi's print mode (the decision engine)
             u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
@@ -848,7 +904,24 @@ class TokenCount:
                 out["session"] = self.session_id
             if self.use_source:
                 out["useSource"] = self.use_source
+            if self.engine() == engines.CODEX:
+                out.update(usageStatus="reported", processedTokens=tokens + sum(r["cr"] for r in self.use.values()))
+                if self.service_tier:
+                    out["serviceTier"] = self.service_tier
+                for model, u in out["use"].items():
+                    sources = self.price_sources.get(model, set())
+                    if u["usd"] is not None:
+                        u["usd"] = round(u["usd"], 6)
+                    if sources:
+                        u["priceSource"] = next(iter(sources)) if len(sources) == 1 else "partial"
+                        u["priceVersion"] = pricing.CODEX_PRICE_VERSION
+                        if u["priceSource"] == pricing.FALLBACK_SOURCE:
+                            u["priceModel"] = "gpt-5"
+                        elif u["priceSource"] == "list price":
+                            u["priceModel"] = model
             return out
+        if self.engine() == engines.CODEX and self.where == "cloud":
+            return {"usageStatus": "unreported", "usageReason": "cloud zero placeholder" if self.cloud_zero else "no token counters"}
         if self.claude is not None:
             return {"tokens": self.claude, "cum": True, **self.spend()}
         return {"tokens": self.turns, "cum": bool(self.codex_cum)} if self.turns else {}
@@ -904,10 +977,14 @@ def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any], engine: str =
         if u.get("re") or pu.get("re"):
             row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
         if pu and isinstance(u.get("usd"), (int, float)) and (not isinstance(pu.get("usd"), (int, float)) or m not in prev_use):
-            row["usd"] = pricing.estimate_for(engine, m, row["in"], row["cw"], row["out"], row["cr"])[0]
+            if engine != engines.CODEX:
+                row["usd"] = pricing.estimate_for(engine, m, row["in"], row["cw"], row["out"], row["cr"])[0]
         elif isinstance(u.get("usd"), (int, float)):
             p_usd = float(pu["usd"]) if isinstance(pu.get("usd"), (int, float)) else 0.0
             row["usd"] = round(max(0.0, float(u["usd"]) - p_usd), 6)
+        for field in ("priceSource", "priceVersion", "priceModel"):
+            if field in u:
+                row[field] = u[field]
         own_use[m] = row
     return own_use
 
@@ -920,6 +997,8 @@ def _session_delta(raw: dict[str, Any], previous: dict[str, Any] | None) -> dict
     tokens = sum(u["in"] + u["cw"] + u["out"] for u in use.values())
     by = {m: u["usd"] for m, u in use.items() if u.get("usd") is not None}
     delta = dict(sessionUse=raw["use"], use=use, tokens=tokens, cum=False)
+    if raw.get("engine") == engines.CODEX:
+        delta.update(processedTokens=tokens + sum(u["cr"] for u in use.values()), spend=None, spendBy={})
     if by:
         delta.update(spend=round(sum(by.values()), 6), spendBy=by)
     return delta
@@ -948,11 +1027,57 @@ def record_end(run_id: str, msg: dict[str, Any], tokens: TokenCount | None = Non
     _safe(lambda: _audit_end(run_id, msg, row))
 
 
-def log_tokens(path: pathlib.Path, *, fresh: bool = False, resumed_codex: bool = False) -> dict[str, Any]:
+def codex_unreported(row: dict[str, Any]) -> bool:
+    if row.get("usageStatus"):
+        return row["usageStatus"] == "unreported"
+    return (row.get("engine") == engines.CODEX and row.get("where") == "cloud" and not row.get("tokens")
+            and not any(u.get(k) for u in (row.get("use") or {}).values() for k in ("in", "cw", "out", "cr")))
+
+
+def price_source(engine: str, model: str, component: dict[str, Any]) -> str:
+    source = component.get("priceSource")
+    if source:
+        return str(source)
+    if not isinstance(component.get("usd"), (int, float)):
+        return "unpriced"
+    if engine == engines.CODEX:
+        return "list price" if model in pricing.CODEX_GPT5 else pricing.LEGACY_FALLBACK
+    return "billed estimate" if engine in engines.CAPS and engines.caps_of(engine).paid else "API-equivalent estimate"
+
+
+def price_parts(row: dict[str, Any], use: dict[str, dict[str, Any]] | None) -> dict[str, float]:
+    """Use booked component prices. Keep fallback estimates out of the known amount."""
+    engine = str(row.get("engine") or engines.CLAUDE)
+    out: dict[str, float] = {}
+    if row.get("suspect") or codex_unreported(row):
+        return out
+    if use:
+        for model, u in use.items():
+            source = price_source(engine, model, u)
+            if isinstance(u.get("usd"), (int, float)):
+                out[source] = out.get(source, 0.0) + float(u["usd"])
+    elif engine != engines.CODEX and isinstance(row.get("spend"), (int, float)):
+        out[price_source(engine, "", {"usd": row["spend"]})] = float(row["spend"])
+    elif engine in engines.CAPS and engines.caps_of(engine).paid and isinstance(row.get("cost"), (int, float)):
+        out["billed estimate"] = float(row["cost"])
+    return out
+
+
+FALLBACK_PRICES = {pricing.FALLBACK_SOURCE, pricing.LEGACY_FALLBACK}
+
+
+def known_price(parts: dict[str, float]) -> float | None:
+    known = [v for k, v in parts.items() if k not in FALLBACK_PRICES]
+    return round(sum(known), 6) if known else None
+
+
+def log_tokens(path: pathlib.Path, *, fresh: bool = False, resumed_codex: bool = False, at: float = 0.0) -> dict[str, Any]:
     """TokenCount over a whole log (only the lines that can carry usage or model/session hints are parsed)."""
-    tc = TokenCount(fresh=fresh, resumed_codex=resumed_codex)
+    tc = TokenCount(fresh=fresh, resumed_codex=resumed_codex, at=at)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
+            if not tc.at:
+                tc.at = os.fstat(f.fileno()).st_mtime
             for line in f:
                 if ('"board.session"' in line or '"token_count"' in line or '"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line
                         or "board_usage" in line or '"usage"' in line or '"board.run"' in line
@@ -1041,7 +1166,9 @@ def _head_facts(path: pathlib.Path) -> dict[str, Any]:
                 if not isinstance(ev, dict):
                     continue
                 t = ev.get("type")
-                if t == "board.cloud":
+                if t == "board.run" and ev.get("engine") == engines.CODEX:
+                    out.update(engine=engines.CODEX, model=ev.get("model"), serviceTier=ev.get("serviceTier"))
+                elif t == "board.cloud":
                     out["cloud"] = True
                     out["provider"] = ev.get("provider")
                 elif t == "board.session" and ev.get("engine") == engines.ANTIGRAVITY:
@@ -1156,7 +1283,9 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
                 row["cost"] = m["cost"]
             if m.get("review") and row["kind"] == "work":
                 row["kind"] = "review"
-        row.update(log_tokens(path))
+        row.update(log_tokens(path, at=start))
+        if eng == engines.CODEX and facts.get("serviceTier") in pricing.TIERS:
+            row["serviceTier"] = facts["serviceTier"]
         if row.get("cum") and row["kind"] == "review":
             row["cum"] = False          # a review is a conversation of its own, never resumed
         if guessed:
@@ -1398,7 +1527,7 @@ def resolve_own_runs(runs: dict[str, dict[str, Any]]) -> dict[str, tuple[float |
     groups: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
     out: dict[str, tuple[float | None, dict[str, dict[str, Any]] | None]] = {}
     for rid, r in runs.items():
-        if r.get("suspect"):
+        if r.get("suspect") or codex_unreported(r):
             out[rid] = (None, None)
             continue
         eng = str(r.get("engine") or engines.CLAUDE)
@@ -1512,7 +1641,8 @@ def stats(period: str = "week", by: str = "engine", filters: dict[str, list[str]
     }
 
 
-def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]]) -> dict[str, Any]:
+def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]],
+                   uses: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Aggregate per-engine runs, own tokens, measured runs/calls, and estimated spend."""
     resolved = resolve_own_runs({rid: r for rid, r in ledger.items() if isinstance(r.get("at"), (int, float))})
     measured: list[dict[str, Any]] = []
@@ -1524,28 +1654,47 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
         helpers = [r for r in calls if r.get("engine") == engine]
+        helper_uses = [r for r in uses or [] if r.get("engine") == engine]
+        helper_ids = {r["callId"] for r in helper_uses if r.get("callId")}
         paid = engines.caps_of(engine).paid
         parts = {"in": 0, "cr": 0, "cw": 0, "out": 0, "re": 0}
         for r in mine:
             for u in (r.get("own_use") or {}).values() if isinstance(r.get("own_use"), dict) else ():  # not session totals
                 for k in parts:
                     parts[k] += int(u.get(k) or 0) if isinstance(u, dict) else 0
+        costs: dict[str, float] = {}
+        priced_runs = 0
+        for r in [*mine, *helper_uses]:
+            row_parts = price_parts(r, r.get("own_use") if "own_use" in r else r.get("use"))
+            priced_runs += "own" in r and known_price(row_parts) is not None
+            for source, usd in row_parts.items():
+                costs[source] = costs.get(source, 0) + usd
+        for r in helpers:
+            if r.get("callId") not in helper_ids:
+                source = price_source(engine, "", {"usd": r["cost"]})
+                costs[source] = costs.get(source, 0) + r["cost"]
+        measured_runs = sum(isinstance(r.get("own"), (int, float)) for r in mine)
         rows.append({"engine": engine, "runs": len(mine),
-                     "tokens": sum(r.get("own", 0) or 0 for r in mine),
+                     "tokens": sum(r.get("own") or 0 for r in mine) if measured_runs else None,
                      "input_tokens": parts["in"], "cached_input_tokens": parts["cr"], "cache_write_tokens": parts["cw"],
                      "output_tokens": parts["out"], "reasoning_tokens": parts["re"],
-                     "measured_runs": sum(isinstance(r.get("own"), (int, float)) for r in mine),
+                     "measured_runs": measured_runs,
                      "measured_calls": len(helpers),
-                     "estimated_spend": round(sum(r["cost"] for r in helpers) + sum(r.get("spend", r.get("cost", 0) if paid else 0) or 0 for r in mine), 6),
-                     "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if paid else None), (int, float)) for r in mine),
+                     "measured_helpers": len(helper_uses),
+                     "unreported_runs": sum(bool(r.get("end")) and r.get("own") is None and not r.get("suspect") for r in mine),
+                     "suspect_runs": sum(bool(r.get("suspect")) for r in mine),
+                     "unpriced_runs": sum(bool(r.get("own_use")) and any(not isinstance(u.get("usd"), (int, float))
+                                          or price_source(engine, model, u) == "partial" for model, u in r["own_use"].items()) for r in mine),
+                     "fallback_runs": sum(any(s in FALLBACK_PRICES for s in price_parts(r, r.get("own_use"))) for r in mine),
+                     "estimated_spend": known_price(costs),
+                     "priceBySource": {k: round(v, 6) for k, v in costs.items()},
+                     "spend_runs": priced_runs,
                      **pricing.tag(paid),
                      "tracking": "enforced paid usage" if paid else "subscription · API-equivalent estimate, not billed"})
     return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}
 
 
-def summary(ledger: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+def summary() -> dict[str, Any]:
     """Measured ledger values; estimated API spend is not a subscription invoice."""
-    if ledger is not None:
-        return _build_summary(ledger, paid_calls())
     _, _, _, cached_summary = _sync_ledger(LEDGER, want_runs=False, want_calls=False, want_summary=True)
     return cached_summary if cached_summary is not None else _build_summary({}, [])

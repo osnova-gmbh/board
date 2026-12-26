@@ -864,7 +864,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/stats/tokens":
             from . import tokenstats
             try:
-                return self._json(200, tokenstats.report())
+                pq = parse_qs(url.query)
+                return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):

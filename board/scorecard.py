@@ -9,39 +9,44 @@ from .measurements import Row
 
 def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> dict[str, Row]:
     requested = {}
-    results: dict = {}
-    fixed = set()
+    fixed: dict[str, float] = {}
     rework = set()
     starts: dict = {}
     for run in facts["runList"]:
         if run.get("kind") == "review":
-            starts.setdefault(run.get("thread"), run["at"])
+            starts.setdefault(run.get("thread"), []).append(run["at"])
     for d in sorted(facts["decisions"], key=periods._at):
         k, at, tid, rid = d.get("decision"), periods._at(d), d.get("thread"), d.get("from")
         if at >= hi:
             continue
         if k == "review-thread":
             requested[d.get("child")] = at
-        if k == "review-fixed":
-            fixed.add(rid)
-        if k == "review-result" and rid and not d.get("failed") and type(d.get("must_count")) is int:
-            dedup_key = (rid, d.get("headSha") or d.get("run") or at)
-            results.setdefault(dedup_key, d)
+        if k == "review-fixed" and rid:
+            fixed[rid] = at
         if k == "review-findings" and d.get("reopens") and lo <= at:
             rework.add(tid)
     reviewers = statsview.review_threads(facts, lo, hi, filters) if filters else None
-    all_results = [d for d in results.values() if periods._at(d) >= lo]
+    results, conflicts = stats.review_results(facts["decisions"], lo, hi)
+    all_results = [d for d in results if not d.get("failed") and type(d.get("must_count")) is int]
     selected = [d for d in all_results if reviewers is None or d["from"] in reviewers]
     found = [d for d in selected if d["must_count"] > 0]
     rework.update(d["thread"] for d in all_results if d.get("thread") and d["must_count"] > 0)
     out = {
         "reviewMustFixCatchRate": m.rate(
-            lo, hi, "Board verdicts", len(found), len(selected), verifiedFixed=sum(d["from"] in fixed for d in found)
+            lo, hi, "Board verdicts", len(found), len(selected),
+            verifiedFixed=sum(fixed.get(d["from"], 0) >= periods._at(d) for d in found), conflicts=conflicts,
+            failed=sum(bool(d.get("failed")) and (reviewers is None or d["from"] in reviewers) for d in results),
         ),
         "reworkShare": m.rate(lo, hi, "active work", len(rework & work), len(work)),
     }
-    for key, source in (("reviewTurnaroundMs", requested), ("reviewExecutionMs", starts)):
-        values = [1000 * (periods._at(d) - source[d["from"]]) for d in selected if source.get(d["from"], hi) <= periods._at(d)]
+    for key in ("reviewTurnaroundMs", "reviewExecutionMs"):
+        values = []
+        for d in selected:
+            at = periods._at(d)
+            start = requested.get(d["from"]) if key == "reviewTurnaroundMs" else max(
+                (t for t in starts.get(d["from"], []) if t <= at), default=None)
+            if start is not None and start <= at:
+                values.append(1000 * (at - start))
         out[key] = m.metric(
             lo,
             hi,
@@ -181,9 +186,7 @@ TARGETS = {"engine": (80.0, 80.0), "orchestrator": (10.0, 15.0), "supervisor": (
 
 
 def _deciders(facts: Row, lo: float, hi: float, owner: int, work: set[str], filters: dict[str, list[str]]) -> Row:
-    """The split of decisions per decider. Engine: decision-log entries with source "engine" (the step checks among
-    them). Orchestrator: its runs, each of which answers events, cards or messages. Supervisors: their messages and the
-    holds, stops and other entries logged in a supervisor's name. Owner: the decisions that reached the owner."""
+    """Recorded engine and orchestrator decisions, supervisor actions and observed owner responses."""
     def keep(tid: Any) -> bool:
         return not filters or str(tid or "") in work
 
@@ -196,7 +199,8 @@ def _deciders(facts: Row, lo: float, hi: float, owner: int, work: set[str], filt
         elif str(d.get("source") or d.get("by") or "").startswith("supervisor:") and d.get("decision") != "relayed":
             supervisor += 1       # a relayed call is the same act as the message or hold it made
     supervisor += sum(1 for x in facts.get("stats", {}).get("supervisorMessages") or [] if lo <= x["at"] < hi and keep(x["thread"]))
-    orchestrator = sum(1 for r in facts.get("runList") or [] if r.get("kind") == "orchestrator" and lo <= r["at"] < hi)
+    orchestrator = sum(1 for d in facts.get("splitLines") or []
+                       if d.get("source") == "orchestrator" and lo <= periods._at(d) < hi and keep(d.get("thread")))
     counts = {"engine": engine, "orchestrator": orchestrator, "supervisor": supervisor, "owner": owner}
     total = sum(counts.values())
     shares = {k: (round(100 * v / total, 2) if total else None) for k, v in counts.items()}
@@ -277,7 +281,8 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     )
     metrics["powerOfSwarm"] = _power_of_swarm(facts, rows, lo, hi, work, filters)
     metrics["threadsPerDay"] = m.rate(lo, hi, "active work", len(work), round(days, 2), unit="/day")
-    metrics["deciderSplit"] = _deciders(facts, lo, hi, len(all_events), work, filters)
+    owner = sum(1 for a in facts["stats"].get("ownerActions", []) if lo <= a["at"] < hi and (not filters or a["thread"] in work))
+    metrics["deciderSplit"] = _deciders(facts, lo, hi, owner, work, filters)
     metrics["refusalsPerStart"] = _refusals(facts, lo, hi, work, filters)
     metrics["cardWaitMinutes"] = _card_wait(facts, lo, hi, work, filters)
     via = Counter(e["via"] for e in facts["stats"]["answers"] if lo <= e["at"] < hi and (not filters or e["thread"] in work))
@@ -317,6 +322,7 @@ def prepare(facts: Row, threads: dict[str, Row], calls: list[Row], uses: list[Ro
     now = facts["at"]
     facts["wip"] = cycle.snapshot(facts["history"], now)
     facts["calibration"] = cycle.backtest(facts["history"], now)
+    facts["calls"], facts["uses"] = calls, uses
     facts["tokens"] = [
         dict(key=k, label=label, since=now - span, **tokenstats.window(facts["runs"], calls, uses, now - span, now))
         for k, label, span in tokenstats.WINDOWS
@@ -337,6 +343,7 @@ def report(facts: Row, days: int, filters: dict[str, list[str]], baseline: str) 
         comparable=comparable,
         asOf=facts["at"],
         tokens=facts["tokens"],
+        tokensScope="global",
         wip=facts["wip"],
         quota=data["current"]["quota"],
         calibration=facts["calibration"],

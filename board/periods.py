@@ -25,7 +25,7 @@ import re
 import time
 from typing import Any
 
-from . import config, quality, statscache, stats, store, textrules, usage
+from . import config, quality, statscache, stats, store, textrules, tokenstats, usage
 
 BASELINES = "baselines"
 KINDS = ("work", "review", "orchestrator", "probe")     # and "engine": the decision engine's calls
@@ -71,7 +71,8 @@ def gather(runs: dict[str, dict[str, Any]] | None = None, decisions: list[dict[s
     if runs is None and decisions is None and events is None:
         facts = statscache.ensure(wait=30)          # the cached facts (board/statscache.py), not a re-read of every file
         if facts is not None:
-            return {"runs": facts["runList"], "decisions": facts["decisions"], "events": facts["stats"]["events"]}
+            return {"runs": facts["runList"], "decisions": facts["decisions"], "events": facts["stats"]["events"],
+                    "ownerActions": facts["stats"].get("ownerActions", []), "calls": facts["calls"], "uses": facts["uses"]}
     if runs is None:
         runs, _ = usage.load()
     if decisions is None:
@@ -127,9 +128,14 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
             review_group[str(r.get("thread"))] = _group(r)
 
     dec = [d for d in data["decisions"] if lo <= _at(d) < hi]
-    results = [d for d in dec if d.get("decision") == "review-result"]
-    fixed = {str(d.get("from")) for d in data["decisions"] if d.get("decision") == "review-fixed"}
-    found = {str(d.get("from")) for d in data["decisions"] if d.get("decision") == "review-findings"}
+    verdicts, conflicts = stats.review_results(data["decisions"], lo, hi)
+    results = [d for d in verdicts if not d.get("failed")]
+    fixed: dict[str, float] = {}
+    for d in data["decisions"]:
+        if d.get("decision") == "review-fixed" and _at(d) < hi:
+            key = str(d.get("from"))
+            fixed[key] = max(fixed.get(key, 0), _at(d))
+    found = {str(d.get("from")) for d in data["decisions"] if d.get("decision") == "review-findings" and _at(d) < hi}
     reopened = {str(d.get("thread")) for d in dec if d.get("decision") == "review-findings" and d.get("reopens")}
     started = [d for d in dec if d.get("decision") == "review-thread"]
     finished = {str(d.get("thread")) for d in dec if d.get("decision") == "complete"}
@@ -142,10 +148,14 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
     kind_of = {str(r.get("thread")): str(r.get("kind") or "work") for r in runs}
     review_spend: dict[str, float] = {}
     unpriced_review_runs = 0
-    for r in inside:
+    all_runs = {str(r.get("run") or i): r for i, r in enumerate(runs)}
+    resolved = usage.resolve_own_runs(all_runs)
+    ended = [r for r in all_runs.values() if lo <= (r.get("end") or 0) < hi and r.get("end")]
+    amounts = {id(r): usage.known_price(usage.price_parts(r, resolved[rid][1])) for rid, r in all_runs.items()}
+    for r in ended:
         if r.get("kind") == "review":
-            if isinstance(r.get("spend"), (int, float)):
-                review_spend[str(r.get("thread"))] = review_spend.get(str(r.get("thread")), 0.0) + float(r["spend"])
+            if (amount := amounts[id(r)]) is not None:
+                review_spend[str(r.get("thread"))] = review_spend.get(str(r.get("thread")), 0.0) + amount
             else:
                 unpriced_review_runs += 1
 
@@ -156,12 +166,12 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
 
     def fix_followed(d: dict[str, Any]) -> bool:
         rt, at = str(d.get("from") or ""), _at(d)
-        if rt in fixed:
+        if fixed.get(rt, 0) >= at:
             return True
         if "must_count" in d:            # recorded since the board logs "review-fixed": none came
             return False
         # an older line: a work run of the reviewed thread that started after the verdict, within a day
-        return any(at <= x < at + 86400 for x in work_at.get(str(d.get("thread")), ()))
+        return any(at <= x < min(at + 86400, hi) for x in work_at.get(str(d.get("thread")), ()))
 
     def nothing(d: dict[str, Any]) -> bool:
         if d.get("failed"):
@@ -175,17 +185,20 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         work = [r for r in rs if r.get("kind") == "work"]
         wt = {str(r.get("thread")) for r in work}
         n = len(wt)
-        spend_kind = {k: round(sum(float(r.get("spend") or 0) for r in rs if r.get("kind") == k), 2) for k in KINDS}
+        consumption = [r for r in ended if keep_run(r)]
+        spend_kind = {k: round(sum(amounts[id(r)] or 0 for r in consumption if r.get("kind") == k), 2) for k in KINDS}
         eng = {t: v for t, v in engine.items() if keep_thread(t) and (everything or kind_of.get(t, "work") == "work")}
         spend_kind["engine"] = round(sum(eng.values()), 2)
-        spend = round(sum(float(r.get("spend") or 0) for r in rs) + sum(eng.values()), 2)
+        measured = [value for r in consumption if (value := amounts[id(r)]) is not None]
+        spend = round(sum(measured) + sum(eng.values()), 2) if measured or eng else None
+        missing_spend = len(consumption) - len(measured)
         turns = [r["agentTurns"] for r in work if isinstance(r.get("agentTurns"), int)]
         turn_threads = {str(r.get("thread")) for r in work if isinstance(r.get("agentTurns"), int)}
         fin = {t for t in finished if keep_thread(t)}
         ev = [e for e in events if e["thread"] in wt]
         rv = [d for d in results if keep_review(d)]
         rework = {str(d.get("thread")) for d in rv if _must(d) > 0} | {t for t in reopened if keep_thread(t)}
-        rework &= wt | fin
+        rework &= wt
         passed = sum(1 for d in rv if d.get("passed"))
         must = sum(1 for d in rv if _must(d) > 0)
         significant = sum(1 for d in rv if _must(d) > 0 and fix_followed(d))
@@ -193,11 +206,18 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         guessed = sum(1 for d in rv if _must(d) > 0 and "must_count" not in d and fix_followed(d))
         none_found = sum(1 for d in rv if nothing(d))
         rcost = round(sum(review_spend.get(t, 0.0) for t in {str(d.get("from")) for d in rv}), 2)     # a review thread once
-        work_spend = round(spend_kind["work"] + sum(v for t, v in eng.items() if kind_of.get(t, "work") == "work"), 2)
+        work_amounts = [(str(r.get("thread")), amount) for r in consumption if r.get("kind") == "work"
+                        and (amount := amounts[id(r)]) is not None]
+        work_amounts.extend((t, v) for t, v in eng.items() if kind_of.get(t, "work") == "work")
+        work_spend = round(sum(v for _, v in work_amounts), 2) if work_amounts else None
+        active_amounts = [v for t, v in work_amounts if t in wt]
+        finished_amounts = [v for t, v in work_amounts if t in fin]
         return {
-            "spend": spend, "spendPerDay": _r(spend / days), "spendByKind": spend_kind, "workSpend": work_spend,
-            "spendPerThread": _r(work_spend / n) if n else None,
-            "spendPerFinished": _r(work_spend / len(fin)) if fin else None,
+            "spend": spend, "spendPerDay": _r(spend / days) if spend is not None else None, "spendByKind": spend_kind, "workSpend": work_spend,
+            "spendCoverage": {"pricedRuns": len(measured), "unpricedOrUnreportedRuns": missing_spend},
+            "spendStatus": "not measured" if spend is None else "partial" if missing_spend else "measured",
+            "spendPerThread": _r(sum(active_amounts) / n) if n and active_amounts else None,
+            "spendPerFinished": _r(sum(finished_amounts) / len(fin)) if fin and finished_amounts else None,
             "threads": n, "threadsPerDay": _r(n / days), "finished": len(fin), "finishedPerDay": _r(len(fin) / days),
             "decisions": len(ev), "decisionsPerThread": _r(len(ev) / n) if n else None,
             "runs": len(work), "runsPerThread": _r(len(work) / n, 1) if n else None,
@@ -215,6 +235,9 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         }
 
     total = numbers(lambda r: True, lambda t: True, lambda d: True, everything=True)
+    total["reviewConflicts"] = conflicts
+    total["reviewsFailed"] = sum(bool(d.get("failed")) for d in verdicts)
+    total["observedOwnerActions"] = sum(lo <= a["at"] < hi for a in data.get("ownerActions", []))
     total["unpricedReviewRuns"] = unpriced_review_runs
     groups = sorted({group_of[str(r.get("thread"))] for r in inside if r.get("kind") == "work"})
     by = []
@@ -246,13 +269,21 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
         rev_rows.append({"model": model, "effort": effort, **x, "cost": round(x["cost"], 2),
                          "nothingShare": _r(x["nothing"] / x["reviews"])})
     spend_model: dict[str, float] = {}
-    for r in inside:
-        for m, v in (r.get("spendBy") or {}).items():
-            spend_model[m] = spend_model.get(m, 0.0) + float(v or 0)
+    for rid, r in all_runs.items():
+        if not r.get("end") or not lo <= r["end"] < hi:
+            continue
+        _, use = resolved[rid]
+        for m, amount in ((m, usage.known_price(usage.price_parts(r, {m: u}))) for m, u in use.items()) if use else (
+                (r.get("spendBy") or {}).items() if r.get("engine") != "codex" else ()):
+            if amount is not None:
+                spend_model[m] = spend_model.get(m, 0.0) + float(amount)
     total["spendByModel"] = {m: round(v, 2) for m, v in sorted(spend_model.items(), key=lambda x: -x[1])}
     total.update(quality.summary(lo=lo, hi=hi))
     return {"from": _iso(lo), "to": _iso(hi), "days": round(days, 2), "total": total, "by": by, "reviewers": rev_rows,
-            "noSpend": sum(1 for r in inside if "spend" not in r)}
+            "noSpend": sum(amounts[id(r)] is None for r in ended),
+            "spendBasis": "known run amounts by end time and recorded decision costs by decision time",
+            "decisionBasis": "owner-facing events on active work",
+            "consumption": tokenstats.window(all_runs, data.get("calls", []), data.get("uses", []), lo, hi)}
 
 
 def _iso(t: float) -> str:
@@ -399,7 +430,9 @@ def compare(lo: float, hi: float, bid: str, data: dict[str, Any] | None = None) 
             if a is None and x is None:
                 continue
             change = None
-            if isinstance(a, (int, float)) and isinstance(x, (int, float)) and x:
+            costs = k.startswith(("spend", "reviewCost"))
+            compatible = not costs or now.get("spendStatus") == then.get("spendStatus") == "measured"
+            if compatible and isinstance(a, (int, float)) and isinstance(x, (int, float)) and x:
                 change = round((a - x) / abs(x), 3)
             verdict = None
             if change is not None and abs(change) >= 0.05 and k in BETTER:

@@ -100,11 +100,10 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
     m.emit_merge_and_allocations(OTHER, 40, thread="T40", commit="d" * 40, merged_at=t40)
     m._pending.join()
 
-    # the unpriced Codex run is priced at Codex's default model, and says so
+    # An unpriced run stays unpriced when its cost is allocated to delivery.
     alloc = next(r for r in _ledger_rows() if r["metric"] == "allocation" and r["callId"] == "run:r20")
-    want = pricing.estimate("gpt-5", 60_000, 0, 8_000, 400_000)
-    assert want and alloc["usd"] == want and alloc["basis"] == "api", alloc
-    assert alloc["priceSource"] == "usage-ledger+" + pricing.FALLBACK_SOURCE, alloc
+    assert alloc.get("usd") is None and alloc["basis"] == "subscription_unpriced", alloc
+    assert alloc["priceSource"] == "unpriced", alloc
 
     (fixtures / "osnova-gmbh__board.json").write_text(json.dumps([
         {"number": 12, "title": 'Revert "Stats: cost per clean PR"', "body": "Reverts osnova-gmbh/board#10",
@@ -130,8 +129,8 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
     d = m.delivery(rows, now - 7 * DAY, now, now)
     rate = d["revertOrHotfix24hRate"]
     assert (rate["numerator"], rate["denominator"]) == (1, 2), rate
-    # a merge the board recorded itself counts as watched since it merged (measurements._cost_cohort), so it is covered
-    assert d["costPerCleanMergedPR"]["coverage"]["missing"] == 0
+    cost = d["costPerCleanMergedPR"]
+    assert (cost["cleanMerges"], cost["unpricedAllocations"], cost["coverage"]["missing"]) == (1, 1, 2)
 
     # GitHub answers for the other repository on the next sweep: every mature merge is checked and priced
     (fixtures / "osnova-gmbh__other.json").write_text("[]", encoding="utf-8")
@@ -139,8 +138,8 @@ def test_hotfix_sweep_checks_24h_and_gives_cost_per_clean_pr_a_value(tmp_path, m
     m._pending.join()
     rows = _ledger_rows()
     cost = m.delivery(rows, now - 7 * DAY, now, now)["costPerCleanMergedPR"]
-    assert cost["cleanMerges"] == 2 and cost["coverage"]["missing"] == 0, cost
-    assert round(cost["value"], 6) == round((2.0 + want + 1.0) / 2, 6), cost
+    assert cost["cleanMerges"] == 2 and cost["coverage"]["missing"] == 1, cost
+    assert cost["value"] == 1.5 and cost["knownCleanWorkCostPerCleanMerge"] == 0.5, cost
     # a third sweep has nothing left to ask GitHub
     calls = (fixtures / "calls.log").read_text(encoding="utf-8").splitlines()
     assert hotfixsweep.sweep(now) == {"due": 0, "checked": 0, "hotfixes": 0, "unanswered": 0}
@@ -187,6 +186,8 @@ def test_resumed_codex_run_without_a_model_gets_the_default_price():
     got = tc.fields()
     want = pricing.estimate("gpt-5", 60_000, 0, 5_000, 40_000)
     assert got["use"][""]["usd"] == want and got["spend"] == want, got
+    assert got["use"][""]["priceSource"] == pricing.FALLBACK_SOURCE
+    assert usage.known_price(usage.price_parts({"engine": "codex"}, got["use"])) is None
     # a Claude run is never priced as Codex
     assert usage.TokenCount().engine() == ""
     assert pricing.estimate_for("claude", "", 1, 0, 1, 0) == (None, "")
