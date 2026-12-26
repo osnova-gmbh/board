@@ -50,9 +50,7 @@ from .startwhen_models import OutcomeSpec, PrInfo, RunInfo, condition_dict, pars
 from . import config, events, ghcalls, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
-PR_KEEP = 60                      # seconds one gh answer about a pull request serves every condition that asks
 FINISHED_EVERY = 900              # seconds between two checks of a closed pull request or a finished run
-PR_TIMEOUT = 30                   # one gh call at most this long
 PR_BACKGROUND = True              # gh runs on its own thread, so a slow gh never holds up the board's loop (tests: off)
 _pr_busy = threading.Lock()
 PR_RE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
@@ -308,13 +306,6 @@ def pending_message(tid: str, text: str, flags: dict[str, Any] | None = None) ->
     return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "pending", **(flags or {})}
 
 
-def _gh_json(args: list[str], caller: str = "startwhen") -> Any:
-    """gh's JSON answer, or None when gh can't tell (try again later). One answer serves every condition and the batch
-    report for PR_KEEP seconds; a merged pull request's for good (it can't change any more)."""
-    return ghcalls.json_call(caller, args, timeout=PR_TIMEOUT, ttl=PR_KEEP,
-                             final=lambda j: isinstance(j, dict) and str(j.get("state") or "").upper() == "MERGED")
-
-
 def checks_of(rollup: Any) -> str:
     """green | failed | pending, from gh's statusCheckRollup (check runs and commit statuses)."""
     from . import policy
@@ -333,13 +324,34 @@ def pr_info(pr: str, caller: str = "startwhen") -> dict[str, Any] | None:
     """{"state": MERGED | CLOSED | OPEN, "checks": green | failed | pending, "nochecks": no check at all} as gh says
     it, or None."""
     m = PR_RE.match(pr)
-    j = _gh_json(["pr", "view", m.group(2), "--repo", m.group(1), "--json", "state,statusCheckRollup"], caller) if m else None
-    if not isinstance(j, dict) or not j.get("state"):
+    if not m:
         return None
+    repo, number = m.groups()
+    pull = ghcalls.rest(caller, f"repos/{repo}/pulls/{number}")
+    if not isinstance(pull, dict) or not pull.get("state"):
+        return None
+    head = pull.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]+", sha):
+        return None
+    state = "MERGED" if pull.get("merged") else str(pull["state"]).upper()
+    commit = f"repos/{repo}/commits/{sha}"
+    rollup: list[dict[str, Any]] = []
+    for endpoint, key in (("check-runs", "check_runs"), ("status", "statuses")):
+        path = f"{commit}/{endpoint}?per_page=100"
+        page = 1
+        while True:
+            data = ghcalls.rest(caller, path if page == 1 else f"{path}&page={page}")
+            items = data.get(key) if isinstance(data, dict) else None
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                return None
+            rollup.extend(items)
+            if len(items) < 100:
+                break
+            page += 1
     try:
-        rollup = j.get("statusCheckRollup")
-        return PrInfo.model_validate({"state": str(j["state"]).upper(), "checks": checks_of(rollup),
-                                      "nochecks": not any(isinstance(x, dict) for x in rollup or [])}).model_dump()
+        return PrInfo.model_validate({"state": state, "checks": checks_of(rollup),
+                                      "nochecks": not rollup}).model_dump()
     except ValidationError:
         return None
 
