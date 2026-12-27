@@ -2364,13 +2364,17 @@ def _takes_from(tid: str, t: Thread, last: Message | None, last_non_review: Mess
 
 def offers_again(tid: str, t: Thread, msgs: list[Message], open_cards: set[str]) -> bool:
     """Whether "decide again" (POST /api/redecide) takes the thread now: waiting_threads' own checks, on the thread's
-    messages that are not deleted, in order, and the threads with a card open (waiting or being decided). It changes
-    nothing. The page data marks such a thread (redecidable), and the page offers "decide again" exactly there. Under
-    the lock."""
+    messages that are not deleted, in order (those filed under its id as such: waiting_threads skips the others), and
+    the threads with a card open (waiting or being decided). It changes nothing. The page data marks such a thread
+    (redecidable), and the page offers "decide again" exactly there. Under the lock."""
     if not _may_take(tid, t, tidy=False):
         return False
-    last_non_review = next((m for m in reversed(msgs) if not m.get("review") and not m.get("reviewThread")), None)
-    return _takes_from(tid, t, msgs[-1] if msgs else None, last_non_review, open_cards)
+    own = (m for m in reversed(msgs) if m.get("thread") == tid)
+    last = next(own, None)
+    last_non_review = last if last is not None and not last.get("review") and not last.get("reviewThread") else None
+    if last is not None and last_non_review is None:
+        last_non_review = next((m for m in own if not m.get("review") and not m.get("reviewThread")), None)
+    return _takes_from(tid, t, last, last_non_review, open_cards)
 
 
 def waiting_threads(only: list[str] | None = None, picked: bool = False,

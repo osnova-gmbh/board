@@ -188,6 +188,34 @@ class PageMarksWhatTheServerDecidesAgain(unittest.TestCase):
             if lazy:
                 self.assertTrue(threads["T1"].get("lazyStub") and threads["T2"].get("lazyStub"))
 
+    def test_the_mark_reads_the_whole_history_where_the_page_reads_only_the_latest_messages(self):
+        # the page may read only each thread's latest two messages from the database; its mark still reads the whole
+        # history, as the server does. T1 was asked about an earlier run, and its own run since sits behind two
+        # answers its review sent: the server takes it. T2 was asked about that run of its own: the question is theirs
+        # Thread "3" ran, and a message filed under the number 3 (not its id) came after: the server skips that one
+        asked = {**PARKED, **ASKED}
+        store.state["threads"] = {
+            "T1": need("T1", **dict(asked, lastDecision=dict(ASKED["lastDecision"], run="m0"))),
+            "T2": need("T2", **dict(asked, lastDecision=dict(ASKED["lastDecision"], run="m4"))),
+            "3": need("3", **PARKED)}
+        store.state["messages"] = [m for i, tid in ((1, "T1"), (4, "T2")) for m in (
+            ran(i, tid), ran(i + 1, tid, reviewThread="T9", answer="quality: nothing to fix."),
+            ran(i + 2, tid, reviewThread="T9", answer="quality: nothing to fix."))] + [ran(7, "3")]
+        store.flush(cache=False)
+        store.state["messages"].append({"id": "m8", "thread": 3, "text": "x", "at": AT, "state": "queued"})
+        with store.lock:
+            recent = payload._recent_from_db(store.state, store.state["threads"], None)
+            assert recent is not None, "the page must read the database here"
+            self.assertEqual([m["id"] for m in recent[0]["T1"]], ["m2", "m3"])     # T1's own run is not among them
+            taken = {tid for tid, _ in decisions.waiting_threads()}
+            marks = [{tid for tid, t in payload.page_state(store.state, **kw)["threads"].items() if t.get("redecidable")}
+                     for kw in ({}, {"lazy": True}, {"lazy": True, "use_db": True}, {"tabs": {"all"}, "use_db": True})]
+            alone = {tid: bool(payload.page_state(store.state, only_tid=tid, use_db=True)["threads"][tid].get("redecidable"))
+                     for tid in ("T1", "T2", "3")}
+        self.assertEqual(taken, {"T1", "3"})
+        self.assertEqual(marks, [taken] * 4)
+        self.assertEqual(alone, {"T1": True, "T2": False, "3": True})
+
     def test_a_thread_picked_to_be_decided_again_is_not_offered_until_its_turn_ends(self):
         # "decide again" on two threads decides them one after the other. While the first is decided, the second
         # waits its turn: the server refuses to pick it a second time, so the page no longer offers it
@@ -202,6 +230,7 @@ class PageMarksWhatTheServerDecidesAgain(unittest.TestCase):
             started.append(tid)
             release.wait(10)
 
+        before = set(threading.enumerate())
         decisions.decide_next = decide
         try:
             self.assertEqual(decisions.redecide_waiting("decide again", only=["T1", "T2"]), ["T1", "T2"])
@@ -216,7 +245,13 @@ class PageMarksWhatTheServerDecidesAgain(unittest.TestCase):
             self.assertTrue(stubs["T2"].get("lazyStub"))
             self.assertFalse(stubs["T2"].get("redecidable"))
         finally:
+            # let both turns end and wait for the worker while the stand-in still decides, also when a check above
+            # failed: tearDown puts the real decide_next back, which must never run for these threads
             release.set()
+            workers = set(threading.enumerate()) - before
+            for worker in workers:
+                worker.join(10)
+        self.assertFalse([w.name for w in workers if w.is_alive()])
         until(lambda: started == ["T1", "T2"] and not decisions._again
               and not any(t.get("deciding") for t in store.state["threads"].values()))
         threads, taken = self.seen()

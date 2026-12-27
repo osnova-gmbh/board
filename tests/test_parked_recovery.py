@@ -3,6 +3,9 @@
 one whose request guard still holds and one that matches nothing. The Claude CLI is the stand-in
 (tests/fixtures/continuity/fake_claude.py, BOARD_CLAUDE): it records every run it is started for. No real engine runs a
 message here: every restart goes to Claude, the next engine of the order, and Antigravity is marked out.
+No engine of the machine's can be found by the board (only the stand-in), every run works in the test's own folder,
+and on Linux the board and everything it starts end with the test, also when the test process is killed outright
+(SUPERVISOR).
 """
 import hashlib
 import json
@@ -19,7 +22,9 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
+sys.path.insert(0, str(HERE / "tests"))
 import stand_in
+from provider_environment import isolate_provider_discovery
 
 CAPACITY = ("the run ended with an error: Antigravity Remote Agents reached its running-environment limit; "
             "stop an unused cloud environment and retry.")
@@ -27,6 +32,58 @@ HANDOFF_ASK = ("The orchestrator left this handoff unresolved after three review
                "row. Please decide how to continue; no run or explicit wait was started.")
 RECOVERED = ("TH", "TC", "TO", "TX")
 UNTOUCHED = ("THELD", "TD", "TN")
+
+# Between the test and its board (Linux): the board runs as this process's child, and everything the board starts or
+# leaves behind comes here as well (a child subreaper). It ends them all when the test closes its stdin or is gone
+# (its end of the pipe closes even when it is killed outright and runs no cleanup), or when the board exits. Exit
+# status 3: something survived.
+SUPERVISOR = r'''
+import ctypes, os, pathlib, signal, subprocess, sys, threading, time
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0):         # PR_SET_CHILD_SUBREAPER
+    raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER")
+owner_gone = threading.Event()
+
+def watch_owner():
+    sys.stdin.buffer.read()
+    owner_gone.set()
+
+threading.Thread(target=watch_owner, daemon=True).start()
+board = subprocess.Popen([sys.executable, "-I", sys.argv[1]], cwd=sys.argv[2], stdin=subprocess.DEVNULL)
+
+def children():
+    found = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                if int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1]) == os.getpid():
+                    found.append(int(entry.name))
+            except (OSError, ValueError, IndexError):
+                pass
+    return found
+
+try:
+    while not owner_gone.wait(0.2) and board.poll() is None:
+        pass
+finally:
+    code = board.poll()
+    deadline = time.monotonic() + 15
+    while children() and time.monotonic() < deadline:
+        for pid in children():
+            try:
+                os.killpg(pid, signal.SIGKILL) if os.getpgid(pid) == pid else os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        while True:
+            try:
+                if not os.waitpid(-1, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                break
+        time.sleep(0.02)
+    left = children()
+    print(f"supervisor: board {'stopped' if code is None else f'exited with {code}'}, left {left}", flush=True)
+sys.exit(3 if left else 0 if owner_gone.is_set() else 1)
+'''
 
 
 def stamp(ahead_s=0.0):
@@ -55,6 +112,13 @@ class ParkedRecoveryOnStart(unittest.TestCase):
         (self.root / "board-settings.json").write_text(json.dumps(settings), encoding="utf-8")
         self.port = free_port()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+        isolate_provider_discovery(self.env, self.root)      # no engine of the machine's: the stand-in alone below
+        found = [name for name in ("claude", "codex", "agy", "pi", "gemini") if shutil.which(name, path=self.env["PATH"])]
+        self.assertEqual(found, [], "an engine of the machine's is on the board's PATH")
+        self.env["HOME"] = str(self.root / "home")
+        tmp = self.root / "tmp"                              # the board's own temporary folders (its summaries' runs)
+        tmp.mkdir()
+        self.env.update(TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
         self.env.update(BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1",
                         BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0", BOARD_SETTINGS=str(self.root / "board-settings.json"),
                         BOARD_AUTHORITY=str(self.root / "authority.md"),
@@ -104,6 +168,11 @@ class ParkedRecoveryOnStart(unittest.TestCase):
                 "answeredAt": stamp(-8 * 86400)}, engine="claude",
                lastDecision={"kind": "ask-user", "source": "rule", "at": stamp(-7000),
                              "reason": "Which database should it use: Postgres or SQLite?"})
+        # the orchestrator works in the test's own folder too, never in the checkout the board runs from
+        orch = self.root / "orch"
+        orch.mkdir()
+        threads["ORCH"] = {"id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "status": "need",
+                           "run": "idle", "driver": "board", "cwd": str(orch), "updated": stamp(-7200)}
         # TD's cloud-request guard still holds (a legacy guard folder: active, fail closed)
         tid_hash = hashlib.sha256(b"TD").hexdigest()
         (self.data / "cloud-requests" / tid_hash).mkdir(parents=True)
@@ -125,8 +194,13 @@ class ParkedRecoveryOnStart(unittest.TestCase):
         log = open(self.root / "server.log", "a", encoding="utf-8")
         self.addCleanup(log.close)
         flags = 0x00000200 if os.name == "nt" else 0          # CREATE_NEW_PROCESS_GROUP
-        proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=self.env,
-                                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags,
+        if sys.platform.startswith("linux"):
+            # the supervisor's stdin: closing it (or the test's end) ends the board and all it started
+            cmd, stdin = [sys.executable, "-I", "-c", SUPERVISOR, str(HERE / "server.py"), str(HERE)], subprocess.PIPE
+        else:
+            cmd, stdin = [sys.executable, "-I", str(HERE / "server.py")], subprocess.DEVNULL
+        proc = subprocess.Popen(cmd, cwd=str(HERE), env=self.env,
+                                stdout=log, stderr=subprocess.STDOUT, stdin=stdin, creationflags=flags,
                                 start_new_session=os.name != "nt")
         self.addCleanup(self.stop, proc)
         end = time.time() + 90
@@ -140,6 +214,16 @@ class ParkedRecoveryOnStart(unittest.TestCase):
 
     def stop(self, proc):
         """Ends the board and everything it started (its runners and the stand-in's processes)."""
+        if proc.stdin is not None:
+            # Linux: the supervisor ends the board and everything it started, and says whether anything survived
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
         if proc.poll() is None:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
@@ -158,6 +242,8 @@ class ParkedRecoveryOnStart(unittest.TestCase):
             left = subprocess.run(["powershell", "-NoProfile", "-Command", find], capture_output=True, text=True).stdout
             for pid in left.split():
                 subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True)
+        self.assertNotEqual(proc.returncode, 3, "processes the board started outlived it: "
+                            + (self.root / "server.log").read_text(encoding="utf-8", errors="replace")[-3000:])
 
     # ---- what happened -------------------------------------------------------------------------------------------
 
@@ -182,6 +268,14 @@ class ParkedRecoveryOnStart(unittest.TestCase):
         return [r for r in rows if r["kind"] == "run" and f"TOKEN-{tid}" in r["text"]
                 and "INDEPENDENT reviewer" not in r["text"]
                 and pathlib.Path(r["cwd"]).resolve() == (self.root / "work" / tid).resolve()]
+
+    def stray_runs(self):
+        """The folders of runs the stand-in was started for outside this test's own folder (the checkout's, say)."""
+        f = self.fake / "calls.jsonl"
+        rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()] if f.is_file() else []
+        root = self.root.resolve()
+        return [r["cwd"] for r in rows
+                if pathlib.Path(r["cwd"]).resolve() != root and root not in pathlib.Path(r["cwd"]).resolve().parents]
 
     def wait_for(self, fn, secs, what):
         end = time.time() + secs
@@ -230,6 +324,8 @@ class ParkedRecoveryOnStart(unittest.TestCase):
         second = self.state()
         for tid in UNTOUCHED:
             self.assertNotIn("parkedRecovered", second["threads"][tid])
+        self.assertTrue(self.runs_for("TH"))             # the stand-in's record is there to check
+        self.assertEqual(self.stray_runs(), [])          # every run worked in the test's own folders
 
 
 if __name__ == "__main__":

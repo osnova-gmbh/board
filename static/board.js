@@ -1888,6 +1888,9 @@
       S.messages.push(j.message);
       const cached=fetched[tid];
       if(Array.isArray(cached?.messages)) cached.messages.push(j.message);
+      // a message the board just accepted is not answered yet, and the server never decides a thread again whose
+      // latest message is not answered: "decide again" goes at once
+      if(S.threads[tid]) delete S.threads[tid].redecidable;
     }
     // A probe can return the new work thread's ID instead of a snapshot.
     if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]){

@@ -110,6 +110,26 @@ def _recent_from_db(state: dict[str, Any], raw_threads: dict[str, dict[str, Any]
     return repo.read_recent_messages(limits, active_states=ACTIVE)
 
 
+def _tails(messages: list[Any]) -> dict[str, list[dict[str, Any]]]:
+    """Each thread's latest message that is not a review's, then its latest message (once when they are the same), from
+    the whole history: all that decisions.offers_again reads of a thread's messages. For a page that read only each
+    thread's latest messages. Only messages filed under a thread's id as such count (not a number for its name), as
+    in decisions.waiting_threads."""
+    last: dict[str, dict[str, Any]] = {}
+    last_own: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        tid = m.get("thread") if isinstance(m, dict) else None
+        if isinstance(tid, str) and m.get("state") != "deleted":
+            last[tid] = m
+            if not m.get("review") and not m.get("reviewThread"):
+                last_own[tid] = m
+    tails: dict[str, list[dict[str, Any]]] = {}
+    for tid, m in last.items():
+        own = last_own.get(tid)
+        tails[tid] = [m] if own is None or own is m else [own, m]
+    return tails
+
+
 def _last_stamp(ms: Any) -> str:
     """The latest of the messages' at / startedAt / answeredAt stamps ("" for none). A plain loop: page_state calls it
     for every done thread over all of its messages (50k on a big board), where the nested generator cost ~50 ms."""
@@ -159,6 +179,8 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     messages = messages if isinstance(messages, list) else []
     single_target = only_tid if (only_tid is not None and only_tid in raw_threads) else None
     db_loaded = _recent_from_db(state, raw_threads, only_tid) if use_db and (lazy or only_tid is not None or tabs is not None) else None
+    # the database gives each thread's latest messages only: "decide again" reads the whole history, as the server does
+    tails = _tails(messages) if db_loaded is not None else None
     by: dict[str, list[dict[str, Any]]] = {}
     counts: dict[str, int] = {}
     if db_loaded is not None:
@@ -255,7 +277,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
         # the page offers "decide again" exactly where the server would take the thread now (decisions.offers_again)
-        if decisions.offers_again(tid, t, ms, open_cards):
+        if decisions.offers_again(tid, t, ms if tails is None else tails.get(tid, []), open_cards):
             nt["redecidable"] = True
         t_runnable = status.runnable_states(t)
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),

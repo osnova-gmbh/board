@@ -3481,7 +3481,8 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
     }
     messages = []
     for tid, thread in threads.items():
-        thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
+        # cwd: anything run for it works in the test's own folder, never in the checkout
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path))
         said = f"{thread['title']}: the work so far is done."
         messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
                          "text": "carry on", "answer": said, "summary": said})
