@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPO = "osnova-gmbh/board"
@@ -479,6 +480,14 @@ def _run_owned_and_modes_scenario():
         assert step["owner"] == owner and reason in step["next"], step
     assert steps[f"{protected_other}#21"]["next"] == "merged directly"
     assert "queued to merge" in steps[f"{REPO}#11"]["next"]
+    # A green pull request whose owning thread is closed is stuck: the orchestrator hears of it once and the
+    # deferred merge is logged, instead of a silent wait.
+    closed_owner = steps[f"{REPO}#13"]
+    assert closed_owner["stuck"] and closed_owner.get("deferred"), closed_owner
+    alerts = [e for e in (store.state.get("orchEvents") or {}).get("pending", []) if f"{REPO}#13 " in e["line"]]
+    assert [(e["thread"], e["decision"]) for e in alerts] == [("T_DONE", "pr-recovery")], alerts
+    waits = [d for d in _decisions() if d.get("decision") == "pr-merge-deferred" and d.get("pr") == 13]
+    assert len(waits) == 1 and waits[0]["thread"] == "T_DONE" and "closed" in waits[0]["reason"], waits
 
     # Verify parked conflicting thread was NOT auto-enqueued (allow_parked=False for repairs).
     assert not any(m["thread"] == "T_PARK_CONFLICT" for m in store.state["messages"]), store.state["messages"]
@@ -506,12 +515,218 @@ def _run_owned_and_modes_scenario():
     assert store.state["ciWatch"]["landed"].get(f"{REPO}#92") == "5" * 40
 
 
+def _decisions():
+    from board import store
+    log = pathlib.Path(store.DECISIONS_LOG)
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()] if log.exists() else []
+
+
+def _foreign_pull(updated):
+    return pull(31, headRefName="feat/foreign-board", headRefOid="6" * 40, updatedAt=updated, additions=12, deletions=3,
+                files=[{"path": "static/board.js", "additions": 12, "deletions": 3}])
+
+
+def test_sweep_leaves_foreign_pull_requests_alone_and_reports_each_wait_once(tmp_path):
+    """A green pull request no thread here owns, changed an hour ago and needing review, is left alone without an alert
+    (a board elsewhere may own it). A wait that flips between two reasons on one head is told once and logged once per
+    reason, in the sweep and in the watchdog's own call; a new head is told again. Every other way out names its
+    reason too: an unreadable pull request, a conflict handed to its owner or not admitted, a repaired head waiting
+    for its review, each wait of a green pull request, and a pull request listed without details."""
+    updated = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+    foreign = _foreign_pull(updated)
+
+    def live(number):
+        p = pull(number, headRefName=f"feat/wait-{number}", headRefOid=str(number % 10) * 40)
+        variant_file = tmp_path / f"variant-{number}.txt"
+        variant = variant_file.read_text(encoding="utf-8") if variant_file.exists() else ""
+        if variant == "gone":
+            return {}                                     # GitHub gave nothing back for it
+        if variant.startswith("review"):
+            p.update(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+        elif variant == "unknown":
+            p.update(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+        elif variant == "conflict":
+            p.update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+        if variant.endswith("-new"):
+            p["headRefOid"] = "9" * 40
+        return p
+
+    class GitHub(BaseHTTPRequestHandler):
+        wbufsize = 65536
+        disable_nagle_algorithm = True
+
+        def do_POST(self):
+            args = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").split("\0")
+            data = {}
+            if args[:2] == ["pr", "view"]:
+                data = foreign if args[2] == "31" else live(int(args[2]))
+            elif args[:2] == ["pr", "diff"]:
+                data = "diff --git a/static/board.js b/static/board.js\n+++ b/static/board.js\n@@ -1 +1 @@\n+const shown = true;"
+            elif f"repos/{REPO}/branches/main" in args:
+                data = {"protected": True}
+            elif f"repos/{REPO}" in args:
+                data = {"default_branch": "main"}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    try:
+        _install_fake_gh(tmp_path)
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text(json.dumps({"own_orgs": ["osnova-gmbh"]}))
+        env = dict(os.environ, BOARD_POLICY=str(policy_file), BOARD_DATA=str(tmp_path / "data"),
+                   BOARD_SETTINGS=str(tmp_path / "settings"), FIXTURES=f"http://127.0.0.1:{server.server_port}",
+                   PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], SWEEP_SCENARIO="waits_once",
+                   SWEEP_FOREIGN_UPDATED=updated)
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=120,
+                       **_scenario_process_options())
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+
+
+def _run_waits_once_scenario():
+    from board import ciwatch, config, events, pr_recovery, pr_sweep, quiet, store
+    quiet.RESTARTING.set()
+    board_dir = pathlib.Path.cwd() / "board-repo"
+    board_dir.mkdir(parents=True)
+    subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=board_dir, check=True)
+    subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/{REPO}.git"],
+                   cwd=board_dir, check=True)
+    # Direct landing without an admin-merge rule: a required review or the missing rule is the user's (a stuck step).
+    config.SETTINGS_FILE.write_text(json.dumps({"ci_watch": True, "target_branches": {REPO: "main"},
+                                                "merge_queue": {"default": "direct", "repos": {REPO: "direct"}}}))
+    store.state.update(threads={"ORCH": {"id": "ORCH", "run": "idle"},
+                                **{tid: {"id": tid, "cwd": str(board_dir), "status": "need", "run": "idle"}
+                                   for tid in ("T_FLAP", "T_WATCH", "T_RULE", "T_FIX", "T_BUSY", "T_ADOPT")}}, messages=[])
+    store.state["threads"]["T_BUSY"]["run"] = "running"            # its run goes on: a repair waits for its end
+    store.state["threads"]["T_ADOPT"]["adoptedPr"] = f"{REPO}#38"   # it repaired #38: that head needs its review
+    pr_recovery.BATCH = 5                                 # every pull request of a look is acted on
+    w = {"cwd": str(board_dir), "branches": {"feat/wait-32": "T_FLAP", "feat/wait-34": "T_RULE"}, "prs": {}, "sweep": True}
+    told = []
+
+    def look(variant, head="2" * 40, foreign_updated=""):
+        (pathlib.Path.cwd() / "variant-32.txt").write_text(variant, encoding="utf-8")
+        raws = [_foreign_pull(foreign_updated or os.environ["SWEEP_FOREIGN_UPDATED"]),
+                pull(32, headRefName="feat/wait-32", headRefOid=head),
+                pull(34, headRefName="feat/wait-34", headRefOid="4" * 40)]
+        prs = [{"number": p["number"], "branch": p["headRefName"], "head": p["headRefOid"], "fork": False,
+                "draft": False, "url": p["url"], "raw": p} for p in raws]
+        pr_sweep.sweep(REPO, w, prs, time.time())
+        pending = events.events_box()["pending"]
+        told.extend(e["line"] for e in pending)          # what the orchestrator was told; it takes them as they come
+        pending.clear()
+        return pr_sweep.next_steps()
+
+    def alerts(number):
+        return [line for line in told if line.startswith(f"{REPO}#{number} ")]
+
+    def waits(number):
+        return [d["reason"] for d in _decisions() if d.get("decision") == "pr-merge-deferred" and d.get("pr") == number]
+
+    steps = look("review")
+    foreign = steps[f"{REPO}#31"]
+    assert not foreign["stuck"] and not foreign["owner"], foreign
+    assert "left alone" in foreign["next"] and "another board" in foreign["next"], foreign
+    assert f"{REPO}#31" not in {item["key"] for item in ciwatch.open_items()}, ciwatch.open_items()
+    assert steps[f"{REPO}#34"]["stuck"] and "admin-merge rule" in steps[f"{REPO}#34"]["next"], steps[f"{REPO}#34"]
+    review, unknown = "review approval is required before direct merge", "mergeability is not confirmed"
+    for variant in ("unknown", "review", "unknown", "review"):
+        step = look(variant)[f"{REPO}#32"]
+        assert (review if variant == "review" else unknown) in step["next"], step
+        assert step["stuck"] == (variant == "review"), step
+    # Hours later the same head is still left alone for the same reason, now with a newer hour count: that is no new
+    # decision (checked below: one deferral and one skipped repair for #31).
+    later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 3600))
+    assert "changed 3 h ago" in look("review", foreign_updated=later)[f"{REPO}#31"]["next"]
+    assert not alerts(31), told
+    assert len(alerts(32)) == 1 and review in alerts(32)[0], told
+    assert len(alerts(34)) == 1, told
+    assert len(waits(31)) == 1 and "another board" in waits(31)[0], waits(31)
+    assert len(waits(32)) == 2 and any(review in r for r in waits(32)) and any(unknown in r for r in waits(32)), waits(32)
+    held = [d for d in _decisions() if d.get("decision") == "pr-repair-skipped" and f"{REPO}#31" in d.get("reason", "")]
+    assert len(held) == 1, held
+    # A new head is a new state of the pull request: told and logged again.
+    step = look("review-new", head="9" * 40)[f"{REPO}#32"]
+    assert step["stuck"] and step["head"] == "9" * 40, step
+    assert len(alerts(32)) == 2 and len(waits(32)) == 3, (told, waits(32))
+    # The watchdog's own call has no sweep ledger: its deferred merges are logged once per head and reason too.
+    pr33 = pull(33, headRefName="feat/wait-33", headRefOid="3" * 40)
+    for variant in ("review", "unknown", "review", "unknown"):
+        (pathlib.Path.cwd() / "variant-33.txt").write_text(variant, encoding="utf-8")
+        assert pr_sweep.queue(REPO, str(board_dir), pr33, "T_WATCH") is False
+    assert len(waits(33)) == 2 and any(review in r for r in waits(33)) and any(unknown in r for r in waits(33)), waits(33)
+    # GitHub gives nothing back for the pull request: the watchdog logs that it retries.
+    (pathlib.Path.cwd() / "variant-33.txt").write_text("gone", encoding="utf-8")
+    assert pr_sweep.queue(REPO, str(board_dir), pr33, "T_WATCH") is False
+    assert len(waits(33)) == 3 and "could not read the current pull request, the sweep will retry" in waits(33), waits(33)
+
+    def logged(number):
+        return [(d["thread"], d["reason"]) for d in _decisions()
+                if d.get("decision") == "pr-merge-deferred" and d.get("pr") == number]
+
+    # A conflict found at landing goes to its idle owner as a repair; a busy owner's repair is not admitted, which is
+    # logged as a retry (not stuck), and nothing is queued for it.
+    for number, tid in ((39, "T_FIX"), (37, "T_BUSY")):
+        (pathlib.Path.cwd() / f"variant-{number}.txt").write_text("conflict", encoding="utf-8")
+        p = pull(number, headRefName=f"feat/wait-{number}", headRefOid=str(number % 10) * 40)
+        assert pr_sweep.queue(REPO, str(board_dir), p, tid) is False
+    assert logged(39) == [("T_FIX", "merge conflict: T_FIX owns the repair")], logged(39)
+    repairs = [m for m in store.state["messages"] if m["thread"] == "T_FIX"]
+    assert len(repairs) == 1 and repairs[0]["text"].startswith(f"Repair https://github.com/{REPO}/pull/39 (merge conflict)"), repairs
+    assert logged(37) == [("T_BUSY", "merge conflict: no repair was admitted, the sweep will retry")], logged(37)
+    assert not any(m["thread"] == "T_BUSY" for m in store.state["messages"]), store.state["messages"]
+    # In the sweep's own ledger the same wait is a retry, not a stuck item for the orchestrator.
+    ledger: dict = {}
+    assert pr_sweep.queue(REPO, str(board_dir), pull(37, headRefName="feat/wait-37", headRefOid="7" * 40), "T_BUSY", steps=ledger) is False
+    assert ledger == {f"{REPO}#37": {"owner": "T_BUSY", "next": "merge conflict: no repair was admitted, the sweep will retry",
+                                     "stuck": False, "deferred": True}}, ledger
+    # A head its thread repaired waits for an independent review: the review is queued once and the wait is logged.
+    pr38 = pull(38, headRefName="feat/wait-38", headRefOid="8" * 40)
+    for _ in range(2):
+        assert pr_sweep.queue(REPO, str(board_dir), pr38, "T_ADOPT") is False
+    assert logged(38) == [("T_ADOPT", "waiting for independent quality approval on this head")], logged(38)
+    reviews = [m for m in store.state["messages"] if m.get("review") == "quality" and m.get("recoveryPr") == 38]
+    assert [(m["thread"], m["recoveryHead"]) for m in reviews] == [("T_ADOPT", "8" * 40)], reviews
+
+    # Each wait of a green pull request has its own reason.
+    now = time.time()
+    fresh = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60))
+    head35 = "7" * 40
+    for fields, tracked, wait in (
+            ({}, {}, "green, waiting for the configured delay after the latest update or check"),
+            ({"mergeable": None}, {}, "green but merge eligibility is unconfirmed, the sweep will retry"),
+            ({"statusCheckRollup": []}, {}, "waiting for its checks, the sweep acts again if they stall"),
+            ({"autoMergeRequest": {"enabledAt": fresh}}, {}, "automatic merge is already enabled"),
+            ({}, {"head": head35, "state": "queued"}, "already in the merge queue, the sweep watches for ejection")):
+        reason, _age, why = pr_sweep._classification(pull(35, headRefOid=head35, updatedAt=fresh, **fields), now, tracked)
+        assert (reason, why) == ("", wait), (fields, tracked, reason, why)
+
+    # A pull request listed without its details keeps its owner and a retry step.
+    w["branches"]["feat/wait-36"] = "T_FLAP"
+    pr_sweep.sweep(REPO, w, [{"number": 36, "branch": "feat/wait-36", "head": "6" * 40, "fork": False, "draft": False,
+                              "url": f"https://github.com/{REPO}/pull/36", "raw": None}], time.time())
+    step = pr_sweep.next_steps()[f"{REPO}#36"]
+    assert step["owner"] == "T_FLAP" and not step["stuck"], step
+    assert step["next"] == "missing pull request details, the sweep will retry", step
+
+
 if __name__ == "__main__":
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
     from tests.claim_github import install
     install()
     if os.environ.get("SWEEP_SCENARIO") == "owned_and_modes":
         _run_owned_and_modes_scenario()
+        sys.exit(0)
+    if os.environ.get("SWEEP_SCENARIO") == "waits_once":
+        _run_waits_once_scenario()
         sys.exit(0)
     if os.environ.get("SWEEP_SCENARIO") == "cloud_blocked_and_drafts":
         _run_cloud_blocked_and_drafts_scenario()

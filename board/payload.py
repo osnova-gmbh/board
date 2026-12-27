@@ -34,8 +34,12 @@ _ACTIVE_SET = frozenset(ACTIVE)
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
+# A waiting row on the lazy page: what its row and card draw, without its goal or history. Its question (needs), its
+# buttons (options), "goal reached" (complete) and a message from another board waiting for its click (federationHeld)
+# stay: a snoozed question keeps its buttons on the Waiting tab.
 _WAITING_STUB_KEYS = frozenset({
     "id", "uuid", "displayId", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
+    "needs", "options", "complete", "federationHeld",
     "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
@@ -82,8 +86,6 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
 
 def _waiting_stub(nt: dict[str, Any]) -> dict[str, Any]:
     stub = {k: v for k, v in nt.items() if k in _WAITING_STUB_KEYS}
-    if nt.get("startWhen") or nt.get("held") or nt.get("hold"):
-        stub["options"] = nt.get("options") or []
     stub["lazyStub"] = True
     return stub
 
@@ -339,6 +341,9 @@ class Feed:
         self.allowed = "{}"
         self.batches = "{}"
         self.tab_counts = '{"need":0,"working":0,"paused":0,"waiting":0,"done":0,"all":0}'
+        # Lazy pages leave Done rows out: the ids counted under "done" that the pages don't hold. A change to one of
+        # them that keeps it done shows nowhere, so it needs no rebuild of the whole page.
+        self.done_ids: set[str] = set()
         self.stats_version = 0
         self.seq = 0
         self.ready = False
@@ -371,6 +376,10 @@ class Feed:
         if tset or tdel:
             out.append('"threads":{"set":{' + ",".join(f"{json.dumps(i)}:{th[i]}" for i in tset) + '},"del":' + _dumps(tdel) + "}")
         self.threads = th
+        if self.lazy:
+            raw = state.get("threads")
+            self.done_ids = ({tid for tid, t in raw.items() if tid != "ORCH" and isinstance(t, dict) and tid not in th}
+                             if isinstance(raw, dict) else set())
         for key, items in (("messages", page["messages"]), ("permissions", page["permissions"])):
             seen, order = (self.messages, self.morder) if key == "messages" else (self.perms, self.porder)
             now, ids, changed = self._list(items, seen)
@@ -429,9 +438,7 @@ class Feed:
         tid_list = list(dict.fromkeys(str(t) for t in tids if t in raw_threads))
         if not tid_list:
             return
-        # A missing row can be newly created or reopened from the omitted Done tab.
-        # Only the full collection can distinguish them and update both totals.
-        if not self.ready or (self.lazy and any(tid not in self.threads for tid in tid_list)):
+        if not self.ready:
             self._broadcast(self.update(state))
             return
         tid_set = set(tid_list)
@@ -441,6 +448,17 @@ class Feed:
         sub_threads = {tid: raw_threads[tid] for tid in tid_list}
         sub_state = {**state, "threads": sub_threads, "messages": sub_msgs, "permissions": sub_perms}
         page = page_state(sub_state, lazy=self.lazy, only_tid=tid_list[0] if (not self.lazy and len(tid_list) == 1) else None)
+        missing = [tid for tid in tid_list if tid not in self.threads] if self.lazy else []
+        # A row the page must now show but doesn't hold is new or reopened from the omitted Done tab: only the full
+        # collection can tell them apart and correct both totals, as for a thread not counted yet. A Done row that
+        # stays done (a pull request bound to it, a late decision, its summary) shows nowhere and changes no total.
+        if any(tid not in self.done_ids or tid in page["threads"] for tid in missing):
+            self._broadcast(self.update(state))
+            return
+        if missing:
+            tid_list = [tid for tid in tid_list if tid in self.threads]
+            if not tid_list:
+                return
         t_set_out: dict[str, Any] = {}
         t_del_out: list[str] = []
         msg_set_out: list[str] = []
@@ -464,6 +482,8 @@ class Feed:
                 if tid in self.threads:
                     self.threads.pop(tid, None)
                     t_del_out.append(tid)
+                if self.lazy and tid != "ORCH":
+                    self.done_ids.add(tid)
                 now, ids, changed = {}, [], []
             else:
                 parent_tid = str(raw_threads[tid].get("reviewOf") or raw_threads[tid].get("parent") or "")

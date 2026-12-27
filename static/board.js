@@ -64,6 +64,8 @@
   // a thread on hold (moved to the cloud, or stopped on an order): nothing starts it until you write to it. it stays
   // waiting, including user holds. It sinks to the bottom, dimmed.
   const onHold=t=>!!(t&&t.hold&&t.status!=="done");
+  // a wait the board never skips, as Run All doesn't: an independent review, a probe, Windows verification, the merge queue
+  const waitFixed=t=>!!(t&&(t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")));
   // who holds it: you (the page, your stop) or the orchestrator (relaying an order, or parking a thread until
   // something else happens, such as an experiment's judge). a hold the orchestrator set is not yours: its row sits
   // under "waiting" and says so; a hold you set waits there too. neither is a card in the deck: a hold waits
@@ -505,13 +507,15 @@
       : tab==="done" ? `<button class="act" data-act-status="need" data-thread="${esc(t.id)}">reopen</button>`
       : tab==="working" ? `<span class="number">working</span>`
       : tab==="waiting"&&t.waitingProbe ? `<span class="number">waiting for probe ${esc(t.waitingProbe)}</span>`
-      : tab==="waiting" ? (t.startWhen||t.held||t.hold ? optBtns : "")
+      : tab==="waiting"&&waitFixed(t) ? `<span class="number">${t.waitingReview?"waiting for its review":t.waitingWinVerify?"waiting for Windows verification":"in the merge queue"}</span>`
       : t.federationHeld&&t.status!=="done"&&onBoard&&!isOrch(t) ? `<button class="act primary" data-act-fed="${esc(t.id)}" title="run the message another board sent on this machine">run it here</button>`
       : isOrch(t) ? optBtns
-      : (tab==="need"&&t.complete ? doneBtn+optBtns : optBtns || (onBoard&&!t.startWhen&&!t.held ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
-    // a waiting (parked) row also offers "decide again", quietly, after its own buttons
+      : (tab==="need"&&t.complete ? doneBtn+optBtns : optBtns || (onBoard&&!t.startWhen&&!t.held&&(tab!=="waiting"||(!onHold(t)&&!t.complete)) ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
+    // a waiting (parked) row also offers "decide again", quietly, after its own buttons; a waiting row keeps its
+    // question's buttons (a snooze or a wait never hides them), and only "accept" belongs to "needs you" alone
     const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
-    return {acts,again:tab==="need"?again:""}; }
+    // a wait the board never skips has no "decide again" either: the server refuses to decide it again
+    return {acts,again:(tab==="need"||tab==="waiting")&&!waitFixed(t)?again:""}; }
   // a master board's nodes (board/federation.py): their threads, read-only, each tagged with the board it runs on and
   // how old this board's copy of it is; nothing here starts, answers or moves them
   const fleetTab=st=>st==="done"?"done":st==="working"||st==="running"?"working":st==="paused"?"paused":"need";
@@ -557,7 +561,7 @@
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
       const tab=tabOf(t);
-      const you = perms.length ? d0.what : (tab!=="need"||nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" when done, or while the orchestrator decides or the answer is summarized
+      const you = perms.length ? d0.what : ((tab!=="need"&&!(tab==="waiting"&&snoozed(t)&&!t.complete))||nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" when done, working, paused or waiting (a wait's own note is no question; a snoozed question still shows), or while the orchestrator decides or the answer is summarized
       const next=you||(t.status==="done"?"":t.startWhen?.blocked||t.waitFor?.text||t.slotWait?.text||t.startWhen?.text||
         (parked(t)&&parkOwn(t))||(t.left&&!nothing(t.left)?t.left:""));
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
@@ -763,7 +767,7 @@
   const isWaitingRunnable=t=>{
     if(!waitingEligible(t)) return false;
     if(t.held||onHold(t)||t.startWhen||t.waitFor) return true;
-    if(t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return false;
+    if(waitFixed(t)) return false;
     return true;
   };
   const waitingHeldThreads=()=>threads.filter(isWaitingHeld);
@@ -1286,7 +1290,7 @@
       }else if(spec.kind==="resume"){
         const result=await post("/api/resume-held",{tab:"paused",threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
         const r=result.resumed||[];
-        status(r.length ? "Resumed "+r.join(", ") : "No paused threads to resume.");
+        status((r.length ? "Resumed "+r.join(", ") : "No paused threads to resume.")+leftAlone(result.skipped));
       }else if(spec.kind==="start"){
         const result=await post("/api/start-waiting",{threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
         const parts=[];
@@ -1297,6 +1301,10 @@
     }catch(err){ status(err.message,true); }
     finally{ renderTable(); }
   });
+  // the selected rows a bulk stop or resume left alone, each with the server's reason: a row that changed since the
+  // page drew it is named, never dropped without a word
+  const leftAlone=skipped=>{ const e=Object.entries(skipped||{}); if(!e.length) return "";
+    return " · Left alone: "+e.slice(0,3).map(([id,why])=>`${id} (${why})`).join(", ")+(e.length>3?` and ${e.length-3} more`:""); };
   if($("stop-confirm-no")) $("stop-confirm-no").addEventListener("click",()=>{
     stopConfirmOpen=false; syncPrimaryAction();
     const btn=$("accept-done"); if(btn&&!btn.hidden) try{ btn.focus(); }catch(_){}
@@ -1310,7 +1318,7 @@
       const stopped=result.stopped||[];
       stopped.forEach(id=>markStopping(id));
       stopConfirmOpen=false;
-      status(stopped.length ? `Stopping ${stopped.join(", ")} (moving to Paused).` : "No running agents to stop.");
+      status((stopped.length ? `Stopping ${stopped.join(", ")} (moving to Paused).` : "No running agents to stop.")+leftAlone(result.skipped));
     }catch(err){ status(err.message,true); }
     finally{ btn.disabled=false; render(); }
   });
@@ -2316,11 +2324,13 @@
       if(f.costs) lines.push(scrLine("Costs: "+f.costs));
       if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
     const acts=[], warn=[];
-    // a message from another board waits for this click: nothing from federation starts a run on this machine alone
-    if(t.federationHeld&&!running&&!base.orch&&onBoard) acts.push({label:"run it here", primary:true, title:"run the message another board sent on this machine", path:"/api/threads/federation-run", body:{thread:t.id}});
+    // a message from another board waits for this click: nothing from federation starts a run on this machine alone,
+    // and not while the thread waits on what the board never skips (its row offers nothing either)
+    if(t.federationHeld&&!running&&!base.orch&&onBoard&&!(tab==="waiting"&&waitFixed(t))) acts.push({label:"run it here", primary:true, title:"run the message another board sent on this machine", path:"/api/threads/federation-run", body:{thread:t.id}});
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(tab==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
-    else if(!waiting&&tab!=="working"&&(tab!=="waiting"||t.startWhen||t.held||t.hold)){
+    // a waiting card keeps its question's buttons, as its row does; a wait the board never skips has none
+    else if(!waiting&&tab!=="working"&&!(tab==="waiting"&&waitFixed(t))){
       // the orchestrator's answer names threads whose goal is reached: accepting them is the real step, so each gets
       // its own button here, by its title, instead of "go to their rows" (never "reopen" the orchestrator itself)
       if(base.orch&&m&&!broke){ const seen=new Set();
@@ -2335,7 +2345,7 @@
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
         acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
-      if(!acts.length&&onBoard&&!base.orch&&tab!=="waiting"&&!t.startWhen&&!t.held) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
+      if(!acts.length&&onBoard&&!base.orch&&!t.startWhen&&!t.held&&(tab!=="waiting"||(!onHold(t)&&!t.complete))) acts.push({label:"continue", primary:tab!=="waiting", path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
     const out=acts.length ? acts.slice(0,6) : [chat];
     // at most one preselected: the recommended button (or the board's own accept or continue), else the lone chat;
