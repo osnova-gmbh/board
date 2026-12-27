@@ -1038,6 +1038,36 @@ def _pool_handover(t: Any) -> bool:
     return isinstance(pending, dict) and bool(pending.get("pool"))
 
 
+def keeps_park(t: Any, msg: dict[str, Any]) -> bool:
+    """A woken parked thread's own hand-over push turn starts or ends: the park stays (runs drops it at any other run's
+    start and end), because its parked message still waits for that push to reach origin; the queue sweep leaves it
+    to the hand-over and the page counts it as parked work. _cloud_switch ends the park. Under the lock."""
+    return bool(msg.get("redHandover")) and _pool_handover(t) and bool(_park_of(t))
+
+
+def push_queued(tid: str, t: Any) -> bool:
+    """A woken parked thread whose session's hand-over push turn is still queued, not started (its start met another
+    start of the thread, as when the rest's timer started the parked message while a round's wake queued the push):
+    the queue sweep starts it (runs.stranded), the push turn first in line. Under the lock."""
+    pending = t.get("redHandover") if isinstance(t, dict) else None
+    if not _pool_handover(t) or not isinstance(pending, dict) or pending.get("awaiting"):
+        return False
+    return any(m.get("id") == pending.get("msg") and m.get("thread") == tid and m.get("state") == "queued"
+               for m in store.state["messages"])
+
+
+def _waits_for_push(t: Any, msg: dict[str, Any]) -> bool:
+    """The message waits (stays queued) because its thread was woken onto another provider and its session's push has
+    not reached origin yet: anything but the push turn itself, the user's own message, a review or a compaction. Under
+    the lock."""
+    if (not _pool_handover(t) or msg.get("redHandover") or _users(msg) or msg.get("review")
+            or msg.get("compact")):
+        return False
+    if msg.get("state") in (None, "failed", "pending"):
+        msg["state"] = "queued"
+    return True
+
+
 def _unpark(t: Thread) -> None:
     """The park and its board rest end. Under the lock."""
     if _park_of(t):
@@ -1082,10 +1112,7 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
     with store.lock:
         t = store.state["threads"].get(tid)
         passed = bool(msg.pop("quotaPass", False))
-        if (_pool_handover(t) and not passed and not msg.get("redHandover") and not _users(msg)
-                and not msg.get("review") and not msg.get("compact")):
-            if msg.get("state") in (None, "failed", "pending"):
-                msg["state"] = "queued"
+        if not passed and _waits_for_push(t, msg):
             return True                       # woken onto another provider: its session's push reaches origin first
         marked = bool(_park_of(t))
         if not cycling or passed or not _parkable(tid, t, msg):
@@ -1099,6 +1126,8 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
     now = time.time()
     with store.lock:
         t = store.state["threads"].get(tid)
+        if _waits_for_push(t, msg):
+            return True                       # a wake handed the thread over while the pool was read (another watch)
         if not _parkable(tid, t, msg) or msg.get("state") not in (None, "queued", "failed", "pending"):
             return False
         pool = build_pool(t, tid, cloud_only=is_cloud, available_cloud=ready, ready_local=local, now=now,

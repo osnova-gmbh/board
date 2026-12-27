@@ -751,10 +751,9 @@ def test_parked_cloud_work_goes_to_the_provider_that_reset_its_session_pushing_i
         assert quota._wake_target(moved, pool, now, settings) == "antigravity"
 
 
-def _woken_session_with_its_push_on_the_way(board, monkeypatch):
-    """A parked cloud thread on the reserved Claude, woken by Codex's reset onto Codex: its session's push turn ran and
-    committed the hand-over on a real clone of a bare origin, but the commit is not on origin when the turn ends.
-    Returns (git, work, asked, sha)."""
+def _parked_cloud_session(board, monkeypatch):
+    """A cloud thread on the reserved Claude, in a real clone of a bare origin, parked while Codex is Red; Codex has
+    just reset (no wake ran yet). Returns (git, work, asked)."""
     monkeypatch.setattr(quota.cloud, "available_providers", lambda: frozenset({"claude", "codex"}))
     monkeypatch.setattr(quota.cloud, "available", lambda e: e in ("claude", "codex"))
     board.codex(91, CODEX_RESET)
@@ -787,6 +786,14 @@ def _woken_session_with_its_push_on_the_way(board, monkeypatch):
     assert thread("C3")["parked"]["on"] == "quota-reset"
     board.clock.now = CODEX_RESET + 60                       # Codex resets
     board.codex(3, CODEX_RESET + 7 * 86400)
+    return git, work, asked
+
+
+def _woken_session_with_its_push_on_the_way(board, monkeypatch):
+    """A parked cloud thread on the reserved Claude, woken by Codex's reset onto Codex: its session's push turn ran and
+    committed the hand-over on a real clone of a bare origin, but the commit is not on origin when the turn ends.
+    Returns (git, work, asked, sha)."""
+    git, work, asked = _parked_cloud_session(board, monkeypatch)
     board.round()
     assert board.launched == [("C3", "claude")]              # only the session's push turn, on its own provider
     pending = thread("C3")["redHandover"]
@@ -854,6 +861,36 @@ def test_a_woken_cloud_session_whose_push_never_reaches_origin_stays_on_it_after
     assert len([m for m in store.state["messages"] if m["thread"] == "C3" and m.get("redHandover")]) == 1
     board.round()                                            # nothing runs again
     assert board.launched == [("C3", "claude"), ("C3", "claude")]
+
+
+def test_a_wake_by_another_watch_during_the_rests_start_keeps_the_parked_message_and_the_sweep_pushes(board, monkeypatch):
+    """Two watches meet: the rest's timer starts the parked message, and while that start reads the pool (outside the
+    lock) the round's wake hands the thread over: the push turn is queued, and its own start is skipped because a
+    start of the thread is going. The parked message must stay queued instead of running on the session it leaves,
+    and the queue sweep then starts the push turn, first in line."""
+    _, _, asked = _parked_cloud_session(board, monkeypatch)
+    raced: list[object] = []
+
+    def providers():
+        if not raced:                                        # the other watch's wake, inside this start's pool read
+            raced.append("wake")
+            monkeypatch.setattr(runs, "start_run", lambda tid, msg: raced.append(msg["id"]))   # (busy: skipped)
+            quota.wake_parked_work()
+            monkeypatch.setattr(runs, "start_run", board.start)
+        return frozenset({"claude", "codex"})
+
+    monkeypatch.setattr(quota.cloud, "available_providers", providers)
+    board.clock.now = CODEX_RESET + 120                      # past the rest's end (the reset and its margin)
+    limits.resume_due()                                      # the rest's timer starts the parked message
+    pending = thread("C3")["redHandover"]
+    assert raced == ["wake", pending["msg"]] and decisions("limit-over")
+    assert board.launched == [] and asked["state"] == "queued"
+    assert thread("C3")["cloudProvider"] == "claude" and thread("C3")["parked"]["on"] == "quota-reset"
+    with store.lock:
+        due = runs.stranded(board.clock.now + 60)            # the queue sweep, a minute later
+    assert [(tid, m["id"]) for tid, m in due] == [("C3", pending["msg"])]
+    board.start(*due[0])
+    assert board.launched == [("C3", "claude")] and asked["state"] == "queued"   # the push turn, not the message
 
 
 def test_the_rests_own_timer_wakes_every_parked_thread_with_one_line_when_no_wake_came(board):
