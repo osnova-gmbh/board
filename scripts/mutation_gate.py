@@ -29,7 +29,8 @@ class Mutation(NamedTuple):
 
 
 MUTATIONS = [
-    Mutation("M01 stale needs", JS, 'tab!=="need"||nothing(t.needs)', 'nothing(t.needs)', ROW),
+    Mutation("M01 stale needs", JS, '(tab!=="need"&&!(tab==="waiting"&&snoozed(t)&&!t.complete))||nothing(t.needs)',
+             'nothing(t.needs)', ROW),
     Mutation("M02 stale complete", JS, 'tab==="need"&&t.complete&&!perms.length?"complete · accept"',
              't.complete&&!perms.length?"complete · accept"', ROW),
     Mutation("M03 rising cost", JS, '"tokens per thread",false', '"tokens per thread",true',
