@@ -91,6 +91,23 @@ class AssessmentCompletion(StateCase):
         self.assertIn('Release: HOLD', saved['messages'][0]['answer'])
         self.assertFalse(any(d.get('decision') == 'continue' for d in self.decisions()))
 
+    def test_only_a_signed_supervisor_assignment_counts_besides_the_owners(self):
+        cases = [({'principal': 'supervisor:review-desk'}, True),
+                 ({'principal': 'user'}, True),
+                 ({'principal': 'orchestrator', 'by_orch': True}, False),
+                 ({'principal': 'agent:claude', 'from_agent': True}, False),
+                 ({'principal': 'thread:T9', 'from_agent': True}, False),
+                 ({'principal': 'supervisor:review-desk', 'from_agent': True}, False),
+                 ({'principal': 'supervisor:review-desk', 'auto': True}, False),
+                 ({'principal': 'supervisor:', 'relay': 'x'}, False),
+                 ({'principal': 'supervisor:Not A Name'}, False)]
+        self.report()
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                self.store.state['messages'].clear()
+                self.answered(answer=OFFLINE, text=TASK, **fields)
+                self.assertEqual(self.assessments.delivered('T1', OFFLINE), expected)
+
     def test_five_reports_four_gaps_one_blocked_finding_survive_repeated_startup_checks(self):
         t, msg = self.report(REPORTS, TASK + ' Deliver five reports.', complete=True)
         for _ in range(8):
