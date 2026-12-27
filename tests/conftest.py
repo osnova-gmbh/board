@@ -126,7 +126,6 @@ def _board_modules() -> dict:
 
 _SLOW_FILE_RANK = {
     name: idx for idx, name in enumerate((
-        *(("test_windows_browser_profile_lifecycle.py", "test_update_board_script.py") if os.name == "nt" else ()),
         "test_followups_http.py",
         "test_policy_hook.py",
         "test_restart_keeps_timers.py",
@@ -347,13 +346,6 @@ def pytest_sessionfinish(session, exitstatus):
 def pytest_terminal_summary(terminalreporter):
     if EXITS:
         terminalreporter.write_line("tried to end the test process: " + "; ".join(EXITS), red=True)
-
-
-def pytest_runtest_logreport(report):
-    # Keep the error from each worker even if the CI job reaches its overall deadline before the summary.
-    if (os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
-            and not os.environ.get("PYTEST_XDIST_WORKER") and report.failed):
-        print(f"\n{report.nodeid} ({report.when}):\n{report.longreprtext}", flush=True)
 
 
 # Include existing platform-specific reasons from tests that exercise Windows APIs.
