@@ -1020,9 +1020,9 @@ def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now:
     if first and not again:
         store.state.setdefault("restEvents", []).append(
             {"thread": "BOARD", "kind": "rest",
-             "line": "every build engine is Red or out: new work is parked until "
+             "line": "all build engines Red or out: new work parks until "      # (an event line keeps 160 characters)
                      + (f"{nxt['engine']} resets {_when(stamp, now)}" if nxt else "one resets")
-                     + " and starts by itself; supervision keeps running. Nothing for the user to do"})
+                     + ", then starts by itself; supervision goes on, nothing for the user"})
     return first and not again
 
 

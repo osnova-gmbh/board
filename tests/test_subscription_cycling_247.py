@@ -15,6 +15,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -274,7 +275,8 @@ def test_a_week_of_supervised_build_cycling_parks_on_exhaustion_and_wakes_on_eac
     with store.lock:
         assert not [tid for tid, _ in runs.stranded(clock.now + 3600) if tid in (p1, p2)]
     assert len(decisions("quota-reset-park")) == 2
-    assert [line for line in orch_lines() if "every build engine is Red or out" in line] == [orch_lines()[-1]]
+    assert [line for line in orch_lines() if "all build engines Red or out" in line] == [orch_lines()[-1]]
+    assert orch_lines()[-1].endswith("then starts by itself; supervision goes on, nothing for the user")  # not cut
     view = quota.view()
     assert view["parkedWorkCount"] == 2
     assert "2 work threads parked until a build subscription resets (next: codex" in quota.note()
@@ -492,6 +494,44 @@ def test_the_rests_own_timer_moves_the_thread_when_no_wake_came(board):
     assert [(d["from"], d["to"]) for d in decisions("quota-reset-wake") if d["thread"] == tid] == [("codex", "antigravity")]
 
 
+def test_the_queue_sweep_leaves_a_parked_thread_to_its_wake_when_its_rest_mark_comes_off(board, monkeypatch):
+    """Another message of a parked thread went on (a review turn answered), so the board's rest timer takes the rest's
+    mark off. The real queue sweep must not start the parked message again every round (each start would park it
+    again, and the timer would clear it again); the thread stays parked, and the wake still starts it."""
+    clock = board.clock
+    clock.now = time.time() - 10 * 60                     # the sweep reads the real clock: the park is ten minutes old
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.supervisor_run_reports(0.95)
+    board.round()
+    monkeypatch.setattr(runs, "start_run", board.real_start)
+    tid = board.new_work("side", "codex")
+    parked = dict(thread(tid)["parked"])
+    assert parked["on"] == "quota-reset" and thread(tid)["limit"]["rest"] == "quota-reset"
+    with store.lock:
+        store.state["messages"].append({"id": "rv-side", "thread": tid, "state": "answered", "principal": "board",
+                                        "review": True, "text": "review turn", "at": store.now()})
+    limits.resume_due()
+    assert "limit" not in thread(tid), "the rest's mark should come off once a later message went on"
+    with store.lock:
+        assert quota.waiting_for_reset(tid, thread(tid))
+        assert tid not in [x for x, _ in runs.stranded()]
+        assert runs._sweep_waits(tid)
+    for _ in range(3):                                    # three rounds of the board's loop
+        runs.sweep_queue()
+        limits.resume_due()
+    assert thread(tid)["parked"] == parked and "limit" not in thread(tid)
+    assert first_message(tid)["state"] == "queued" and not first_message(tid).get("sweepTries")
+    assert len([d for d in decisions("quota-reset-park") if d["thread"] == tid]) == 1
+    # the wake still finds it: Codex resets and the parked message starts there
+    monkeypatch.setattr(runs, "start_run", board.start)
+    clock.now = CODEX_RESET + 60
+    board.codex(3, CODEX_RESET + 7 * 86400)
+    board.round()                                         # (the round's probe reads the reset and wakes it)
+    assert board.launched == [(tid, "codex")] and not thread(tid).get("parked")
+    assert [d["thread"] for d in decisions("quota-reset-wake")] == [tid]
+
+
 def test_cycling_settings_are_validated_strictly_and_hand_edited_values_fail_safe(board):
     for key, bad in (("continuity.supervisor_reserve_pct", 101), ("continuity.supervisor_reserve_pct", -1),
                      ("continuity.supervisor_reserve_pct", True), ("continuity.supervisor_reserve_pct", 70.5),
@@ -526,7 +566,6 @@ class LiveBoard:
     """A real server.py on a scratch board whose only build engine is the fixture agent; its runs report 93 % used."""
 
     def __init__(self, tmp: pathlib.Path):
-        import time
         self.tmp, self.data, self.work = tmp, tmp / "data", tmp / "work"
         self.data.mkdir()
         self.work.mkdir()
@@ -548,14 +587,18 @@ class LiveBoard:
         auth.write_text((pathlib.Path(__file__).resolve().parent.parent / "authority.example.md").read_text(encoding="utf-8"),
                         encoding="utf-8")
         self.port = _free_port()
-        env = {k: v for k, v in os.environ.items() if k not in ("BOARD_SESSION", "BOARD_SESSION_FILE")}
-        env.update({"BOARD_DATA": str(self.data), "BOARD_PORT": str(self.port), "BOARD_SETTINGS": str(self.settings),
-                    "BOARD_AUTHORITY": str(auth), "BOARD_POLICY": "strict", "BOARD_SELF_UPDATE": "0",
-                    "BOARD_CANARY": "0", "BOARD_NO_BROWSER": "1", "BOARD_FIXTURE_AGENT": "1",
-                    "BOARD_FIXTURE_DECIDER_MODE": "stub", "BOARD_FIXTURE_CORPUS": str(corpus), "BOARD_CLAUDE": claude})
-        here = pathlib.Path(__file__).resolve().parent.parent
+        self.env = {k: v for k, v in os.environ.items() if k not in ("BOARD_SESSION", "BOARD_SESSION_FILE")}
+        self.env.update({"BOARD_DATA": str(self.data), "BOARD_PORT": str(self.port),
+                         "BOARD_SETTINGS": str(self.settings), "BOARD_AUTHORITY": str(auth), "BOARD_POLICY": "strict",
+                         "BOARD_SELF_UPDATE": "0", "BOARD_CANARY": "0", "BOARD_NO_BROWSER": "1",
+                         "BOARD_FIXTURE_AGENT": "1", "BOARD_FIXTURE_DECIDER_MODE": "stub",
+                         "BOARD_FIXTURE_CORPUS": str(corpus), "BOARD_CLAUDE": claude})
         self.log = open(tmp / "server.log", "w", encoding="utf-8")
-        self.proc = subprocess.Popen([sys.executable, "-I", str(here / "server.py")], cwd=str(here), env=env,
+        self.start()
+
+    def start(self):
+        here = pathlib.Path(__file__).resolve().parent.parent
+        self.proc = subprocess.Popen([sys.executable, "-I", str(here / "server.py")], cwd=str(here), env=self.env,
                                      stdout=self.log, stderr=subprocess.STDOUT)
         self.cookie = ""
         deadline = time.monotonic() + 40
@@ -599,7 +642,6 @@ class LiveBoard:
         return str(made["thread"])
 
     def until(self, check, seconds=45):
-        import time
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             got = check()
@@ -620,12 +662,27 @@ class LiveBoard:
         self.log.flush()
         return (self.tmp / "server.log").read_text(encoding="utf-8", errors="replace")[-3000:]
 
-    def stop(self):
+    def stored_thread(self, tid):
+        """The thread as the board's SQLite store holds it (read-only, beside the running board)."""
+        import sqlite3
+        con = sqlite3.connect(f"file:{self.data / 'board.db'}?mode=ro", uri=True)
+        try:
+            key, raw = con.execute("SELECT id, body_json FROM threads WHERE json_extract(body_json, '$.id') = ?",
+                                   (tid,)).fetchone()
+            states = [s for (s,) in con.execute("SELECT state FROM messages WHERE thread_id = ? ORDER BY seq", (key,))]
+        finally:
+            con.close()
+        return json.loads(raw), states
+
+    def halt(self):
         self.proc.terminate()
         try:
             self.proc.wait(15)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+
+    def stop(self):
+        self.halt()
         self.log.close()
 
 
@@ -637,7 +694,6 @@ def live(tmp_path):
 
 
 def test_a_live_board_parks_new_work_on_a_spent_pool_reports_it_and_releases_it(live):
-    import time
     first = live.new_thread("first part")
     live.until(lambda: live.get("/api/quota")[1]["accounts"].get("fixture-agent", {}).get("level") == "red")
     live.until(lambda: [m for m in live.messages(first) if m["state"] == "answered"])
@@ -653,11 +709,21 @@ def test_a_live_board_parks_new_work_on_a_spent_pool_reports_it_and_releases_it(
     assert q["nextBuildReset"]["engine"] == "fixture-agent" and q["nextBuildReset"]["source"] == "live"
     assert q["nextBuildReset"]["at"] == reading["windows"]["five_hour"]["resets"]
     assert q["supervisor"]["engine"] == "claude" and q["supervisor"]["reservePct"] == 70
-    time.sleep(12)                                    # a round of the board's loop: nothing starts it, nobody is asked
+    updated = t["updated"]
+    time.sleep(25)                                    # past the queue sweep's quiet time: nothing starts or re-parks it
     t = live.get("/api/state")[1]["threads"][parked]
-    assert t["parked"]["on"] == "quota-reset" and not t.get("needs")
+    assert t["parked"]["on"] == "quota-reset" and not t.get("needs") and t["updated"] == updated
     assert [m["state"] for m in live.messages(parked)] == ["queued"]
-    assert parked in [d["thread"] for d in live.decisions("quota-reset-park")]   # (and any board work on the first)
+    assert [d["thread"] for d in live.decisions("quota-reset-park")].count(parked) == 1
+    stored, states = live.stored_thread(parked)       # the park is in the board's SQLite store
+    assert (stored["parked"]["on"], stored["limit"]["rest"], states) == ("quota-reset", "quota-reset", ["queued"])
+    # the board restarts while the work is parked: it stays parked, and nothing starts it
+    live.halt()
+    live.start()
+    time.sleep(12)
+    t = live.get("/api/state")[1]["threads"][parked]
+    assert t["parked"]["on"] == "quota-reset" and [m["state"] for m in live.messages(parked)] == ["queued"]
+    assert [d["thread"] for d in live.decisions("quota-reset-park")].count(parked) == 1
     code, why = live.post("/api/settings", {"key": "continuity.supervisor_reserve_pct", "value": 150})
     assert code == 400 and "from 0 to 100" in why["error"]
     # Red moved to 95 %: the engine at 93 % is Yellow, so the pool can take work again and the parked thread runs

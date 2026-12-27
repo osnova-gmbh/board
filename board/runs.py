@@ -2753,10 +2753,11 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") \
-                or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t):
+                or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
+                or quota.waiting_for_reset(tid, t):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
-                                             # observer or the user
+                                             # observer or the user; work parked for a quota reset by its wake
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
@@ -2789,7 +2790,8 @@ def _sweep_waits(tid: str) -> bool:
     """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
     t = store.state["threads"].get(tid) or {}
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
-                or status.cloud_blocked(t) or stop_held(t) or t.get("status") == "done")
+                or status.cloud_blocked(t) or stop_held(t) or t.get("status") == "done"
+                or quota.waiting_for_reset(tid, t))
 
 
 def sweep_queue() -> list[str]:
