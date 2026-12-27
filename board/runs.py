@@ -568,6 +568,18 @@ def start_run(tid, msg):
     with store.lock:
         if msg.get("state") == "stopped" or _closed_to(store.state["threads"].get(tid) or {}, msg):
             return
+        from . import delivery
+        paused_wait = (not side and bool((store.state["threads"].get(tid) or {}).get("cloudPaused"))
+                       and not delivery.owner(msg))
+        if paused_wait and msg.get("state") in (None, "failed", "pending"):
+            msg["state"] = "queued"
+    if paused_wait:
+        # the remote Codex thread waits for its question: only the user's own new message goes to it
+        store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
+                            "message": textrules.short(msg.get("text"), 200),
+                            "reason": "its Codex Cloud turn waits for the user's answer: the message waits for it"})
+        return
+    with store.lock:
         owner = _starting.get(tid)
         mine = busy = False
         if owner == me or (side and owner is not None):
@@ -579,7 +591,7 @@ def start_run(tid, msg):
         if busy and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
         if not busy and not side:
-            # a message that really starts (the user's answer after a Codex Cloud pause): the queue is free again
+            # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again
             (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
     if busy:
         store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
@@ -2321,7 +2333,8 @@ def _read_run(
         start_run(tid, nxt)
     elif route:
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
-    else:
+    elif not paused:
+        # a paused turn's needs is the remote question: untrusted text never makes buttons nor loses the question
         buttons.match_decision_buttons(tid)        # not decided (review, probe, stopped run): its own text gets its buttons
     free_slots()                                   # a local slot may be free: the longest waiting thread starts
 
