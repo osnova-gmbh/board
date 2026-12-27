@@ -286,7 +286,7 @@ class NewThreadDefaults(Base):
             "T01": {"id": "T01", "cwd": str(a), "updated": "2026-12-01T10:00:00Z"},
             "T02": {"id": "T02", "cwd": str(b), "updated": "2026-12-03T10:00:00Z"}})
         t = self.thread(post("/api/threads/new", {"first_message": "Do it."}))
-        self.assertEqual(t["cwd"], str(b))
+        self.assertEqual(t["cwd"], str(b.resolve()))
 
     def test_an_agent_naming_no_folder_gets_its_own_scratch_folder(self):
         t = self.thread(post("/api/threads/new", {"first_message": "Do it."}, user=False))
