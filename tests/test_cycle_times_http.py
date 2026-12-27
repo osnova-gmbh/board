@@ -121,7 +121,7 @@ facts = runs.launch_facts(["python", "codex_cloud_runner.py", "run.json"], {"mod
 usage.record_start("T5", "cloud", {"id": "T5", "cloud": True, "size": "medium"}, **facts)
 print(json.dumps(True))''')
         starts = {r["run"]: r.get("serviceTier") for r in self.records(self.data / "usage.jsonl") if r.get("thread") == "T5"}
-        self.assertEqual(starts, {"ultrafast": "ultrafast", "priority": "priority", "default": "normal", "cloud": None})
+        self.assertEqual(starts, {"ultrafast": "ultrafast", "priority": "priority", "default": "normal", "cloud": "normal"})
 
 
 class CycleReports(HTTPBoard):
