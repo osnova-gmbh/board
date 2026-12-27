@@ -2326,6 +2326,53 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
 _again: set[str] = set()         # threads being decided again: the same question a second time makes no new notice
 
 
+def _may_take(tid: str, t: Thread, picked: bool = False, tidy: bool = True) -> bool:
+    """The thread's own half of waiting_threads: a board thread in "needs you", not held, done, waiting to start or for
+    anything, with nothing running or being decided in it, no wait the board never skips (its review, a probe, Windows
+    verification, the merge queue), and not already picked to be decided again (unless this is its turn: picked).
+    tidy drops the mark of a review that is gone, as status.waiting_review does; without it nothing changes. Under the
+    lock."""
+    if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
+            or t.get("startWhen") or t.get("waitFor")
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
+        return False
+    if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
+        return False
+    if tid in _again and not picked:
+        return False                                 # already picked to be decided again, its turn still to come
+    review = status.waiting_review if tidy else status.review_going
+    return not (t.get("waitingProbe") or t.get("waitingWinVerify") or review(t)
+                or (t.get("kind") in ("probe", "review") and not (t.get("probeDone") or t.get("reviewDone"))))
+
+
+def _takes_from(tid: str, t: Thread, last: Message | None, last_non_review: Message | None, open_cards: set[str],
+                review_msg_id: str | None = None) -> bool:
+    """The messages' half of waiting_threads: the thread asks the user nothing (status.asks_user, from its latest
+    message that is not a review's), no card is open in it, and its latest message is a finished run of its own (for
+    a review's decision: that review's verdict, on the thread as it stands)."""
+    if status.asks_user(tid, t, last_msg=last_non_review):
+        return False
+    if tid in open_cards:
+        return False                                 # a card is open: that is the question now
+    if not last or last.get("state") != "answered" or not last.get("answer"):
+        return False
+    if review_msg_id is not None:
+        return (bool(last.get("review")) and last.get("id") == review_msg_id
+                and last.get("reviewRevision", 0) == t.get("decisionRevision", 0))
+    return status.own_answer(last)                   # a review's verdict: only its review decides the thread from it
+
+
+def offers_again(tid: str, t: Thread, msgs: list[Message], open_cards: set[str]) -> bool:
+    """Whether "decide again" (POST /api/redecide) takes the thread now: waiting_threads' own checks, on the thread's
+    messages that are not deleted, in order, and the threads with a card open (waiting or being decided). It changes
+    nothing. The page data marks such a thread (redecidable), and the page offers "decide again" exactly there. Under
+    the lock."""
+    if not _may_take(tid, t, tidy=False):
+        return False
+    last_non_review = next((m for m in reversed(msgs) if not m.get("review") and not m.get("reviewThread")), None)
+    return _takes_from(tid, t, msgs[-1] if msgs else None, last_non_review, open_cards)
+
+
 def waiting_threads(only: list[str] | None = None, picked: bool = False,
                     review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
@@ -2334,20 +2381,8 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
     threads = store.state["threads"]
     cands: list[tuple[str, Thread]] = []
     for tid, t in threads.items():
-        if only_set is not None and tid not in only_set:
-            continue
-        if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
-                or t.get("startWhen") or t.get("waitFor")
-                or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
-            continue
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
-            continue
-        if tid in _again and not picked:
-            continue                                 # already picked to be decided again, its turn still to come
-        if t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
-                                                               (t.get("probeDone") or t.get("reviewDone"))):
-            continue
-        cands.append((tid, t))
+        if (only_set is None or tid in only_set) and _may_take(tid, t, picked):
+            cands.append((tid, t))
     if not cands:
         return []
     cand_tids = {tid for tid, _ in cands}
@@ -2365,20 +2400,9 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
             last_non_review[mtid] = m
     out: list[tuple[str, Message]] = []
     for tid, t in cands:
-        if status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
-            continue
-        if tid in open_cards:
-            continue                                 # a card is open: that is the question now
         last = last_any.get(tid)
-        if not last or last.get("state") != "answered" or not last.get("answer"):
-            continue
-        if review_msg_id is not None:
-            if (not last.get("review") or last.get("id") != review_msg_id
-                    or last.get("reviewRevision", 0) != t.get("decisionRevision", 0)):
-                continue
-        elif not status.own_answer(last):
-            continue                                 # a review's verdict: only its review decides the thread from it
-        out.append((tid, last))
+        if last is not None and _takes_from(tid, t, last, last_non_review.get(tid), open_cards, review_msg_id):
+            out.append((tid, last))
     return out
 
 

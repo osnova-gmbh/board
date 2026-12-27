@@ -25,8 +25,7 @@ def deciding(t: Thread) -> bool:
 
 def own_answer(m: Message | None) -> bool:
     """A finished run of the thread's own: answered, with an answer, and not a review's verdict. A waiting thread is
-    decided again only from such a latest message (decisions.waiting_threads), and the page offers "decide again" only
-    on such a thread (the page data's ownAnswerLast)."""
+    decided again only from such a latest message (decisions.waiting_threads)."""
     return m is not None and m.get("state") == "answered" and bool(m.get("answer")) and not m.get("review")
 
 
@@ -91,14 +90,18 @@ def is_latest(tid: str, msg: Message) -> bool:
 def waiting_review(t: Thread) -> bool:
     """The thread waits for a review that is still going. A review thread that is gone, handed back or closed (the
     user stopped it, or moved it to done) no longer holds it: the mark is dropped. Under the lock."""
-    rid = str(t.get("waitingReview") or "")
-    if not rid:
-        return False
-    rv = store.state["threads"].get(rid)
-    if rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done":
+    if review_going(t):
         return True
-    t.pop("waitingReview", None)
+    if t.get("waitingReview"):
+        t.pop("waitingReview", None)
     return False
+
+
+def review_going(t: Thread) -> bool:
+    """waiting_review without its tidying: the thread's review is still going. It changes nothing. Under the lock."""
+    rid = str(t.get("waitingReview") or "")
+    rv = store.state["threads"].get(rid) if rid else None
+    return bool(rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done")
 
 
 def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> bool:

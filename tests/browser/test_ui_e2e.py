@@ -3455,11 +3455,12 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
 
 @pytest.mark.parametrize("width", [1440, 390])
 def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
-    # the server decides a parked thread again, never a question the orchestrator put to you, snoozed or not: that
-    # stays yours until you answer it, nor a thread on hold, even a snoozed one in "waiting", one whose latest message
-    # is its review's verdict, or one that starts once another thread is done. Row, open chat and card offer "decide
-    # again" only where the server takes it, the question's own buttons answer it, and "decide again" on the parked
-    # thread is taken. (The runs answered a month back: the board's own sweep of undecided answers leaves them alone.)
+    # the server decides a parked thread again, and one asking a question of its own (none the orchestrator put to
+    # you), never a question the orchestrator put to you, snoozed or not: that stays yours until you answer it, nor a
+    # thread on hold, even a snoozed one in "waiting", one whose latest message is its review's verdict, or one that
+    # starts once another thread is done. Row, open chat and card offer "decide again" exactly where the server takes
+    # it, the question's own buttons answer it, and "decide again" is taken on both threads that offer it. (The runs
+    # answered a month back: the board's own sweep of undecided answers leaves them alone.)
     at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
     asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
              "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
@@ -3474,6 +3475,9 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         "T6": {"title": "Docs after the design", "needs": "",
                "parked": {"note": "waits for the design", "on": "outside", "at": at},
                "startWhen": {"text": "T3 is done", "conds": [{"thread": "T3", "is": "done"}]}},
+        # asks a question of its own (none the orchestrator put to you): the server decides it again
+        "T7": {"title": "Colours", "needs": "Which colour should the export use?",
+               "options": [{"label": "Blue", "text": "Use blue"}]},
     }
     messages = []
     for tid, thread in threads.items():
@@ -3498,11 +3502,10 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         listed = {tid: t for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
         tabs = {tid: t["tab"] for tid, t in listed.items()}
         assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "need", "T4": "waiting", "T5": "need",
-                        "T6": "waiting"}, tabs
-        # the server marks a thread whose latest message is a finished run of its own (not T5: its review's
-        # verdict), and none is picked to be decided again yet
-        assert {tid for tid, t in listed.items() if t.get("ownAnswerLast")} == {"T1", "T2", "T3", "T4", "T6"}, listed
-        assert not any(t.get("redeciding") for t in listed.values()), listed
+                        "T6": "waiting", "T7": "need"}, tabs
+        # the server marks the threads it would decide again now: the parked one, and the one asking a question of
+        # its own
+        assert {tid for tid, t in listed.items() if t.get("redecidable")} == {"T1", "T7"}, listed
         # the questions, the snoozed hold, the review's verdict and the thread that starts once T3 is done: the
         # server refuses to decide them again, so no page may offer it
         for tid in ("T2", "T3", "T4", "T5", "T6"):
@@ -3514,6 +3517,9 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         expect(rows["T3"].locator("[data-redecide]")).to_have_count(0)
         expect(page.locator('#rows [data-t="T5"]')).to_be_visible()
         expect(page.locator('#rows [data-t="T5"] [data-redecide]')).to_have_count(0)
+        # its own question: its button, and "decide again" after it
+        expect(rows["T7"].locator("[data-act-opt]")).to_have_text(["Blue"])
+        expect(rows["T7"].locator('[data-redecide="T7"]')).to_have_text("decide again")
         page.locator('[data-f="waiting"]').click()
         expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
         expect(rows["T2"].locator("[data-redecide]")).to_have_count(0)
@@ -3523,11 +3529,15 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         expect(page.locator('#rows [data-t="T6"] [data-redecide]')).to_have_count(0)
         expect(rows["T1"].locator('[data-redecide="T1"]')).to_have_text("decide again")
         OUT.mkdir(parents=True, exist_ok=True)
-        for tid in ("T2", "T3", "T4", "T5", "T6", "T1"):
+        for tid in ("T2", "T3", "T4", "T5", "T6", "T7", "T1"):
             page.goto(f"/#{tid}")
             expect(page.locator(f'#conv [data-tid="{tid}"][data-mid="m{tid}"]')).to_contain_text("the work so far is done")
             buttons, again = page.locator("#conv .quick .button"), page.locator("#conv [data-redecide]")
             if tid == "T1":
+                expect(again).to_have_text(["decide again"])
+            elif tid == "T7":
+                assert buttons.evaluate_all(labels_of)[:1] == ["Blue"], tid
+                expect(buttons.nth(0)).to_be_enabled()
                 expect(again).to_have_text(["decide again"])
             elif tid in ("T4", "T5", "T6"):
                 expect(again).to_have_count(0)
@@ -3542,6 +3552,12 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         with page.expect_response("**/api/redecide") as taken:
             page.locator('#conv [data-redecide="T1"]').click()
         assert taken.value.status == 200 and taken.value.json()["redeciding"] == ["T1"], taken.value.text()
+        # and on the thread asking its own question: the server takes it too
+        page.goto("/#T7")
+        expect(page.locator('#conv [data-tid="T7"][data-mid="mT7"]')).to_be_visible()
+        with page.expect_response("**/api/redecide") as also:
+            page.locator('#conv [data-redecide="T7"]').click()
+        assert also.value.status == 200 and also.value.json()["redeciding"] == ["T7"], also.value.text()
         # a question's own button answers it: the server takes it as the user's message
         page.goto("/#T3")
         expect(page.locator('#conv [data-tid="T3"][data-mid="mT3"]')).to_be_visible()

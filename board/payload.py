@@ -36,8 +36,7 @@ KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # t
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
 # A waiting row on the lazy page: what its row and card draw, without its goal or history. Its question (needs), its
 # buttons (options), "goal reached" (complete) and a message from another board waiting for its click (federationHeld)
-# stay: a snoozed question keeps its buttons on the Waiting tab, and "decide again" its two marks (ownAnswerLast,
-# redeciding).
+# stay: a snoozed question keeps its buttons on the Waiting tab, and "decide again" its mark (redecidable).
 _WAITING_STUB_KEYS = frozenset({
     "id", "uuid", "displayId", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
     "needs", "options", "complete", "federationHeld",
@@ -45,7 +44,7 @@ _WAITING_STUB_KEYS = frozenset({
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
     "runModel", "runEffort", "cloudModel", "cloudEffort", "effort", "ultracode", "size",
-    "driver", "olderCount", "autoAllowed", "localWorktreePending", "cloudPaused", "ownAnswerLast", "redeciding",
+    "driver", "olderCount", "autoAllowed", "localWorktreePending", "cloudPaused", "redecidable",
 })
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
 
@@ -190,6 +189,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     auto: dict[str, int] = {}
     relevant_perms: list[dict[str, Any]] = []
     cards: set[str] = set()
+    open_cards: set[str] = set()         # a card waiting or being decided: "decide again" waits for it
     permissions = state.get("permissions")
     for p in permissions if isinstance(permissions, list) else ():
         if not isinstance(p, dict):
@@ -200,6 +200,8 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         if p.get("auto") and p.get("by") not in ("your no", "no answer"):
             auto[tid] = auto.get(tid, 0) + 1
         pstate = p.get("state")
+        if pstate in ("waiting", "deciding"):
+            open_cards.add(tid)
         if pstate == "waiting":
             cards.add(tid)
             relevant_perms.append(p)
@@ -252,12 +254,9 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
-        # what "decide again" needs from the server (decisions.waiting_threads) that the page cannot see for itself:
-        # its latest message a finished run of its own, and not already picked to be decided again (its turn to come)
-        if ms and status.own_answer(ms[-1]):
-            nt["ownAnswerLast"] = True
-        if tid in decisions._again:
-            nt["redeciding"] = True
+        # the page offers "decide again" exactly where the server would take the thread now (decisions.offers_again)
+        if decisions.offers_again(tid, t, ms, open_cards):
+            nt["redecidable"] = True
         t_runnable = status.runnable_states(t)
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
