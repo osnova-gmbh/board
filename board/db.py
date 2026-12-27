@@ -1784,21 +1784,25 @@ class SqliteBoardStore:
             if require_pre_receipt and (record.get("turn") or record.get("client_message")):
                 return False
             stamp = utc_stamp()
-            if state == "abandoned" and (audit_extra or {}).get("by") == "observer":
+            observer_abandon = state == "abandoned" and (audit_extra or {}).get("by") == "observer"
+            if observer_abandon or state == "paused":
                 # Automatic retirement must fence just this submission in the same
                 # transaction as the version-checked release, leaving later turns eligible.
                 mid = record.get("message")
-                if (not expected_version or not mid or record.get("session") or record.get("turn")
-                        or record.get("client_message") or record.get("status") == "refused-active"):
+                if not expected_version or not mid or record.get("status") == "refused-active":
+                    return False
+                if observer_abandon and (record.get("session") or record.get("turn") or record.get("client_message")):
+                    return False
+                if state == "paused" and (not expected_run or not record.get("session") or record.get("thread") != thread_id):
                     return False
                 tombstone = canonical({"thread": thread_id, "message": mid, "run": run_id,
                                        "provider": "codex", "status": state, "at": stamp})
                 con.execute(
                     "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                     "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, 'message', 'abandoned', 'codex', 1, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, 'message', ?, 'codex', 1, ?, ?, ?, ?)",
                     (f"msg:{thread_hash}-{hashlib.sha256(mid.encode()).hexdigest()}", thread_id, thread_hash,
-                     run_id, mid, stamp, stamp, stamp, tombstone),
+                     run_id, mid, state, stamp, stamp, stamp, tombstone),
                 )
             effective_run = guard_run or run_id or ""
             effective_run_hash = run_hash if effective_run == run_id else hashlib.sha256(effective_run.encode()).hexdigest()
@@ -1941,7 +1945,7 @@ class SqliteBoardStore:
             rows = con.execute(
                 "SELECT id, kind, payload_json FROM runs "
                 "WHERE compacted = 0 "
-                "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
+                "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled', 'paused') "
                 "AND released_at IS NOT NULL AND updated_at <= ? "
                 "AND CASE WHEN json_valid(payload_json) AND json_type(payload_json) = 'object' "
                 "THEN COALESCE(json_extract(payload_json, '$._compact'), 0) ELSE 1 END != 1 "

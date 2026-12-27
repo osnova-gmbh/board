@@ -22,7 +22,7 @@ def pending(tid):
         if m.get("state") == "answered":
             answered.add(key)
         elif owner(m) and (m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake")
-                           or (m.get("state") == "failed" and key not in answered)):
+                           or (m.get("state") == "failed" and not m.get("cloudInput") and key not in answered)):
             return True
     return False
 
@@ -117,7 +117,7 @@ def backfill():
             key = (tid, m.get("text"), repr(m.get("attachments")))
             if m.get("state") == "answered":
                 answered.add(key)
-            elif (m.get("state") == "failed" and owner(m) and not m.get("dropped") and key not in answered
+            elif (m.get("state") == "failed" and not m.get("cloudInput") and owner(m) and not m.get("dropped") and key not in answered
                   and re.search(r"active turn|thread/resume failed", m.get("answer") or "", re.I)):
                 lost.setdefault(tid, []).append(str(m["id"]))
                 excerpt[tid] = textrules.short(m.get("text") or "", 160)
