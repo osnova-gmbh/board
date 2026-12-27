@@ -2553,7 +2553,7 @@ def stop_run(tid, by="user"):
         p = store.procs.get(tid)
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
         if m:
-            m["state"] = "stopped"
+            m["state"], m["stoppedBy"] = "stopped", by    # (stopped on purpose, unlike a turn a restart cut off)
         t = store.state["threads"].get(tid) or {}
         rhand = None
         if not p and not m and t.get("kind") == "review" and not t.get("reviewDone"):
@@ -2833,11 +2833,11 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
-                or t.get("cloudPaused") or (quota.waiting_for_reset(tid, t) and not quota.push_queued(tid, t)):
+                or t.get("cloudPaused") or quota.sweep_leaves(tid, t):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
-                                             # observer or the user; work parked for a quota reset by its wake (its
-                                             # hand-over push turn, once queued, starts from here)
+                                             # observer or the user; work parked for a quota reset by its wake, held
+                                             # or not (its hand-over push turn, once queued, starts from here)
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
@@ -2883,7 +2883,7 @@ def _sweep_waits(tid: str) -> bool:
     t = store.state["threads"].get(tid) or {}
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
                 or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t)
-                or t.get("status") == "done" or (quota.waiting_for_reset(tid, t) and not quota.push_queued(tid, t)))
+                or t.get("status") == "done" or quota.sweep_leaves(tid, t))
 
 
 def sweep_queue() -> list[str]:
