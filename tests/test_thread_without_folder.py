@@ -105,7 +105,7 @@ class NoFolder(unittest.TestCase):
 
     def test_a_folder_that_exists_is_used_as_before(self):
         t = self.new(cwd=str(TMP))
-        self.assertEqual(t["cwd"], str(TMP))
+        self.assertEqual(t["cwd"], str(TMP.resolve()))
         self.assertNotIn("scratch", t)
 
     def test_what_cannot_work_is_refused_before_anything_is_made(self):

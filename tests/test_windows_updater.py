@@ -37,7 +37,7 @@ def test_existing_environment_does_not_bypass_locked_sync(tmp_path):
     start = [os.environ["COMSPEC"], "/d", "/c", "start-board.cmd"]
     subprocess.run(start, cwd=project, env=env, check=True, timeout=60)
     marker = project / "launch"
-    assert Path(marker.read_text(encoding="utf-8")) == project / ".venv" / "Scripts" / "python.exe"
+    assert Path(marker.read_text(encoding="utf-8")).samefile(project / ".venv" / "Scripts" / "python.exe")
     marker.unlink()
     manifest.write_text(manifest.read_text(encoding="utf-8").replace("1.0", "2.0"), encoding="utf-8")
     lock = (project / "uv.lock").read_bytes()
