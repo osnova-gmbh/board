@@ -583,7 +583,7 @@ def check_cloud_observe(
             ):
                 continue
             needs = str(t.get("needs") or "")
-            if tid in queued_tids:
+            if tid in queued_tids or t.get("cutOff"):
                 queued_candidates.append(tid)
             if t.get("observingCloud") or needs.startswith(_CLOUD_STALE_PREFIXES):
                 banner_candidates.append((tid, dict(t)))

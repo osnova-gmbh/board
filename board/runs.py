@@ -325,7 +325,7 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
     ORCH, reviews and probes are left out: their own fallbacks run on the failed run."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        if t and tid == "ORCH" and tid not in store.procs and t.get("run") != "running":
+        if t and tid == "ORCH" and tid not in _starting and tid not in store.procs and t.get("run") != "running":
             continuity.orch_realign(t)           # an engine the settings left out is not started
         if t and tid == "ORCH" and not t.get("cloud") and continuity.enabled() \
                 and continuity.is_out(continuity.engine_of(t)):
@@ -587,6 +587,11 @@ def start_run(tid, msg):
         elif owner is not None or (not side and live_run(tid)):
             busy = True
         elif not side or not live_run(tid):
+            # Apply idle settings before reserving the start. Engine changes are frozen during launch.
+            if tid == "ORCH" and not side and not quiet.RESTARTING.is_set():
+                t = store.state["threads"].get(tid)
+                if t and t.get("run") != "running":
+                    continuity.orch_realign(t)
             _starting[tid], mine = me, True
         if busy and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"

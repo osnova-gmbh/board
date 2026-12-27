@@ -66,7 +66,7 @@ def read(exe, cwd, *args):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def match(record, data):
+def match(record, data, *, allow_fuzzy=True):
     if not record.get("session") or data.get("session") != record["session"]:
         return None
     fuzzy_matches = []
@@ -91,7 +91,7 @@ def match(record, data):
             if len(answers) == 1 and isinstance(answers[0], str) and answers[0].strip():
                 return answers[0]
             return None
-        if not record.get("turn") and _fuzzy_prompt_match(record, items):
+        if allow_fuzzy and not record.get("turn") and _fuzzy_prompt_match(record, items):
             if turn["status"] != "completed" or turn.get("error"):
                 continue
             answers = [i["text"] for i in items if i.get("type") == "agentMessage" and i.get("phase") == "final_answer"]
@@ -327,8 +327,13 @@ def _apply_history(tid, info, record, data, ready=None):
         store.save_and_push()
 
 
+def _interrupted(t, msg):
+    return (msg.get("state") == "stopped" and msg.get("answer") == store.CUT_OFF_ANSWER
+            and t.get("cutOff") == msg.get("id"))
+
+
 def _reconcile_collected(tid: str, exe: str) -> bool:
-    """Recover or retire queued cloud messages that already have a completed/abandoned tombstone on disk."""
+    """Recover queued or interrupted turns whose relay retired the request before the answer was saved."""
     path = cloudturns.guard(tid)
     blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION)
     with store.lock:
@@ -338,7 +343,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             return False
         blocked_msg = next(
             (m for m in store.state["messages"]
-             if m.get("thread") == tid and m.get("state") == "queued" and not m.get("review")
+             if m.get("thread") == tid and not m.get("review")
+             and (m.get("state") == "queued" or _interrupted(t, m))
              and cloudturns.seen(path, str(m.get("id") or ""))),
             None,
         )
@@ -351,6 +357,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                 store.save_and_push()
                 return True
             return False
+        interrupted = _interrupted(t, blocked_msg)
         mid = str(blocked_msg.get("id") or "")
         cwd = str(t.get("cwd") or "")
         prompt_text = str(blocked_msg.get("text") or "")
@@ -373,8 +380,10 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         except (OSError, ValueError, subprocess.SubprocessError):
             data = {}
         if isinstance(data, dict) and data.get("session") == record.get("session"):
-            answer = match(record, data)
-            if answer is None:
+            # The same prompt may have been submitted more than once. Only a matching receipt
+            # can replace a finished interruption record.
+            answer = match(record, data, allow_fuzzy=not interrupted)
+            if answer is None and not interrupted:
                 pre = pre_receipt_turn(record, data)
                 if pre is not None:
                     answer = pre[1]
@@ -390,7 +399,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                     return False
     elif record is None or record.get("status") in ("completed", "abandoned"):
         turn_failed = True
-    if answer is None and not turn_failed:
+    if answer is None and (interrupted or not turn_failed):
         return False
     msg_to_summarize = None
     with store.lock:
@@ -398,8 +407,15 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         if (not t or t.get("status") == "done" or t.get("hold") or tid in store.procs
                 or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
-        msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid and m.get("state") == "queued"), None)
-        if msg is None:
+        msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid), None)
+        if msg is not blocked_msg:
+            return False
+        if interrupted:
+            if not _interrupted(t, msg):
+                return False
+            t.pop("cutOff")
+            store.preserve_finished(msg)
+        elif msg.get("state") != "queued":
             return False
         if answer:
             msg.update(state="answered", answer=answer, answeredAt=store.now(),

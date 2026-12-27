@@ -757,3 +757,65 @@ def test_collected_cloud_result_cannot_reopen_a_thread_closed_during_the_read(tm
         assert results == [False], results
         assert row["status"] == "done" and msg["state"] == "queued", (row, msg)
     """)
+
+
+def test_restart_checks_original_running_message_before_admitting_a_new_turn(tmp_path: Path) -> None:
+    _run_board(tmp_path, """
+        for tid in ("saved", "collected", "pending"):
+            store.state["threads"][tid] = dict(id=tid, title=tid, engine="codex", cloud=True, cloudProvider="codex",
+                runId=tid, run="running", pid=os.getpid(), pidStarted=peers.started(os.getpid()),
+                status="working", driver="board", cwd=str(config.DATA))
+            store.state["messages"].append(dict(id=tid, thread=tid, state="running", text="work", at=store.now(),
+                **({"answer": "finished"} if tid == "saved" else {})))
+            if tid != "saved":
+                path = cloudturns.claim(dict(thread=tid, message=tid, run=tid, session="remote",
+                                             request_guard=str(cloudturns.guard(tid))))
+                if tid == "collected":
+                    cloudturns.receipt(path, turn="original")
+                    cloudturns.completed(path)
+        store.flush()
+    """)
+    for _ in range(2):
+        _run_board(tmp_path, """
+            import subprocess
+            app.reconcile_startup_state(store.state, set())
+            threads = store.state["threads"]
+            with subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as p:
+                threads["busy"] = dict(id="busy", run="running", cloud=True, cloudProvider="codex")
+                store.procs["busy"] = p
+                assert app.continue_cut_off() == []
+                del threads["busy"], store.procs["busy"]
+            assert len(store.state["messages"]) == 3
+            saved = next(m for m in store.state["messages"] if m["thread"] == "saved")
+            assert (saved["state"], saved["answer"]) == ("answered", "finished")
+            assert not threads["saved"].get("cutOff")
+            assert cloudturns.collected_receipt("collected", "collected")["status"] == "completed"
+            assert threads["pending"]["cutOff"] == "pending" and cloudturns.has_guard("pending")
+            store.flush()
+        """)
+
+    # Read-only history becomes available later. Collect the original answer exactly once.
+    script = tmp_path / "history.py"
+    script.write_text("""
+import json, sys
+assert sys.argv[1] == "--board-observe"
+if len(sys.argv) == 2:
+    print("board-history-v1")
+else:
+    assert sys.argv[2:] == ["remote", "original"]
+    print(json.dumps({"session": "remote", "history": [
+        {"turn": {"id": "original", "status": "completed"}, "items": [
+            {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "recovered"}}]}]}))
+""", encoding="utf-8")
+    reader = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        from board import watchdog
+        store.state["threads"]["pending"]["hold"] = dict(by="user", why="paused")
+        assert watchdog.check_cloud_observe(exe={reader!r})["tombstonesReconciled"] == 1
+        assert watchdog.check_cloud_observe(exe={reader!r})["tombstonesReconciled"] == 0
+        assert app.continue_cut_off() == []
+        saved = store.board_store().read_state()
+        assert "cutOff" not in saved["threads"]["collected"]
+        assert [(m["supersedes"], m["answer"]) for m in saved["messages"]
+                if m["thread"] == "collected" and m["state"] == "answered"] == [("collected", "recovered")]
+    """)

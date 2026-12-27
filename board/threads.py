@@ -66,36 +66,70 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
                 + (": a cloud orchestrator is moved with its cloud setting" if t.get("cloud") else f" (not {engine})"))
     if t.get("kind") == "probe":
         return "a probe runs on the board's probe engine"
-    if tid in store.procs or t.get("run") == "running":
+    if tid in store.procs or tid in runs._starting or t.get("run") == "running":
         return "it's working; change its engine when this run has finished"
-    if t.get("engine") == engine and (t.get("model") or "") == model:
+    from . import cloud, continuity
+    was_cloud, old_engine = bool(t.get("cloud")), continuity.engine_of(t)
+    switching = old_engine != engine
+    if not switching and t.get("engine") == engine and (t.get("model") or "") == model:
         return ""
-    was_cloud, old_engine = bool(t.get("cloud")), t.get("engine")
-    if old_engine != engine:
-        from . import continuity
+    if switching:
+        queued = [m for m in store.state["messages"] if m.get("thread") == tid
+                  and m.get("state") == "queued" and not m.get("dropped")]
+        if was_cloud:
+            why = _cloud_switch_blocked(tid, t, queued)
+            if why:
+                return why
         continuity.keep_named(t)
         model = model or (continuity.model_for(engine, t) if engine == engines.CLAUDE else "")
-    if was_cloud and old_engine != engine:
-        from . import cloud
-        cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
-    if t.get("engine") != engine:
+        if was_cloud:
+            for m in queued:
+                for key in ("remoteWait", "blockingTurn", "alerted"):
+                    m.pop(key, None)
+            why = cloud.set_cloud(tid, False)
+            if why:
+                return why
         sid_field = ENGINE_SID.get(engine) or engines.caps_of(engine).sid_field
         if sid_field:
             t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
     if tid == "ORCH":
         t["orchListed"] = agents.orch_engines()       # a choice made now holds until the settings change
-    _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
-        from . import cloud
-        if old_engine != engine:
+        if switching:
             why = cloud.set_cloud(tid, True)
             if why:
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
+    if switching:
+        from . import delivery
+        _drop_foreign_limit(tid, t, old_engine)
+        continuity.reset_chain(t)
+        if status.cloud_blocked(t) or str(t.get("needs") or "").startswith((delivery.WAIT, "Observing active Codex Cloud turn")):
+            t["needs"] = ""
+        t.pop("observingCloud", None)
+        t.pop("slotWait", None)                  # the new engine has its own capacity check
+        for m in store.state["messages"]:
+            if m.get("thread") == tid and m.get("state") == "queued" and not m.get("dropped"):
+                for key in ("sweepNext", "sweepTries", "undeliverable", "failoverFrom"):
+                    m.pop(key, None)
     store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source,
                         **({"by": source} if source.startswith("supervisor:") else {})})
+    return ""
+
+
+def _cloud_switch_blocked(tid: str, t: Thread, queued: list[Message]) -> str:
+    """A stale wait can go. A real request still needs its observer on the original session."""
+    from . import cloudturns
+    why = cloudturns.reason(tid, t, str(t.get("cutOff") or ""))
+    if why:
+        return why
+    if any(m.get("remoteWait") for m in queued) and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t)):
+        return "waiting for remote turn"
+    for m in queued:
+        if cloudturns.seen(cloudturns.guard(tid), str(m["id"])):
+            return "the queued request already has a remote receipt or its history is unavailable"
     return ""
 
 
@@ -105,7 +139,7 @@ def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
     kept its timed wake from firing). The wait goes; its message runs on the new engine, at once, or after that
     engine's own reset when the board knows it is out (runs.start_run's guard). A rest of the board's own and the
     decision engine's limit stay. Under the lock."""
-    from . import continuity, limits
+    from . import continuity, limits, retries
     lim = t.get("limit")
     if not isinstance(lim, dict) or lim.get("rest") or lim.get("what") != "run":
         return
@@ -114,6 +148,7 @@ def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
     if not owner or owner == new:
         return
     t.pop("limit", None)
+    retries.reset(t, "limit")
     msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
     if msg and msg.get("state") in ("failed", "queued"):
         store.preserve_finished(msg, carry_authority=True)
