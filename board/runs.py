@@ -557,6 +557,13 @@ def is_current(tid, pid, run_id) -> bool:
     return held is not None and getattr(held, "pid", None) == pid
 
 
+def cloud_next(tid, t, queued):
+    """The queued message a cloud thread's next turn sends to its session: the hand-over push its other messages wait
+    for (quota.push_first), else the user's own, else one the board sends now, else the oldest. Call with the lock."""
+    from . import delivery
+    return quota.push_first(tid, t, queued) or delivery.next_message(queued)
+
+
 def start_run(tid, msg):
     """Start msg as the thread's next run: one run per thread, always. Every caller checks "busy" and then starts,
     but between the two the lock is let go (a save, the orchestrator's notes), and on 13 Dec three callers started
@@ -628,7 +635,7 @@ def stale_continue(tid, msg):
 
 
 def _start_run(tid, msg):
-    from . import cloudturns, delivery
+    from . import cloudturns
     with store.lock:
         t = store.state["threads"][tid]
         if _cloud_observation_wait(t):
@@ -652,7 +659,7 @@ def _start_run(tid, msg):
         if t.get("cloud") and msg.get("state") == "queued" and not msg.get("review"):
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
                       and not _closed_to(t, m)]
-            msg = delivery.next_message(queued) or msg
+            msg = cloud_next(tid, t, queued) or msg
             if any(m.get("remoteWait") for m in queued):
                 return
         t_snap = dict(t)
