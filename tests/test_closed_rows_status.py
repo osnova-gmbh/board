@@ -4,6 +4,7 @@ import time
 from typing import ClassVar
 
 from http_board import ROOT
+from test_relay_live import RelayBoard
 from test_server_restart_http import FullBoard
 
 OLD = '2026-12-18T02:00:00Z'
@@ -184,3 +185,89 @@ class RelayReopenOnAClosedBoard(FullBoard):
         tabs = {tid: t['tab'] for tid, t in json.loads(self.request('/api/state')[1])['threads'].items()}
         self.assertEqual((tabs['T6'], tabs['T7']), ('paused', 'done'))
         self.assertFalse(self.provider_started())
+
+
+class FreshMessagesReopenClosedRows(FullBoard):
+    """A message sent, clicked, retried or continued now starts a closed row; a notice queued before the close does not."""
+
+    extra_env: ClassVar[dict[str, str]] = {'BOARD_SWEEP_AFTER_S': '1'}
+
+    def prepare_seed(self, seed):
+        th, msgs = seed['threads'], seed['messages']
+        th['T5'].pop('hold')
+        for tid in ('BTN', 'RTRY', 'CONT', 'STALE'):
+            th[tid] = {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data), 'status': 'done',
+                       'run': 'idle', 'updated': OLD}
+        msgs.append({'id': 'failed1', 'thread': 'RTRY', 'state': 'failed', 'principal': 'user', 'text': 'retry this work', 'at': OLD})
+        msgs.append({'id': 'stale1', 'thread': 'STALE', 'state': 'queued', 'principal': 'orchestrator', 'text': 'old CI watch', 'at': OLD})
+
+    def messages(self, tid):
+        return {m['id']: m for m in self.snapshot()['messages'] if m['thread'] == tid}
+
+    def answered_texts(self, tid, *texts):
+        def seen(by_id):
+            states = {m['text']: m['state'] for m in by_id.values()}
+            return all(states.get(text) == 'answered' for text in texts)
+        return self.until(lambda: self.messages(tid), seen)
+
+    def test_an_owner_button_click_on_a_closed_row_starts_and_reopens_it(self):
+        self.request('/api/send', {'thread': 'BTN', 'text': 'Pick the next step', 'via': 'button'})
+        got = self.answered_texts('BTN', 'Pick the next step')
+        sent = next(m for m in got.values() if m['text'] == 'Pick the next step')
+        self.assertEqual((sent['principal'], sent['reopens']), ('board', True))
+        self.assertNotEqual(self.snapshot()['threads']['BTN']['status'], 'done')
+
+    def test_a_retry_of_a_failed_message_on_a_closed_row_starts_without_new_consent(self):
+        self.request('/api/retry', {'id': 'failed1'})
+        got = self.answered_texts('RTRY', 'retry this work')
+        again = next(m for m in got.values() if m.get('retryOf') == 'failed1')
+        self.assertEqual((again['principal'], again['reopens']), ('board', True))
+
+    def test_an_owner_continue_on_a_closed_row_starts_it(self):
+        self.request('/api/continue', {'thread': 'CONT'})
+        got = self.until(lambda: self.messages('CONT'), lambda by_id: any(m['state'] != 'queued' for m in by_id.values()))
+        sent = next(iter(got.values()))
+        self.assertEqual((sent['text'], sent['principal'], sent['reopens']), ('continue', 'board', True))
+        self.assertTrue(sent.get('startedAt'))
+
+    def test_an_old_automatic_notice_alone_starts_nothing_in_a_closed_row(self):
+        time.sleep(4)              # past the start-up sweep and the first sweep after it
+        saved = self.snapshot()
+        self.assertEqual(saved['threads']['STALE']['status'], 'done')
+        self.assertEqual({m['id']: m['state'] for m in saved['messages'] if m['thread'] == 'STALE'}, {'stale1': 'queued'})
+
+
+class AgentSendsToClosedRows(RelayBoard):
+    """The orchestrator's or another thread's message sent now reopens a closed row; its older queued notice does not."""
+
+    def prepare_seed(self, seed):
+        super().prepare_seed(seed)
+        for tid in ('ORC', 'PEER'):
+            seed['threads'][tid] = {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data), 'status': 'done',
+                                    'run': 'idle', 'engine': 'claude', 'updated': OLD}
+        seed['messages'].append({'id': 'staleorc', 'thread': 'ORC', 'state': 'queued', 'principal': 'orchestrator',
+                                 'text': 'old orchestrator notice', 'at': OLD})
+
+    def messages(self, tid):
+        return {m['id']: m for m in self.snapshot()['messages'] if m['thread'] == tid}
+
+    def until(self, read, predicate):
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            value = read()
+            if predicate(value):
+                return value
+            time.sleep(.2)
+        self.fail(f'not reached: {read()!r}')
+
+    def test_a_fresh_orchestrator_or_thread_message_reopens_while_an_old_notice_stays_queued(self):
+        peer = self.caller('T5')
+        orch = self.caller('ORCH')
+        self.post_as(orch, '/api/send', {'thread': 'ORC', 'text': 'Fresh orchestrator order'})
+        self.post_as(peer, '/api/send', {'thread': 'PEER', 'text': 'Findings of the review in T5: fix it'})
+        got = self.until(lambda: self.messages('ORC'), lambda by_id: any(m['text'] == 'Fresh orchestrator order' and m['state'] == 'answered' for m in by_id.values()))
+        self.assertEqual(got['staleorc']['state'], 'stopped')
+        self.assertFalse(got['staleorc'].get('startedAt'))
+        peer_msgs = self.until(lambda: self.messages('PEER'), lambda by_id: any(m['state'] == 'answered' for m in by_id.values()))
+        self.assertTrue(all(m['reopens'] for m in peer_msgs.values()))
+

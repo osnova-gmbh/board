@@ -2302,7 +2302,8 @@ class H(BaseHTTPRequestHandler):
                 before = copy.deepcopy(t)
                 self._lift_hold(tid, t, by)
                 continued_by = {"principal": by, "relay": self._relayed} if self._relayed else {"principal": "board"}
-                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", **continued_by, "auto": True, "at": store.now(), "state": "queued"}
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", **continued_by, "auto": True, "at": store.now(), "state": "queued",
+                       **({"reopens": True} if t.get("status") == "done" else {})}     # an owner's click on a closed thread
                 try:
                     store.record_send(repository, seq, msg, before, t, {"ok": True})
                 except OSError:
@@ -2562,6 +2563,8 @@ class H(BaseHTTPRequestHandler):
                                 t.pop("escalated", None)
                             elif stale and not permissions.held_cards(t.get("askedStep")) and t.get("status") == "need":
                                 t["options"], t["needs"], t["status"] = [], "", "working"
+                    if t.get("status") == "done":
+                        flags["reopens"] = True      # sent now, to a closed thread: it reopens it; a notice queued before the close does not
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **provenance, "receivedAt": time.time(),
@@ -3116,6 +3119,8 @@ class H(BaseHTTPRequestHandler):
                           "state": "queued", "retryOf": m["id"], **keep}
                     if nm.get("principal") == "user":
                         nm["principal"] = "board"  # retrying old text is not a new user turn
+                    if (store.state["threads"].get(tid) or {}).get("status") == "done":
+                        nm["reopens"] = True       # the owner's click now, on a closed thread: it starts, still no consent
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
                 busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})

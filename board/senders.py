@@ -6,9 +6,11 @@ _NOTE = re.compile(r"^From (T\d+) \((?:a thread's note, not the user's words|ano
 
 
 def reopens_closed(m: dict[str, Any]) -> bool:
-    """Only saved owner or verified supervisor authorship permits an automatic queue to reopen a thread."""
+    """A message may start a closed thread when its authorship is the owner's or a verified supervisor's, or when the
+    board saved `reopens` at acceptance: a fresh send, click, retry or continue that arrived while the thread was done.
+    A notice queued before the close, and any internal automatic event, carries none of these."""
     principal = str(m.get("principal") or "")
-    return principal == "user" or bool(re.fullmatch(r"supervisor:[a-z0-9][a-z0-9-]{0,31}", principal))
+    return m.get("reopens") is True or principal == "user" or bool(re.fullmatch(r"supervisor:[a-z0-9][a-z0-9-]{0,31}", principal))
 
 
 def internal(m: dict[str, Any]) -> str:
