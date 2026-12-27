@@ -12,20 +12,24 @@ Both cases start alike:
    but does not push it.
 
 collision  The two entry points are made to overlap: the first provider check after the reset (the Codex client's
-           --help) is slow, so the timer's start reads the pool while the wake hands the thread over. The parked
-           message must stay queued; after 45 s the commit is pushed to origin, and the thread must move once to Codex,
-           where its parked message runs once, with the checked commit in its hand-over note.
+           --help) is slow, so the timer's start reads the pool while the wake hands the thread over. The launcher
+           records every pool read with its callers, start and end: a read of the timer's start and one of the round's
+           wake must have run at the same time (E2E_SERIAL_POOL_READS=1 runs them one at a time: a control run in which
+           that check fails). The parked message must stay queued; after 45 s the commit is pushed to origin, and the
+           thread must move once to Codex, where its parked message runs once, with the checked commit in its
+           hand-over note.
 giveup     The push never reaches origin. The parked message must stay queued for the whole wait (30 minutes from the
-           push turn's end) while the page shows the thread as working, then the thread stays on its Claude session
-           and the parked message runs there once. That turn's end is an ordinary turn boundary on the reserved
-           Claude: the reserve's own rule asks for one more push turn, checked at its end without a wait; it does not
-           reach origin either, so the thread stays and nothing runs again.
+           push turn's end) while the page shows the thread as working. Claude is still kept for supervision, so the
+           parked build message must not run there afterwards either: the thread keeps its session and its park, and
+           the page never puts it under needs you. 30 minutes after the give-up the session is asked for one more
+           push, which this time reaches origin: the thread must move once to Codex and its parked message run there
+           once, never on Claude.
 
 A sampler reads the parked message's state from the board's SQLite store every second; the checks compare that trace
 with the board's decision log (decisions.jsonl). Every git remote is local; GitHub, the gh CLI and any outside HTTPS
 are blocked for the scratch board.
 Run:  python -I tests/pool_handover_live.py [collision|giveup]    (Linux or macOS; collision about 7 minutes, giveup
-      about 45; E2E_KEEP=1 keeps the temp folder). Prints each check with its evidence; exit code 1 when one failed.
+      about 75; E2E_KEEP=1 keeps the temp folder). Prints each check with its evidence; exit code 1 when one failed.
 """
 import calendar
 import json
@@ -119,6 +123,49 @@ for ev in ({{"type": "thread.started", "thread_id": sid}},
     print(json.dumps(ev), flush=True)
 """, encoding="utf-8")
 CODEX = stand_in.make_python_cli(BIN, TMP / "fake_codex_exec.py", name="codex-exec")
+# The scratch board runs the real server.py through this launcher, which records every read of the provider pool
+# (board.cloud.available_providers): when it started and ended, and the functions it was called from. That is how the
+# collision case tells the timer's start from the round's wake and proves their reads overlapped. With
+# E2E_SERIAL_POOL_READS=1 the reads run one at a time: a control run in which that check must fail. It also records
+# every line the board hands ORCH (board.events.record_event): ORCH's pending box merges a repeated line into the
+# one already there, so only this record counts each line the board sent.
+POOL_READS = TMP / "pool-reads.jsonl"
+ORCH_SENT = TMP / "orch-lines.jsonl"
+LAUNCHER = TMP / "launch_server.py"
+LAUNCHER.write_text(f"""import json, os, runpy, sys, threading, time, traceback
+sys.path.insert(0, {str(HERE)!r})
+from board import cloud, events
+real = cloud.available_providers
+real_event = events.record_event
+one_at_a_time = threading.Lock() if os.environ.get("E2E_SERIAL_POOL_READS") == "1" else None
+
+
+def record_event(tid, kind, line, *args, **kwargs):
+    with open({str(ORCH_SENT)!r}, "a", encoding="utf-8") as f:
+        f.write(json.dumps({{"at": time.time(), "thread": tid, "kind": kind, "line": line}}) + "\\n")
+    return real_event(tid, kind, line, *args, **kwargs)
+
+
+def available_providers():
+    called_from = [f.name for f in traceback.extract_stack()[:-1]]
+    if one_at_a_time:
+        one_at_a_time.acquire()
+    start = time.time()
+    try:
+        return real()
+    finally:
+        end = time.time()
+        if one_at_a_time:
+            one_at_a_time.release()
+        with open({str(POOL_READS)!r}, "a", encoding="utf-8") as f:
+            f.write(json.dumps({{"start": start, "end": end, "from": called_from}}) + "\\n")
+
+
+cloud.available_providers = available_providers
+events.record_event = record_event
+sys.argv = [{str(HERE / "server.py")!r}]
+runpy.run_path({str(HERE / "server.py")!r}, run_name="__main__")
+""", encoding="utf-8")
 gh = BIN / "gh"
 gh.write_text("#!/bin/sh\necho 'gh is not available on this scratch board' >&2\nexit 1\n", encoding="utf-8")
 gh.chmod(0o755)
@@ -167,7 +214,7 @@ class Board:
         self.log = open(TMP / "server.log", "a", encoding="utf-8")
 
     def start(self):
-        self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=ENV,
+        self.proc = subprocess.Popen([sys.executable, "-I", str(LAUNCHER)], cwd=str(HERE), env=ENV,
                                      stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         end = time.monotonic() + 60
         self.cookie = ""
@@ -269,10 +316,10 @@ def page_view(tid):
     return tuple(json.loads(out.stdout.strip().splitlines()[-1])) if out.returncode == 0 else ("error", out.stderr[-200:])
 
 
-def orch_lines():
-    st = state()
-    box = st.get("orchEvents") or {}
-    return [str(e.get("line") or "") for k in ("pending", "sent") for e in box.get(k) or [] if isinstance(e, dict)]
+def orch_sent(word):
+    """(time, line) of every line containing `word` the board handed ORCH, repeats included (LAUNCHER's record)."""
+    rows = [json.loads(x) for x in ORCH_SENT.read_text(encoding="utf-8").splitlines()] if ORCH_SENT.is_file() else []
+    return [(r["at"], str(r["line"])) for r in rows if word in str(r["line"])]
 
 
 def wait_for(fn, secs, what):
@@ -318,11 +365,36 @@ def secs(stamp_text):
     return calendar.timegm(time.strptime(stamp_text, "%Y-%m-%dT%H:%M:%SZ"))
 
 
+def overlap(a, b):
+    """Seconds two pool reads ran at the same time (0 when one ended before the other started)."""
+    return max(0.0, min(a["end"], b["end"]) - max(a["start"], b["start"]))
+
+
+assert overlap({"start": 0, "end": 6}, {"start": 1, "end": 1.3}) > 0, "overlap: a read inside another"
+assert overlap({"start": 0, "end": 6}, {"start": 6.0, "end": 6.3}) == 0, "overlap: one right after the other"
+assert overlap({"start": 6.0, "end": 6.3}, {"start": 0, "end": 6}) == 0, "overlap: one right before the other"
+
+
+def pool_reads(since, until):
+    """The scratch board's reads of the provider pool that started in [since, until] (LAUNCHER)."""
+    rows = [json.loads(x) for x in POOL_READS.read_text(encoding="utf-8").splitlines()] if POOL_READS.is_file() else []
+    return [r for r in rows if since <= r["start"] <= until]
+
+
+def clock_ms(t):
+    return time.strftime("%H:%M:%S", time.gmtime(t)) + f".{int(t * 1000) % 1000:03d}"
+
+
+def span(r):
+    return f"{clock_ms(r['start'])}-{clock_ms(r['end'])}"
+
+
 def trace_text(sampler, tid):
     rows = [f"   {stamp(r[0])} message {r[1]}, provider {r[2]}, parked {r[4]}, waiting {r[5]}" for r in sampler.rows]
     f = DATA / "decisions.jsonl"
     kinds = ("quota-reset-park", "limit-over", "quota-reset-wake", "red-handover-push", "start-skipped",
-             "red-handover-waiting", "red-handover", "red-handover-unverified", "queue-start-refused")
+             "red-handover-waiting", "red-handover", "red-handover-unverified", "red-handover-retry",
+             "red-handover-refused", "queue-start-refused")
     for line in f.read_text(encoding="utf-8").splitlines() if f.is_file() else []:
         d = json.loads(line)
         if d.get("thread") == tid and d.get("decision") in kinds:
@@ -474,10 +546,16 @@ def collision(board, c):
     head, branch, _ = push_turn_ran(c)
     probes = [json.loads(x) for x in (TMP / "probes.jsonl").read_text(encoding="utf-8").splitlines()]
     slow = [p for p in probes if p["slot"] >= 0]
-    over = decisions(tid, "limit-over")
-    check("the timer's start and the wake read the pool at the same time (both slowed provider checks in that round)",
-          len(slow) == 2 and over and all(abs(p["at"] - secs(over[0]["at"])) <= 10 for p in slow),
-          f"slowed checks {[(stamp(p['at']), p['delay']) for p in slow]}, limit-over at {(over or [{}])[0].get('at')}")
+    reads = pool_reads(due - 5, due + 30)
+    # the timer's start: limits.resume_due -> runs.start_run -> hold_for_reset (not the wake it may run itself)
+    timer = [r for r in reads if "resume_due" in r["from"] and "hold_for_reset" in r["from"]
+             and "_timer_wake" not in r["from"]]
+    wake = [r for r in reads if "wake_parked_work" in r["from"] and "_wake" in r["from"]]     # the round's wake
+    both = max(((overlap(a, b), a, b) for a in timer for b in wake), default=(0.0, None, None), key=lambda x: x[0])
+    check("the timer's start and the round's wake read the pool at the same time (their reads overlap)",
+          both[0] > 0,
+          f"timer start's reads {[span(r) for r in timer]}, round wake's reads {[span(r) for r in wake]}: overlapping "
+          f"{both[0]:.2f} s; slowed client checks {[(stamp(p['at']), p['delay']) for p in slow]}")
 
     say("   holding for 45 s (about four rounds) with the commit still off origin")
     time.sleep(45)
@@ -524,10 +602,10 @@ def collision(board, c):
     check("Claude session got no turn after the push turn",
           len(session_turns(c["sid"])) - c["turns"] == 1, f"Claude turns since the first turn: "
           f"{len(session_turns(c['sid'])) - c['turns']} (the push turn)")
-    woke = [x for x in orch_lines() if "woke" in x]
-    wakes = decisions(tid, "quota-reset-wake")
+    wakes, woke = decisions(tid, "quota-reset-wake"), orch_sent("woke")
     check("one wake and one reset line for the orchestrator",
-          len(wakes) == 1 and len(woke) == 1, f"quota-reset-wake {len(wakes)}; line: {woke}")
+          len(wakes) == 1 and len(woke) == 1,
+          f"quota-reset-wake {len(wakes)}; wake lines the board sent ORCH: {[x for _, x in woke]}")
     refused = decisions(tid, "queue-start-refused")
     check("queue sweep never tried the held message", not refused, f"{len(refused)} queue-start-refused")
     say("   path:", path_taken(tid))
@@ -551,8 +629,14 @@ def giveup(board, c):
 
     gave = wait_for(gave_up, POOL_PUSH_WAIT + 600, "the hand-over wait to end")[0]
     gave_at = secs(gave["at"])
-    st = state()
-    t = thread(tid, st)
+    # (the decision line is written before the store is saved: read the thread once the give-up is in the store)
+    end = time.monotonic() + 30
+    while True:
+        st = state()
+        t_gave = thread(tid, st)
+        if ("redHandover" not in t_gave and (t_gave.get("parked") or {}).get("pushTries")) or time.monotonic() > end:
+            break
+        time.sleep(0.5)
     seen = sorted({v[1:] for v in views})
     check("the page showed the waiting thread as working, nothing for the user",
           len(views) >= POOL_PUSH_WAIT // 60 - 2 and seen == [("working", "")],
@@ -567,52 +651,86 @@ def giveup(board, c):
     check("board stopped waiting only after the full 30 minutes",
           POOL_PUSH_WAIT <= waited <= POOL_PUSH_WAIT + 120,
           f"waiting since {waited_at}, gave up at {gave['at']} ({waited:.0f} s): {str(gave.get('reason'))[:140]}")
-    # (the parked message's own turn may start in the second the board gives up: only turns before it count)
     pushes_waiting = [m for m in messages(tid, st) if m.get("redHandover") and secs(m["at"]) < gave_at]
-    turns_waiting = [e for e in session_turns(c["sid"])[c["turns"]:] if e[0] < gave_at
-                     and "Build the second part." not in e[2]]
+    turns_waiting = [e for e in session_turns(c["sid"])[c["turns"]:] if e[0] < gave_at]
     check("no second push turn while it waited",
           len(pushes_waiting) == 1 and len(turns_waiting) == 1,
           f"push turns queued before the give-up {len(pushes_waiting)}, Claude turns before it since the first "
           f"turn {len(turns_waiting)}")
+
+    # Claude is still kept for supervision: the parked build message must not run there. The thread keeps its session
+    # and its park, and the session is asked for one more push POOL_PUSH_WAIT later; this time the push goes through.
+    control()                                    # the stand-in session's next push reaches origin
+    say(f"4. the park stays; watching it until the next push ({POOL_PUSH_WAIT // 60} minutes after the give-up)")
+    later_views, look[0] = [], 0.0
+
+    def retried():
+        got = decisions(tid, "red-handover-retry")
+        if not got and time.monotonic() - look[0] >= 60:
+            look[0] = time.monotonic()
+            later_views.append((stamp(time.time()), *page_view(tid)))
+        return got
+
+    retry = wait_for(retried, POOL_PUSH_WAIT + 600, "the next hand-over push")[0]
+    retry_at = secs(retry["at"])
+    st_retry = state()
+    park = t_gave.get("parked") or {}
+    between = [r for r in sampler.rows if gave_at <= r[0] < retry_at]
+    check("after the wait the message stayed parked off the kept Claude; the thread kept its session",
+          (park.get("on") == "quota-reset" and park.get("pushTries") == 1 and t_gave.get("cloudSid") == c["sid"]
+           and "redHandover" not in t_gave and all(r[1] == "queued" and r[4] == "quota-reset" for r in between)
+           and not [e for e in session_turns(c["sid"]) if "Build the second part." in e[2]] and not codex_runs()),
+          f"parked {park.get('on')}, pushTries {park.get('pushTries')}, next push {park.get('pushRetry')}, ORCH reads "
+          f"it waits for: {park.get('note')!r}, session "
+          f"{t_gave.get('cloudSid')}, trace between give-up and retry {[(stamp(r[0]), r[1], r[4]) for r in between]}, "
+          f"no turn with the message on Claude, codex runs {len(codex_runs())}; decision: {str(gave.get('reason'))[:160]}")
+    seen_later = sorted({v[1:] for v in later_views})
+    check("meanwhile the page never put it under needs you",
+          len(later_views) >= POOL_PUSH_WAIT // 60 - 2 and all(v[1] != "need" and v[2] == "" for v in later_views),
+          f"{len(later_views)} looks: (page tab, needs-you class) {seen_later}")
+    gap = retry_at - gave_at
+    check("the next push came 30 minutes after the give-up, as one more push turn on the session",
+          POOL_PUSH_WAIT <= gap <= POOL_PUSH_WAIT + 120 and retry.get("tries") == 1
+          and len(decisions(tid, "red-handover-push")) == 2 and decisions(tid, "red-handover-push")[1].get("pool"),
+          f"gave up at {gave['at']}, retry at {retry['at']} ({gap:.0f} s), tries {retry.get('tries')}, push decisions "
+          f"{len(decisions(tid, 'red-handover-push'))}; now: {thread(tid, st_retry).get('now')}")
+
     wait_for(lambda: next((m for m in messages(tid) if m["id"] == c["parked"] and m.get("state") == "answered"), None),
-             300, "the parked message to be answered")
-    # The turn's end is a turn boundary on Claude, still kept for supervision while Codex is Green: the reserve's own
-    # rule asks the session for one more push turn. Nothing is parked behind it, so there is no wait: the board checks
-    # origin when that turn ends, and the thread stays when the push is not there.
-    again = wait_for(lambda: (lambda u: u[1:] if len(u) >= 2 else None)(decisions(tid, "red-handover-unverified")),
-                     420, "the turn boundary's own hand-over attempt to end")[0]
-    pushes = decisions(tid, "red-handover-push")
-    check("at the parked turn's end the reserve's rule tried once more, without the wait, and stayed",
-          len(pushes) == 2 and not pushes[1].get("pool") and 0 <= secs(again["at"]) - secs(pushes[1]["at"]) <= 300
-          and secs(pushes[1]["at"]) >= gave_at,
-          f"push decisions {len(pushes)} (second at {pushes[-1]['at']}, pool {pushes[-1].get('pool', False)}), "
-          f"its check at {again['at']}: {str(again.get('reason'))[:120]}")
-    quiet_from = len(session_turns(c["sid"]))
-    time.sleep(120)                              # anything the board does after that turn
+             420, "the parked message to be answered")
+    time.sleep(60)                               # anything that would run twice has its chance
     sampler.done.set()
     sampler.join(5)
     st = state()
     t = thread(tid, st)
-    check("nothing runs again after that",
-          len(session_turns(c["sid"])) == quiet_from == c["turns"] + 3 and len(decisions(tid, "red-handover-push")) == 2
-          and len([m for m in messages(tid, st) if m.get("redHandover")]) == 2,
-          f"Claude turns since the first turn {len(session_turns(c['sid'])) - c['turns']} (push, parked message, push),"
-          f" push decisions {len(decisions(tid, 'red-handover-push'))}")
-    on_claude = [e for e in session_turns(c["sid"]) if "Build the second part." in e[2]]
-    check("thread stayed on its Claude session and the parked message ran there once",
-          t.get("cloudProvider") == "claude" and t.get("cloudSid") == c["sid"] and len(on_claude) == 1
-          and runs_of(sampler) == 1 and not codex_runs() and not decisions(tid, "red-handover")
-          and on_claude[0][0] >= gave_at - 1,
-          f"provider {t.get('cloudProvider')}, session {t.get('cloudSid')}, Claude turns with the message "
-          f"{len(on_claude)} (trace: {runs_of(sampler)}), codex runs {len(codex_runs())}, moves "
-          f"{len(decisions(tid, 'red-handover'))}, parked {t.get('parked')}")
+    head = git("rev-parse", "HEAD", cwd=SESSION_REPO)
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=SESSION_REPO)
+    on_origin = git("rev-parse", f"refs/heads/{branch}", cwd=ORIGIN)
+    moved = decisions(tid, "red-handover")
+    moved_at = secs(moved[0]["at"]) if moved else time.time()
+    mine = [r for r in codex_runs() if "Build the second part." in r["text"]]
+    early = [r for r in sampler.before(moved_at) if r[1] != "queued"]
+    check("trace: the message stayed queued until origin held the second push",
+          moved and not early and moved_at >= retry_at,
+          f"{len(sampler.before(moved_at))} samples before the move at {stamp(moved_at)}, not queued: {early[:3]}")
+    check("thread moved once to Codex with the second push's commit",
+          t.get("cloudProvider") == "codex" and len(moved) == 1 and moved[0].get("wip") == head == on_origin
+          and not t.get("parked") and "redHandover" not in t,
+          f"provider {t.get('cloudProvider')}, red-handover {[(d.get('to'), str(d.get('wip'))[:12]) for d in moved]}, "
+          f"session HEAD {head[:12]}, origin/{branch} {on_origin[:12]}")
+    check("parked message ran exactly once, after the move, on Codex; never on the kept Claude",
+          len(mine) == 1 and mine[0]["at"] >= moved_at - 1 and runs_of(sampler) == 1
+          and not [e for e in session_turns(c["sid"]) if "Build the second part." in e[2]]
+          and len(session_turns(c["sid"])) - c["turns"] == 2,
+          f"codex runs with it {len(mine)} (trace: {runs_of(sampler)}), Claude turns since the first turn "
+          f"{len(session_turns(c['sid'])) - c['turns']} (the two push turns)")
+    woke = orch_sent("woke")
+    check("one wake line for the orchestrator (the retry is no second reset)",
+          len(woke) == 1 and len(decisions(tid, "quota-reset-wake")) == 1
+          and len(decisions(tid, "red-handover-retry")) == 1,
+          f"wake lines the board sent ORCH {[(stamp(a), x) for a, x in woke]}, quota-reset-wake "
+          f"{len(decisions(tid, 'quota-reset-wake'))}, red-handover-retry {len(decisions(tid, 'red-handover-retry'))}")
     refused = decisions(tid, "queue-start-refused")
     check("queue sweep never tried the held message", not refused, f"{len(refused)} queue-start-refused")
-    later = [m for m in messages(tid, st) if m.get("redHandover")]
-    say(f"   after the parked message's turn: push turns {len(later)} "
-        f"({[m.get('state') for m in later]}), red-handover-unverified {len(decisions(tid, 'red-handover-unverified'))},"
-        f" Claude turns since the first turn {len(session_turns(c['sid'])) - c['turns']}, now: {t.get('now')}")
     say("   trace:\n" + trace_text(sampler, tid))
 
 
