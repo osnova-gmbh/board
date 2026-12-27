@@ -844,8 +844,10 @@ def test_a_woken_cloud_session_waits_for_its_push_on_a_real_origin_then_moves_on
 def test_a_woken_cloud_session_whose_push_never_reaches_origin_stays_on_it_after_the_wait(board, monkeypatch):
     """The hand-over commit never reaches origin: every round checks origin again until POOL_PUSH_WAIT is over, then
     the board stops waiting. The thread stays on its session (nothing it did is left behind), its parked message runs
-    there once, and no second push turn is asked for."""
-    _, _, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    there once, and the wait asks no second push turn. That turn's end is an ordinary turn boundary on the reserved
+    Claude: the reserve's own rule asks for one more push turn, checked at its end without a wait (nothing is parked
+    behind it); when that push is not on origin either, the thread stays and nothing runs again."""
+    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
     started = board.clock.now
     board.clock.now = started + quota.POOL_PUSH_WAIT - 60
     board.round()                                            # still inside the wait: it keeps waiting
@@ -861,6 +863,28 @@ def test_a_woken_cloud_session_whose_push_never_reaches_origin_stays_on_it_after
     assert len([m for m in store.state["messages"] if m["thread"] == "C3" and m.get("redHandover")]) == 1
     board.round()                                            # nothing runs again
     assert board.launched == [("C3", "claude"), ("C3", "claude")]
+    with store.lock:                                         # the parked message's turn ends (finish_turn's last step)
+        assert quota.red_handover("C3", thread("C3"), asked["id"], available_cloud=frozenset({"claude", "codex"})) == ""
+    pending = thread("C3")["redHandover"]
+    assert (pending["from"], pending["to"], pending["why"], pending.get("pool")) == (
+        "claude", "codex", quota.RESERVE_WHY, None)
+    push = next(m for m in store.state["messages"] if m["id"] == pending["msg"])
+    board.start("C3", push)                                  # the queue starts it, first in line
+    assert board.launched[-1] == ("C3", "claude")
+    git("commit", "-q", "--allow-empty", "-m", quota.WIP_SUBJECT.format(new="codex"),
+        "-m", "done: the second part", "-m", f"Board-Handover: {pending['token']}", cwd=work)
+    push["answer"] = f"Committed the hand-over.\nWIP-SHA: {git('rev-parse', 'HEAD', cwd=work)}\n"
+    proof = quota.verify_wip("C3", thread("C3"), push["answer"])
+    assert proof["error"] == "origin does not point to this turn's hand-over revision"
+    with store.lock:                                         # it ends: checked at once, no wait
+        assert quota.red_handover("C3", thread("C3"), push["id"], available_cloud=frozenset({"claude", "codex"}),
+                                  wip_proof=proof) == ""
+    t = thread("C3")
+    assert (t["cloudProvider"], t["cloudSid"]) == ("claude", "session-3") and "redHandover" not in t
+    assert len(decisions("red-handover-unverified")) == 2 and not decisions("red-handover")
+    assert len(decisions("red-handover-waiting")) == 1 and len(decisions("red-handover-push")) == 2
+    board.round()                                            # nothing runs again
+    assert board.launched == [("C3", "claude")] * 3
 
 
 def test_a_wake_by_another_watch_during_the_rests_start_keeps_the_parked_message_and_the_sweep_pushes(board, monkeypatch):
