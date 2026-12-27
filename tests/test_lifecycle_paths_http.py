@@ -64,10 +64,11 @@ class Rows:
                                           "--data", str(self.data), *args], env=self.env, timeout=60, text=True)
         return json.loads(output)
 
-    def assert_stage(self, report, name, values, *, pending=0):
+    def assert_stage(self, report, name, values, *, pending=0, invalid=0, censored=0):
         ordered = sorted(values)
         stage = report["stages"][name]
-        self.assertEqual((stage["n"], stage["pending"], stage["invalid"]), (len(ordered), pending, 0), name)
+        self.assertEqual((stage["n"], stage["pending"], stage["invalid"], stage["censored"]),
+                         (len(ordered), pending, invalid, censored), name)
         if not ordered:
             self.assertEqual((stage["median"], stage["p90"], stage["status"]), (None, None, "not measured"), name)
             return
@@ -171,6 +172,236 @@ class RealPaths(Rows, DecisionAdmission):
             self.assertEqual(exclusions.get("endUnreported", 0), 0 if "end" in runs[run["run"]] else 1)
             self.assertEqual(burn["measuredRuns"] + sum(exclusions.values()), 1)
             self.assertNotIn("invalidDuration", exclusions)
+
+    def test_second_launch_in_one_episode_keeps_the_first_start(self):
+        orch = self.caller("ORCH")
+        work = self.enterContext(scratch_dir("lifecycle-retry-"))
+        brief = {"title": "Check the parser", "goal": "Check the parser", "first_message": "Check the parser.",
+                 "cwd": str(work), "cloud": False, "engine": "claude", "size": "small"}
+        tid = self.post_as(orch, NEW, brief)["thread"]
+        self.addCleanup(self.request, "/api/stop", {"thread": tid})
+        self.until(lambda: self.events(tid), lambda rows: any(e["kind"] == "process-started" for e in rows))
+        self.request("/api/stop", {"thread": tid})
+        self.until(lambda: self.events(tid), lambda rows: any(e["kind"] == "ended" for e in rows))
+        self.until(lambda: self.snapshot()["threads"][tid], lambda t: t.get("run") != "running")
+        # The stopped thread is relaunched in the same episode by the user's next message.
+        self.request("/api/send", {"thread": tid, "text": "Please carry on."})
+        rows = self.until(lambda: self.events(tid), lambda rows: sum(e["kind"] == "process-started" for e in rows) >= 2)
+        starts = sorted(e["occurred_at"] for e in rows if e["kind"] == "process-started")
+        self.assertEqual({e["episode_id"] for e in rows}, {tid})
+        self.assertEqual(len({e["run_id"] for e in rows if e["kind"] == "process-started"}), len(starts))
+        body = self.body(tid)
+        self.assertEqual(body["firstStartedAt"], starts[0])
+        self.assertNotIn("lifecycleReopenedAt", body)
+        requests = sorted(e["occurred_at"] for e in rows if e["kind"] == "requested")
+        enqueued = sorted(e["occurred_at"] for e in rows if e["kind"] == "enqueued")
+        self.assertEqual(len(requests), 2)
+
+        report = json.loads(self.request(REPORT)[1])
+        self.assertEqual(self.offline(), report)
+        # The cycle keeps its first request and first start; both launches count as burn starts.
+        self.assert_stage(report, "queueWait", [(starts[0] - enqueued[0]) / 60])
+        self.assert_stage(report, "requestToStart", [(starts[0] - requests[0]) / 60], pending=1)
+        launches = [r for r in self.ledger_runs().values() if r.get("thread") == tid]
+        groups = {(g["serviceTier"], g["complexity"], g["reopened"]): g for g in report["groups"]}
+        self.assertEqual(groups["unreported", "small", False]["burn"]["starts"], len(launches))
+        self.assertEqual(len(launches), len(starts))
+
+
+DAY = BASE + 86_400                                  # 2026-01-02T00:00:00Z
+
+
+class FilterBoundaries(Rows, HTTPBoard):
+    """UTC from/to/asOf boundaries, run strata filters, invalid intervals and a decision-engine close."""
+
+    def prepare_seed(self, seed):
+        hold = seed["threads"]["T6"]["hold"]
+        seed["threads"]["T7"] = dict(seed["threads"]["T6"], id="T7", title="late work", hold=hold)
+        seed["threads"]["T5"].update(size="small", requestedAt=DAY - 120, receivedAt=DAY - 60, enqueuedAt=DAY - 60,
+                                    firstStartedAt=DAY + 60, complete=True)
+        seed["threads"]["T6"].update(size="small", requestedAt=DAY, receivedAt=DAY + 30, enqueuedAt=DAY + 30,
+                                    firstStartedAt=DAY + 90)
+        # Received before it was requested (clock skew): an invalid interval, never a negative duration.
+        seed["threads"]["T7"].update(size="medium", requestedAt=DAY + 86_399, receivedAt=DAY + 86_340,
+                                    firstStartedAt=DAY + 86_460)
+        seed["threads"]["T5"] = self.evaluate('''
+from board import cycle, settle
+t = json.loads(sys.argv[2])
+# The decision engine's accept-done path: close as the decider, then record who accepted.
+cycle.close("T5", t, "decider", False, actor=settle.DECIDER)
+t.update(status="done", complete=False)
+t["acceptedBy"] = {"by": settle.DECIDER, "at": "2026-01-03T00:00:00Z", "reason": "tests green"}
+print(json.dumps(t))''', json.dumps(seed["threads"]["T5"]))
+        launch = {"kind": "work", "sizeSource": "triage", "ev": "start"}
+        runs = [
+            dict(launch, run="t5a", thread="T5", engine="codex", model="model-a", effort="high", where="local",
+                 serviceTier="ultrafast", size="small", at=DAY + 60),
+            {"ev": "end", "run": "t5a", "end": DAY + 180, "tokens": 600, "outcome": "answered"},
+            dict(launch, run="t5b", thread="T5", engine="codex", model="model-a", effort="high", where="local",
+                 serviceTier="ultrafast", size="small", at=DAY + 200),
+            {"ev": "end", "run": "t5b", "end": DAY + 260, "tokens": 100, "outcome": "failed"},
+            dict(launch, run="t6a", thread="T6", engine="claude", model="model-b", effort="low", where="cloud",
+                 size="small", at=DAY + 90),
+            {"ev": "end", "run": "t6a", "end": DAY + 150, "tokens": 300, "outcome": "answered"},
+            dict(launch, run="t7a", thread="T7", engine="codex", model="model-a", effort="low", where="local",
+                 serviceTier="ultrafast", size="medium", at=DAY + 86_460),
+            {"ev": "end", "run": "t7a", "end": DAY + 86_520, "tokens": 900, "outcome": "answered"},
+        ]
+        self.data.joinpath("usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs), encoding="utf-8")
+
+    def expected(self, lo=None, hi=None, as_of=None, strata=None):
+        """The report rebuilt from the thread rows and the usage ledger with the published boundary rules."""
+        strata = strata or {}
+        runs = {rid: dict(run) for rid, run in self.ledger_runs().items()}
+        if as_of is not None:
+            runs = {rid: run for rid, run in runs.items() if run["at"] <= as_of}
+            for run in runs.values():
+                if run.get("end", 0) > as_of:
+                    run.pop("end")
+        selected, timed = {}, set()
+        for tid in ("T5", "T6", "T7"):
+            body = self.body(tid)
+            facts = {k: body[k] for k in ("requestedAt", "receivedAt", "enqueuedAt", "firstStartedAt", "closedAt", "acceptedAt")
+                     if k in body}
+            at = facts["requestedAt"]
+            if (lo is not None and at < lo) or (hi is not None and at >= hi) or (as_of is not None and at > as_of):
+                continue
+            timed.add(tid)
+            facts["censored"] = {k for k, v in facts.items() if as_of is not None and v > as_of}
+            for field in facts["censored"]:
+                facts.pop(field)
+            if "closedAt" in facts:
+                facts["terminalAt"] = facts["closedAt"]
+            elif "closedAt" in facts["censored"]:
+                facts["censored"].add("terminalAt")
+            facts["open"] = "terminalAt" not in facts
+            launches = [r for r in runs.values() if r["thread"] == tid]
+            if all({r.get(field) for r in launches} <= set(values) for field, values in strata.items()):
+                selected[tid] = facts
+        filtered = [r for r in runs.values() if r["thread"] in timed
+                    and any(r.get(field) not in values for field, values in strata.items())]
+        counted = [r for r in runs.values() if r["thread"] in timed and r not in filtered]
+        return selected, filtered, counted, sum(r["thread"] not in timed for r in runs.values())
+
+    def check(self, query, cli, **bounds):
+        report = json.loads(self.request(REPORT + query)[1])
+        self.assertEqual(self.offline(*cli), report, query)
+        selected, filtered, counted, outside = self.expected(**bounds)
+        self.assertEqual(report["threads"], len(selected), query)
+        for name in ("requestToReceived", "receivedToStart", "queueWait", "endToEnd", "requestToAcceptance"):
+            start, end = STAGES[name]
+            values, invalid, pending, censored = [], 0, 0, 0
+            for facts in selected.values():
+                if start in facts and end in facts:
+                    if facts[end] < facts[start]:
+                        invalid += 1
+                    else:
+                        values.append((facts[end] - facts[start]) / 60)
+                elif start in facts and end in facts["censored"]:
+                    censored += 1
+                elif start in facts and facts["open"]:
+                    pending += 1
+            self.assert_stage(report, name, values, pending=pending, invalid=invalid, censored=censored)
+        self.assertEqual(report["exclusions"].get("filteredLaunch", 0), len(filtered), query)
+        self.assertEqual(report["exclusions"].get("outsideSelectedThreads", 0), outside, query)
+        burn = defaultdict(lambda: [0, 0])
+        for run in counted:
+            key = (run.get("serviceTier") or "unreported", run["size"])
+            burn[key][0] += 1
+            burn[key][1] += "end" not in run
+        reported = {(g["serviceTier"], g["complexity"]): g["burn"] for g in report["groups"] if g["burn"]["starts"]}
+        self.assertEqual({key: [b["starts"], b["exclusions"].get("endUnreported", 0)] for key, b in reported.items()},
+                         dict(burn), query)
+        return report
+
+    def test_boundaries_filters_and_invalid_intervals_reconcile_with_rows(self):
+        def stamp(seconds):
+            return iso(seconds).replace(":", "%3A")
+
+        everything = self.check("", ())
+        # A decision-engine close still ends the cycle; only the user's acceptance stage stays unmeasured.
+        self.assertEqual(everything["outcomes"], {"closed": 1, "open": 2})
+        self.assertEqual(everything["stages"]["endToEnd"]["n"], 1)
+        self.assertEqual(everything["stages"]["requestToAcceptance"]["missing"], 1)
+        self.assertEqual(everything["stages"]["requestToReceived"]["invalid"], 1)
+        kinds = Counter(e["kind"] for e in self.events("T5"))
+        self.assertEqual((kinds["closed"], kinds["accepted"]), (1, 0))
+        self.assertEqual(self.body("T5")["outcome"], "closed")
+
+        day = self.check(f"?from={stamp(DAY)}&to={stamp(DAY + 86_400)}", ("--from", iso(DAY), "--to", iso(DAY + 86_400)),
+                         lo=DAY, hi=DAY + 86_400)
+        self.assertEqual(day["threads"], 2)                     # midnight is inclusive, the next midnight exclusive
+        before = self.check(f"?to={stamp(DAY)}", ("--to", iso(DAY)), hi=DAY)
+        self.assertEqual(before["threads"], 1)
+        last = self.check(f"?from={stamp(DAY + 86_399)}", ("--from", iso(DAY + 86_399)), lo=DAY + 86_399)
+        self.assertEqual((last["threads"], last["stages"]["requestToReceived"]["invalid"]), (1, 1))
+        cut = self.check(f"?asOf={stamp(DAY + 100)}", ("--as-of", iso(DAY + 100)), as_of=DAY + 100)
+        self.assertEqual((cut["threads"], cut["stages"]["endToEnd"]["censored"]), (2, 1))
+
+        codex = self.check("?engine=codex", ("--engine", "codex"), strata={"engine": ["codex"]})
+        self.assertEqual((codex["threads"], codex["exclusions"]["filteredLaunch"]), (2, 1))
+        cloud = self.check("?where=cloud", ("--where", "cloud"), strata={"where": ["cloud"]})
+        self.assertEqual((cloud["threads"], cloud["exclusions"]["filteredLaunch"]), (1, 3))
+        narrow = self.check("?model=model-a&effort=high", ("--model", "model-a", "--effort", "high"),
+                            strata={"model": ["model-a"], "effort": ["high"]})
+        self.assertEqual((narrow["threads"], narrow["exclusions"]["filteredLaunch"]), (1, 2))
+        self.request(REPORT + f"?from={stamp(DAY)}&to={stamp(DAY)}", expected=400)
+        self.request(REPORT + "?to=2026-01-02T00%3A00%3A00", expected=400)       # no time zone
+
+
+class OutOfOrderPolls(Rows, HTTPBoard):
+    """Each PR observation is saved by the board's writer as it arrives, including stale ones."""
+
+    def prepare_seed(self, seed):
+        seed["threads"]["T5"].update(size="medium", requestedAt=BASE, receivedAt=BASE + 30, firstStartedAt=BASE + 60)
+        result = self.evaluate('''
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from board import status
+from board.db import SqliteBoardStore
+state, path = json.loads(sys.argv[2]), Path(sys.argv[3])
+db, t = SqliteBoardStore(path), state["threads"]["T5"]
+a, repo = t["requestedAt"], "workspace/project"
+def iso(s): return __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime(s))
+def count():
+    with closing(sqlite3.connect(path)) as con:
+        return con.execute("SELECT count(*) FROM lifecycle_events WHERE display_id='T5'").fetchone()[0]
+steps = [("OPEN", {"createdAt": a + 120, "updatedAt": a + 120}, ""), ("CLOSED", {"closedAt": a + 300, "updatedAt": a + 300}, ""),
+         ("OPEN", {"updatedAt": a + 400}, ""), ("CLOSED", {"closedAt": a + 300, "updatedAt": a + 300}, ""),
+         ("MERGED", {}, iso(a + 600)), ("OPEN", {"updatedAt": a + 400}, "")]
+counts = []
+for phase, times, merged in steps:
+    status.bind_pr(t, repo, 9, verified=True, state=phase, pr_times=times, merged_at=merged)
+    db.write_state(state)
+    counts.append(count())
+print(json.dumps({"thread": t, "counts": counts}))''', json.dumps(seed), str(self.data / "board.db"))
+        seed["threads"]["T5"] = result["thread"]
+        self.counts = result["counts"]
+
+    def test_stale_observations_add_no_rows_and_the_report_follows_the_rows(self):
+        # The late CLOSED (older than the reopen) and the late OPEN (after the merge) change nothing.
+        self.assertEqual(self.counts[3], self.counts[2])
+        self.assertEqual(self.counts[5], self.counts[4])
+        self.assertLess(self.counts[2], self.counts[4])
+        rows = [e for e in self.events("T5") if e["pr_ref"] == "workspace/project#9"]
+        by_kind = defaultdict(list)
+        for e in rows:
+            by_kind[e["kind"]].append(e["occurred_at"])
+        self.assertEqual(by_kind["pr-created"], [BASE + 120])
+        self.assertEqual(by_kind["pr-closed"], [BASE + 300])
+        self.assertEqual(by_kind["pr-merged"], [BASE + 600])
+        self.assertEqual(len(by_kind["pr-reopen-observed"]), 1)
+        self.assertEqual(self.body("T5")["lifecyclePrs"]["workspace/project#9"]["state"], "MERGED")
+
+        report = json.loads(self.request(REPORT)[1])
+        self.assertEqual(self.offline(), report)
+        requested = self.body("T5")["requestedAt"]
+        self.assertEqual(report["outcomes"], {"merged": 1, "open": 1})
+        self.assert_stage(report, "requestToFinalMerge", [(by_kind["pr-merged"][0] - requested) / 60])
+        self.assert_stage(report, "lastPrToOutcome", [(by_kind["pr-merged"][0] - by_kind["pr-created"][0]) / 60])
+        self.assert_stage(report, "requestToPrClose", [])
+        self.assert_stage(report, "startToFirstPr", [(by_kind["pr-created"][0] - self.body("T5")["firstStartedAt"]) / 60])
 
 
 class StageReconciliation(Rows, HTTPBoard):
