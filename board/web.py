@@ -3013,12 +3013,14 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/send-now":
             # the user's "send now" on a queued message: a run that takes input mid-run gets it steered into its live
             # turn (board/steer.py) and keeps going; any other run is stopped and this message starts right away
+            from . import quota
             with store.lock:
                 m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started"})
                 tid = m["thread"]
                 self._lift_hold(tid, store.state["threads"][tid])
+                quota.lift_park(tid, store.state["threads"][tid], m)
                 steered = steer.send_now(tid, store.state["threads"][tid], m)
             if steered:
                 store.save_and_push()

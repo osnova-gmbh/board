@@ -86,6 +86,8 @@ def eligible(tid: str, t: dict[str, Any]) -> bool:
     to = OTHER.get(cloud.provider(t))
     if not to or (order and to not in order):
         return False                     # no other cloud, or one the user left out of the order: it gets no work
+    if continuity._kept_for_supervision(to, "work"):
+        return False                     # the other cloud is the supervisor past its reserve: no overflow onto it
     if cloud.provider(t) == CLAUDE and t.get("cloudSkills"):
         return False                     # skill plugins come with Claude's cloud environment only
     return True

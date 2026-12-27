@@ -1872,8 +1872,8 @@ def _read_run(
             and not (expected and not all(turn.verified(name) for name in expected))
         )
         need_cloud_probe = not clean_answer
-        if not need_cloud_probe and (quota.level(src_cloud_snap) == "red" or t_snap.get("redHandover")):
-            need_cloud_probe = True          # a Red cloud thread hands over at this turn boundary (quota.red_handover)
+        if not need_cloud_probe and (quota.leave_why(tid, t_snap, src_cloud_snap) or t_snap.get("redHandover")):
+            need_cloud_probe = True          # a Red or reserved cloud thread hands over at this turn boundary (quota.red_handover)
     if is_cloud_thread and msg.get("review") and final:
         final = reviews.restore_cloud_review(final)
     review_error = bool(msg.get("review") and (errored or (

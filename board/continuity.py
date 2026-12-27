@@ -1159,6 +1159,8 @@ def return_due(now: str | None = None) -> list[str]:
             listed = order(kind_of(tid, t))
             if listed and src not in listed:
                 continue                         # the user took that engine out of the order since: it stays where it is
+            if _kept_for_supervision(src, kind_of(tid, t)):
+                continue                         # work never goes back to the supervisor while its reserve holds
             last = next((x for x in reversed(store.state["messages"]) if x["thread"] == tid and x.get("answer")
                          and x.get("state") == "answered" and not x.get("review")), None)
             t["engine"], t["model"] = src, model_for(src, t)
