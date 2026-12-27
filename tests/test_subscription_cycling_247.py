@@ -25,7 +25,7 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="cycling-247-"))
 os.environ["BOARD_DATA"] = str(TMP)
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import (agents, comeback, config, continuity, events, limits, ownbranches, quota, runs, runsettings,
+from board import (agents, cloudoverflow, comeback, config, continuity, events, limits, ownbranches, quota, runs, runsettings,
                    status, store, threads)
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
@@ -407,6 +407,39 @@ def test_the_reserve_gives_way_before_its_reset_and_as_a_last_resort_only_when_a
     assert quota.view()["accounts"]["claude"]["burnSoon"]
     assert not quota.reserved("claude")
     assert quota.route("codex") == "claude"
+    clock.now += 40 * 60                                    # no fresh reading since: a stale one only bounds the usage
+    assert quota.reserved("claude")                         # from below, so it shows no allowance to spend
+    assert quota.route("codex") != "claude"
+
+
+def test_the_reserve_closes_the_side_doors_and_a_review_on_the_supervisor_finishes_where_it_is(board):
+    """While the reserve holds, a work thread moved off the supervisor does not go back after a reset, cloud overflow
+    never sends a thread onto it, and only work threads leave it at a turn boundary: a review is read-only and short,
+    so it finishes where it is. With the reserve off, the same thread goes back."""
+    board.codex(40, CODEX_RESET)
+    board.round()
+    board.settings(**CYCLING, **{"return": "return"})
+    board.supervisor_run_reports(0.72)
+    assert quota.reserved("claude")
+    past = continuity._stamp(board.clock.now - 60)
+    with store.lock:
+        store.state["threads"]["W1"] = {"id": "W1", "engine": "codex", "status": "working", "cwd": str(board.work),
+                                       "movedFrom": {"from": "claude", "to": "codex", "kind": "reserve",
+                                                     "until": past, "at": past}}
+    assert continuity.return_due() == [] and thread("W1")["engine"] == "codex"
+    on_codex_cloud = {"id": "C1", "engine": "codex", "cloud": True, "cloudProvider": "codex", "status": "working"}
+    on_claude_cloud = {"id": "C2", "engine": "claude", "cloud": True, "cloudProvider": "claude", "status": "working"}
+    with store.lock:
+        assert not cloudoverflow.eligible("C1", on_codex_cloud)        # its other cloud is the reserved supervisor
+        assert cloudoverflow.eligible("C2", on_claude_cloud)           # (the other way round is open)
+    work = {"id": "W2", "engine": "claude", "status": "working"}
+    review = {"id": "R2", "kind": "review", "engine": "claude", "status": "working"}
+    assert quota.leave_why("W2", work, "claude") == quota.RESERVE_WHY
+    assert quota.leave_why("R2", review, "claude") == ""
+    board.settings(**{**CYCLING, "supervisor_reserve_pct": 0}, **{"return": "return"})
+    assert continuity.return_due() == ["W1"] and thread("W1")["engine"] == "claude"
+    with store.lock:
+        assert cloudoverflow.eligible("C1", on_codex_cloud)
 
 
 def test_an_outage_cleared_by_the_comeback_probe_wakes_parked_work(board, monkeypatch):
@@ -448,15 +481,16 @@ def test_only_board_work_parks_and_turning_cycling_off_releases_it(board):
     store.state["messages"].append(user)
     assert not quota.hold_for_reset(tid, user)
     assert not thread(tid).get("parked") and not thread(tid).get("limit")
-    assert "quotaParked" not in first_message(tid)          # the board's parked message gets no pass past the pool
+    assert "quotaPass" not in first_message(tid)            # the board's parked message gets no pass past the pool
     user["state"] = "answered"
     assert quota.hold_for_reset(tid, first_message(tid))   # after the user's turn it waits for a reset again
-    # the user starts it past its park (Run all or a forced start take the park and its rest off): it runs once
+    # the user starts it past its park (Run all, send now or the play key lift it): it runs once
     with store.lock:
-        thread(tid).pop("parked")
-        thread(tid).pop("limit")
+        quota.lift_park(tid, thread(tid), first_message(tid), "Run all")
+    assert not thread(tid).get("parked") and not thread(tid).get("limit")
     assert not quota.hold_for_reset(tid, first_message(tid))
     assert quota.hold_for_reset(tid, first_message(tid))   # a later start by the board parks it again
+    assert decisions("quota-reset-park-lifted")[-1]["reason"].startswith("the user's Run all starts the message")
     # its rest's mark taken off (another message of the thread went on): it still counts as parked for its wake
     with store.lock:
         thread(tid).pop("limit")
@@ -471,43 +505,61 @@ def test_only_board_work_parks_and_turning_cycling_off_releases_it(board):
     assert any(line.startswith("pool cycling is off: 1 parked work thread") for line in orch_lines())
 
 
-def test_a_second_board_message_takes_the_park_over_and_the_users_click_starts_the_thread(board):
-    """A board message that comes while the thread is parked parks too and takes the park over: the first one loses its
-    pass, so it never starts past the spent pool later, and the orchestrator hears of the park once. An option the
-    user clicks is the user's own message: it starts the thread."""
+def test_a_parked_thread_keeps_one_park_its_messages_their_order_and_only_the_user_or_the_wake_pass_it(board):
+    """A board message that comes while the thread is parked stays queued behind the parked one: one park, one line
+    for the orchestrator. Something else clearing the park (any run start on the thread does) gives no pass past the
+    spent pool; the user's Run all, send now or play key and an option they click do, once. The wake starts the
+    oldest parked message first, and every later one checks the pool again when its turn comes."""
     board.codex(91, CODEX_RESET)
     board.agy(95)
     board.supervisor_run_reports(0.95)
     board.round()
     tid = board.new_work("two", "codex")
     first = first_message(tid)
-    assert first.get("quotaParked") and thread(tid)["parked"]["msg"] == first["id"]
+    assert thread(tid)["parked"]["msg"] == first["id"]
     later = {"id": "b1", "thread": tid, "state": "queued", "principal": "board", "text": "Findings of the review: ...",
              "at": store.now()}
     store.state["messages"].append(later)
     assert quota.hold_for_reset(tid, later)
-    assert thread(tid)["parked"]["msg"] == "b1" and "quotaParked" not in first
+    assert thread(tid)["parked"]["msg"] == first["id"] and later["state"] == "queued"
+    assert len([d for d in decisions("quota-reset-park") if d["thread"] == tid]) == 1
     assert len([line for line in orch_lines() if line.startswith("all build engines Red or out")]) == 1
-    with store.lock:                                        # the later one runs past its park (a forced start) ...
+    with store.lock:                                        # a review turn on the thread cleared its park and rest
         thread(tid).pop("parked")
         thread(tid).pop("limit")
-    assert not quota.hold_for_reset(tid, later)
-    later["state"] = "answered"
-    assert quota.hold_for_reset(tid, first)                # ... and the first one, next in line, parks again
+    assert quota.hold_for_reset(tid, first)                # no pass: the queue's next message parks again ...
+    assert quota.hold_for_reset(tid, later)                # ... and the later one stays behind it
     assert thread(tid)["parked"]["msg"] == first["id"]
+    with store.lock:                                        # the user's Run all lifts it for the message it starts
+        quota.lift_park(tid, thread(tid), first, "Run all")
+    assert not quota.hold_for_reset(tid, first)
+    first["state"] = "answered"
+    assert quota.hold_for_reset(tid, later)                # the next one checks the pool again: still spent
+    assert thread(tid)["parked"]["msg"] == "b1"
     click = {"id": "c1", "thread": tid, "state": "queued", "principal": "board", "via": "button", "text": "Fix these"}
     store.state["messages"].append(click)
     with store.lock:
         assert not quota.waiting_for_reset(tid, thread(tid))  # the user's click is queued: nothing waits for a reset
     assert not quota.hold_for_reset(tid, click)
-    assert not thread(tid).get("parked") and "quotaParked" not in first
+    assert not thread(tid).get("parked")
     click["state"] = "answered"
-    assert quota.hold_for_reset(tid, first)                # after the user's turn the board's message waits again
+    assert quota.hold_for_reset(tid, later)                # after the user's turn the board's message waits again
+    newest = {"id": "b2", "thread": tid, "state": "queued", "principal": "board", "text": "continue", "at": store.now()}
+    store.state["messages"].append(newest)
+    assert quota.hold_for_reset(tid, newest) and thread(tid)["parked"]["msg"] == "b1"
+    board.clock.now = CODEX_RESET + 60                      # Codex resets: the oldest parked message starts first
+    board.codex(3, CODEX_RESET + 7 * 86400)
+    board.round()
+    assert board.launched == [(tid, "codex")]
+    assert later["state"] == "answered" and newest["state"] == "queued" and "quotaPass" not in newest
+    assert thread(tid)["now"] == "woken: codex can take build work again"
 
 
-def test_a_parked_thread_whose_engines_all_went_missing_stays_parked_without_breaking_the_wake(board, monkeypatch):
+def test_a_parked_thread_none_of_whose_engines_can_run_here_waits_for_its_rest_then_starts_where_it_is(board,
+                                                                                                          monkeypatch):
     """A parked thread's pool can come back empty (every program of the work order missing, or every engine over its
-    cost cap). The wake leaves it parked and still wakes the others."""
+    cost cap). The wake leaves it to its rest's timer and still wakes the others; once that timer's mark is gone, the
+    pool rule no longer applies to it (as at a first start): it starts where it is, without a reset line."""
     board.codex(91, CODEX_RESET)
     board.agy(95)
     board.supervisor_run_reports(0.95)
@@ -524,6 +576,12 @@ def test_a_parked_thread_whose_engines_all_went_missing_stays_parked_without_bre
     board.round()
     assert board.launched == [(other, "codex")]
     assert thread(stuck)["parked"]["on"] == "quota-reset" and first_message(stuck)["state"] == "queued"
+    with store.lock:                                        # its rest's mark came off (another message went on)
+        thread(stuck).pop("limit")
+    assert quota.wake_parked_work() == [stuck]
+    assert board.launched[-1] == (stuck, "codex") and thread(stuck)["now"] == quota.NO_POOL
+    assert [line for line in orch_lines() if "woke" in line] == [
+        f"codex reset (Green): woke 1 parked work thread, nothing for the user to do; on codex: {other}"]
 
 
 def test_a_woken_thread_keeps_its_cloud_session_on_a_red_provider_and_an_engine_somebody_chose(board):
@@ -553,6 +611,8 @@ def test_the_rests_own_timer_moves_the_thread_when_no_wake_came(board):
     board.supervisor_run_reports(0.95)
     board.round()
     tid = board.new_work("late", "codex")
+    store.state["messages"].insert(0, {"id": "done-1", "thread": tid, "state": "answered", "principal": "board",
+                                       "text": "Build the first half.", "answer": "Built it.", "at": store.now()})
     until = thread(tid)["limit"]["until"]
     with store.lock:                                        # Antigravity reset (its own run said so), no wake ran
         quota.record("antigravity", [{"window": "weekly", "used": 10, "resets": 0}], "stream")
@@ -562,6 +622,8 @@ def test_the_rests_own_timer_moves_the_thread_when_no_wake_came(board):
     assert board.launched == [(tid, "antigravity")]
     assert thread(tid)["engine"] == "antigravity" and not thread(tid).get("parked")
     assert [(d["from"], d["to"]) for d in decisions("quota-reset-wake") if d["thread"] == tid] == [("codex", "antigravity")]
+    assert ("codex ended at its usage limit (every build subscription was near its limit)"
+            in thread(tid)["handoverNote"])                  # (it worked before: the next engine gets a hand-over)
 
 
 def test_the_queue_sweep_leaves_a_parked_thread_to_its_wake_when_its_rest_mark_comes_off(board, monkeypatch):
@@ -818,10 +880,25 @@ def test_a_live_board_parks_new_work_on_a_spent_pool_reports_it_and_releases_it(
     assert code == 200 and sent.get("ok"), sent
     live.until(lambda: [m for m in live.messages(forced) if m["state"] == "answered"])
     assert forced in [d["thread"] for d in live.decisions("quota-reset-park-lifted")]
+    released = live.new_thread("run all")                  # the user's Run all on the waiting tab starts it
+    assert live.get("/api/state")[1]["threads"][released]["parked"]["on"] == "quota-reset"
+    code, ran = live.post("/api/waiting/run-all", {"confirm": True, "threads": [released]})
+    assert code == 200, ran
+    live.until(lambda: [m for m in live.messages(released) if m["state"] == "answered"])
+    assert any(d["thread"] == released and "Run all" in d["reason"] for d in live.decisions("quota-reset-park-lifted"))
+    played = live.new_thread("play key")                   # the user's play key: its continue runs, and the parked
+    assert live.get("/api/state")[1]["threads"][played]["parked"]["on"] == "quota-reset"   # message parks again
+    code, went = live.post("/api/continue", {"thread": played})
+    assert code == 200, went
+    live.until(lambda: [m for m in live.messages(played) if m["state"] == "answered" and m["text"] == "continue"])
+    live.until(lambda: (live.get("/api/state")[1]["threads"][played].get("parked") or {}).get("on") == "quota-reset")
+    assert [m["state"] for m in live.messages(played) if m["text"] != "continue"] == ["queued"]
+    assert any(d["thread"] == played and "play key" in d["reason"] for d in live.decisions("quota-reset-park-lifted"))
     again = live.new_thread("waits once more")
     assert live.get("/api/state")[1]["threads"][again]["parked"]["on"] == "quota-reset"
     code, _ = live.post("/api/settings", {"key": "continuity.pool_cycling", "value": False})
     assert code == 200
     live.until(lambda: [m for m in live.messages(again) if m["state"] == "answered"])
     assert again in [d["thread"] for d in live.decisions("quota-reset-wake")]
+    live.until(lambda: all(m["state"] == "answered" for m in live.messages(played)))   # (released with it)
     assert live.get("/api/quota")[1]["parkedWorkCount"] == 0

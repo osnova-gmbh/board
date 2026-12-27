@@ -388,15 +388,17 @@ def reserved(engine: str, now: float | None = None, settings: dict[str, Any] | N
 
 def _reserve_burns(account: str, holding: list[dict[str, Any]], level_: str, now: float,
                    settings: dict[str, Any]) -> bool:
-    """burnSoon for the reserve: the account is Green and every window that holds it at the reserve resets within
-    burn_before_reset_hours with at least a quarter of it unused, so that allowance would expire unused. A short
+    """burnSoon for the reserve: the account is Green and every window that holds it at the reserve has a fresh
+    reading and resets within burn_before_reset_hours with at least a quarter of it unused, so that allowance would
+    expire unused. A stale reading only bounds the usage from below, so it never shows allowance to spend. A short
     window resetting soon never lifts a reserve a weekly window holds."""
     if account in continuity.PAID_LAST or level_ != "green":
         return False
     hours = reset_schedule.burn_hours(settings)
     for w in holding:
         reset, used = _epoch(w.get("resets")), _num(w.get("used"))
-        if not reset or not 0 < (reset - now) / 3600 <= hours or used is None or 100 - used < 25:
+        if (w.get("stale") or not reset or not 0 < (reset - now) / 3600 <= hours or used is None
+                or 100 - used < 25):
             return False
     return True
 
@@ -917,6 +919,9 @@ def _park_of(t: Any) -> dict[str, Any]:
     return p if isinstance(p, dict) and p.get("on") == QUOTA_RESET else {}
 
 
+NO_POOL = "no engine of the work order can run it here: the parked message starts where it is"
+
+
 def _users(m: dict[str, Any]) -> bool:
     """The user's own message: typed, or an option they clicked on the page."""
     return m.get("principal") == "user" or m.get("via") in ("button", "typed")
@@ -941,29 +946,24 @@ def waiting_for_reset(tid: str, t: Any) -> bool:
     return waits
 
 
-def _unpark(t: Thread, msg: dict[str, Any] | None = None) -> None:
-    """The park ends. Its parked message, when another one starts now, waits its turn again without a pass past the
-    pool (quotaParked is that pass). Under the lock."""
-    held = _park_of(t).get("msg")
-    if held and msg is not None and held != msg.get("id"):
-        for m in store.state["messages"]:
-            if m.get("id") == held:
-                m.pop("quotaParked", None)
+def _unpark(t: Thread) -> None:
+    """The park and its board rest end. Under the lock."""
     if _park_of(t):
         t.pop("parked", None)
     if isinstance(t.get("limit"), dict) and t["limit"].get("rest") == QUOTA_RESET:
         t.pop("limit", None)
 
 
-def lift_park(tid: str, t: Any, msg: dict[str, Any]) -> None:
-    """The user's "send now" on a queued message of a thread parked for a reset: the park ends and this message starts
-    past it (the parked one, when it is another, waits its turn again). Under the lock."""
+def lift_park(tid: str, t: Any, msg: dict[str, Any], how: str = "send now") -> None:
+    """The user starts a thread parked for a reset (send now, Run all, the play key): the park ends and this message
+    starts past the spent pool, once (quotaPass); any other message of the thread checks the pool again when its turn
+    comes. Under the lock."""
     if not _park_of(t):
         return
-    _unpark(t, msg)
-    msg["quotaParked"] = True                 # the pass: hold_for_reset lets a marked message without a park through
+    _unpark(t)
+    msg["quotaPass"] = True
     store.log_decision({"thread": tid, "decision": "quota-reset-park-lifted", "source": "user",
-                        "reason": "the user's send now starts the message past the spent build pool"})
+                        "reason": f"the user's {how} starts the message past the spent build pool"})
 
 
 def _parkable(tid: str, t: Any, msg: dict[str, Any]) -> bool:
@@ -983,18 +983,18 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
     work order Red or out, a reserved supervisor left out) does not start and pages nobody: the thread is parked on
     "quota-reset" (t["parked"], with the soonest reset of the pool) under a board rest (t["limit"], rest
     "quota-reset", that tries the message again at that reset at the latest), its message stays queued, and
-    wake_parked_work starts it as soon as an engine is back. A message the user started past its park (Run all, a
-    forced start: the park is gone, the message still marked) runs. True when held."""
+    wake_parked_work starts it as soon as an engine is back. A message with a pass (quotaPass, once: the user's send
+    now, Run all or play key, or the wake that checked the pool) runs. True when held."""
     settings = continuity.settings()
     cycling = pool_cycling(settings)
     with store.lock:
         t = store.state["threads"].get(tid)
-        flagged = bool(msg.pop("quotaParked", False))
+        passed = bool(msg.pop("quotaPass", False))
         marked = bool(_park_of(t))
-        if not cycling or not _parkable(tid, t, msg) or (flagged and not marked):
+        if not cycling or passed or not _parkable(tid, t, msg):
             if marked and not msg.get("review") and not msg.get("compact"):
-                _unpark(t, msg)               # this run goes ahead (the user's message, the board's own turn, or the
-            return False                      # rule turned off): the park is over
+                _unpark(t)                    # this run goes ahead (the user's message, a pass, the board's own turn,
+            return False                      # or the rule turned off): the park is over
         snap = dict(t)
     is_cloud = bool(snap.get("cloud"))
     ready = cloud.available_providers() if is_cloud else None       # (outside the lock: CLI checks)
@@ -1012,9 +1012,9 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
                 if new != old:
                     _move(tid, t, msg, old, new)
                 store.log_decision({"thread": tid, "decision": "quota-reset-wake", "source": "rule", "from": old,
-                                    "to": new, "reason": f"{new} can take build work again: the parked message "
-                                                         "starts there"})
-            _unpark(t, msg)
+                                    "to": new, "reason": (f"{new} can take build work again: the parked message "
+                                                          "starts there") if pool else NO_POOL})
+            _unpark(t)
             return False
         first = _park(tid, t, msg, pool, now, settings)
     store.save_and_push()
@@ -1026,7 +1026,16 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
 
 def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now: float,
           settings: dict[str, Any]) -> bool:
-    """Parks the thread on "quota-reset". True when it is the first one parked (ORCH hears that once). Under the lock."""
+    """Parks the thread on "quota-reset". A thread has one park, on its oldest held message (the one its queue starts
+    first): a later board message of a parked thread just stays queued behind it. True when it is the first thread
+    parked (ORCH hears that once). Under the lock."""
+    prev = _park_of(t)
+    held = prev.get("msg")
+    if held and held != msg.get("id") and any(m.get("id") == held and m.get("thread") == tid
+                                              and m.get("state") == "queued" for m in store.state["messages"]):
+        if msg.get("state") in (None, "failed", "pending"):
+            msg["state"] = "queued"
+        return False
     nxt = next_build_reset(pool, now, settings)
     stamp = str(nxt["at"]) if nxt else ""
     until = continuity._stamp((continuity._secs(stamp) if stamp else now + RECHECK_SECS) + MARGIN_SECS)
@@ -1035,14 +1044,10 @@ def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now:
     why = ("every engine of the work order is near its usage limit or out ("
            + ", ".join(f"{e} {_rank_word(r)}" for e, r in pool.items())
            + "): the board starts this message once one is back. Nothing for you to do")
-    prev = _park_of(t)
-    again = prev.get("msg") == msg.get("id") if prev else False
+    again = held == msg.get("id") if prev else False
     first = not any(waiting_for_reset(x, other) for x, other in store.state["threads"].items())
-    if prev and not again:
-        _unpark(t, msg)                   # another board message of the thread takes the park over
     if msg.get("state") in (None, "failed", "pending"):
         msg["state"] = "queued"
-    msg["quotaParked"] = True
     t["limit"] = {"rest": QUOTA_RESET, "what": "run", "prestart": True, "msg": msg.get("id"), "until": until,
                   "at": store.now(), "why": why[:240]}
     t["parked"] = {"on": QUOTA_RESET, "note": note, "why": why[:240], "msg": msg.get("id"), "until": stamp,
@@ -1154,23 +1159,28 @@ def _wake(now: float) -> list[str]:
             if cycling:
                 pool = build_pool(t, tid, cloud_only=bool(t.get("cloud")), available_cloud=ready,
                                   ready_local=local.get(tid), now=now, settings=settings)
-                if not pool or exhausted(pool):   # (no engine can run it here at all: it waits for one, or its rest)
-                    continue
-                new = _wake_target(t, pool, now, settings)
-                came = new if pool.get(new, 3) < 2 else min(pool, key=lambda e: pool[e])   # the engine that is back
-                if new != old:
-                    _move(tid, t, msg, old, new)
-            _unpark(t)
-            t["now"] = (f"woken: {came} can take build work again" + (f"; runs on {new}" if came != new else "")
-                        + (f" (moved from {old})" if new != old else "")
-                        if cycling else "pool cycling is off: the parked message starts again")
+                rest = isinstance(t.get("limit"), dict) and t["limit"].get("rest") == QUOTA_RESET
+                if (pool and exhausted(pool)) or (not pool and rest):
+                    continue                  # (no engine can run it here right now: its rest's timer tries again)
+                if pool:
+                    new = _wake_target(t, pool, now, settings)
+                    came = new if pool.get(new, 3) < 2 else min(pool, key=lambda e: pool[e])   # the engine back
+                    if new != old:
+                        _move(tid, t, msg, old, new)
+                else:
+                    came = ""                 # no engine of the work order can run it here: the pool rule no longer
+            _unpark(t)                        # applies (as at its first start), and it is no reset to report
+            msg["quotaPass"] = True           # (the pool was just checked: its start does not check it again)
+            t["now"] = (NO_POOL if not came else f"woken: {came} can take build work again"
+                        + (f"; runs on {new}" if came != new else "") + (f" (moved from {old})" if new != old else "")
+                        ) if cycling else "pool cycling is off: the parked message starts again"
             t["updated"] = store.now()
             store.log_decision({"thread": tid, "decision": "quota-reset-wake", "source": "rule", "from": old, "to": new,
                                 "since": str(park.get("at") or ""), "reason": t["now"]})
             woken.append((tid, msg, old, new, came))
-        if woken:
-            store.state.setdefault("restEvents", []).append(
-                {"thread": "BOARD", "kind": "rest", "line": _wake_line(woken, cycling, now, settings)})
+        line = _wake_line(woken, cycling, now, settings) if woken else ""
+        if line:
+            store.state.setdefault("restEvents", []).append({"thread": "BOARD", "kind": "rest", "line": line})
     if not woken:
         return []
     store.save_and_push()
@@ -1184,7 +1194,12 @@ def _wake(now: float) -> list[str]:
 def _wake_line(woken: list[tuple[str, dict[str, Any], str, str, str]], cycling: bool, now: float,
                settings: dict[str, Any]) -> str:
     """ORCH's one line for a wake: the engine that is back below Red (the one most woken threads owe their start to),
-    its level, the threads and where they run (a cloud thread on a Red provider starts there and hands over)."""
+    its level, the threads and where they run (a cloud thread on a Red provider starts there and hands over). Threads
+    released because no engine can run them here are no reset: '' when only those started."""
+    if cycling:
+        woken = [w for w in woken if w[4]]
+        if not woken:
+            return ""
     n = len(woken)
     tids = [w[0] for w in woken]
     listed = ", ".join(tids[:6]) + (", …" if n > 6 else "")

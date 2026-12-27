@@ -1650,6 +1650,7 @@ class H(BaseHTTPRequestHandler):
             if not (isinstance(only_raw, list) and all(isinstance(x, str) for x in only_raw)):
                 return self._json(400, {"error": "threads must be a list of thread ids"})
             only = set(only_raw)
+        from . import quota
         actions: list[tuple[str, str, Any, str]] = []
         mutated_under_lock = False
         with store.lock:
@@ -1699,13 +1700,15 @@ class H(BaseHTTPRequestHandler):
                     mutated_under_lock = True
                     actions.append((tid, kind, item, "held"))
                     continue
+                queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
+                if queued_msg is not None:
+                    quota.lift_park(tid, t, queued_msg, "Run all")    # (work parked for a reset starts past it)
                 t.pop("snoozeUntil", None)
                 t.pop("limit", None)
                 t.pop("handoff", None)
                 t.pop("parked", None)
                 t["updated"] = store.now()
                 mutated_under_lock = True
-                queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
                 if queued_msg is not None:
                     actions.append((tid, "after_send", queued_msg, "other"))
                 else:
@@ -2289,6 +2292,7 @@ class H(BaseHTTPRequestHandler):
                                        actor=self._creator() if self._relayed else "",
                                        acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
+            from . import quota
             tid = str(body.get("thread") or "")
             with store.lock:
                 t = store.state["threads"].get(tid)
@@ -2311,6 +2315,8 @@ class H(BaseHTTPRequestHandler):
                     t.update(before)
                     return (503, {"error": "capacity_unavailable"})
                 store.state["messages"].append(msg)
+                if by == "user":
+                    quota.lift_park(tid, t, msg, "play key")   # the user's own click starts work parked for a reset
             if self._relayed:
                 store.log_decision({"thread": tid, "decision": "continue", "source": by, "by": by, "via": self._relayed})
             runs.start_run(tid, msg)
