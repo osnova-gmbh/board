@@ -349,6 +349,57 @@ print(json.dumps(t))''', json.dumps(seed["threads"]["T5"]))
         self.request(REPORT + "?to=2026-01-02T00%3A00%3A00", expected=400)       # no time zone
 
 
+class RequestedTierPerAttempt(Rows, HTTPBoard):
+    """Each launch keeps its own requested tier, configuration and size in its durable process-started row."""
+
+    def prepare_seed(self, seed):
+        seed["threads"]["T5"].update(size="small", kind="work", requestedAt=BASE, receivedAt=BASE + 30)
+
+    def test_each_attempt_persists_its_requested_tier_and_the_offline_launch_count_matches(self):
+        with self.database() as con:
+            [(uid,)] = con.execute("SELECT id FROM threads WHERE display_id='T5'").fetchall()
+        # A body saved before identities were attached has no uuid; the running board's thread carries the row id.
+        self.assertNotIn("uuid", self.body("T5"))
+        thread = dict(self.body("T5"), uuid=uid)
+        # Three attempts of one episode through the launcher's own recorder: a tier switch, then a launch sending none.
+        attempts = [("a1", "ultrafast", BASE + 60), ("a2", "priority", BASE + 120), ("a3", None, BASE + 180)]
+        for run, tier, at in attempts:
+            self.evaluate('''
+from board import usage
+t, run, tier, at = json.loads(sys.argv[2]), sys.argv[3], sys.argv[4] or None, float(sys.argv[5])
+usage.record_start("T5", run, t, {"id": "m-" + run}, engine="codex", model="model-a", effort="high", kind="work",
+                   serviceTier=tier, started_at=at)
+print("null")''', json.dumps(thread), run, tier or "", at)
+        ledger = self.ledger_runs()
+        rows = {e["run_id"]: e for e in self.events("T5") if e["kind"] == "process-started"}
+        self.assertEqual(set(rows), {run for run, _, _ in attempts})
+        for run, tier, at in attempts:
+            row, start = rows[run], ledger[run]
+            evidence = json.loads(row["evidence_json"])
+            self.assertEqual((row["occurred_at"], row["episode_id"], row["thread_id"], row["message_id"]),
+                             (at, "T5", thread["uuid"], "m-" + run))
+            self.assertEqual(evidence["serviceTier"], tier or "normal", run)    # no tier sent is a normal launch
+            self.assertNotIn("servedServiceTier", evidence)                     # no served tier is claimed
+            self.assertEqual(evidence, {k: start[k] for k in ("kind", "engine", "model", "effort", "where", "size",
+                                                              "sizeSource", "serviceTier")})
+            self.assertEqual((evidence["engine"], evidence["where"], evidence["size"], evidence["sizeSource"]),
+                             ("codex", "local", "small", "triage"))
+
+        report = json.loads(self.request(REPORT)[1])
+        self.assertEqual(self.offline(), report)
+        burn = {g["serviceTier"]: g["burn"]["starts"] for g in report["groups"] if g["burn"]["starts"]}
+        self.assertEqual(burn, dict(Counter(json.loads(r["evidence_json"])["serviceTier"] for r in rows.values())),
+                         report["exclusions"])
+        self.assertNotIn("outsideSelectedThreads", report["exclusions"])
+        # The offline count of launch start rows reconciles with the persisted process-started rows.
+        recon = self.offline("--reconcile")["reconciliation"]
+        lines = (self.data / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+        starts = [row for row in map(json.loads, lines) if row.get("ev") == "start"]
+        self.assertEqual((recon["runStarts"], recon["runStartsWithoutEvent"], recon["runTimestampConflicts"]),
+                         (len(starts), 0, 0))
+        self.assertEqual(recon["events"]["process-started"], len(rows))
+
+
 class OutOfOrderPolls(Rows, HTTPBoard):
     """Each PR observation is saved by the board's writer as it arrives, including stale ones."""
 
