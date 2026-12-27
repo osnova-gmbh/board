@@ -40,7 +40,7 @@ _WAITING_STUB_KEYS = frozenset({
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
     "runModel", "runEffort", "cloudModel", "cloudEffort", "effort", "ultracode", "size",
-    "driver", "olderCount", "autoAllowed", "localWorktreePending",
+    "driver", "olderCount", "autoAllowed", "localWorktreePending", "cloudPaused",
 })
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
 

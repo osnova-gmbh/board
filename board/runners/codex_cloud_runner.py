@@ -120,13 +120,13 @@ def _lines(stream: Any, lines: queue.Queue[str | None]) -> None:
         lines.put(None)
 
 
-def _interrupt(child: subprocess.Popen[str], grace: float = 3) -> None:
+def _interrupt(child: subprocess.Popen[str]) -> None:
     if child.poll() is not None:
         return
     if sys.platform != "win32":
         try:
             os.killpg(child.pid, signal.SIGINT)
-            child.wait(timeout=grace)
+            child.wait(timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             pass
     kill_child_tree(child)
@@ -352,7 +352,8 @@ def run(cfg: dict[str, Any]) -> int:
         if unsent:
             emit({"type": "result", "is_error": True, "result": "the run ended with an error: "
                   f"Codex Cloud thread {session} is waiting for approval or user input. Open it in an interactive "
-                  "client to answer; this message was not sent and waits for that turn to end."})
+                  "client to answer; this message was not sent and waits for that turn to end."
+                  + (" Question: " + cfg["interaction_unsent"] if cfg.get("interaction_unsent") else "")})
             return 1
         match = cloudturns.CHECK.search(reason)
         if match:
