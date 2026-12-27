@@ -200,6 +200,10 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
                 msg.setdefault("principal", senders.internal(msg))
+                received = time.time()
+                msg.update(requestedAt=received, receivedAt=received, enqueuedAt=received,
+                           requestedBy=msg["principal"], entryChannel="board",
+                           lifecycleEpisode=(current or {}).get("episodeId") or tid)
                 if on_admit:
                     on_admit()
                 if expected_wait is not None and current:
@@ -221,6 +225,8 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
         if flags.get("reviewFix") and t.get("status") == "done":
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
+            status.reopen_lifecycle(t)
+            msg["lifecycleEpisode"] = t["episodeId"]
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
         waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
                    or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
@@ -538,7 +544,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
                admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, effort: str = "",
-               own_folder: bool = False, **extra: Any) -> str:
+               own_folder: bool = False, request: dict[str, Any] | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -590,16 +596,25 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         if callable(first):
             first = first(tid)
         th = store.state["threads"][tid]
+        received = time.time()
+        th.update(request or {"requestedAt": received, "requestedBy": "board", "entryChannel": "board"},
+                  receivedAt=received, outcome="open")
         if th.get("size") not in SIZES and th.get("kind") not in ("review", "probe"):
             # every work thread has a size: the orchestrator's triage size, else one estimated from its first
             # message, kept as estimated (the stats page counts them apart; the review gate reads only "size")
             th.pop("size", None)
             th["sizeEstimate"] = estimate_size(first)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
+               **{field: th[field] for field in ("requestedAt", "receivedAt", "requestedBy", "entryChannel",
+                                                "dispatchedBy", "scheduledVia", "sourceMessageIds", "requestMessageId") if field in th},
+               "lifecycleEpisode": th.get("episodeId") or tid,
                "principal": "board", **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
+            th["scheduledAt"] = msg["scheduledAt"] = received
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
+        else:
+            th["enqueuedAt"] = msg["enqueuedAt"] = received
         store.state["messages"].append(msg)
         if th.get("kind") not in ("review", "probe"):
             from . import measurements
@@ -614,6 +629,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                 store.state["messages"].remove(msg)
                 del store.state["threads"][tid]
                 raise
+    if th.get("requestedBy") == "orchestrator" or th.get("dispatchedBy") == "orchestrator":
+        store.log_decision({"thread": tid, "decision": "thread-created", "source": "orchestrator"})
     if start_when:
         store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
                             "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})
