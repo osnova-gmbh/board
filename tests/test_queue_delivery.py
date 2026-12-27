@@ -184,6 +184,38 @@ class Watchdog(Base):
         self.assertEqual(self.watch(runs.RunActivity(), 25), "stalled")
         self.assertEqual(self.msg["stalled"], 20)
 
+    def reattached(self, act, steps, **stamps):
+        """watch_run for a run found alive after a restart: the message's start time is two hours old."""
+        self.msg.pop("providerAt", None)
+        self.msg.update(startedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7200)), **stamps)
+        n = [0]
+
+        def sleep(s):
+            self.clock[0] += s
+            n[0] += 1
+            if n[0] > steps:
+                act.done = True
+        return runs.watch_run("ORCH", self.msg, 1, self.log, act, now=lambda: self.clock[0], sleep=sleep, resume=True)
+
+    def test_a_reattached_run_with_a_missing_or_empty_last_output_time_gets_a_fresh_silence_window(self):
+        for stamps in ({}, {"providerAt": ""}, {"providerAt": None}):
+            with self.subTest(stamps=stamps):
+                self.msg["state"], self.msg.pop("stalled", None), self.msg.pop("live", None)
+                self.ended.clear()
+                self.clock[0] = 1000.0
+                self.assertEqual(self.reattached(runs.RunActivity(), 8, **stamps), "")        # 9 quiet minutes: no timeout
+                self.assertEqual(self.ended, [])
+                self.assertNotIn("stalled", self.msg)
+                self.msg["state"] = "running"
+                self.clock[0] = 1000.0
+                self.assertEqual(self.reattached(runs.RunActivity(), 20, **stamps), "stalled")   # real silence still ends it
+                self.assertEqual(self.msg["stalled"], 10)
+
+    def test_a_reattached_run_whose_saved_last_output_is_old_is_still_closed_at_once(self):
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+        self.assertEqual(self.reattached(runs.RunActivity(), 3, providerAt=old), "stalled")
+        self.assertGreaterEqual(self.msg["stalled"], 60)
+
     def test_a_silent_run_is_closed_with_a_visible_note(self):
         act = runs.RunActivity()
         self.assertEqual(self.watch(act, 20), "stalled")
