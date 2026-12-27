@@ -421,6 +421,7 @@ def main() -> None:
     from . import quota
     orch.WATCHES.append(quota.tick)
     orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
+    orch.WATCHES.append(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
