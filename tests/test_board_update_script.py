@@ -1,5 +1,6 @@
 """update-board.sh (linux, macOS) and update-board.ps1 (Windows) against an isolated clone, a bare upstream and an
-ephemeral port: the real script, git, SQLite and server."""
+ephemeral port: the real script, git, SQLite and server. The updater cases run early in file order because their
+Windows process and checkout setup is among the slowest groups in the suite."""
 import json
 import os
 import shutil

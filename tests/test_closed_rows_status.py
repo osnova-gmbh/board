@@ -198,6 +198,7 @@ class FreshMessagesReopenClosedRows(FullBoard):
         for tid in ('BTN', 'RTRY', 'CONT', 'STALE'):
             th[tid] = {'id': tid, 'title': tid, 'driver': 'board', 'cwd': str(self.data), 'status': 'done',
                        'run': 'idle', 'updated': OLD}
+        th['STALE']['slotWait'] = {'msg': 'stale1', 'since': OLD}
         msgs.append({'id': 'failed1', 'thread': 'RTRY', 'state': 'failed', 'principal': 'user', 'text': 'retry this work', 'at': OLD})
         msgs.append({'id': 'stale1', 'thread': 'STALE', 'state': 'queued', 'principal': 'orchestrator', 'text': 'old CI watch', 'at': OLD})
 
@@ -231,8 +232,9 @@ class FreshMessagesReopenClosedRows(FullBoard):
         self.assertTrue(sent.get('startedAt'))
 
     def test_an_old_automatic_notice_alone_starts_nothing_in_a_closed_row(self):
-        time.sleep(4)              # past the start-up sweep and the first sweep after it
-        saved = self.snapshot()
+        # A sweep clears the obsolete slot reservation. Wait for that write before inspecting the queue.
+        saved = self.until(self.snapshot, lambda snap: 'STALE' in snap.get('threads', {})
+                           and 'slotWait' not in snap['threads']['STALE'])
         self.assertEqual(saved['threads']['STALE']['status'], 'done')
         self.assertEqual({m['id']: m['state'] for m in saved['messages'] if m['thread'] == 'STALE'}, {'stale1': 'queued'})
 

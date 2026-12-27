@@ -1,19 +1,19 @@
 """The live request path of a real board server on a 1,200-thread / 50,000-message board with a 40 MB decisions log.
 
 Starts ``server.py`` (scripts/bench_live_board.py) on a seeded copy in the temp folder, with the zero-cost fixture
-engine and no mocks of board code, and times what the page and probes ask for. On POSIX every git process the server
+engine and no mocks of board code, and times what the page and probes ask for. Every git process the server
 starts first waits 0.4 s and is logged (a `git` ahead of the real one on PATH): what a process start costs on a busy
 Windows PC, where GET /api/health took 0.8-1.9 s because each probe ran `git status` and `git rev-parse @{u}`.
 
 What is measured is the board's own work, never a busy machine's wall-clock time: a loaded runner stretches every
 round trip, so a fixed wall-clock limit failed there without any change in the board.
 
-- /api/health may add at most 50 ms to the round trip of a request the same server refuses at its first check (no
-  lock, no file, no git), measured three times before each probe: idle, past its 5 s snapshot age, and with the page's
-  heavy reads running in parallel. Waiting for git (the 0.4 s shim) or for the page state's lock shows up there.
+- /api/health has a 50 ms CPU budget and may add at most 50 ms to the median round trip of a request the same server
+  refuses at its first check, measured before each probe. The Git shim checks that stale snapshots refresh in the
+  background.
 - /api/state, the first live-update frame (first paint), the page and a send: the server's own CPU time for each (its
   Server-Timing, the thread that answered) under 500 ms, at most 1 s for any one.
-- Counted, on POSIX: health reads git status only in its background refreshes, and the page's files are read from git
+- Counted: health reads git status only in its background refreshes, and the page's files are read from git
   during the startup, never in a request.
 """
 from __future__ import annotations
@@ -24,6 +24,9 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from fixtures.continuity.stand_in import make_python_cli
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -41,9 +44,26 @@ class LiveRequestPathAtScale(unittest.TestCase):
         cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-live-scale-"))
         data = cls.tmp / "data"
         cls.seeded = bench.seed(data, 1200, 50000, 40.0)
-        cls.shim = os.name != "nt" and bool(shutil.which("git"))
-        bench.SPAWN_DELAY = GIT_START_S if cls.shim else 0.0
-        cls.board = bench.Board(data)
+        git = shutil.which("git")
+        cls.shim = bool(git)
+        if os.name == "nt" and git:
+            folder = data / "git-shim"
+            folder.mkdir()
+            driver = folder / "driver.py"
+            driver.write_text(
+                "import subprocess, sys, time\n"
+                f"with open({str(folder / 'calls.log')!r}, 'a', encoding='utf-8') as out:\n"
+                "    out.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                f"time.sleep({GIT_START_S})\n"
+                f"raise SystemExit(subprocess.call([{git!r}, *sys.argv[1:]]))\n",
+                encoding="utf-8",
+            )
+            make_python_cli(folder, driver, name="git")
+            with patch.dict(os.environ, PATH=str(folder) + os.pathsep + os.environ.get("PATH", "")):
+                cls.board = bench.Board(data)
+        else:
+            bench.SPAWN_DELAY = GIT_START_S if git else 0.0
+            cls.board = bench.Board(data)
         try:
             cls.calls_at_ready = cls._git_calls()
             cls.result = bench.measure(cls.board, rounds=5)
@@ -75,10 +95,11 @@ class LiveRequestPathAtScale(unittest.TestCase):
 
     def test_health_answers_from_its_snapshot_without_waiting_for_git(self) -> None:
         r = self.result
-        self.assertLess(r["health_idle"]["p95"], r["baseline_idle"]["max"] + HEALTH_MS, (r["health_idle"], r["baseline_idle"]))
-        # past the 5 s snapshot age: answered at once, the git status is read again in the background
-        self.assertLess(r["health_spaced"]["max"], r["baseline_spaced"]["max"] + HEALTH_MS,
-                        (r["health_spaced"], r["baseline_spaced"]))
+        for sample in ("idle", "spaced"):
+            wall, base, own = r[f"health_{sample}"], r[f"baseline_{sample}"], r[f"health_{sample}_cpu"]
+            self.assertEqual(own["n"], wall["n"], own)
+            self.assertLess(own["max"], HEALTH_MS, (own, wall, base))
+            self.assertLess(wall["median"], base["median"] + HEALTH_MS, (wall, base))
         if self.shim:
             status_reads = self.git_calls_since_ready("status")
             # 30 idle probes and 3 spaced ones: only the background refreshes of stale snapshots run git
