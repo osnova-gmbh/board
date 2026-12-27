@@ -164,6 +164,8 @@ def reviewer_engine(t=None, visual=False):
         identity = str((t or {}).get("id") or (t or {}).get("goal") or "")
         index = sum(identity.encode("utf-8")) % len(independent)
         return independent[index]
+    if ready:
+        return ready[0]
     strict_order = _strict_review_order()
     if strict_order:
         fallback_order = strict_order
@@ -173,11 +175,13 @@ def reviewer_engine(t=None, visual=False):
                 filtered = [e for e in vo if e in strict_order]
                 if filtered:
                     fallback_order = filtered
-        default_engine = fallback_order[0]
     else:
         own_eng = agents.own_engine("review")
-        default_engine = own_eng if own_eng in REVIEW_ENGINES else FIRST
-    return next(iter(ready), default_engine)
+        fallback_order = [own_eng if own_eng in REVIEW_ENGINES else FIRST]
+    # nobody is ready: the first configured reviewer, never a supervisor engine kept for supervision by its usage
+    # reserve; '' when that leaves none (spawn_review then starts no review)
+    from . import quota
+    return next((e for e in fallback_order if not quota.kept_for_supervision(e, "review")), "")
 
 
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
@@ -395,10 +399,10 @@ def spawn_review(tid, msg, kind):
     # against MAX_REVIEWS and stopped by it. Only a review someone asked for on the board stays out of the count.
     level = msg.get("reviewLevel") or ("deep" if msg.get("auto") else "")
     engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
-    pick = reviewgate.tier(engine, "deep", t)
+    pick = reviewgate.tier(engine, "deep", t) if engine else {}
     local = local_review_folder(t, seen)
     cwd = local or t["cwd"]
-    remote, local_reason = (False, LOCAL_REVIEW) if local else cloud.place(None, cwd, engine)
+    remote, local_reason = (False, LOCAL_REVIEW) if local or not engine else cloud.place(None, cwd, engine)
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
     def attach(child):
@@ -443,6 +447,14 @@ def spawn_review(tid, msg, kind):
             reviewgate.mark_limit(t, kind)
             msg.update(state="answered", answeredAt=store.now(), answer="Review limit reached.")
             t.update(status="need", needs="Review limit reached. Decide how to proceed.")
+            child = ""
+        elif not engine:
+            msg.update(state="answered", answeredAt=store.now(),
+                       answer=f"No {kind} review started: no reviewer can take it now, and the supervisor's "
+                              "subscription is kept for supervision by its usage reserve. Ask again once another "
+                              "reviewer is back or the reserve lifts.")
+            store.log_decision({"thread": tid, "decision": "review-not-started", "review": kind, "source": "rule",
+                                "reason": "no reviewer but the supervisor engine, kept for supervision"})
             child = ""
         else:
             child = None
