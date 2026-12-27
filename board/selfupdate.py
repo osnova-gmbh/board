@@ -1261,12 +1261,16 @@ def updater_cli() -> None:
         if identity != "stopped":
             pid, instance = identity.split("-")
             request_stop(int(pid), instance)
-            for _ in range(100):
+            deadline = time.monotonic() + 10
+            while (remaining := deadline - time.monotonic()) > 0:
                 try:
-                    with socket.create_connection(("127.0.0.1", config.PORT), timeout=1):
+                    # Windows can take about two seconds to refuse a loopback connection.
+                    with socket.create_connection(("127.0.0.1", config.PORT), timeout=min(3, remaining)):
                         time.sleep(0.1)
                 except ConnectionRefusedError:
                     return
+                except TimeoutError:
+                    continue
             raise ValueError("port still occupied after acknowledged stop")
     except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as exc:
         raise SystemExit(f"update-board: {exc}") from exc

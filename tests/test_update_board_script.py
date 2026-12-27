@@ -24,8 +24,11 @@ UUID = "3188e73b-85f9-4551-b64d-34294828d68e"
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True,
-                          capture_output=True, text=True).stdout.strip()
+    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd,
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise AssertionError(f"git {' '.join(map(str, args))} failed: {done.stderr.strip()}")
+    return done.stdout.strip()
 
 
 def health(port):
@@ -119,7 +122,7 @@ class UpdateBoardTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # the origin holds one commit of the files under test (tracked files, minus what a running board never reads); built
-        # once, then copied (hard links) for each test
+        # once, then copied for each test
         cls.template_dir = tempfile.TemporaryDirectory(prefix="update-board-template-")
         cls.addClassCleanup(cls.template_dir.cleanup)
         seed = Path(cls.template_dir.name) / "seed"
@@ -136,16 +139,16 @@ class UpdateBoardTest(unittest.TestCase):
         git(seed, "add", "-A")
         git(seed, "commit", "-q", "-m", "files under test")
         cls.template = Path(cls.template_dir.name) / "origin.git"
-        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(cls.template)], check=True)
+        git(seed, "clone", "-q", "--bare", "--no-hardlinks", str(seed), str(cls.template))
 
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
         self.tmp = tmp
-        subprocess.run(["git", "clone", "-q", "--bare", str(self.template), str(tmp / "origin.git")], check=True)
-        subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(tmp / "board")], check=True)
+        git(tmp, "clone", "-q", "--bare", "--no-hardlinks", str(self.template), str(tmp / "origin.git"))
+        git(tmp, "-c", "core.longpaths=true", "clone", "-q", "--no-hardlinks", str(tmp / "origin.git"), str(tmp / "board"))
         self.clone = tmp / "board"
         self.pusher = tmp / "pusher"
-        subprocess.run(["git", "clone", "-q", "--no-checkout", str(tmp / "origin.git"), str(self.pusher)], check=True)
+        git(tmp, "clone", "-q", "--no-hardlinks", "--no-checkout", str(tmp / "origin.git"), str(self.pusher))
         git(self.pusher, "reset", "-q")      # index = HEAD without a working tree: a commit here changes only what the test writes
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
