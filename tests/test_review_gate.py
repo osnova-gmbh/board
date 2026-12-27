@@ -35,12 +35,15 @@ def stamp(ago_s=0):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        self._workers_before = set(threading.enumerate())
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         decisions._engine_busy.clear()
-        if store.DECISIONS_LOG.exists():
-            store.DECISIONS_LOG.unlink()
+        # A previous case's log can still have an open Windows handle. Each case
+        # starts with a fresh log and lets the suite remove the temporary files.
+        self.addCleanup(setattr, store, "DECISIONS_LOG", store.DECISIONS_LOG)
+        store.DECISIONS_LOG = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "decisions.jsonl"
         self.started = []
         runs.start_run = lambda tid, msg: self.started.append(msg)
         summaries.summarize = lambda msg: None
@@ -60,8 +63,20 @@ class Base(unittest.TestCase):
                                         "at": stamp(600), "state": "answered", "answer": "Started.\nDONE: x\nLEFT: y"})
 
     def tearDown(self):
-        config.setting = self._setting
-        reviewgate.diff_of = self._diff_of
+        try:
+            # Review delivery can start a summary and another decision after
+            # recording its verdict. Let those workers finish inside this case.
+            deadline = time.monotonic() + 20
+            for worker in threading.enumerate():
+                target = getattr(worker, "_target", None)
+                if worker not in self._workers_before and getattr(target, "__module__", "") in (
+                    "board.decisions", "board.summaries",
+                ):
+                    worker.join(max(0, deadline - time.monotonic()))
+                    self.assertFalse(worker.is_alive(), f"review worker still running: {worker.name}")
+        finally:
+            config.setting = self._setting
+            reviewgate.diff_of = self._diff_of
 
     def answered(self, answer=DONE, **kw):
         m = {"id": f"m{len(store.state['messages'])}", "thread": "T1", "text": "go", "at": stamp(60), "state": "answered",
