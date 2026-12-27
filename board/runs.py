@@ -2874,7 +2874,7 @@ def _sweep_waits(tid: str) -> bool:
     """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
     t = store.state["threads"].get(tid) or {}
     if t and not t.get("cloud"):
-        pool, cap, n = capacity(tid, t)
+        _pool, cap, n = capacity(tid, t)
         if cap > 0 and n >= cap:
             return True                      # every local slot is busy: it waits for one (free_slots starts it), not refused
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
