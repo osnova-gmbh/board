@@ -3108,7 +3108,7 @@ class H(BaseHTTPRequestHandler):
                 m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started; use stop instead"})
-                m["state"] = "deleted"
+                m["state"], m["deletedAt"] = "deleted", store.now()   # (deleted on request)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path in ("/api/retry", "/api/drop"):

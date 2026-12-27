@@ -2,14 +2,12 @@
 import http.client
 import json
 import os
-from pathlib import Path
 import socket
-import tempfile
 import time
 import uuid
 
 from fixtures.continuity.stand_in import FAKE, make_python_cli
-from http_board import HTTPBoard, ROOT
+from http_board import HTTPBoard, ROOT, scratch_dir
 
 SUPERVISOR = r'''
 import os,pathlib,signal,subprocess,sys,time
@@ -59,7 +57,7 @@ finally:
 
 class FullBoard(HTTPBoard):
     def setUp(self):
-        self.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='board-restart-http-')))
+        self.data = self.enterContext(scratch_dir('board-restart-http-'))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('BOARD_')}
         from provider_environment import isolate_provider_discovery
         isolate_provider_discovery(self.env, self.data)

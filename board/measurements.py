@@ -275,7 +275,8 @@ def unique(rows: list[Row]) -> list[Row]:
         ):
             continue
         key = r["metric"], r["eventId"]
-        if key not in latest or latest[key]["observedAt"] < r["observedAt"]:
+        # Observations are appended in order, and two writes can share a clock tick.
+        if key not in latest or latest[key]["observedAt"] <= r["observedAt"]:
             previous = latest.get(key)
             latest[key] = {**r, "at": min(previous["at"], r["at"])} if previous and r["metric"] == "green" else r
         elif r["metric"] == "green" and r["at"] < latest[key]["at"]:

@@ -57,7 +57,7 @@ class ManualDispatch(unittest.TestCase):
                                                "first_message": "fix the parser", "size": "small"}, agent="ORCH")
         self.assertEqual(code, 200, out)
         t = store.state["threads"][out["thread"]]
-        self.assertEqual(t["cwd"], str(self.repo))
+        self.assertEqual(t["cwd"], str(self.repo.resolve()))
         self.assertTrue(any(m["thread"] == out["thread"] for m in store.state["messages"]))
         decisions = store.DECISIONS_LOG.read_text(encoding="utf-8") if store.DECISIONS_LOG.exists() else ""
         self.assertNotIn("production-skip", decisions)

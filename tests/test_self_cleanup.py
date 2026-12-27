@@ -299,21 +299,21 @@ class TestBoards(unittest.TestCase):
         data = self.root / name
         data.mkdir()
         (data / "server.py").write_text(script, encoding="utf-8")       # holds its data folder's lock, as a board
-        p = subprocess.Popen([sys.executable, "-I", str(data / "server.py")])
+        # This fixture represents the board process itself. The launcher case is exercised separately.
+        python = sys.executable
+        if os.name == "nt":
+            python = getattr(sys, "_base_executable", None) or python
+        p = subprocess.Popen([python, "-I", str(data / "server.py")])
         self.addCleanup(self.end, p)
         (data / cleanup.MARKER).write_text(json.dumps({"pid": p.pid, "started": peers.started(p.pid), "port": 1,
                                                        "thread": thread, "data": str(data)}), encoding="utf-8")
-        for _ in range(100):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             if cleanup._lock_held(data):
                 break
             time.sleep(0.05)
-        # the round sees the board only once the system lists it with its command line (T503's review: on Windows a
-        # done thread's board was sometimes missed); a system that lists no command lines goes by the marker alone
-        for _ in range(100):
-            listed = cleanup._cmdlines()
-            if not listed or p.pid in listed:
-                break
-            time.sleep(0.1)
+        else:
+            self.fail(f"the stand-in did not acquire its data lock (exit status {p.poll()})")
         if age_s:
             old = time.time() - age_s
             for q in (data / "server.py", data / cleanup.MARKER, data / "board.lock", data):
