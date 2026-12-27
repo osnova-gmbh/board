@@ -401,6 +401,10 @@ def resume_answers():
         _after_send(tid, None)
 
 
+# the tabs as the page names them: the reasons a bulk action gives for a row it left alone
+_TAB_WORDS = {"need": "needs you", "working": "working", "paused": "paused", "waiting": "waiting", "done": "done"}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -3161,7 +3165,9 @@ class H(BaseHTTPRequestHandler):
             wanted = body.get("threads")
             if wanted is not None and not isinstance(wanted, list):
                 return self._json(400, {"error": "threads must be a list of ids"})
-            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
+            stop_ids = list(dict.fromkeys(str(x) for x in wanted)) if isinstance(wanted, list) else None
+            wanted_set = set(stop_ids) if stop_ids is not None else None
+            stop_skipped: dict[str, str] = {}             # each selected row left alone, with why: the page says so
             with store.lock:
                 running = [
                     tid for tid, t in store.state["threads"].items()
@@ -3171,6 +3177,20 @@ class H(BaseHTTPRequestHandler):
                 ]
                 if wanted_set is None and "ORCH" not in running and intake.running():
                     running.append("ORCH")       # only its intake run goes: that is stopped too
+                for tid in stop_ids or ():
+                    t = store.state["threads"].get(tid)
+                    if tid in running:
+                        continue
+                    if t is None:
+                        stop_skipped[tid] = "there is no such thread"
+                    elif tid == "ORCH":
+                        stop_skipped[tid] = "the orchestrator stops only with Stop all agents"
+                    elif not (t.get("run") == "running" or tid in store.procs):
+                        stop_skipped[tid] = "it was no longer running"
+                    else:
+                        stop_tab = status.board_tab(t, store.state["messages"], store.state["permissions"])
+                        stop_skipped[tid] = (f"it moved to the {_TAB_WORDS.get(stop_tab, stop_tab)} tab before the "
+                                             "click, so it was not stopped")
             for tid in running:
                 runs.stop_run(tid)
             # stop means stop: what waits in work-thread queues doesn't start once the runs end (11 Dec: after "stop all
@@ -3196,20 +3216,32 @@ class H(BaseHTTPRequestHandler):
                         t["run"] = "idle"
                         t["status"] = "need"
             store.save_and_push()
-            return self._json(200, {"ok": True, "stopped": running})
+            return self._json(200, {"ok": True, "stopped": running, "skipped": stop_skipped})
         if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume held threads (user-held and system-held)
             wanted = body.get("threads")
             if wanted is not None and not isinstance(wanted, list):
                 return self._json(400, {"error": "threads must be a list of ids"})
-            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
+            resume_ids = list(dict.fromkeys(str(x) for x in wanted)) if isinstance(wanted, list) else None
+            wanted_set = set(resume_ids) if resume_ids is not None else None
             now_s = time.time()
             to_resume: list[tuple[str, str, Any]] = []
             orch_released = False
+            resume_skipped: dict[str, str] = {}           # each selected row left alone, with why: the page says so
+
+            def resume_skip(tid: str, why: str) -> None:
+                if wanted_set is not None:
+                    resume_skipped[tid] = why
+
             with store.lock:
                 for tid, t in list(store.state["threads"].items()):
-                    if t.get("driver") != "board":
+                    if wanted_set is not None and tid not in wanted_set:
                         continue
-                    if wanted_set is not None and (tid == "ORCH" or tid not in wanted_set):
+                    if wanted_set is not None and tid == "ORCH":
+                        # a selection never lifts the orchestrator's hold: only Resume all held does
+                        resume_skip(tid, "the orchestrator is resumed only with Resume all held")
+                        continue
+                    if t.get("driver") != "board":
+                        resume_skip(tid, "it isn't run from the board")
                         continue
                     if tid == "ORCH":
                         h = holds.hold_of(t)
@@ -3227,16 +3259,28 @@ class H(BaseHTTPRequestHandler):
                             orch_released = True
                         continue
                     if t.get("status") == "done":
+                        resume_skip(tid, "it is done")
                         continue
-                    if body.get("tab") == "paused" and status.board_tab(t, store.state["messages"], store.state["permissions"], now_s) != "paused":
+                    if body.get("tab") == "paused":
+                        resume_tab = status.board_tab(t, store.state["messages"], store.state["permissions"], now_s)
+                        if resume_tab != "paused":
+                            resume_skip(tid, f"it moved to the {_TAB_WORDS.get(resume_tab, resume_tab)} tab before the "
+                                             "click, so it was not resumed")
+                            continue
+                    if t.get("run") == "running" or tid in store.procs:
+                        resume_skip(tid, "it is running")
                         continue
-                    if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
+                    if store.ts(t.get("snoozeUntil")) > now_s:
+                        resume_skip(tid, "it is snoozed")
                         continue
                     h = holds.hold_of(t)
                     if not h and not t.get("held"):
+                        resume_skip(tid, "it isn't held any more")
                         continue
                     if h and holds.hard_reason(t):
-                        continue    # owner holds, stop orders, customer, production and website threads stay held
+                        # owner holds, stop orders, customer, production and website threads stay held
+                        resume_skip(tid, "a bulk resume never lifts this kind of hold: use the thread's own Resume")
+                        continue
                     if not h:
                         # Legacy held proposal (no hold record): release it the way the Waiting tab used to.
                         kind, item = self._prepare_waiting_held_resume(tid, t)
@@ -3252,6 +3296,9 @@ class H(BaseHTTPRequestHandler):
                                        if m.get("thread") == tid and m.get("state") == "queued"), None)
                     prompt = "The hold is lifted: continue where you stopped."
                     to_resume.append((tid, prompt, queued_msg))
+                for tid in resume_ids or ():
+                    if tid not in store.state["threads"]:
+                        resume_skipped[tid] = "there is no such thread"
             store.save_and_push()
             resumed: list[str] = ["ORCH"] if orch_released else []
             errors: list[str] = []
@@ -3265,7 +3312,8 @@ class H(BaseHTTPRequestHandler):
                     resumed.append(tid)
                 else:
                     errors.append(tid)
-            return self._json(200, {"ok": True, "resumed": resumed, "errors": errors})
+                    resume_skip(tid, "its hold is lifted, but its next message couldn't be queued")
+            return self._json(200, {"ok": True, "resumed": resumed, "errors": errors, "skipped": resume_skipped})
         if self.path == "/api/start-waiting":      # Waiting tab bulk Start: start unblocked startWhen & wake snoozed safely
             wanted = body.get("threads")
             if wanted is not None and not isinstance(wanted, list):
