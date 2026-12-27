@@ -124,6 +124,24 @@ class PageState(unittest.TestCase):
         self.assertEqual(t1_ids, ["m6", "m61", "m62"])
         self.assertEqual(lazy["threads"]["T1"]["olderCount"], 6)
 
+    def test_lazy_waiting_rows_keep_their_question_buttons_and_goal_reached(self):
+        st = sample()
+        opts = [{"label": "Deploy it", "text": "Deploy to prod now"}, {"label": "Not now", "text": "Leave it for later"}]
+        st["threads"]["T_SNOOZED"] = {"id": "T_SNOOZED", "title": "release", "status": "need", "driver": "board",
+                                      "needs": "Deploy to prod?", "options": opts, "snoozeUntil": "2099-01-01T00:00:00Z",
+                                      "goal": "long goal " * 50, "federationHeld": True}
+        st["threads"]["T_REACHED"] = {"id": "T_REACHED", "title": "follow up", "status": "need", "driver": "board",
+                                      "complete": True, "waitFor": {"text": "PR #1"}}
+        lazy = payload.page_state(st, lazy=True)["threads"]
+        snoozed, reached = lazy["T_SNOOZED"], lazy["T_REACHED"]
+        self.assertEqual((snoozed["tab"], reached["tab"]), ("waiting", "waiting"))
+        self.assertTrue(snoozed["lazyStub"] and reached["lazyStub"])
+        self.assertEqual((snoozed["needs"], snoozed["options"]), ("Deploy to prod?", opts))
+        self.assertIs(snoozed["federationHeld"], True)        # a message from another board waits for its click
+        self.assertNotIn("goal", snoozed)
+        # a reached goal waits too: the row offers no "continue" for it
+        self.assertIs(reached["complete"], True)
+
     def test_queued_work_waits_for_dependencies_limits_and_local_approval(self):
         for blocker, tab in (({"waitFor": {"text": "later"}}, "waiting"),
                              ({"limit": {"rest": "budget"}}, "waiting"),
@@ -246,6 +264,29 @@ class Feed(unittest.TestCase):
             update = json.loads(listener.get_nowait())
             self.assertEqual(update["tabCounts"], payload.page_state(state, lazy=True)["tabCounts"])
             self.assertEqual(update["tabCounts"]["all"], 5)
+
+    def test_lazy_pages_get_no_page_rebuild_for_done_rows_they_do_not_hold(self):
+        state = sample()
+        state["threads"]["closed"] = {"id": "closed", "title": "closed", "status": "done", "driver": "board"}
+        state["messages"].append(msg(45, "closed", answer="finished"))
+        feed = payload.Feed(lazy=True)
+        listener = feed.subscribe(state)
+        self.addCleanup(feed.unsubscribe, listener)
+        self.assertNotIn("closed", json.loads(listener.get_nowait())["threads"])
+        # A change elsewhere that isn't published yet: a rebuild of the whole page would carry it along.
+        state["threads"]["T2"]["title"] = "renamed, not published yet"
+        # A pull request is bound to the closed thread and its summary lands: it stays done, so the lazy page gets nothing.
+        state["threads"]["closed"]["prs"] = [{"number": 1424, "state": "merged"}]
+        state["messages"][-1]["summary"] = "closed with a summary"
+        feed.publish_thread(state, "closed")
+        self.assertTrue(listener.empty(), "a done row the lazy page doesn't hold must not rebuild the whole page")
+        # A new row and a row reopened from done still reach the page, with totals that match the whole state.
+        for tid in ("fresh", "closed"):
+            state["threads"][tid] = {**state["threads"].get(tid, {"id": tid, "title": tid}), "status": "need"}
+            feed.publish_thread(state, tid)
+            update = json.loads(listener.get_nowait())
+            self.assertIn(tid, update["threads"]["set"])
+            self.assertEqual(update["tabCounts"], payload.page_state(state, lazy=True)["tabCounts"])
 
     def test_a_page_far_behind_gets_the_whole_state_again(self):
         f = payload.Feed()

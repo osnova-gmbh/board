@@ -359,9 +359,10 @@ def main() -> None:
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
                                   {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
                                  + [dict(o, rec=False) for o in (_t.get("options") or [])])[:textrules.MAX_BUTTONS]
-        for _tid in list(store.state["threads"]):
+        for _tid, _t in store.state["threads"].items():
             _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
-            if _last and not _last.get("subtitle"):
+            pending = _t.get("cloudObservedPending")
+            if _last and not _last.get("subtitle") and (not pending or _last.get("id") != pending):
                 pending_summaries.append(_last)
         # a restart never takes buttons away. a waiting thread without any gets them back from its last answer:
         # after a review "fix the findings", otherwise the agent's own next steps, and at least "continue".
@@ -420,6 +421,7 @@ def main() -> None:
     from . import quota
     orch.WATCHES.append(quota.tick)
     orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
+    orch.WATCHES.append(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes

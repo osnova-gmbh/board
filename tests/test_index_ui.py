@@ -59,7 +59,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("waitFixed"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("dt"), const("whenSuffix"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("cloudBlocked"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
@@ -758,6 +758,17 @@ class DecideAgain(unittest.TestCase):
         self.assertIn('data-redecide="T&quot;1"', run("""console.log(JSON.stringify(againBtn('T"1')));"""))
         self.assertRegex(CSS, r"\.again\{")
 
+    def test_not_on_a_row_whose_wait_the_board_never_skips(self):
+        # parked in the merge queue, on its review or on Windows verification: the server refuses to decide it again
+        for wait, says in (({"trunkQueue": {"state": "queued"}}, "in the merge queue"),
+                           ({"waitingReview": "T9"}, "waiting for its review"),
+                           ({"waitingWinVerify": {"branch": "f"}}, "waiting for Windows verification")):
+            t = dict(self.WAITS, id="T1", driver="board", run="idle", tab="waiting", **wait)
+            # the whole page's own functions: it does rest on the orchestrator's call, yet its row offers nothing
+            got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[]; S.permissions=[]; const r=rowActs(t);"
+                           "console.log(JSON.stringify([canRedecide(t), r.acts, r.again]));")
+            self.assertEqual(got, [True, f'<span class="number">{says}</span>', ""], wait)
+
     def test_it_is_on_the_waiting_row_and_in_the_open_thread(self):
         self.assertIn('const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";', PAGE)
         self.assertIn('<td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>', PAGE)
@@ -1429,6 +1440,16 @@ class Screens(unittest.TestCase):
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
         self.assertEqual(got, [False, False, True, False])
+
+    def test_a_waiting_card_offers_nothing_that_skips_a_wait_the_board_never_skips(self):
+        # its review, Windows verification or the merge queue: no question's button, no "continue" and no "run it
+        # here" for a message from another board; only the chat
+        got = self.ask(self.state() +
+            "const waits=[{waitingReview:'T9'},{waitingWinVerify:{branch:'f'}},{trunkQueue:{state:'queued'}}];"
+            "waits.forEach((w,i)=>{S.threads['W'+i]={id:'W'+i,title:'waits',status:'need',run:'idle',driver:'board',"
+            "updated:'2026-01-02T20:00:00Z',needs:'pick one',federationHeld:true,options:[{label:'go',text:'go on',rec:true}],...w};});"
+            "console.log(JSON.stringify(waits.map((w,i)=>[tabOf(S.threads['W'+i]),scrOf(S.threads['W'+i]).acts.map(a=>a.label)])));")
+        self.assertEqual(got, [["waiting", ["open the chat"]]] * 3)
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: complete, continue brake, and non-done hold each surface an open card in Needs You

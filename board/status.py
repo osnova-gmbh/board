@@ -479,7 +479,8 @@ def surface_stagnant_at_start() -> list[str]:
             parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
             continue_brake = is_continue_brake(t)
             outside_limit = is_outside_limit(t)
-            if continue_brake or outside_limit or (parked and not lim):
+            from . import quota          # (a park waiting for a quota reset is the board's, even once its rest mark is off)
+            if continue_brake or outside_limit or (parked and not lim and not quota.waiting_for_reset(tid, t)):
                 if t.get("status") != "need":
                     t["status"] = "need"
                     changed = True

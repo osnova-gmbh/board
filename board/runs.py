@@ -500,7 +500,7 @@ def free_slots() -> list[str]:
             pool = ""
             for _, tid in waiting:
                 candidate = store.state["threads"][tid]
-                if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
+                if _cloud_observation_wait(candidate) or (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
                     continue
                 pool, cap, n = capacity(tid, candidate)
                 if cap <= 0 or n < cap:
@@ -633,6 +633,9 @@ def stale_continue(tid, msg):
 def _start_run(tid, msg):
     from . import cloudturns, delivery
     with store.lock:
+        t = store.state["threads"][tid]
+        if _cloud_observation_wait(t):
+            return
         stale = stale_continue(tid, msg)
         if stale:
             msg.update(state="deleted", answer="not sent: the stopped run's answer came in meanwhile",
@@ -645,7 +648,7 @@ def _start_run(tid, msg):
         return
     with store.lock:
         t = store.state["threads"][tid]
-        if _closed_to(t, msg) or (t.get("cloud") and cloud.provider(t) == engines.CODEX and stop_held(t)):
+        if _closed_to(t, msg) or _cloud_observation_wait(t):
             return
         if msg.get("deliveryId") and (msg.get("state") != "queued" or not t.get("cloud") or cloud.provider(t) not in cloud.PROVIDERS):
             return
@@ -671,6 +674,8 @@ def _start_run(tid, msg):
                 t.pop("limit", None)
         store.save_and_push()
         return
+    if quota.hold_for_reset(tid, msg):
+        return                                   # every build subscription is spent: it waits for a reset (pool_cycling)
     held, first = engine_known_out(tid, msg)
     if held:
         return
@@ -1925,8 +1930,8 @@ def _read_run(
             and not (expected and not all(turn.verified(name) for name in expected))
         )
         need_cloud_probe = not clean_answer
-        if not need_cloud_probe and (quota.level(src_cloud_snap) == "red" or t_snap.get("redHandover")):
-            need_cloud_probe = True          # a Red cloud thread hands over at this turn boundary (quota.red_handover)
+        if not need_cloud_probe and (quota.leave_why(tid, t_snap, src_cloud_snap) or t_snap.get("redHandover")):
+            need_cloud_probe = True          # a Red or reserved cloud thread hands over at this turn boundary (quota.red_handover)
     if is_cloud_thread and not paused and msg.get("review") and final:
         final = reviews.restore_cloud_review(final)
     review_error = bool(msg.get("review") and (errored or (
@@ -2789,6 +2794,11 @@ def stop_held(t) -> bool:
     return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
 
 
+def _cloud_observation_wait(t) -> bool:
+    return bool(t.get("cloud") and cloud.provider(t) == engines.CODEX
+                and (t.get("cloudObservedPending") or t.get("hold") or t.get("held")))
+
+
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
     now_s = time.time() if now_s is None else now_s
@@ -2820,12 +2830,12 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     out = []
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
-                or t.get("startWhen") or t.get("waitFor") \
+                or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
-                or t.get("cloudPaused"):
+                or t.get("cloudPaused") or quota.waiting_for_reset(tid, t):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
-                                             # observer or the user
+                                             # observer or the user; work parked for a quota reset by its wake
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
@@ -2870,7 +2880,8 @@ def _sweep_waits(tid: str) -> bool:
     """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
     t = store.state["threads"].get(tid) or {}
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
-                or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t) or t.get("status") == "done")
+                or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t)
+                or t.get("status") == "done" or quota.waiting_for_reset(tid, t))
 
 
 def sweep_queue() -> list[str]:
