@@ -27,6 +27,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 from unittest.mock import patch
 
 from fixtures.continuity.stand_in import make_python_cli
@@ -39,6 +40,7 @@ import bench_live_board as bench
 HEALTH_MS = 50.0          # what a health probe may add to the same moment's round trip of a request that does no work
 PAGE_MS = 500.0           # the server's own CPU time for a page request
 GIT_START_S = 0.4
+GIT_CACHE_AGE_S = 5.0
 
 
 class LiveRequestPathAtScale(unittest.TestCase):
@@ -57,7 +59,7 @@ class LiveRequestPathAtScale(unittest.TestCase):
                 "import pathlib, subprocess, sys, time\n"
                 "folder = pathlib.Path(__file__).parent\n"
                 "with (folder / 'calls.log').open('a', encoding='utf-8') as out:\n"
-                "    out.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "    out.write(f'{time.monotonic():.9f}\\t' + ' '.join(sys.argv[1:]) + '\\n')\n"
                 "if 'status' in sys.argv[1:] and (folder / 'hold-status').exists():\n"
                 "    (folder / 'status-started').touch()\n"
                 "    deadline = time.monotonic() + 55\n"
@@ -94,7 +96,7 @@ class LiveRequestPathAtScale(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as pool:
             hold.touch()
             try:
-                time.sleep(5.5)  # let the existing health snapshot expire before asking for another
+                time.sleep(GIT_CACHE_AGE_S + 0.5)
                 probe = pool.submit(cls.board.get, "/api/health", auth=False)
                 deadline = time.monotonic() + 20
                 while not (folder / "status-started").exists() and time.monotonic() < deadline:
@@ -142,8 +144,11 @@ class LiveRequestPathAtScale(unittest.TestCase):
                         (r["health_idle"], r["baseline_idle"]))
         if self.shim:
             status_reads = self.git_calls_since_ready("status")
-            # 30 idle probes and 3 spaced ones: only the background refreshes of stale snapshots run git
-            self.assertLessEqual(len(status_reads), 4, status_reads)
+            # A slow suite can pass through more cache windows without refreshing on every request.
+            timestamps = sorted(float(call.split("\t", 1)[0]) for call in status_reads)
+            self.assertGreaterEqual(len(timestamps), 2, status_reads)
+            for earlier, later in pairwise(timestamps):
+                self.assertGreaterEqual(later - earlier, GIT_CACHE_AGE_S, timestamps)
             self.assertIs(self.held_git_probe["ok"], True)
 
     def test_health_stays_fast_while_the_page_state_is_built_in_parallel(self) -> None:
