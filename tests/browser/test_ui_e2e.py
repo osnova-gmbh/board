@@ -3360,6 +3360,77 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
         browser.close()
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width):
+    # the open chat follows the row and the card: a thread the board itself holds (on its review, a probe or the
+    # merge queue) offers no option and no "decide again" there; a wait you may cut short keeps both, and you can
+    # still write to every one of them
+    at, asked_at = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z"
+    asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
+             "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
+    threads = {
+        "T1": {"title": "Handed over", "needs": "", "handoff": {"at": at, "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": at}},
+        "T2": dict(asked, title="Release", snoozeUntil="2099-01-01T00:00:00Z"),
+        "T4": dict(asked, title="Reviewed", waitingReview="T9"),
+        "T6": dict(asked, title="Queued merge", trunkQueue={"state": "queued"}),
+        "T7": dict(asked, title="Probed", waitingProbe="T8"),
+        "T8": {"title": "probe: is the mirror up?", "kind": "probe", "spawnedBy": "T7"},
+        "T9": {"title": "Review of T4", "kind": "review", "reviewOf": "T4"},
+    }
+    messages = []
+    for tid, thread in threads.items():
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
+        if tid not in ("T8", "T9"):
+            said = f"{thread['title']}: the work so far is done."
+            messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": at, "answeredAt": at,
+                             "text": "carry on", "answer": said, "summary": said})
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    held = {"T4": "waiting for its review", "T6": "in the merge queue", "T7": "waiting for probe T8"}
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T4": "waiting", "T6": "waiting", "T7": "waiting",
+                        "T8": "need", "T9": "need"}, tabs
+        # the server never decides such a wait again, so no page may offer it
+        refused = page.request.post("/api/redecide", data=json.dumps({"threads": ["T4"]}),
+                                    headers={"Origin": url, "Content-Type": "application/json"})
+        assert refused.status == 409, refused.text()
+        page.locator('[data-f="waiting"]').click()
+        for tid, says in held.items():
+            expect(page.locator(f'#rows [data-t="{tid}"] .acts')).to_have_text(says)
+        OUT.mkdir(parents=True, exist_ok=True)
+        for tid in ("T1", "T2", "T4", "T6", "T7"):
+            page.goto(f"/#{tid}")
+            expect(page.locator(f'#conv [data-tid="{tid}"][data-mid="m{tid}"]')).to_contain_text("the work so far is done")
+            buttons, again = page.locator("#conv .quick .button"), page.locator("#conv [data-redecide]")
+            if tid in held:
+                expect(buttons).to_have_count(0)
+                expect(again).to_have_count(0)
+            else:
+                expect(again).to_have_count(1)
+                expect(page.locator(f'#conv [data-redecide="{tid}"]')).to_have_text("decide again")
+                if tid == "T2":
+                    assert {"Ship it", "Hold off"} <= set(buttons.evaluate_all(labels_of)), tid
+            expect(page.locator("#msg")).to_be_editable()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
+            page.screenshot(path=OUT / f"chat-held-wait-{tid}-{width}.png")
+        # the same held threads as cards: only the way to their chat
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        for tid in held:
+            cards.goto(f"/#{tid}")
+            expect(cards.locator(f'.scr-scroll[data-tid="{tid}"]')).to_be_visible()
+            assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"], tid
+        browser.close()
+
+
 def test_working_status(tmp_path):
     from continuity.stand_in import make_claude  # noqa: F401  (same fixture family as the thread view test)
 

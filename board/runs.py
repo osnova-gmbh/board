@@ -160,7 +160,9 @@ def launch(tid, msg, args, cwd, prompt=None):
             t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
             t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
             t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
-            t.pop("parked", None)                # it runs again: no longer waiting
+            if not quota.keeps_park(t, msg):
+                t.pop("parked", None)            # it runs again: no longer waiting (a woken thread's push turn
+                                                 # keeps it: its parked message waits for that push)
             msg.pop("providerAt", None)
             msg.update(state="running", startedAt=store.now(), live="",
                        answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
@@ -848,7 +850,9 @@ def _start_run(tid, msg):
             t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
             t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
             t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
-            t.pop("parked", None)                # it runs again: no longer waiting
+            if not quota.keeps_park(t, msg):
+                t.pop("parked", None)            # it runs again: no longer waiting (a woken thread's push turn
+                                                 # keeps it: its parked message waits for that push)
             t.pop("stopping", None)
             if not msg.get("review"):
                 if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
@@ -2194,7 +2198,9 @@ def _read_run(
             # decision engine after it checked the thread's original task (the user, 3 Dec: agents judged themselves done)
             t["claimsDone"] = (summ.get("goal_reached") or "").lower().startswith("yes")
             t["complete"] = False
-        t.pop("parked", None)                # every finished run is judged fresh
+        if not quota.keeps_park(t, msg):
+            t.pop("parked", None)            # every finished run is judged fresh (a woken thread's push turn keeps
+                                             # it: its parked message waits for that push)
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         closed = t.get("status") == "done"
         if current and not closed:
@@ -2832,10 +2838,11 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
-                or t.get("cloudPaused") or quota.waiting_for_reset(tid, t):
+                or t.get("cloudPaused") or (quota.waiting_for_reset(tid, t) and not quota.push_queued(tid, t)):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
-                                             # observer or the user; work parked for a quota reset by its wake
+                                             # observer or the user; work parked for a quota reset by its wake (its
+                                             # hand-over push turn, once queued, starts from here)
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
@@ -2881,7 +2888,7 @@ def _sweep_waits(tid: str) -> bool:
     t = store.state["threads"].get(tid) or {}
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
                 or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t)
-                or t.get("status") == "done" or quota.waiting_for_reset(tid, t))
+                or t.get("status") == "done" or (quota.waiting_for_reset(tid, t) and not quota.push_queued(tid, t)))
 
 
 def sweep_queue() -> list[str]:

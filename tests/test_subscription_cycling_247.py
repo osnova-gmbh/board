@@ -751,6 +751,172 @@ def test_parked_cloud_work_goes_to_the_provider_that_reset_its_session_pushing_i
         assert quota._wake_target(moved, pool, now, settings) == "antigravity"
 
 
+def _parked_cloud_session(board, monkeypatch):
+    """A cloud thread on the reserved Claude, in a real clone of a bare origin, parked while Codex is Red; Codex has
+    just reset (no wake ran yet). Returns (git, work, asked)."""
+    monkeypatch.setattr(quota.cloud, "available_providers", lambda: frozenset({"claude", "codex"}))
+    monkeypatch.setattr(quota.cloud, "available", lambda e: e in ("claude", "codex"))
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.supervisor_run_reports(0.72)
+    board.round()
+
+    def git(*args, cwd=None):
+        return subprocess.run(["git", *config.GIT_SAFE, *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    origin, work = board.tmp / "origin.git", board.tmp / "c3"
+    git("init", "-q", "--bare", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    for key, value in (("user.name", "t"), ("user.email", "t@t")):
+        git("config", key, value, cwd=work)
+    git("checkout", "-q", "-b", "feature/c3", cwd=work)
+    git("commit", "-q", "--allow-empty", "-m", "the first part", cwd=work)
+    git("push", "-q", "origin", "HEAD:feature/c3", cwd=work)
+    store.state["threads"]["C3"] = {"id": "C3", "title": "C3", "engine": "claude", "cloud": True, "cloudProvider": "claude",
+                                    "cloudSid": "session-3", "branch": "feature/c3", "status": "working", "run": "idle",
+                                    "cwd": str(work)}
+    store.state["messages"].append({"id": "c3-done", "thread": "C3", "state": "answered", "principal": "board",
+                                    "text": "Build the first part.", "answer": "Built it.", "at": store.now()})
+    asked = {"id": "c3-go", "thread": "C3", "state": "queued", "principal": "board", "text": "Build the next part.",
+             "at": store.now()}
+    store.state["messages"].append(asked)
+    ownbranches.record("C3", "git checkout -b feature/c3")
+    board.start("C3", asked)
+    assert thread("C3")["parked"]["on"] == "quota-reset"
+    board.clock.now = CODEX_RESET + 60                       # Codex resets
+    board.codex(3, CODEX_RESET + 7 * 86400)
+    return git, work, asked
+
+
+def _woken_session_with_its_push_on_the_way(board, monkeypatch):
+    """A parked cloud thread on the reserved Claude, woken by Codex's reset onto Codex: its session's push turn ran and
+    committed the hand-over on a real clone of a bare origin, but the commit is not on origin when the turn ends.
+    Returns (git, work, asked, sha)."""
+    git, work, asked = _parked_cloud_session(board, monkeypatch)
+    board.round()
+    assert board.launched == [("C3", "claude")]              # only the session's push turn, on its own provider
+    pending = thread("C3")["redHandover"]
+    push = next(m for m in store.state["messages"] if m["id"] == pending["msg"])
+    # the session commits its work with the hand-over note and says so, but the commit is not on origin yet
+    git("commit", "-q", "--allow-empty", "-m", quota.WIP_SUBJECT.format(new="codex"),
+        "-m", "done: the first part; next: the second", "-m", f"Board-Handover: {pending['token']}", cwd=work)
+    sha = git("rev-parse", "HEAD", cwd=work)
+    push["answer"] = f"Committed the hand-over.\nWIP-SHA: {sha}\n"
+    proof = quota.verify_wip("C3", thread("C3"), push["answer"])
+    assert proof["error"] == "origin does not point to this turn's hand-over revision"
+    board.clock.now += 40 * 60                               # (the push turn waited for a slot: the wait starts now)
+    with store.lock:                                         # the push turn ends (finish_turn's hand-over step)
+        assert quota.red_handover("C3", thread("C3"), push["id"], available_cloud=frozenset({"claude", "codex"}),
+                                  wip_proof=proof) == ""
+    t = thread("C3")
+    assert (t["cloudProvider"], t["cloudSid"], t["redHandover"]["awaiting"], t["parked"]["on"]) == (
+        "claude", "session-3", True, "quota-reset")
+    return git, work, asked, sha
+
+
+def test_a_woken_cloud_session_waits_for_its_push_on_a_real_origin_then_moves_once(board, monkeypatch):
+    """A real bare origin and the board's own push check (verify_wip: git fetch, ls-remote and log against origin).
+    The session's push turn ends before its commit is on origin: the thread stays put on its session, its parked
+    message waits and no second push turn is asked for. Once the commit reaches origin, the next round moves the thread
+    to Codex once and its parked message runs there exactly once."""
+    git, work, asked, sha = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    board.start("C3", asked)                                 # the queue's next start: it waits for origin
+    board.round()                                            # the next round looks at origin again: still not there
+    assert board.launched == [("C3", "claude")] and asked["state"] == "queued"
+    assert thread("C3")["cloudProvider"] == "claude" and thread("C3")["redHandover"]["awaiting"]
+    assert len([m for m in store.state["messages"] if m["thread"] == "C3" and m.get("redHandover")]) == 1
+    assert len(decisions("red-handover-waiting")) == 1 and not decisions("red-handover")
+    git("push", "-q", "origin", "HEAD:feature/c3", cwd=work)     # the push reaches origin
+    board.round()
+    assert board.launched == [("C3", "claude"), ("C3", "codex")] and asked["state"] == "answered"
+    t = thread("C3")
+    assert t["cloudProvider"] == "codex" and "cloudSid" not in t and not t.get("parked") and "redHandover" not in t
+    assert t["movedFrom"]["wip"] == sha and t["movedFrom"]["kind"] == "reserve"
+    assert f"feature/c3 is at {sha[:12]}" in t["handoverNote"] and "next: the second" in t["handoverNote"]
+    board.round()                                            # nothing moves or runs again
+    assert board.launched == [("C3", "claude"), ("C3", "codex")]
+    assert [d["to"] for d in decisions("red-handover")] == ["codex"]
+    assert len(decisions("red-handover-push")) == 1 and len(decisions("quota-reset-wake")) == 1
+    assert len([line for line in orch_lines() if "woke" in line]) == 1
+
+
+def test_a_woken_cloud_session_whose_push_never_reaches_origin_stays_on_it_after_the_wait(board, monkeypatch):
+    """The hand-over commit never reaches origin: every round checks origin again until POOL_PUSH_WAIT is over, then
+    the board stops waiting. The thread stays on its session (nothing it did is left behind), its parked message runs
+    there once, and the wait asks no second push turn. That turn's end is an ordinary turn boundary on the reserved
+    Claude: the reserve's own rule asks for one more push turn, checked at its end without a wait (nothing is parked
+    behind it); when that push is not on origin either, the thread stays and nothing runs again."""
+    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    started = board.clock.now
+    board.clock.now = started + quota.POOL_PUSH_WAIT - 60
+    board.round()                                            # still inside the wait: it keeps waiting
+    assert board.launched == [("C3", "claude")] and asked["state"] == "queued"
+    assert thread("C3")["redHandover"]["awaiting"] and thread("C3")["parked"]["on"] == "quota-reset"
+    board.clock.now = started + quota.POOL_PUSH_WAIT + 60
+    board.round()
+    assert board.launched == [("C3", "claude"), ("C3", "claude")] and asked["state"] == "answered"
+    t = thread("C3")
+    assert (t["cloudProvider"], t["cloudSid"]) == ("claude", "session-3")
+    assert not t.get("parked") and "redHandover" not in t and "movedFrom" not in t
+    assert len(decisions("red-handover-unverified")) == 1 and not decisions("red-handover")
+    assert len([m for m in store.state["messages"] if m["thread"] == "C3" and m.get("redHandover")]) == 1
+    board.round()                                            # nothing runs again
+    assert board.launched == [("C3", "claude"), ("C3", "claude")]
+    with store.lock:                                         # the parked message's turn ends (finish_turn's last step)
+        assert quota.red_handover("C3", thread("C3"), asked["id"], available_cloud=frozenset({"claude", "codex"})) == ""
+    pending = thread("C3")["redHandover"]
+    assert (pending["from"], pending["to"], pending["why"], pending.get("pool")) == (
+        "claude", "codex", quota.RESERVE_WHY, None)
+    push = next(m for m in store.state["messages"] if m["id"] == pending["msg"])
+    board.start("C3", push)                                  # the queue starts it, first in line
+    assert board.launched[-1] == ("C3", "claude")
+    git("commit", "-q", "--allow-empty", "-m", quota.WIP_SUBJECT.format(new="codex"),
+        "-m", "done: the second part", "-m", f"Board-Handover: {pending['token']}", cwd=work)
+    push["answer"] = f"Committed the hand-over.\nWIP-SHA: {git('rev-parse', 'HEAD', cwd=work)}\n"
+    proof = quota.verify_wip("C3", thread("C3"), push["answer"])
+    assert proof["error"] == "origin does not point to this turn's hand-over revision"
+    with store.lock:                                         # it ends: checked at once, no wait
+        assert quota.red_handover("C3", thread("C3"), push["id"], available_cloud=frozenset({"claude", "codex"}),
+                                  wip_proof=proof) == ""
+    t = thread("C3")
+    assert (t["cloudProvider"], t["cloudSid"]) == ("claude", "session-3") and "redHandover" not in t
+    assert len(decisions("red-handover-unverified")) == 2 and not decisions("red-handover")
+    assert len(decisions("red-handover-waiting")) == 1 and len(decisions("red-handover-push")) == 2
+    board.round()                                            # nothing runs again
+    assert board.launched == [("C3", "claude")] * 3
+
+
+def test_a_wake_by_another_watch_during_the_rests_start_keeps_the_parked_message_and_the_sweep_pushes(board, monkeypatch):
+    """Two watches meet: the rest's timer starts the parked message, and while that start reads the pool (outside the
+    lock) the round's wake hands the thread over: the push turn is queued, and its own start is skipped because a
+    start of the thread is going. The parked message must stay queued instead of running on the session it leaves,
+    and the queue sweep then starts the push turn, first in line."""
+    _, _, asked = _parked_cloud_session(board, monkeypatch)
+    raced: list[object] = []
+
+    def providers():
+        if not raced:                                        # the other watch's wake, inside this start's pool read
+            raced.append("wake")
+            monkeypatch.setattr(runs, "start_run", lambda tid, msg: raced.append(msg["id"]))   # (busy: skipped)
+            quota.wake_parked_work()
+            monkeypatch.setattr(runs, "start_run", board.start)
+        return frozenset({"claude", "codex"})
+
+    monkeypatch.setattr(quota.cloud, "available_providers", providers)
+    board.clock.now = CODEX_RESET + 120                      # past the rest's end (the reset and its margin)
+    limits.resume_due()                                      # the rest's timer starts the parked message
+    pending = thread("C3")["redHandover"]
+    assert raced == ["wake", pending["msg"]] and decisions("limit-over")
+    assert board.launched == [] and asked["state"] == "queued"
+    assert thread("C3")["cloudProvider"] == "claude" and thread("C3")["parked"]["on"] == "quota-reset"
+    with store.lock:
+        due = runs.stranded(board.clock.now + 60)            # the queue sweep, a minute later
+    assert [(tid, m["id"]) for tid, m in due] == [("C3", pending["msg"])]
+    board.start(*due[0])
+    assert board.launched == [("C3", "claude")] and asked["state"] == "queued"   # the push turn, not the message
+
+
 def test_the_rests_own_timer_wakes_every_parked_thread_with_one_line_when_no_wake_came(board):
     """Antigravity reset (its own run said so) and no wake ran before the first parked thread's rest timer: that
     timer runs the wake itself, for every parked thread at once, and the orchestrator hears one reset line."""

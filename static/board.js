@@ -1029,10 +1029,13 @@
     let qSlot=0;
     const doneQ = (t.complete && !isOrch(t) && tabOf(t)==="need" && !perms.length) ? (qSlot=1,`<button class="button primary accept-button" data-act-status="done" data-thread="${esc(t.id)}" data-kbd-idx="0" data-kbd="A" title="the goal is reached; accept it (the other buttons are optional extras)"><kbd class="kbd-hint" aria-hidden="true">A</kbd>accept</button>`) : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
+    // a wait the board never skips (its review, Windows verification, a probe, the merge queue): its row and card offer
+    // no button, so neither does its chat; "decide again" never shows there, as the server refuses to decide it again
+    const fixedWait=tabOf(t)==="waiting"&&waitFixed(t);
+    const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
       return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
-      +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
+      +(canRedecide(t)&&!waitFixed(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
     const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides

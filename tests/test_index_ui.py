@@ -769,10 +769,27 @@ class DecideAgain(unittest.TestCase):
                            "console.log(JSON.stringify([canRedecide(t), r.acts, r.again]));")
             self.assertEqual(got, [True, f'<span class="number">{says}</span>', ""], wait)
 
+    def test_nor_in_the_open_thread_while_the_board_holds_it(self):
+        # the open chat follows the row: on its review, Windows verification, a probe or the merge queue it offers
+        # neither the question's buttons nor "decide again"; the same question without such a wait keeps both
+        asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": "2026-12-27T10:00:00Z"},
+                 "options": [{"label": "Ship it", "text": "Ship it now"}]}
+        answer = {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-12-27T09:00:00Z",
+                  "answer": "Built it.", "summary": "Built it."}
+        for wait in ({}, {"trunkQueue": {"state": "queued"}}, {"waitingReview": "T9"},
+                     {"waitingWinVerify": {"branch": "f"}}, {"waitingProbe": "T8"}):
+            t = dict(asked, id="T1", status="need", driver="board", run="idle", **wait)
+            got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[{json.dumps(answer)}]; S.permissions=[];"
+                           "renderPanel(); const tab=tabOf(t), r=rowActs(t,[],tab), chat=$('conv').innerHTML;"
+                           "console.log(JSON.stringify([tab, canRedecide(t), r.acts.includes('data-act-opt'),"
+                           " chat.includes('data-i=\"0\"'), chat.includes('data-redecide')]));")
+            want = ["waiting", True, False, False, False] if wait else ["need", True, True, True, True]
+            self.assertEqual(got, want, wait)
+
     def test_it_is_on_the_waiting_row_and_in_the_open_thread(self):
         self.assertIn('const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";', PAGE)
         self.assertIn('<td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>', PAGE)
-        self.assertIn('+(canRedecide(t)?againBtn(t.id):"");', PAGE)
+        self.assertIn('+(canRedecide(t)&&!waitFixed(t)?againBtn(t.id):"");', PAGE)
 
     def test_it_asks_for_this_thread_only_and_names_an_older_server(self):
         self.assertIn('post("/api/redecide",{threads:[id]})', PAGE)

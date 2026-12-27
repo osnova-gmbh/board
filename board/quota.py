@@ -507,6 +507,9 @@ WIP_PUSH = ("(board: {reason}, so the thread moves to {new} after this turn. "
             "HEAD:{branch}. The board checks that commit on origin before {new} starts; without it the thread stays here. "
             "Do no other work in this turn. Reply with a line WIP-SHA: followed by a space and the full git rev-parse HEAD hash.)")
 NOTE_MAX = 2000                       # characters of the session's hand-over note carried into the next engine's note
+PUSH_ON_ITS_WAY = ("git fetch origin", "origin does not point", "no commit on origin")   # verify_wip errors a later
+                                      # look at origin can still clear (a woken parked thread's push waits for them)
+POOL_PUSH_WAIT = 30 * 60              # how long a woken parked thread waits for its session's push to reach origin
 
 
 def leave_why(tid: str, t: Thread, engine: str) -> str:
@@ -797,29 +800,60 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
     """The hand-over push turn ended: when origin holds the hand-over commit (verify_wip's proof), the thread leaves
     its cloud session for the successor provider, on that branch, and the successor's note quotes the commit and the
     session's own note. Without the proof the thread stays on its session: nothing it did is left behind. Under the
-    lock."""
+    lock.
+
+    A woken parked thread's hand-over (pending["pool"]) keeps its parked message held until origin holds the commit:
+    while the push may still arrive (origin not there yet, or a fetch failed) it waits, and every round's wake checks
+    origin again (_confirm_handovers); it moves once that proof is there. After POOL_PUSH_WAIT, or when the session's
+    answer can never prove a push, the thread stays on its session and the parked message runs there."""
     t.pop("redHandover", None)
+    pool = bool(pending.get("pool"))
     old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
     if not new or new == old or new not in cloud.PROVIDERS:
+        if pool:
+            _unpark(t)
         return ""
     if (not proof.get("sha") or proof.get("error") or not pending.get("token")
             or proof.get("token") != pending["token"] or pending.get("msg") != msg_id):
+        error = str(proof.get("error") or "")
+        since = str(pending.get("awaitingSince") or store.now())       # (the wait counts from the push turn's end)
+        if pool and (not error or error.startswith(PUSH_ON_ITS_WAY)) and \
+                time.time() - continuity._secs(since) < POOL_PUSH_WAIT:
+            if not pending.get("awaiting"):
+                store.log_decision({"thread": tid, "decision": "red-handover-waiting", "from": old, "to": new,
+                                    "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
+                                    "reason": (error or "no proof of the hand-over commit yet")
+                                              + f"; the parked message waits until origin holds it, then runs on {new}"})
+            t["redHandover"] = {**pending, "awaiting": True, "awaitingSince": since, "checked": store.now()}
+            t["now"] = f"{old} hand-over: waiting for its pushed work to reach origin, then {new} takes over"
+            return ""
+        if pool:
+            _unpark(t)                        # (the parked message goes on where the thread is)
         t["now"] = f"{old} hand-over: its hand-over commit is not on origin, so it stays on its session"
         store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
                             "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
-                            "reason": str(proof.get("error") or "no proof of the hand-over commit")
+                            "reason": (error or "no proof of the hand-over commit")
                                       + f"; the thread stays on its {old} session instead of leaving work behind"})
         return ""
     # The verified commit names a specific destination. Never redirect it to a different one.
     if (not on() or agents.read_only(t) or t.get("hold") or t.get("held") or t.get("adoptedPr")
             or t.get("status") == "done" or cloud.provider(t) != old
-            or (not _pool_switch_holds(tid, t, old, new, available_cloud) if pending.get("pool") else
+            or (not _pool_switch_holds(tid, t, old, new, available_cloud) if pool else
                 (not leave_why(tid, t, old)
                  or _successor(tid, t, old, cloud_only=True, available_cloud=available_cloud) != new))):
+        if pool and build_rank(old, "work") < 2:
+            _unpark(t)                        # (its provider takes build work again: the parked message runs there;
+                                              # else it stays parked and the next wake decides again)
         t["now"] = f"Hand-over to {new} no longer eligible, staying on {old}"
         store.log_decision({"thread": tid, "decision": "red-handover-cancelled", "from": old, "to": new,
                             "source": "rule", "cloud": True, "reason": t["now"], "sha": proof["sha"]})
         return ""
+    if pool:                                  # its parked message starts on the new provider, once, past the pool
+        _unpark(t)
+        nxt = next((m for m in store.state["messages"] if m.get("id") == pending.get("after")
+                    and m.get("thread") == tid and m.get("state") == "queued"), None)
+        if nxt is not None:
+            nxt["quotaPass"] = True
     why = leave_why(tid, t, old) or str(pending.get("why") or RED_WHY)
     branch = str(proof.get("branch") or pending.get("branch") or "")
     continuity.keep_named(t)
@@ -997,6 +1031,43 @@ def waiting_for_reset(tid: str, t: Any) -> bool:
     return waits
 
 
+def _pool_handover(t: Any) -> bool:
+    """A woken parked thread's session pushes its work for another provider (_queue_push with pool): its parked
+    message waits until origin holds that push (_cloud_switch). Under the lock."""
+    pending = t.get("redHandover") if isinstance(t, dict) else None
+    return isinstance(pending, dict) and bool(pending.get("pool"))
+
+
+def keeps_park(t: Any, msg: dict[str, Any]) -> bool:
+    """A woken parked thread's own hand-over push turn starts or ends: the park stays (runs drops it at any other run's
+    start and end), because its parked message still waits for that push to reach origin; the queue sweep leaves it
+    to the hand-over and the page counts it as parked work. _cloud_switch ends the park. Under the lock."""
+    return bool(msg.get("redHandover")) and _pool_handover(t) and bool(_park_of(t))
+
+
+def push_queued(tid: str, t: Any) -> bool:
+    """A woken parked thread whose session's hand-over push turn is still queued, not started (its start met another
+    start of the thread, as when the rest's timer started the parked message while a round's wake queued the push):
+    the queue sweep starts it (runs.stranded), the push turn first in line. Under the lock."""
+    pending = t.get("redHandover") if isinstance(t, dict) else None
+    if not _pool_handover(t) or not isinstance(pending, dict) or pending.get("awaiting"):
+        return False
+    return any(m.get("id") == pending.get("msg") and m.get("thread") == tid and m.get("state") == "queued"
+               for m in store.state["messages"])
+
+
+def _waits_for_push(t: Any, msg: dict[str, Any]) -> bool:
+    """The message waits (stays queued) because its thread was woken onto another provider and its session's push has
+    not reached origin yet: anything but the push turn itself, the user's own message, a review or a compaction. Under
+    the lock."""
+    if (not _pool_handover(t) or msg.get("redHandover") or _users(msg) or msg.get("review")
+            or msg.get("compact")):
+        return False
+    if msg.get("state") in (None, "failed", "pending"):
+        msg["state"] = "queued"
+    return True
+
+
 def _unpark(t: Thread) -> None:
     """The park and its board rest end. Under the lock."""
     if _park_of(t):
@@ -1041,9 +1112,11 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
     with store.lock:
         t = store.state["threads"].get(tid)
         passed = bool(msg.pop("quotaPass", False))
+        if not passed and _waits_for_push(t, msg):
+            return True                       # woken onto another provider: its session's push reaches origin first
         marked = bool(_park_of(t))
         if not cycling or passed or not _parkable(tid, t, msg):
-            if marked and not msg.get("review") and not msg.get("compact"):
+            if marked and not msg.get("review") and not msg.get("compact") and not msg.get("redHandover"):
                 _unpark(t)                    # this run goes ahead (the user's message, a pass, the board's own turn,
             return False                      # or the rule turned off): the park is over
         snap = dict(t)
@@ -1053,6 +1126,8 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
     now = time.time()
     with store.lock:
         t = store.state["threads"].get(tid)
+        if _waits_for_push(t, msg):
+            return True                       # a wake handed the thread over while the pool was read (another watch)
         if not _parkable(tid, t, msg) or msg.get("state") not in (None, "queued", "failed", "pending"):
             return False
         pool = build_pool(t, tid, cloud_only=is_cloud, available_cloud=ready, ready_local=local, now=now,
@@ -1207,9 +1282,48 @@ def wake_parked_work(now: float | None = None) -> list[str]:
     if not _wake_lock.acquire(blocking=False):
         return []
     try:
-        return _wake(time.time() if now is None else now)
+        moved = _confirm_handovers()
+        return moved + [tid for tid in _wake(time.time() if now is None else now) if tid not in moved]
     finally:
         _wake_lock.release()
+
+
+def _confirm_handovers() -> list[str]:
+    """Woken parked threads whose session's push had not reached origin when its turn ended (_cloud_switch: awaiting):
+    origin is checked again (verify_wip, outside the lock), and a thread whose push is there now moves to its new
+    provider and starts its parked message, once. One past POOL_PUSH_WAIT stays on its session and its parked message
+    runs there. Returns the threads whose parked message it started."""
+    with store.lock:
+        waiting = []
+        for tid, t in store.state["threads"].items():
+            pending = t.get("redHandover")
+            if (not _pool_handover(t) or not isinstance(pending, dict) or not pending.get("awaiting")
+                    or tid in store.procs or t.get("run") == "running"):
+                continue
+            push = next((m for m in store.state["messages"] if m.get("id") == pending.get("msg")), None)
+            waiting.append((tid, dict(t), str((push or {}).get("answer") or "")))
+    if not waiting:
+        return []
+    ready = cloud.available_providers()
+    proofs = {tid: verify_wip(tid, snap, answer) for tid, snap, answer in waiting}     # (git against origin)
+    starts: list[tuple[str, dict[str, Any]]] = []
+    with store.lock:
+        for tid, snap, _ in waiting:
+            t = store.state["threads"].get(tid)
+            pending = t.get("redHandover") if isinstance(t, dict) else None
+            if (not isinstance(t, dict) or not isinstance(pending, dict) or pending != snap.get("redHandover")
+                    or tid in store.procs or t.get("run") == "running"):
+                continue
+            moved = _cloud_switch(tid, t, pending, str(pending.get("msg") or ""), proofs[tid], ready)
+            nxt = next((m for m in store.state["messages"] if m.get("id") == pending.get("after")
+                        and m.get("thread") == tid and m.get("state") == "queued"), None)
+            if nxt is not None and (moved or not (_pool_handover(t) or _park_of(t))):
+                starts.append((tid, nxt))     # (moved; or it gave up waiting and the parked message runs where it is)
+    store.save_and_push()
+    from . import runs
+    for tid, nxt in starts:
+        runs.start_run(tid, nxt)
+    return [tid for tid, _ in starts]
 
 
 def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
@@ -1228,8 +1342,8 @@ def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
     with store.lock:
         for tid, _ in sorted(parked, key=lambda x: str(_park_of(x[1]).get("at") or "")):
             t = store.state["threads"].get(tid)
-            if not isinstance(t, dict) or not waiting_for_reset(tid, t):
-                continue
+            if not isinstance(t, dict) or not waiting_for_reset(tid, t) or isinstance(t.get("redHandover"), dict):
+                continue                      # (a hand-over under way settles it: _cloud_switch, _confirm_handovers)
             park = _park_of(t)
             msg = next((m for m in store.state["messages"] if m.get("id") == park.get("msg") and m.get("thread") == tid),
                        None)
@@ -1254,9 +1368,11 @@ def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
                     came = new if pool.get(new, 3) < 2 else min(pool, key=lambda e: pool[e])   # the engine back
                 else:
                     came = ""                 # no engine of the work order can run it here: the pool rule no longer
-            _unpark(t)                        # applies (as at its first start), and it is no reset to report
+                                              # applies (as at its first start), and it is no reset to report
             if push is None:
+                _unpark(t)
                 msg["quotaPass"] = True       # (the pool was just checked: its start does not check it again)
+            # (with a push the park stays until origin holds it: _cloud_switch then starts the parked message once)
             t["now"] = (NO_POOL if not came else f"woken: {came} can take build work again"
                         + (f"; runs on {new}" if came != new else "")
                         + (f" (moving from {old}: its session pushes its work first)" if push
