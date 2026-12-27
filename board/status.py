@@ -23,6 +23,13 @@ def deciding(t: Thread) -> bool:
     return bool(t.get("deciding")) or (t.get("needs") or "") == DECIDING_NOTE
 
 
+def own_answer(m: Message | None) -> bool:
+    """A finished run of the thread's own: answered, with an answer, and not a review's verdict. A waiting thread is
+    decided again only from such a latest message (decisions.waiting_threads), and the page offers "decide again" only
+    on such a thread (the page data's ownAnswerLast)."""
+    return m is not None and m.get("state") == "answered" and bool(m.get("answer")) and not m.get("review")
+
+
 ASKS_USER_KINDS = ("ask-user", "pause")
 _UNSET: Any = object()
 

@@ -3297,6 +3297,10 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
         "T1": {"title": "Handed over", "status": "need", "needs": "",
                "handoff": {"at": "2026-12-27T10:00:00Z", "why": "the orchestrator reviews it"},
                "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": "2026-12-27T10:00:00Z"}},
+        # the same, after a run of its own: what the orchestrator decides again from
+        "T5": {"title": "Handed over after its run", "status": "need", "needs": "",
+               "handoff": {"at": "2026-12-27T10:00:00Z", "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": "2026-12-27T10:00:00Z"}},
         "T2": {"title": "Release", "status": "need", "needs": "Deploy to prod?", "snoozeUntil": future,
                "options": [{"label": "Deploy it", "text": "Deploy to prod now"},
                            {"label": "Not now", "text": "Leave the release for later"}]},
@@ -3309,7 +3313,12 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
     }
     for tid, thread in threads.items():
         thread.update(id=tid, driver="board", run="idle", updated="2026-12-27T10:00:00Z")
-    state = {"threads": threads, "messages": [], "permissions": [], "orchRounds": {"on": False}}
+    # T5's last run handed it over: the board decides it again from that answer (a month back, so the board's own
+    # sweep of undecided answers leaves it alone during the test)
+    ran = "2026-11-30T09:00:00Z"
+    handed = {"id": "mT5", "thread": "T5", "state": "answered", "at": ran, "answeredAt": ran, "text": "carry on",
+              "answer": "Handed over: the work so far is done.", "summary": "Handed over: the work so far is done."}
+    state = {"threads": threads, "messages": [handed], "permissions": [], "orchRounds": {"on": False}}
     (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
     with server(tmp_path) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
@@ -3317,13 +3326,22 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.goto("/")
         tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
-        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "waiting", "T4": "waiting", "T9": "need"}, tabs
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "waiting", "T4": "waiting", "T5": "waiting",
+                        "T9": "need"}, tabs
+        # T1 has no run of its own to decide from: the server refuses to decide it again
+        refused = page.request.post("/api/redecide", data=json.dumps({"threads": ["T1"]}),
+                                    headers={"Origin": url, "Content-Type": "application/json"})
+        assert refused.status == 409, refused.text()
         page.locator('[data-f="waiting"]').click()
-        expect(page.locator("#n-waiting")).to_have_text("4")
-        rows = {tid: page.locator(f'#rows [data-t="{tid}"]') for tid in ("T1", "T2", "T3", "T4")}
-        # handed to the orchestrator: continue, quietly, and "decide again" after it
+        expect(page.locator("#n-waiting")).to_have_text("5")
+        rows = {tid: page.locator(f'#rows [data-t="{tid}"]') for tid in ("T1", "T2", "T3", "T4", "T5")}
+        # handed to the orchestrator before any run: continue, quietly, and no "decide again", which the server refuses
         expect(rows["T1"].locator("[data-act-cont]")).to_have_count(1)
-        expect(rows["T1"].locator('[data-redecide="T1"]')).to_have_text("decide again")
+        expect(rows["T1"].locator("[data-redecide]")).to_have_count(0)
+        # handed over after its run: that run's one "continue" (its own button now), and "decide again" after it
+        expect(rows["T5"].locator(".acts button.act")).to_have_text(["continue"])
+        expect(rows["T5"].locator("[data-act-opt]")).to_have_count(1)
+        expect(rows["T5"].locator('[data-redecide="T5"]')).to_have_text("decide again")
         # snoozed with a question: the question and its buttons stay on the row
         expect(rows["T2"]).to_contain_text("Deploy to prod?")
         expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Deploy it", "Not now"])
@@ -3343,7 +3361,7 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
         cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         cards.add_init_script("localStorage.setItem('board.view', 'screens')")
         for tid, labels, ask in (("T1", ["continue"], ""), ("T2", ["Deploy it", "Not now"], "Deploy to prod?"),
-                                 ("T3", ["continue"], ""), ("T4", ["open the chat"], "")):
+                                 ("T3", ["continue"], ""), ("T4", ["open the chat"], ""), ("T5", ["continue"], "")):
             cards.goto(f"/#{tid}")
             card = cards.locator(f'.scr-scroll[data-tid="{tid}"]')
             expect(card).to_be_visible()
@@ -3366,7 +3384,8 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
     # merge queue) offers no option and no "decide again" there; a wait you may cut short keeps its buttons, a parked
     # thread also "decide again" (a question the orchestrator put to you does not: it is yours to answer), and you
     # can still write to every one of them
-    at, asked_at = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z"
+    # (the runs answered a month back: the board's own sweep of undecided answers leaves them alone during the test)
+    at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
     asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
              "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
     threads = {
@@ -3384,7 +3403,7 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
         thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
         if tid not in ("T8", "T9"):
             said = f"{thread['title']}: the work so far is done."
-            messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": at, "answeredAt": at,
+            messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
                              "text": "carry on", "answer": said, "summary": said})
     state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
     (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
@@ -3437,10 +3456,11 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
 @pytest.mark.parametrize("width", [1440, 390])
 def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
     # the server decides a parked thread again, never a question the orchestrator put to you, snoozed or not: that
-    # stays yours until you answer it, nor a thread on hold, even a snoozed one in "waiting". Row, open chat and card
-    # offer "decide again" only where the server takes it, the question's own buttons answer it, and "decide again"
-    # on the parked thread is taken
-    at, asked_at = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z"
+    # stays yours until you answer it, nor a thread on hold, even a snoozed one in "waiting", one whose latest message
+    # is its review's verdict, or one that starts once another thread is done. Row, open chat and card offer "decide
+    # again" only where the server takes it, the question's own buttons answer it, and "decide again" on the parked
+    # thread is taken. (The runs answered a month back: the board's own sweep of undecided answers leaves them alone.)
+    at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
     asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
              "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
     threads = {
@@ -3450,13 +3470,22 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         "T3": dict(asked, title="Design"),
         "T4": {"title": "Paused export", "needs": "", "parked": {"note": "waits for the supplier", "on": "outside", "at": at},
                "hold": {"by": "user", "why": "later", "at": at}, "snoozeUntil": "2099-01-01T00:00:00Z"},
+        "T5": {"title": "Reviewed export", "needs": "", "parked": {"note": "waits for the supplier", "on": "outside", "at": at}},
+        "T6": {"title": "Docs after the design", "needs": "",
+               "parked": {"note": "waits for the design", "on": "outside", "at": at},
+               "startWhen": {"text": "T3 is done", "conds": [{"thread": "T3", "is": "done"}]}},
     }
     messages = []
     for tid, thread in threads.items():
         thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
         said = f"{thread['title']}: the work so far is done."
-        messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": at, "answeredAt": at,
+        messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
                          "text": "carry on", "answer": said, "summary": said})
+    # T5's latest message: its quality review's verdict, nothing to fix
+    verdict, verdict_at = "quality: nothing to fix.", "2026-11-30T10:00:00Z"
+    messages.append({"id": "mT5r", "thread": "T5", "state": "answered", "at": verdict_at, "answeredAt": verdict_at,
+                     "text": "quality review", "review": "quality", "reviewThread": "T9", "answer": verdict,
+                     "summary": verdict})
     state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
     (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
     labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
@@ -3466,30 +3495,41 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.goto("/")
-        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
-        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "need", "T4": "waiting"}, tabs
-        # the questions and the snoozed hold: the server refuses to decide them again, so no page may offer it
-        for tid in ("T2", "T3", "T4"):
+        listed = {tid: t for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        tabs = {tid: t["tab"] for tid, t in listed.items()}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "need", "T4": "waiting", "T5": "need",
+                        "T6": "waiting"}, tabs
+        # the server marks a thread whose latest message is a finished run of its own (not T5: its review's
+        # verdict), and none is picked to be decided again yet
+        assert {tid for tid, t in listed.items() if t.get("ownAnswerLast")} == {"T1", "T2", "T3", "T4", "T6"}, listed
+        assert not any(t.get("redeciding") for t in listed.values()), listed
+        # the questions, the snoozed hold, the review's verdict and the thread that starts once T3 is done: the
+        # server refuses to decide them again, so no page may offer it
+        for tid in ("T2", "T3", "T4", "T5", "T6"):
             refused = page.request.post("/api/redecide", data=json.dumps({"threads": [tid]}),
                                         headers={"Origin": url, "Content-Type": "application/json"})
             assert refused.status == 409, (tid, refused.text())
         rows = {tid: page.locator(f'#rows [data-t="{tid}"] .acts') for tid in threads}
         expect(rows["T3"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
         expect(rows["T3"].locator("[data-redecide]")).to_have_count(0)
+        expect(page.locator('#rows [data-t="T5"]')).to_be_visible()
+        expect(page.locator('#rows [data-t="T5"] [data-redecide]')).to_have_count(0)
         page.locator('[data-f="waiting"]').click()
         expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
         expect(rows["T2"].locator("[data-redecide]")).to_have_count(0)
         expect(rows["T4"]).to_be_visible()
         expect(rows["T4"].locator("[data-redecide]")).to_have_count(0)
+        expect(page.locator('#rows [data-t="T6"]')).to_be_visible()
+        expect(page.locator('#rows [data-t="T6"] [data-redecide]')).to_have_count(0)
         expect(rows["T1"].locator('[data-redecide="T1"]')).to_have_text("decide again")
         OUT.mkdir(parents=True, exist_ok=True)
-        for tid in ("T2", "T3", "T4", "T1"):
+        for tid in ("T2", "T3", "T4", "T5", "T6", "T1"):
             page.goto(f"/#{tid}")
             expect(page.locator(f'#conv [data-tid="{tid}"][data-mid="m{tid}"]')).to_contain_text("the work so far is done")
             buttons, again = page.locator("#conv .quick .button"), page.locator("#conv [data-redecide]")
             if tid == "T1":
                 expect(again).to_have_text(["decide again"])
-            elif tid == "T4":
+            elif tid in ("T4", "T5", "T6"):
                 expect(again).to_have_count(0)
             else:
                 assert buttons.evaluate_all(labels_of)[:2] == ["Ship it", "Hold off"], tid

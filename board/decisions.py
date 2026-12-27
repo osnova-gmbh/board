@@ -2376,8 +2376,8 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
             if (not last.get("review") or last.get("id") != review_msg_id
                     or last.get("reviewRevision", 0) != t.get("decisionRevision", 0)):
                 continue
-        elif last.get("review"):
-            continue
+        elif not status.own_answer(last):
+            continue                                 # a review's verdict: only its review decides the thread from it
         out.append((tid, last))
     return out
 

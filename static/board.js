@@ -831,9 +831,11 @@
   const againBtn=id=>`<button class="again" data-redecide="${esc(id)}" title="ask the orchestrator to decide this thread again under your current rules">decide again</button>`;
   // the row's and the open chat's one rule, as the server's (decisions.waiting_threads): a board thread, nothing
   // running, no card open, in "needs you" or "waiting", not on hold (a snoozed hold sits in "waiting" too), not
-  // waiting to start, and no wait the board never skips (its review, Windows verification, a probe, the merge queue)
+  // waiting to start or for anything (another thread, a time), no wait the board never skips (its review, Windows
+  // verification, a probe, the merge queue), its latest message a finished run of its own (not a review's verdict) and
+  // not already picked to be decided again: those two the server marks (ownAnswerLast, redeciding)
   const redecidable=(t,perms,tab)=>canRedecide(t)&&t.driver==="board"&&!perms.length&&(tab==="need"||tab==="waiting")
-    &&!t.hold&&!t.held&&!t.startWhen&&!t.waitFor&&!waitFixed(t);
+    &&!t.hold&&!t.held&&!t.startWhen&&!t.waitFor&&!waitFixed(t)&&!!t.ownAnswerLast&&!t.redeciding;
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
   const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)||onHold(t)?3:2;
   function visibleThreads(){
