@@ -1706,7 +1706,7 @@ class H(BaseHTTPRequestHandler):
                     continue
                 queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
                 if queued_msg is not None:
-                    quota.lift_park(tid, t, queued_msg, "Run all")    # (work parked for a reset starts past it)
+                    quota.lift_park(tid, t, queued_msg, "Run all")    # (it starts past a spent pool, parked or not)
                 t.pop("snoozeUntil", None)
                 t.pop("limit", None)
                 t.pop("handoff", None)
@@ -2320,7 +2320,7 @@ class H(BaseHTTPRequestHandler):
                     return (503, {"error": "capacity_unavailable"})
                 store.state["messages"].append(msg)
                 if by == "user":
-                    quota.lift_park(tid, t, msg, "play key")   # the user's own click starts work parked for a reset
+                    quota.lift_park(tid, t, msg, "play key")   # the user's own click starts past a spent pool
             if self._relayed:
                 store.log_decision({"thread": tid, "decision": "continue", "source": by, "by": by, "via": self._relayed})
             runs.start_run(tid, msg)

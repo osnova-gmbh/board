@@ -8,6 +8,7 @@ board's own probes from a file the test rewrites as the simulated days pass, and
 the rate_limit_event lines of its runs. A thread's folder is a real git repository; the clock is simulated.
 Run:  python -I -m pytest tests/test_subscription_cycling_247.py
 """
+import itertools
 import json
 import os
 import pathlib
@@ -25,8 +26,8 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="cycling-247-"))
 os.environ["BOARD_DATA"] = str(TMP)
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import (agents, cloudoverflow, comeback, config, continuity, events, limits, ownbranches, quota, runs, runsettings,
-                   status, store, threads)
+from board import (agents, cloudoverflow, comeback, config, continuity, events, limits, ownbranches, quota, reviews, runs,
+                   runsettings, status, store, threads)
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "continuity" / "stand_in.py"
@@ -442,6 +443,96 @@ def test_the_reserve_closes_the_side_doors_and_a_review_on_the_supervisor_finish
         assert cloudoverflow.eligible("C1", on_codex_cloud)
 
 
+def test_a_short_window_about_to_reset_never_lifts_the_reserve_while_the_weekly_window_resets_later(board):
+    """Work on the supervisor's short window spends its weekly window too: the reserve gives way only on the
+    account-wide burnSoon, when every window resets soon with a quarter of the most used one left."""
+    board.round()
+    now = board.clock.now
+
+    def reading(window, used, resets):
+        quota.see("claude", {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "rateLimitType": window, "utilization": used, "resetsAt": int(resets)}})
+
+    reading("five_hour", 0.72, now + HOUR)                  # at the 70 % reserve, 28 % left, resetting within the hour
+    reading("seven_day", 0.60, now + 6 * 86400)             # below the reserve, resetting in six days
+    assert not quota.view()["accounts"]["claude"]["burnSoon"]
+    assert quota.reserved("claude")
+    assert quota.build_rank("claude") == 3.5 and quota.prefer(["claude", "antigravity"]) == ["antigravity"]
+    reading("seven_day", 0.60, now + 2 * HOUR)              # both windows reset soon: the spare allowance would expire
+    assert quota.view()["accounts"]["claude"]["burnSoon"]
+    assert not quota.reserved("claude")
+    reading("five_hour", 0.80, now + HOUR)                  # (less than a quarter left: nothing worth spending)
+    assert not quota.view()["accounts"]["claude"]["burnSoon"] and quota.reserved("claude")
+
+
+def test_a_hand_over_skips_an_engine_whose_stale_red_reading_still_holds(board):
+    """With pool cycling a stale Red reading keeps an engine out of the build pool until its reset. A Red hand-over
+    judges the successor the same way: it goes to the Green engine, not to the one whose last reading was Red."""
+    board.settings(**{**CYCLING, "supervisor_reserve_pct": 0})
+    board.supervisor_run_reports(0.93)                      # Claude Red, read by the orchestrator's run ...
+    board.clock.now += 40 * 60                              # ... 40 minutes ago (stale), its reset days away
+    board.codex(91, CODEX_RESET)
+    board.agy(30)
+    board.round()
+    assert quota.build_pool() == {"codex": 2, "claude": 2, "antigravity": 0}
+    assert quota.level("claude", hold=True) == "yellow"     # (on its own the stale Claude reading says only Yellow)
+    assert quota.route("codex") == "antigravity"
+    red_repo = repo(board.tmp)
+    store.state["threads"]["T7"] = {"id": "T7", "title": "schema", "engine": "codex", "status": "working",
+                                    "run": "idle", "cwd": str(red_repo)}
+    store.state["messages"].append({"id": "t7-done", "thread": "T7", "state": "answered", "principal": "board",
+                                    "text": "Build the schema.", "answer": "Built half.", "at": store.now()})
+    ownbranches.record("T7", "git checkout -b work")
+    with store.lock:
+        assert quota.red_handover("T7", thread("T7"), "t7-done") == "antigravity"
+    assert thread("T7")["engine"] == "antigravity" and thread("T7")["failovers"][-1]["wip"]
+    assert [d["to"] for d in decisions("red-handover") if d["thread"] == "T7"] == ["antigravity"]
+
+
+def test_a_review_never_goes_to_the_supervisor_kept_for_supervision_unless_the_fallback_allows_it(board, monkeypatch):
+    """The only reviewer left is the supervisor past its reserve: without supervisor_allow_work_fallback no review
+    starts on it (the request is answered, nothing is created); with the fallback it takes the review as a last
+    resort, and a reviewer that is not reserved takes it first."""
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "review": ["claude"]}})
+    board.supervisor_run_reports(0.72)
+    board.round()
+    work = repo(board.tmp)
+    store.state["threads"]["T1"] = {"id": "T1", "title": "api", "engine": "codex", "status": "working", "run": "idle",
+                                    "cwd": str(work), "decisionRevision": 0}
+    made = []
+
+    def new_thread(*a, **kw):
+        on_created = kw.pop("on_created", None)
+        rtid = f"R{len(made) + 1}"
+        made.append(kw)
+        store.state["threads"][rtid] = {"id": rtid, "kind": "review", "reviewOf": "T1", "cwd": str(work), **kw}
+        if on_created:
+            on_created(rtid)
+        return rtid
+
+    monkeypatch.setattr(threads, "new_thread", new_thread)
+
+    def ask(n):
+        msg = {"id": f"rq{n}", "thread": "T1", "text": "Independent quality review", "state": "queued",
+               "review": "quality", "at": store.now()}
+        store.state["messages"].append(msg)
+        return msg, reviews.spawn_review("T1", msg, "quality")
+
+    assert quota.prefer(["claude"]) == [] and reviews.review_candidates("codex") == []
+    assert reviews.reviewer_engine(thread("T1")) == ""
+    msg, child = ask(1)
+    assert child == "" and made == [] and msg["state"] == "answered"
+    assert msg["answer"].startswith("No quality review started: no reviewer can take it now")
+    assert decisions("review-not-started")[-1]["thread"] == "T1"
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "review": ["claude", "codex"]}})
+    assert reviews.reviewer_engine(thread("T1")) == "codex"             # another reviewer is ready: it takes it
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "review": ["claude"]},
+                      "supervisor_allow_work_fallback": True})
+    assert quota.prefer(["claude"]) == ["claude"]
+    msg, child = ask(2)
+    assert child == "R1" and made[-1]["engine"] == "claude"
+
+
 def test_an_outage_cleared_by_the_comeback_probe_wakes_parked_work(board, monkeypatch):
     """The fixture-agent engine's real one-shot answers comeback's probe; parked work goes on on it at once."""
     monkeypatch.setenv("BOARD_FIXTURE_AGENT", "1")
@@ -491,6 +582,17 @@ def test_only_board_work_parks_and_turning_cycling_off_releases_it(board):
     assert not quota.hold_for_reset(tid, first_message(tid))
     assert quota.hold_for_reset(tid, first_message(tid))   # a later start by the board parks it again
     assert decisions("quota-reset-park-lifted")[-1]["reason"].startswith("the user's Run all starts the message")
+    # the play key on a thread that is not parked: its continue starts past the spent pool as well (a user's click)
+    with store.lock:
+        quota._unpark(thread(tid))
+    go = {"id": "k1", "thread": tid, "state": "queued", "principal": "board", "auto": True, "text": "continue",
+          "at": store.now()}
+    store.state["messages"].append(go)
+    with store.lock:
+        quota.lift_park(tid, thread(tid), go, "play key")
+    assert not quota.hold_for_reset(tid, go)
+    go["state"] = "answered"
+    assert quota.hold_for_reset(tid, first_message(tid))   # the board's own message waits for a reset again
     # its rest's mark taken off (another message of the thread went on): it still counts as parked for its wake
     with store.lock:
         thread(tid).pop("limit")
@@ -584,46 +686,100 @@ def test_a_parked_thread_none_of_whose_engines_can_run_here_waits_for_its_rest_t
         f"codex reset (Green): woke 1 parked work thread, nothing for the user to do; on codex: {other}"]
 
 
-def test_a_woken_thread_keeps_its_cloud_session_on_a_red_provider_and_an_engine_somebody_chose(board):
-    """A cloud session is never dropped on a provider that is only Red: it starts there and hands over at the turn
-    boundary with its work pushed. A local thread moves to the greenest engine, unless somebody moved it meanwhile."""
+def test_parked_cloud_work_goes_to_the_provider_that_reset_its_session_pushing_its_work_first(board, monkeypatch):
+    """Cloud work parked on the supervisor's provider (kept for supervision) while Codex was Red. Codex resets: the
+    thread that never started gets a fresh session on Codex at once; the one with a session first pushes its work in
+    one turn on its old provider, and its parked message starts on Codex once origin holds that commit. Neither
+    spends the supervisor's reserve on its build turn."""
+    monkeypatch.setattr(quota.cloud, "available_providers", lambda: frozenset({"claude", "codex"}))
+    monkeypatch.setattr(quota.cloud, "available", lambda e: e in ("claude", "codex"))
     board.codex(91, CODEX_RESET)
-    board.agy(30)
+    board.agy(95)
+    board.supervisor_run_reports(0.72)
     board.round()
-    settings, now = continuity.settings(), board.clock.now
-    pool = quota.build_pool(check_caps=False)
-    assert pool == {"codex": 2, "claude": 0, "antigravity": 0}
-    park = {"on": "quota-reset", "onEngine": "codex"}
-    on_cloud = {"cloud": True, "cloudProvider": "codex", "engine": "codex", "parked": park}
+    work = repo(board.tmp)
+    asked = {}
+    for tid, extra in (("C1", {}), ("C2", {"cloudSid": "session-2", "branch": "feature/c2"})):
+        store.state["threads"][tid] = {"id": tid, "title": tid, "engine": "claude", "cloud": True,
+                                       "cloudProvider": "claude", "status": "working", "run": "idle",
+                                       "cwd": str(work), **extra}
+        asked[tid] = {"id": f"{tid.lower()}-go", "thread": tid, "state": "queued", "principal": "board",
+                      "text": "Build the next part.", "at": store.now()}
+        store.state["messages"].append(asked[tid])
+    store.state["messages"].insert(0, {"id": "c2-done", "thread": "C2", "state": "answered", "principal": "board",
+                                       "text": "Build the first part.", "answer": "Built it.", "at": store.now()})
+    ownbranches.record("C2", "git checkout -b feature/c2")
+    for tid in ("C1", "C2"):
+        board.start(tid, asked[tid])
+        assert thread(tid)["parked"]["on"] == "quota-reset" and asked[tid]["state"] == "queued"
+    assert board.launched == []
+    board.clock.now = CODEX_RESET + 60                       # Codex resets: its probe reads Green
+    board.codex(3, CODEX_RESET + 7 * 86400)
+    board.round()
+    # the fresh one runs on Codex; the one with a session runs only its push turn on Claude
+    assert board.launched == [("C1", "codex"), ("C2", "claude")]
+    assert thread("C1")["cloudProvider"] == "codex" and "handoverNote" not in thread("C1")
+    pending = thread("C2")["redHandover"]
+    assert (pending["from"], pending["to"], pending["why"], pending["pool"]) == (
+        "claude", "codex", quota.RESERVE_WHY, True)
+    push = next(m for m in store.state["messages"] if m["id"] == pending["msg"])
+    assert push["redHandover"] and "git push origin HEAD:feature/c2" in push["text"]
+    assert asked["C2"]["state"] == "queued" and "quotaPass" not in asked["C2"]
+    assert [line for line in orch_lines() if "woke" in line] == [
+        "codex reset (Green): woke 2 parked work threads, nothing for the user to do; on codex: C1, C2"]
+    # the push turn ended and origin holds its commit: the thread leaves the session; its parked message runs on Codex
+    proof = {"sha": "a" * 40, "subject": quota.WIP_SUBJECT.format(new="codex"), "token": pending["token"],
+             "note": "done: the first part; next: the second", "branch": pending["branch"]}
     with store.lock:
-        assert quota._wake_target(on_cloud, pool, now, settings) == "codex"
-        assert quota._wake_target({"engine": "codex", "parked": park}, pool, now, settings) == "claude"
-        moved = {"engine": "codex", "parked": {"on": "quota-reset", "onEngine": "claude"}}   # moved to codex meanwhile
-        assert quota._wake_target(moved, pool, now, settings) == "codex"                       # (not the greenest)
-        continuity.mark_out({"engine": "codex", "kind": "limit", "until": continuity._stamp(now + 86400),
-                             "when": "tomorrow"})
-        assert quota._wake_target(on_cloud, quota.build_pool(check_caps=False), now, settings) == "claude"
+        assert quota.red_handover("C2", thread("C2"), push["id"], available_cloud=frozenset({"claude", "codex"}),
+                                  wip_proof=proof) == "codex"
+    assert thread("C2")["cloudProvider"] == "codex" and thread("C2")["movedFrom"]["kind"] == "reserve"
+    assert "feature/c2 is at aaaaaaaaaaaa" in thread("C2")["handoverNote"]
+    board.start("C2", asked["C2"])
+    assert board.launched[-1] == ("C2", "codex") and asked["C2"]["state"] == "answered"
+    # a session on a provider that takes build work again goes on there; a local thread moves to the greenest engine,
+    # unless somebody moved it meanwhile
+    settings, now = continuity.settings(), board.clock.now
+    pool = {"codex": 0, "claude": 3.5, "antigravity": 2}
+    with store.lock:
+        on_yellow = {"cloud": True, "cloudProvider": "codex", "engine": "codex", "cloudSid": "s",
+                     "parked": {"on": "quota-reset", "onEngine": "codex"}}
+        assert quota._wake_target(on_yellow, {"codex": 1, "claude": 0}, now, settings) == "codex"
+        local = {"engine": "antigravity", "parked": {"on": "quota-reset", "onEngine": "antigravity"}}
+        assert quota._wake_target(local, pool, now, settings) == "codex"
+        moved = {"engine": "antigravity", "parked": {"on": "quota-reset", "onEngine": "claude"}}
+        assert quota._wake_target(moved, pool, now, settings) == "antigravity"
 
 
-def test_the_rests_own_timer_moves_the_thread_when_no_wake_came(board):
+def test_the_rests_own_timer_wakes_every_parked_thread_with_one_line_when_no_wake_came(board):
+    """Antigravity reset (its own run said so) and no wake ran before the first parked thread's rest timer: that
+    timer runs the wake itself, for every parked thread at once, and the orchestrator hears one reset line."""
     board.codex(91, CODEX_RESET)
     board.agy(95)
     board.supervisor_run_reports(0.95)
     board.round()
     tid = board.new_work("late", "codex")
+    other = board.new_work("later", "antigravity")
     store.state["messages"].insert(0, {"id": "done-1", "thread": tid, "state": "answered", "principal": "board",
                                        "text": "Build the first half.", "answer": "Built it.", "at": store.now()})
     until = thread(tid)["limit"]["until"]
-    with store.lock:                                        # Antigravity reset (its own run said so), no wake ran
+    assert thread(other)["limit"]["until"] == until
+    with store.lock:
         quota.record("antigravity", [{"window": "weekly", "used": 10, "resets": 0}], "stream")
         store.state["threads"][tid]["limit"]["until"] = store.now()
     assert until > store.now()
-    limits.resume_due()
-    assert board.launched == [(tid, "antigravity")]
-    assert thread(tid)["engine"] == "antigravity" and not thread(tid).get("parked")
-    assert [(d["from"], d["to"]) for d in decisions("quota-reset-wake") if d["thread"] == tid] == [("codex", "antigravity")]
+    limits.resume_due()                                     # only the first thread's timer ran out
+    assert sorted(board.launched) == sorted([(tid, "antigravity"), (other, "antigravity")])
+    assert all(first_message(x)["state"] == "answered" for x in (tid, other))
+    assert thread(tid)["engine"] == "antigravity" and not thread(tid).get("parked") and not thread(other).get("parked")
+    assert [(d["thread"], d["from"], d["to"]) for d in decisions("quota-reset-wake")] == [
+        (tid, "codex", "antigravity"), (other, "antigravity", "antigravity")]
     assert ("codex ended at its usage limit (every build subscription was near its limit)"
             in thread(tid)["handoverNote"])                  # (it worked before: the next engine gets a hand-over)
+    woke = [line for line in orch_lines() if "woke" in line]
+    assert woke == [f"antigravity reset (Green): woke 2 parked work threads, nothing for the user to do; on "
+                    f"antigravity: {tid}, {other}"]
+    assert quota.wake_parked_work() == [] and [line for line in orch_lines() if "woke" in line] == woke
 
 
 def test_the_queue_sweep_leaves_a_parked_thread_to_its_wake_when_its_rest_mark_comes_off(board, monkeypatch):
@@ -702,24 +858,20 @@ def _free_port() -> int:
 class LiveBoard:
     """A real server.py on a scratch board whose only build engine is the fixture agent; its runs report 93 % used."""
 
-    def __init__(self, tmp: pathlib.Path):
+    def __init__(self, tmp: pathlib.Path, **settings):
         self.tmp, self.data, self.work = tmp, tmp / "data", tmp / "work"
         self.data.mkdir()
         self.work.mkdir()
         claude = make_cli(tmp, "claude", "raise SystemExit(1)\n")      # a real program the supervisor names; never run
-        corpus = tmp / "corpus.json"
-        corpus.write_text(json.dumps([{"turns": [{
-            "response": "Did the first part.\n\nGOAL REACHED: no",
-            "events": [{"type": "rate_limit_event", "rate_limit_info": {
-                "status": "allowed_warning", "rateLimitType": "five_hour", "utilization": 0.93,
-                "resetsAt": int(time.time() + 3 * HOUR)}}]}]}]), encoding="utf-8")
+        self.corpus = corpus = tmp / "corpus.json"
+        self.reports(0.93, time.time() + 3 * HOUR)
         self.settings = self.data / "board-settings.json"
         self.settings.write_text(json.dumps({
             "agents": "fixture-agent", "default_where": "local", "self_update": {"mode": "off"}, "review_gate": False,
             "fixture_agent": {"enabled": True, "decider_mode": "stub", "decision": "ask-user"},
             "continuity": {"enabled": True, "order": {"work": ["fixture-agent"]}, "yellow": 75, "red": 90,
                            "pool_cycling": True, "supervisor_reserve_pct": 70, "supervisor_engine": "claude",
-                           "quota_probes": False}}), encoding="utf-8")
+                           "quota_probes": False}, **settings}), encoding="utf-8")
         auth = self.data / "authority.md"
         auth.write_text((pathlib.Path(__file__).resolve().parent.parent / "authority.example.md").read_text(encoding="utf-8"),
                         encoding="utf-8")
@@ -732,6 +884,26 @@ class LiveBoard:
                          "BOARD_FIXTURE_CORPUS": str(corpus), "BOARD_CLAUDE": claude})
         self.log = open(tmp / "server.log", "w", encoding="utf-8")
         self.start()
+
+    def reports(self, utilization, resets):
+        """What the subscription's next runs read in their stream: the usage of its five-hour window."""
+        self.corpus.write_text(json.dumps([{"turns": [{
+            "response": "Did the next part.\n\nGOAL REACHED: no",
+            "events": [{"type": "rate_limit_event", "rate_limit_info": {
+                "status": "allowed_warning" if utilization >= 0.75 else "allowed", "rateLimitType": "five_hour",
+                "utilization": utilization, "resetsAt": int(resets)}}]}]}]), encoding="utf-8")
+
+    def orch_lines(self):
+        """The lines the orchestrator was told or is about to be told, as the board's SQLite store holds them."""
+        import sqlite3
+        con = sqlite3.connect(f"file:{self.data / 'board.db'}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value_json FROM kv WHERE key = 'state:orchEvents'").fetchone()
+        finally:
+            con.close()
+        box = json.loads(row[0]) if row else {}
+        return [str(e.get("line") or "") for key in ("pending", "sent") for e in box.get(key) or []
+                if isinstance(e, dict)]
 
     def start(self):
         here = pathlib.Path(__file__).resolve().parent.parent
@@ -902,3 +1074,60 @@ def test_a_live_board_parks_new_work_on_a_spent_pool_reports_it_and_releases_it(
     assert again in [d["thread"] for d in live.decisions("quota-reset-wake")]
     live.until(lambda: all(m["state"] == "answered" for m in live.messages(played)))   # (released with it)
     assert live.get("/api/quota")[1]["parkedWorkCount"] == 0
+
+
+def test_a_live_reset_reading_wakes_every_parked_thread_through_one_run_slot_with_one_line(tmp_path):
+    """A real board with one local run slot: the subscription's runs read 93 % (Red at 90 %), so three new work
+    threads park. Then it resets: the run the user starts on the first thread (its play key, which never parks) reads
+    5 % in its stream. Thresholds stay as
+    they are and the board's own start path runs everything: the next round wakes all three, they start one at a time
+    through the one slot, the queue drains, and the orchestrator hears one Green reset line."""
+    live = LiveBoard(tmp_path, local_runs_max=1)
+    try:
+        first = live.new_thread("first part")
+        live.until(lambda: live.get("/api/quota")[1]["accounts"].get("fixture-agent", {}).get("level") == "red")
+        live.until(lambda: [m for m in live.messages(first) if m["state"] == "answered"])
+        parked = [live.new_thread(f"part {n}") for n in (1, 2, 3)]
+        state = live.get("/api/state")[1]["threads"]
+        assert all(state[tid]["parked"]["on"] == "quota-reset" for tid in parked), [state[t] for t in parked]
+        assert all([m["state"] for m in live.messages(tid)] == ["queued"] for tid in parked)
+        q = live.get("/api/quota")[1]
+        assert (q["poolExhausted"], q["parkedWorkCount"], q["red"]) == (True, 3, 90)
+        live.reports(0.05, time.time() + 5 * HOUR)         # the subscription reset: its next reading is Green
+        code, went = live.post("/api/continue", {"thread": first})    # the user's play key on the first thread
+        assert code == 200, went
+        live.until(lambda: live.get("/api/quota")[1]["accounts"]["fixture-agent"]["level"] == "green")
+        live.until(lambda: all(m["state"] == "answered" for tid in parked for m in live.messages(tid)), seconds=120)
+        live.until(lambda: all(m["state"] == "answered" for m in live.messages(first)))
+        q = live.get("/api/quota")[1]
+        assert (q["poolExhausted"], q["parkedWorkCount"], q["red"]) == (False, 0, 90)
+        state = live.get("/api/state")[1]["threads"]
+        assert all(state[tid]["engine"] == "fixture-agent" and not state[tid].get("parked") for tid in parked)
+        assert sorted(d["thread"] for d in live.decisions("quota-reset-wake")) == sorted(parked)
+        everyone = [first, *parked]
+
+        def drained():
+            """Every message of these threads answered (the board's own follow-ups included) and none running."""
+            got = {tid: live.messages(tid) for tid in everyone}
+            running = [tid for tid, t in live.get("/api/state")[1]["threads"].items() if tid in everyone
+                       and t.get("run") == "running"]
+            return got if not running and all(m["state"] == "answered" for ms in got.values() for m in ms) else None
+
+        live.until(drained, seconds=120)
+        time.sleep(8)                                      # (still drained a round later: nothing left queued)
+        runs_of = live.until(drained)
+        # each parked message ran once, after the reset, and every run of these threads answered exactly one message
+        assert all(runs_of[tid][0]["text"] == f"Build part {n}." for n, tid in enumerate(parked, 1))
+        launches = {tid: len(list((live.data / "logs").glob(f"{tid}-*.jsonl"))) for tid in everyone}
+        assert launches == {tid: len(runs_of[tid]) for tid in everyone}, (launches, runs_of)
+        assert all(runs_of[tid][0]["startedAt"] >= runs_of[first][1]["startedAt"] for tid in parked)
+        # one run slot: the woken threads waited for it, and no two runs of these threads overlapped
+        assert len({d["thread"] for d in live.decisions("slot-wait")} & set(parked)) >= 2
+        spans = sorted((m["startedAt"], m["answeredAt"]) for ms in runs_of.values() for m in ms)
+        assert all(a[1] <= b[0] for a, b in itertools.pairwise(spans)), spans
+        woke = [line for line in live.orch_lines() if "woke" in line]
+        assert len(woke) == 1 and woke[0].startswith(
+            "fixture-agent reset (Green): woke 3 parked work threads, nothing for the user to do; on fixture-agent: "), woke
+        assert all(tid in woke[0] for tid in parked)
+    finally:
+        live.stop()
