@@ -240,7 +240,8 @@ class StartingAgy(unittest.TestCase):
         ):
             ro_args, ro_perms = perms(ro_thread, review=review)
             self.assertEqual(ro_args[ro_args.index("--mode") + 1], "plan")
-            self.assertEqual(ro_perms, {"allow": [], "deny": []})
+            self.assertEqual(ro_perms, {"allow": [], "deny": list(antigravity.READ_ONLY_DENY_ACTIONS)})
+            self.assertNotIn("--disable-slash-commands", ro_args)     # agy ignores --mode plan beside it
 
         # pi_gate.py / policy_hook remains the policy gate: gh pr merge still requires board approval.
         res = policy_hook.decide({
