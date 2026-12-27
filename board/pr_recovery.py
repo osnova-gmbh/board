@@ -77,7 +77,7 @@ def reconcile(row, now):
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,mergeCommit,mergedAt,url"], timeout=12)
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt,closedAt,mergeCommit,mergedAt,url"], timeout=12)
     if not isinstance(info, dict):
         return
     from . import measurements
@@ -103,7 +103,7 @@ def reconcile(row, now):
                 status.bind_pr(
                     live, repo, pr,
                     branch=row["branch"], head=head_sha, state=pr_state,
-                    merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True,
+                    merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True, pr_times=info,
                 )
                 retries.reset(live, scope)
                 tq = live.get("trunkQueue")
@@ -145,7 +145,7 @@ def reconcile(row, now):
             status.bind_pr(
                 live, repo, pr,
                 branch=row["branch"], head=head, state="OPEN",
-                url=str(info.get("url") or ""), verified=True,
+                url=str(info.get("url") or ""), verified=True, pr_times=info,
             )
     ci = reviewgate.ci_of(policy.latest_checks(info.get("statusCheckRollup")))
     reason = ("merge conflict" if info.get("mergeable") == "CONFLICTING" or info.get("mergeStateStatus") == "DIRTY" else

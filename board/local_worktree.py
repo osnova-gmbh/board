@@ -216,7 +216,10 @@ def answer(tid: str, text: str) -> bool:
             t["options"], t["needs"] = [], ""
             msg["state"] = "pending"
         elif text == STOP:
+            from . import status
+
             t.pop("localWorktreePending", None)
+            status.close_lifecycle(t, rejected=True)
             t["status"], t["options"], t["needs"] = "done", [], ""
             if msg:
                 msg["state"] = "deleted"

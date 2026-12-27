@@ -22,7 +22,7 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))  # started with -I: the board's folder, above board/runners/
 from board.engines.base import json_line, kill_child_tree
 # Importing delivery loads the server store and takes a SQLite write lock before submission.
-from board import cloudturns
+from board import cloudturns, fence
 
 PROVIDER = "codex"
 
@@ -90,6 +90,8 @@ def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not isinstance(event, dict):
         return None
+    if event.get("type") == "board.cloud":
+        return None  # only thread.started can establish a native session
     if event.get("type") in ("error", "turn.failed"):
         error = event.get("error") or event.get("message") or "Codex cloud request failed"
         reason = error.get("message") if isinstance(error, dict) else error
@@ -118,17 +120,81 @@ def _lines(stream: Any, lines: queue.Queue[str | None]) -> None:
         lines.put(None)
 
 
-def _interrupt(child: subprocess.Popen[str]) -> None:
+def _interrupt(child: subprocess.Popen[str], grace: float = 3) -> None:
     if child.poll() is not None:
         return
     if sys.platform != "win32":
         try:
             os.killpg(child.pid, signal.SIGINT)
-            child.wait(timeout=3)
+            child.wait(timeout=grace)
         except (OSError, subprocess.TimeoutExpired):
             pass
     kill_child_tree(child)
     child.wait(timeout=5)
+
+
+def _interaction(event: dict[str, Any], session: str, turn: str) -> str | None:
+    """Only native control events are authoritative. Never search chat, commands or tool output."""
+    kind = event.get("type")
+    data = event
+    if kind is None:
+        params = event.get("params")
+        if not isinstance(params, dict):
+            return None
+        data = params
+        kind = event.get("method")
+    if kind in ("thread.status.changed", "turn.updated", "thread/status/changed"):
+        status = data.get("status")
+        if not isinstance(status, dict) or status.get("type") != "active":
+            return None
+        flags = status.get("activeFlags")
+        if not isinstance(flags, list) or not any(f in ("waitingOnApproval", "waitingOnUserInput") for f in flags):
+            return None
+    elif kind not in ("input_required", "waiting_for_user", "approval_request", "turn.paused",
+                      "request_user_input", "approval_required", "confirmation_required",
+                      "item/tool/requestUserInput", "item/commandExecution/requestApproval",
+                      "item/fileChange/requestApproval", "item/permissions/requestApproval"):
+        return None
+    for obj in (event, data):
+        if any(obj[key] != session for key in ("thread_id", "threadId", "session", "thread") if key in obj):
+            return None
+        if turn and any(obj[key] != turn for key in ("turn_id", "turnId") if key in obj):
+            return None
+    question = data.get("question") or data.get("prompt") or data.get("message") or data.get("reason")
+    questions = data.get("questions")
+    if not question and isinstance(questions, list):
+        question = " ".join(q["question"] for q in questions if isinstance(q, dict) and isinstance(q.get("question"), str))
+    if not isinstance(question, str):
+        return ""
+    text = fence.clean(question[:2000], fence.new_marker())
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:500]
+
+
+def _pause(request: pathlib.Path | None, cfg: dict[str, Any], session: str, question: str) -> int:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+        raise ValueError("invalid cloud thread identity")
+    if request is not None:
+        run_id = str(cfg["run"])
+        # A board.db write lock (Board saving) is retried as the claim is; a mismatch is never retried.
+        for attempt in range(4):
+            try:
+                released = cloudturns.release_guard(cfg["thread"], run_id, state="paused", reason="interactive-input",
+                                                    expected_run=run_id,
+                                                    expected_version=cloudturns.guard_version(request))
+                break
+            except OSError as exc:
+                if attempt == 3 or not _busy(exc):
+                    raise
+                emit({"type": "board.pause-wait", "attempt": attempt + 1})
+                time.sleep(0.25 * (attempt + 1))
+        if not released:
+            raise OSError("the paused cloud request no longer matches this run")
+    note = f"Codex Cloud paused. Open thread {session} in an interactive client to answer or approve the request."
+    if question:
+        note += " Question: " + question
+    emit({"type": "board.remote-request", "pending": False})
+    emit({"type": "result", "subtype": "cloud_input_required", "is_error": True, "result": note})
+    return 1
 
 
 def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, bool]:
@@ -137,6 +203,9 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     ended, reported_error = False, False
     stream_cfg = dict(cfg)
     resumed = bool(cfg.get("session"))
+    cfg["native_session"] = cfg.get("session") or ""
+    cfg["interaction"] = None
+    turn = ""
     cfg["native_event"] = False
     cfg["turn_submitted"] = False
     cfg["reported_errors"] = []
@@ -155,6 +224,18 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
         if event:
             cfg["native_event"] = True
             etype = event.get("type")
+            if etype == "turn.started":
+                turn = str(event.get("turn_id") or event.get("turnId") or event.get("id") or turn)
+            if not ended and not reported_error and cfg["native_session"]:
+                question = _interaction(event, cfg["native_session"], turn)
+                if question is not None:
+                    # A resumed session that already waits before this run's turn went out never got this message:
+                    # it is refused like an active turn, not retired as delivered.
+                    cfg["interaction" if cfg["turn_submitted"] or not resumed else "interaction_unsent"] = question
+                    # No interrupt: SIGINT could cancel the remote turn the user is asked to answer.
+                    kill_child_tree(child)
+                    child.wait(timeout=5)
+                    return False, False
             if etype in ("board.submitting", "board.submitted", "turn.started", "turn.completed"):
                 cfg["turn_submitted"] = True
             if etype == "turn.completed":
@@ -165,12 +246,14 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
                     event = {**event, "cumulative": True}
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
             if etype == "board.cloud":
-                stream_cfg["session"] = event["session"]
+                cfg["native_session"] = stream_cfg["session"] = event["session"]
                 cloudturns.receipt(path, session=event["session"])
             if etype in ("board.submitting", "board.submitted"):
                 if not stream_cfg.get("session") or stream_cfg["session"] != event.get("session"):
                     return False, True
                 field = "turn" if etype == "board.submitted" else "client_message"
+                if field == "turn":
+                    turn = str(event.get(field) or "")
                 cloudturns.receipt(path, **{field: event.get(field)})
                 continue
             if event.get("is_error"):
@@ -222,6 +305,8 @@ def run(cfg: dict[str, Any]) -> int:
     env = dict(os.environ, BOARD_NATIVE_RECEIPTS="1")
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
         env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
+    for key in ("RUST_BACKTRACE", "RUST_LIB_BACKTRACE"):
+        env.pop(key, None)               # keep the CLI's own diagnostic the last line of its error output
     error_file = pathlib.Path(cfg["stop_file"]).parent / "cloud-stderr.log"
     error_file.parent.mkdir(parents=True, exist_ok=True)
     with error_file.open("w", encoding="utf-8") as errors:
@@ -248,10 +333,27 @@ def run(cfg: dict[str, Any]) -> int:
     if pathlib.Path(cfg["stop_file"]).exists():
         return 0
     if result or not ended or reported_error:
-        reason = error_file.read_text(encoding="utf-8", errors="replace")[-1500:].strip()
+        session = cfg["native_session"]
+        stderr = error_file.read_text(encoding="utf-8", errors="replace")
+        diagnostic = (f"Cloud thread {session} is waiting for approval or user input. "
+                      "Open it in an interactive client to continue.")
+        # Only the CLI's own final error line counts (warnings may come before it); never a line quoted in output.
+        last = next((ln.strip() for ln in reversed(stderr.splitlines()) if ln.strip()), "")
+        waiting = bool(session) and not ended and not reported_error and (
+            cfg["interaction"] is not None or cfg.get("interaction_unsent") is not None
+            or (result == 1 and last in (diagnostic, "Error: " + diagnostic)))
+        unsent = waiting and bool(cfg.get("session")) and not cfg.get("turn_submitted")
+        if waiting and not unsent:
+            return _pause(request, cfg, session, cfg["interaction"] or "")
+        reason = stderr[-1500:].strip()
         if not ended and cfg.get("session") and not cfg.get("turn_submitted"):
-            if any(_is_active_turn_refusal(txt) for txt in (reason, *cfg.get("reported_errors", ()))):
+            if unsent or any(_is_active_turn_refusal(txt) for txt in (reason, *cfg.get("reported_errors", ()))):
                 cloudturns.receipt(request, status="refused-active")
+        if unsent:
+            emit({"type": "result", "is_error": True, "result": "the run ended with an error: "
+                  f"Codex Cloud thread {session} is waiting for approval or user input. Open it in an interactive "
+                  "client to answer; this message was not sent and waits for that turn to end."})
+            return 1
         match = cloudturns.CHECK.search(reason)
         if match:
             cloudturns.receipt(request, session=match[1], client_message=match[2])
