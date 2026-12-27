@@ -542,6 +542,8 @@ def check_cloud_observe(
             in_procs = tid in store.procs
         if in_procs or (t_snap is not None and t_snap.get("run") == "running"):
             continue
+        if t_snap and (t_snap.get("held") or (t_snap.get("hold") and t_snap.get("status") == "done")):
+            continue
         if t_snap is None or t_snap.get("status") == "done":
             pid, started = cloudturns._watcher_identity(record, t_snap or {}, run_id)
             if not cloudturns._watcher_alive(pid, started):
@@ -579,13 +581,13 @@ def check_cloud_observe(
                 or t.get("run") == "running"
                 or tid in store.procs
                 or t.get("status") == "done"
-                or t.get("hold")
+                or t.get("held")
             ):
                 continue
             needs = str(t.get("needs") or "")
             if tid in queued_tids:
                 queued_candidates.append(tid)
-            if t.get("observingCloud") or needs.startswith(_CLOUD_STALE_PREFIXES):
+            if t.get("cloudObservedPending") or t.get("observingCloud") or needs.startswith(_CLOUD_STALE_PREFIXES):
                 banner_candidates.append((tid, dict(t)))
 
     obs_exe = _resolve_observe_exe(exe)
@@ -594,6 +596,8 @@ def check_cloud_observe(
     if tids_to_probe and cloudobserve._busy.acquire(blocking=False):
         try:
             for tid in tids_to_probe:
+                if cloudobserve._finish_observed(tid):
+                    continue
                 if cloudturns.has_guard(tid):
                     if not obs_exe:
                         with store.lock:

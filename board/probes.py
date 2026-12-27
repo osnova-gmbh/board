@@ -45,7 +45,8 @@ PROBES_DIR = config.DATA / "probes"
 
 def open_probes(parent: str | None = None) -> list[str]:
     """Probe threads that haven't handed their result back yet (for one parent, or all)."""
-    return [k for k, v in store.state["threads"].items() if v.get("kind") == "probe" and not v.get("probeDone")
+    # A copy of the items: callers such as the decision prompt run without store.lock while threads come and go.
+    return [k for k, v in list(store.state["threads"].items()) if v.get("kind") == "probe" and not v.get("probeDone")
             and (parent is None or v.get("spawned_by") == parent)]
 
 
