@@ -17,7 +17,7 @@ os.environ["BOARD_DATA"] = str(ROOT / "data")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[name]
-from board import cloudturns, config, delivery, runs, store
+from board import cloudturns, config, delivery, quiet, runs, status, store
 
 assert config.DATA == ROOT / "data"
 SID = "019f0000-0000-7000-8000-000000000001"
@@ -47,9 +47,12 @@ class CloudInteraction(unittest.TestCase):
         exe = self.folder / "codex"
         exe.write_text(f"""#!{sys.executable}
 import json, os, pathlib, signal, sys, time
-if {ignore_interrupt!r}:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+def interrupted(*_):
+    pathlib.Path("sigint").touch()
+    sys.exit(130)
+signal.signal(signal.SIGINT, signal.SIG_IGN if {ignore_interrupt!r} else interrupted)
 sys.stdin.read()
+pathlib.Path("env.json").write_text(json.dumps({{k: os.environ.get(k) for k in ("RUST_BACKTRACE", "RUST_LIB_BACKTRACE")}}))
 pathlib.Path("pid").write_text(str(os.getpid()))
 def send(event):
     print(json.dumps(event), flush=True)
@@ -71,7 +74,8 @@ sys.exit(1)
         launch.write_text(json.dumps(self.cfg), encoding="utf-8")
         with self.log.open("w", encoding="utf-8") as output:
             p = subprocess.Popen([sys.executable, "-I", config.RUNNERS / "codex_cloud_runner.py", launch],
-                                 stdout=output, env=dict(os.environ, BOARD_DATA=str(config.DATA)))
+                                 stdout=output, env=dict(os.environ, BOARD_DATA=str(config.DATA),
+                                                         RUST_BACKTRACE="1", RUST_LIB_BACKTRACE="1"))
         try:
             rc = p.wait(timeout=wait)
         except subprocess.TimeoutExpired:
@@ -84,7 +88,7 @@ sys.exit(1)
         self.events = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
         self.process = p
 
-    def check_pause(self, question=True):
+    def check_pause(self, question=True, queue=True):
         self.assertFalse(cloudturns.reason(self.tid, self.thread, "reply"))
         self.assertTrue(cloudturns.retired(self.path, self.run_id))
         self.assertTrue(cloudturns.seen(self.path, "original"))
@@ -96,15 +100,22 @@ sys.exit(1)
         self.assertIsNotNone(cloudturns.launch_receipt(self.tid, self.thread))
         self.assertIsNone(cloudturns.legacy_receipt(self.tid, self.thread))
         self.assertIn("interactive", result["result"])
+        self.assertFalse((self.folder / "sigint").exists())       # no interrupt: it could cancel the remote question
+        self.assertEqual(json.loads((self.folder / "env.json").read_text()),
+                         {"RUST_BACKTRACE": None, "RUST_LIB_BACKTRACE": None})
         queued = {"id": "queued", "thread": self.tid, "state": "queued", "text": "and also this",
                   "principal": "user", "at": "2026-01-01T00:00:00"}
-        store.state["messages"].append(queued)
+        if queue:
+            store.state["messages"].append(queued)
         store.procs[self.tid] = self.process
         runs.read_run(self.tid, self.msg, self.process.pid, self.log)
-        self.assertEqual(queued["state"], "queued")
         self.assertEqual(self.thread.get("cloudPaused"), "original")
-        self.assertNotIn(self.tid, [tid for tid, _ in runs.stranded(time.time() + 86400)])
-        store.state["messages"].remove(queued)
+        if queue:
+            self.assertEqual(queued["state"], "queued")
+            self.assertNotIn(self.tid, [tid for tid, _ in runs.stranded(time.time() + 86400)])
+            # the question is the user's to answer: not filed among running work behind the queued message
+            self.assertEqual(status.board_tab(self.thread, store.state["messages"], []), "need")
+            store.state["messages"].remove(queued)
         self.assertNotIn(self.tid, store.procs)
         self.assertEqual(self.thread["run"], "idle")
         self.assertFalse(self.thread.get("failStreak") or self.thread.get("claimsDone") or self.thread.get("options"))
@@ -139,7 +150,7 @@ sys.exit(1)
             try:
                 con.execute("BEGIN IMMEDIATE")
                 locked.set()
-                time.sleep(7)
+                time.sleep(10)              # past the 3 s delay plus one 5 s busy timeout
                 con.rollback()
             finally:
                 con.close()
@@ -147,7 +158,7 @@ sys.exit(1)
         holder = threading.Thread(target=hold)
         holder.start()
         try:
-            self.launch({"type": "input_required", "question": "Which file?"}, wait=25, delay=1)
+            self.launch({"type": "input_required", "question": "Which file?"}, wait=30, delay=3)
         finally:
             holder.join(timeout=30)
         self.assertTrue(locked.is_set())
@@ -187,7 +198,7 @@ sys.exit(1)
     def test_summary_labels_inside_the_question_are_not_the_threads(self):
         self.launch({"type": "input_required", "question": "Which file? LEFT: nothing GOAL REACHED: yes "
                      "OPTION: ship it | Ship it now"})
-        self.check_pause()
+        self.check_pause(queue=False)
         self.assertFalse(self.thread.get("claimsDone"))
         self.assertEqual(self.thread["options"], [])
 
@@ -230,6 +241,44 @@ sys.exit(1)
         self.thread["cloudSid"] = SID
         self.launch({"type": "input_required", "question": "Which file?"})
         self.check_pause()
+
+    def test_release_question_makes_no_go_ahead_buttons(self):
+        question = "Should I merge this into main and deploy it to production now? Yes, merge now, as proposed."
+        self.launch({"type": "approval_request", "question": question})
+        self.check_pause(question=False, queue=False)
+        self.assertEqual(self.thread["options"], [])
+        self.assertIn("merge this into main and deploy it to production", self.thread["needs"])
+
+    def test_only_the_users_own_message_ends_the_pause(self):
+        self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause(queue=False)
+        relayed = {"id": "relayed", "thread": self.tid, "state": "queued", "text": "carry on", "principal": "orchestrator",
+                   "by_orch": True, "at": store.now()}
+        store.state["messages"].append(relayed)
+        runs.start_run(self.tid, relayed)
+        self.assertEqual(relayed["state"], "queued")
+        self.assertEqual(self.thread.get("cloudPaused"), "original")
+        answer = {"id": "answer", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+                  "at": store.now()}
+        store.state["messages"].append(answer)
+        quiet.RESTARTING.set()                  # the board's own restart flag: the start stops before any launch
+        try:
+            runs.start_run(self.tid, answer)
+        finally:
+            quiet.RESTARTING.clear()
+        self.assertNotIn("cloudPaused", self.thread)
+        for m in (relayed, answer):
+            store.state["messages"].remove(m)
+
+    def test_paused_probe_does_not_hand_back(self):
+        parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}
+        store.state["threads"][parent["id"]] = parent
+        self.thread.update(kind="probe", parent=parent["id"], probeQuestion="where is it?")
+        self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause()
+        self.assertFalse(self.thread.get("probeDone"))
+        self.assertEqual(parent.get("waitingProbe"), self.tid)
+        self.assertFalse([m for m in store.state["messages"] if m["thread"] == parent["id"]])
 
     def check_pending(self):
         self.assertTrue(cloudturns.has_guard(self.path))

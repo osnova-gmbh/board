@@ -551,7 +551,8 @@ def cloud_blocked(t: dict[str, Any]) -> bool:
 def runnable_states(t: dict[str, Any]) -> tuple[str, ...]:
     """Only count queued messages when the thread can actually start one."""
     if (t.get("status") == "done" or cloud_blocked(t)
-            or any(t.get(k) for k in ("startWhen", "waitFor", "hold", "held", "slotWait", "limit", "localWorktreePending"))):
+            or any(t.get(k) for k in ("startWhen", "waitFor", "hold", "held", "slotWait", "limit", "localWorktreePending",
+                                      "cloudPaused"))):
         return ("running", "steering", "intake")
     return ("running", "steering", "intake", "queued")
 
