@@ -348,9 +348,11 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
         "statusCheckRollup": [{"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"}],
     })
     m.emit_merge_and_allocations("osnova-gmbh/board", 10, thread="T1", commit="m10", merged_at=now - 2 * DAY)
-    # Mark hotfix horizon covered for PR #10 (>24h after merge)
-    m.emit_idempotent("merge", "osnova-gmbh/board#10", now - 2 * DAY, "GitHub",
-                      repo="osnova-gmbh/board", pr=10, thread="T1", allocationComplete=True, hotfixThrough=now - 0.5 * DAY)
+    # A refresh can cover the hotfix horizon within the same clock tick as the original observation.
+    m._pending.join()
+    rows = (json.loads(line) for line in quality.LEDGER.read_text(encoding="utf-8").splitlines())
+    merge = next(row for row in rows if row["metric"] == "merge" and row.get("pr") == 10)
+    m.append(quality.LEDGER, {**merge, "hotfixThrough": now - 0.5 * DAY})
     # PR #11 (T3, small=1) fails first pass, then passes on rerun -> firstPassGreenRate must stay 0 for #11!
     m.emit_pr_observation("osnova-gmbh/board", 11, thread="T3", info={
         "createdAt": _iso(now - 800), "headRefOid": "sha11",
