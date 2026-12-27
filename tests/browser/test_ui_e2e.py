@@ -3363,8 +3363,9 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
 @pytest.mark.parametrize("width", [1440, 390])
 def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width):
     # the open chat follows the row and the card: a thread the board itself holds (on its review, a probe or the
-    # merge queue) offers no option and no "decide again" there; a wait you may cut short keeps both, and you can
-    # still write to every one of them
+    # merge queue) offers no option and no "decide again" there; a wait you may cut short keeps its buttons, a parked
+    # thread also "decide again" (a question the orchestrator put to you does not: it is yours to answer), and you
+    # can still write to every one of them
     at, asked_at = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z"
     asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
              "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
@@ -3413,11 +3414,13 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
             if tid in held:
                 expect(buttons).to_have_count(0)
                 expect(again).to_have_count(0)
+            elif tid == "T1":
+                # parked with the orchestrator: the server decides it again
+                expect(page.locator('#conv [data-redecide="T1"]')).to_have_text("decide again")
             else:
-                expect(again).to_have_count(1)
-                expect(page.locator(f'#conv [data-redecide="{tid}"]')).to_have_text("decide again")
-                if tid == "T2":
-                    assert {"Ship it", "Hold off"} <= set(buttons.evaluate_all(labels_of)), tid
+                # the orchestrator's question waits for your answer: its buttons answer it, nothing decides it again
+                assert {"Ship it", "Hold off"} <= set(buttons.evaluate_all(labels_of)), tid
+                expect(again).to_have_count(0)
             expect(page.locator("#msg")).to_be_editable()
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
             page.screenshot(path=OUT / f"chat-held-wait-{tid}-{width}.png")
@@ -3428,6 +3431,90 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
             cards.goto(f"/#{tid}")
             expect(cards.locator(f'.scr-scroll[data-tid="{tid}"]')).to_be_visible()
             assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"], tid
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
+    # the server decides a parked thread again, never a question the orchestrator put to you, snoozed or not: that
+    # stays yours until you answer it, nor a thread on hold, even a snoozed one in "waiting". Row, open chat and card
+    # offer "decide again" only where the server takes it, the question's own buttons answer it, and "decide again"
+    # on the parked thread is taken
+    at, asked_at = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z"
+    asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
+             "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
+    threads = {
+        "T1": {"title": "Handed over", "needs": "", "handoff": {"at": at, "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": at}},
+        "T2": dict(asked, title="Release", snoozeUntil="2099-01-01T00:00:00Z"),
+        "T3": dict(asked, title="Design"),
+        "T4": {"title": "Paused export", "needs": "", "parked": {"note": "waits for the supplier", "on": "outside", "at": at},
+               "hold": {"by": "user", "why": "later", "at": at}, "snoozeUntil": "2099-01-01T00:00:00Z"},
+    }
+    messages = []
+    for tid, thread in threads.items():
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
+        said = f"{thread['title']}: the work so far is done."
+        messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": at, "answeredAt": at,
+                         "text": "carry on", "answer": said, "summary": said})
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "need", "T4": "waiting"}, tabs
+        # the questions and the snoozed hold: the server refuses to decide them again, so no page may offer it
+        for tid in ("T2", "T3", "T4"):
+            refused = page.request.post("/api/redecide", data=json.dumps({"threads": [tid]}),
+                                        headers={"Origin": url, "Content-Type": "application/json"})
+            assert refused.status == 409, (tid, refused.text())
+        rows = {tid: page.locator(f'#rows [data-t="{tid}"] .acts') for tid in threads}
+        expect(rows["T3"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
+        expect(rows["T3"].locator("[data-redecide]")).to_have_count(0)
+        page.locator('[data-f="waiting"]').click()
+        expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
+        expect(rows["T2"].locator("[data-redecide]")).to_have_count(0)
+        expect(rows["T4"]).to_be_visible()
+        expect(rows["T4"].locator("[data-redecide]")).to_have_count(0)
+        expect(rows["T1"].locator('[data-redecide="T1"]')).to_have_text("decide again")
+        OUT.mkdir(parents=True, exist_ok=True)
+        for tid in ("T2", "T3", "T4", "T1"):
+            page.goto(f"/#{tid}")
+            expect(page.locator(f'#conv [data-tid="{tid}"][data-mid="m{tid}"]')).to_contain_text("the work so far is done")
+            buttons, again = page.locator("#conv .quick .button"), page.locator("#conv [data-redecide]")
+            if tid == "T1":
+                expect(again).to_have_text(["decide again"])
+            elif tid == "T4":
+                expect(again).to_have_count(0)
+            else:
+                assert buttons.evaluate_all(labels_of)[:2] == ["Ship it", "Hold off"], tid
+                expect(buttons.nth(0)).to_be_enabled()
+                expect(buttons.nth(1)).to_be_enabled()
+                expect(again).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
+            page.screenshot(path=OUT / f"chat-decide-again-{tid}-{width}.png")
+        # "decide again" on the parked thread: the server takes it
+        with page.expect_response("**/api/redecide") as taken:
+            page.locator('#conv [data-redecide="T1"]').click()
+        assert taken.value.status == 200 and taken.value.json()["redeciding"] == ["T1"], taken.value.text()
+        # a question's own button answers it: the server takes it as the user's message
+        page.goto("/#T3")
+        expect(page.locator('#conv [data-tid="T3"][data-mid="mT3"]')).to_be_visible()
+        with page.expect_response("**/api/send") as sent:
+            page.locator('#conv .quick .button[data-i="0"]').click()
+        assert sent.value.status == 200 and sent.value.json()["ok"], sent.value.text()
+        # the snoozed question as a card: its buttons, and no "decide again"
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        cards.goto("/#T2")
+        expect(cards.locator('.scr-scroll[data-tid="T2"]')).to_be_visible()
+        assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["Ship it", "Hold off"]
+        expect(cards.locator("[data-redecide]")).to_have_count(0)
         browser.close()
 
 

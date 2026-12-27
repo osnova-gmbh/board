@@ -63,7 +63,7 @@ PRELUDE = "\n".join([
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("dt"), const("whenSuffix"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
     const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("cloudBlocked"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
-    const("orchAsked"), const("canRedecide"), const("againBtn"),
+    const("canRedecide"), const("againBtn"), const("redecidable"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
     const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
@@ -171,7 +171,7 @@ class WorkingTab(unittest.TestCase):
         note = "the orchestrator is deciding this…"
         self.assertEqual(self.tab({"id": "T14", "status": "need", "needs": note}), "working")
         self.assertTrue(run(f"console.log(JSON.stringify(deciding({json.dumps({'id': 'T14', 'needs': note})})));"))
-        self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
+        self.assertFalse(run("console.log(JSON.stringify(canRedecide({id:'T14',status:'need',needs:DECIDING_NOTE,"
                              "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
 
     def test_an_item_handed_to_the_orchestrator_is_waiting(self):
@@ -715,8 +715,9 @@ class BoardSentMessages(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class DecideAgain(unittest.TestCase):
-    """ "decide again" is offered where a thread rests on the orchestrator's own call: a waiting thread, and a thread
-    that is with the user because the orchestrator's latest decision was to ask them."""
+    """ "decide again" is offered where the server decides a thread again (decisions.waiting_threads): a parked thread
+    that rests on the orchestrator's own call. A question the orchestrator put to the user stays theirs until they
+    answer it (status.asks_user), so it is never offered there, snoozed or not."""
 
     WAITS: ClassVar[dict[str, Any]] = {"id": "T12", "status": "need", "parked": {"note": "waits for the supplier"}}
     ASKED: ClassVar[dict[str, Any]] = {"id": "T12", "status": "need", "needs": "Which design?",
@@ -731,11 +732,12 @@ class DecideAgain(unittest.TestCase):
     def test_a_waiting_thread_can_be_decided_again(self):
         self.assertTrue(self.can(self.WAITS))
 
-    def test_a_thread_the_orchestrator_passed_to_the_user_can_be_decided_again(self):
-        self.assertTrue(self.can(self.ASKED))
-        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T09:00:00Z")]))                      # the answer it decided on
-        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z", state="deleted")]))
-        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z", thread="T9")]))         # another thread's
+    def test_never_on_a_question_the_orchestrator_put_to_the_user(self):
+        # the server refuses it (status.asks_user): the question is the user's until they answer it, snoozed or not
+        for thread in (self.ASKED, dict(self.ASKED, snoozeUntil="2099-01-01T00:00:00Z")):
+            self.assertFalse(self.can(thread))
+            self.assertFalse(self.can(thread, [self.msg("2026-12-04T09:00:00Z")]))                     # the answer it decided on
+            self.assertFalse(self.can(thread, [self.msg("2026-12-04T11:00:00Z", thread="T9")]))        # another thread's
 
     def test_not_once_the_thread_moved_on_or_when_the_question_is_its_own(self):
         self.assertFalse(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z")]))                     # a newer message
@@ -771,25 +773,53 @@ class DecideAgain(unittest.TestCase):
 
     def test_nor_in_the_open_thread_while_the_board_holds_it(self):
         # the open chat follows the row: on its review, Windows verification, a probe or the merge queue it offers
-        # neither the question's buttons nor "decide again"; the same question without such a wait keeps both
-        asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": "2026-12-27T10:00:00Z"},
-                 "options": [{"label": "Ship it", "text": "Ship it now"}]}
+        # neither the thread's buttons nor "decide again"; the same parked thread without such a wait keeps both
+        parked = {"needs": "", "parked": {"note": "waits for the supplier"}, "options": [{"label": "Ship it", "text": "Ship it now"}]}
         answer = {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-12-27T09:00:00Z",
                   "answer": "Built it.", "summary": "Built it."}
         for wait in ({}, {"trunkQueue": {"state": "queued"}}, {"waitingReview": "T9"},
                      {"waitingWinVerify": {"branch": "f"}}, {"waitingProbe": "T8"}):
-            t = dict(asked, id="T1", status="need", driver="board", run="idle", **wait)
+            t = dict(parked, id="T1", status="need", driver="board", run="idle", **wait)
             got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[{json.dumps(answer)}]; S.permissions=[];"
                            "renderPanel(); const tab=tabOf(t), r=rowActs(t,[],tab), chat=$('conv').innerHTML;"
-                           "console.log(JSON.stringify([tab, canRedecide(t), r.acts.includes('data-act-opt'),"
+                           "console.log(JSON.stringify([tab, canRedecide(t), r.acts.includes('data-act-opt'), r.again!=='',"
                            " chat.includes('data-i=\"0\"'), chat.includes('data-redecide')]));")
-            want = ["waiting", True, False, False, False] if wait else ["need", True, True, True, True]
+            want = ["waiting", True, False, False, False, False] if wait else ["need", True, True, True, True, True]
             self.assertEqual(got, want, wait)
 
+    def test_the_row_and_the_open_thread_offer_it_where_the_server_accepts_it(self):
+        # one rule for both: a parked thread, snoozed or not, is decided again; a question the orchestrator put to the
+        # user (snoozed or not), a thread with a card open, one on hold (snoozed or not), one waiting to start and one
+        # another driver runs are not, as on the server. Every thread without a card open keeps its own buttons
+        parked = {"needs": "", "parked": {"note": "waits for the supplier"}, "options": [{"label": "Ship it", "text": "Ship it now"}]}
+        asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": "2026-12-27T10:00:00Z"},
+                 "options": [{"label": "Ship it", "text": "Ship it now"}]}
+        later, hold = {"snoozeUntil": "2099-01-01T00:00:00Z"}, {"hold": {"by": "user", "why": "later"}}
+        start = {"waitFor": {"text": "scheduled", "conds": [{"at": "2099-01-01T00:00:00Z"}]}}
+        card = [{"id": "p1", "thread": "T1", "state": "waiting", "tool": "Bash", "input": {"command": "ls"}}]
+        answer = {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-12-27T09:00:00Z",
+                  "answer": "Built it.", "summary": "Built it."}
+        cases = (("parked", parked, [], True), ("parked, snoozed", dict(parked, **later), [], True),
+                 ("asked", asked, [], False), ("asked, snoozed", dict(asked, **later), [], False),
+                 ("card open", parked, card, False), ("on hold", dict(parked, **hold), [], False),
+                 ("on hold, snoozed", dict(parked, **hold, **later), [], False),
+                 ("held, snoozed", dict(parked, held=True, **later), [], False),
+                 ("waiting to start", dict(parked, **start), [], False),
+                 ("another driver", dict(parked, driver="user"), [], False))
+        for name, fields, perms, offered in cases:
+            t = dict({"id": "T1", "status": "need", "driver": "board", "run": "idle"}, **fields)
+            got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[{json.dumps(answer)}]; S.permissions={json.dumps(perms)};"
+                           "renderPanel(); const r=rowActs(t,waitingPerms(t.id),tabOf(t)), chat=$('conv').innerHTML;"
+                           "console.log(JSON.stringify([r.again.includes('data-redecide'), chat.includes('data-redecide'),"
+                           " r.acts.includes('data-act-opt'), chat.includes('data-i=\"0\"')]));")
+            self.assertEqual(got[:2], [offered, offered], name)
+            if not perms:
+                self.assertEqual(got[2:], [True, True], name)          # the thread's own buttons, on the row and in the chat
+
     def test_it_is_on_the_waiting_row_and_in_the_open_thread(self):
-        self.assertIn('const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";', PAGE)
+        self.assertIn('return {acts,again:redecidable(t,perms,tab)?againBtn(t.id):""}; }', PAGE)
         self.assertIn('<td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>', PAGE)
-        self.assertIn('+(canRedecide(t)&&!waitFixed(t)?againBtn(t.id):"");', PAGE)
+        self.assertIn('+(redecidable(t,perms,tabOf(t))?againBtn(t.id):"");', PAGE)
 
     def test_it_asks_for_this_thread_only_and_names_an_older_server(self):
         self.assertIn('post("/api/redecide",{threads:[id]})', PAGE)

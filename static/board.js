@@ -511,11 +511,10 @@
       : t.federationHeld&&t.status!=="done"&&onBoard&&!isOrch(t) ? `<button class="act primary" data-act-fed="${esc(t.id)}" title="run the message another board sent on this machine">run it here</button>`
       : isOrch(t) ? optBtns
       : (tab==="need"&&t.complete ? doneBtn+optBtns : optBtns || (onBoard&&!t.startWhen&&!t.held&&(tab!=="waiting"||(!onHold(t)&&!t.complete)) ? `<button class="act${parked(t)?"":" primary"}" data-act-cont="${esc(t.id)}">continue</button>` : ""));
-    // a waiting (parked) row also offers "decide again", quietly, after its own buttons; a waiting row keeps its
-    // question's buttons (a snooze or a wait never hides them), and only "accept" belongs to "needs you" alone
-    const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";
-    // a wait the board never skips has no "decide again" either: the server refuses to decide it again
-    return {acts,again:(tab==="need"||tab==="waiting")&&!waitFixed(t)?again:""}; }
+    // a waiting (parked) row also offers "decide again", quietly, after its own buttons, where the server accepts it
+    // (redecidable); a waiting row keeps its question's buttons (a snooze or a wait never hides them), and only
+    // "accept" belongs to "needs you" alone
+    return {acts,again:redecidable(t,perms,tab)?againBtn(t.id):""}; }
   // a master board's nodes (board/federation.py): their threads, read-only, each tagged with the board it runs on and
   // how old this board's copy of it is; nothing here starts, answers or moves them
   const fleetTab=st=>st==="done"?"done":st==="working"||st==="running"?"working":st==="paused"?"paused":"need";
@@ -825,11 +824,16 @@
     }catch(_){} finally{ hydrating.delete(requested); render(); }
   }
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
-  // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
-  // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
-  const orchAsked=t=>{ const d=t&&t.lastDecision; return !!d&&d.kind==="ask-user"&&t.status==="need"&&!t.complete&&!nothing(t.needs)&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&m.state!=="deleted"&&(m.at||"")>(d.at||"")); };
-  const canRedecide=t=>!!t&&!isOrch(t)&&!busy(t)&&(parked(t)||orchAsked(t));
+  // it is offered where the server accepts it (decisions.waiting_threads): a waiting (parked) thread that rests on the
+  // orchestrator's own call. A question the orchestrator put to you stays yours until you answer it (status.asks_user):
+  // its own buttons answer it, and nothing decides it again
+  const canRedecide=t=>!!t&&!isOrch(t)&&!busy(t)&&parked(t);
   const againBtn=id=>`<button class="again" data-redecide="${esc(id)}" title="ask the orchestrator to decide this thread again under your current rules">decide again</button>`;
+  // the row's and the open chat's one rule, as the server's (decisions.waiting_threads): a board thread, nothing
+  // running, no card open, in "needs you" or "waiting", not on hold (a snoozed hold sits in "waiting" too), not
+  // waiting to start, and no wait the board never skips (its review, Windows verification, a probe, the merge queue)
+  const redecidable=(t,perms,tab)=>canRedecide(t)&&t.driver==="board"&&!perms.length&&(tab==="need"||tab==="waiting")
+    &&!t.hold&&!t.held&&!t.startWhen&&!t.waitFor&&!waitFixed(t);
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
   const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)||onHold(t)?3:2;
   function visibleThreads(){
@@ -1035,7 +1039,7 @@
     const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
       return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
-      +(canRedecide(t)&&!waitFixed(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
+      +(redecidable(t,perms,tabOf(t))?againBtn(t.id):"");   // where its row has it: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
     const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? `<div class="quick" id="quick">${qBtns}${notNow}</div>` : "";   // nothing to click while the orchestrator decides

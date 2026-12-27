@@ -22,7 +22,7 @@ STUBS = "\n".join([
     "const rowHide=t=>new Set();",
     "const waitingPerms=id=>S.permissions.filter(p=>p.thread===id);",
     "const summarizing=t=>false;",
-    "const parked=t=>!!t.parked; const canRedecide=t=>false; const againBtn=id=>'';",
+    "const parked=t=>!!t.parked; const canRedecide=t=>false; const againBtn=id=>''; const redecidable=()=>false;",
 ])
 
 
