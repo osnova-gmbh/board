@@ -121,10 +121,47 @@ def test_red_reading_stays_red_between_calm_probes_away_from_resets(board, monke
 def test_stale_reading_without_a_reported_reset_is_held_only_between_refreshes(board):
     clock, _, _ = board
     put("codex", 97)
-    clock.now += 74 * 60
+    clock.now += quota.HOLD_SECS - 60
     assert quota.rank("codex") == 2
-    clock.now += 2 * 60
+    clock.now += 120
     assert quota.rank("codex") == 0
+
+
+def test_a_running_red_account_stays_fresh_so_a_red_handover_can_start(board, monkeypatch, tmp_path):
+    clock, _, _ = board
+    far = continuity._stamp(RESET + 3 * 86400)
+    calls = usage_command(tmp_path, monkeypatch, json.dumps({"limits": [
+        {"name": "weekly", "remaining_fraction": 0.03, "reset_time": far}]}))
+    store.state["threads"]["busy"] = {"run": "running", "engine": "antigravity"}
+    start = clock.now
+    quota.tick()
+    while clock.now < start + 20 * 60:
+        clock.now += 30
+        assert quota.level("antigravity") == "red", f"no fresh Red {clock.now - start:.0f}s after the first probe"
+        quota.tick()
+    assert calls() >= 5  # Refreshed before each five-minute active reading turns stale.
+    store.state["threads"]["busy"]["run"] = "idle"
+    seen, last = calls(), quota.view()["probes"]["antigravity"]["lastProbeAt"]
+    while clock.now < last + 45 * 60:
+        clock.now += 30
+        assert quota.rank("antigravity") == 2
+        quota.tick()
+        assert calls() == (seen if clock.now < last + 45 * 60 else seen + 1)  # Calm again once nothing runs.
+
+
+def test_expiring_green_quota_stays_fresh_while_it_is_preferred(board, monkeypatch, tmp_path):
+    clock, settings, _ = board
+    settings(prefer_expiring_quota=True)
+    soon = continuity._stamp(clock.now + 3 * 3600)
+    calls = usage_command(tmp_path, monkeypatch, json.dumps({"limits": [
+        {"name": "weekly", "remaining_fraction": 0.6, "reset_time": soon}]}))
+    start = clock.now
+    quota.tick()
+    while clock.now < start + 46 * 60:
+        clock.now += 30
+        assert quota.view()["accounts"]["antigravity"]["burnSoon"], f"not preferred {clock.now - start:.0f}s after the probe"
+        quota.tick()
+    assert calls() == 4  # Every thirteen and a half minutes instead of once per probe_minutes.
 
 
 def test_a_reset_window_opening_during_a_long_retry_wait_shortens_it(board, monkeypatch, tmp_path):
@@ -138,6 +175,8 @@ def test_a_reset_window_opening_during_a_long_retry_wait_shortens_it(board, monk
         if calls() > seen:
             seen = calls()
             attempts.append(clock.now - start)
+        if clock.now - start == 450:  # The window opened at 420: the shown next attempt moves up with it.
+            assert quota.view()["probes"]["antigravity"]["retryAt"] == start + 660
         clock.now += 30
     assert attempts == [0, 60, 360, 660]
 

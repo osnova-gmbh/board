@@ -37,8 +37,8 @@ from .shapes import Thread
 
 YELLOW, RED = 80.0, 95.0
 MARGIN_SECS = 90                      # a window counts this long past its reset, then it is gone
-HOLD_SECS = 75 * 60                   # a stale reading without a reported reset keeps its level this long: the longest
-                                      # calm probe interval plus the longest retry wait
+HOLD_SECS = 81 * 60                   # a stale reading without a reported reset keeps its level this long: the longest
+                                      # calm probe interval plus the waits of three failed refreshes
 LEVELS = ("green", "yellow", "red")
 
 
@@ -790,28 +790,54 @@ def probe_claude() -> list[dict[str, Any]]:
 
 _health: dict[str, dict[str, Any]] = {}
 RETRY_SECS = (60, 300, 900)   # waits after one, two, three or more failed probes in a row
+REFRESH_LEAD_SECS = 120       # a watched reading is refreshed this long before it turns stale: more than one probe round
 
 
-def _probe_wait(engine: str, health: dict[str, Any], near: bool, normal: float, near_every: float) -> float:
-    """Seconds from an engine's last probe to its next one: probe_minutes after a probe that worked, the retry wait after
-    failures (idle Claude, a paid turn, always waits probe_minutes), and at most reset_probe_minutes inside a reset
-    window. Worked out again on every tick, so a reset window that opens during a long wait shortens it."""
+def _watched(engine: str, now: float, settings: dict[str, Any]) -> bool:
+    """Whether a Codex, Antigravity or OpenRouter account must stay fresh between calm probes: it is Yellow or Red with
+    a running thread (a Red handover needs a fresh reading), or, with prefer_expiring_quota, Green with all its windows
+    resetting within burn_before_reset_hours (burnSoon needs fresh readings). Under the lock."""
+    acc = continuity.account(engine)
+    current = windows(engine, now)
+    lv = _level(acc, current, *thresholds(), hold=True)
+    if lv != "green":
+        return _active(acc)
+    if settings.get("prefer_expiring_quota") is not True:
+        return False
+    full = _reset_facts(acc, now, settings, current, lv)["fullResetHours"]
+    return full is not None and 0 < full <= reset_schedule.burn_hours(settings)
+
+
+def _cadence(engine: str, now: float, settings: dict[str, Any], health: dict[str, Any]) -> tuple[bool, bool, float]:
+    """(near a reset, watched, seconds from the last probe to the next one): probe_minutes after a probe that worked, a
+    minute for a watched account, the retry wait after failures (idle Claude, a paid turn, always waits probe_minutes),
+    and at most reset_probe_minutes inside a reset window. Worked out again on every tick, so a reset window that opens
+    during a long wait shortens it. Under the lock."""
+    live = reset_schedule.reported_resets(_readings(continuity.account(engine)))
+    near = reset_schedule.in_reset_window(engine, now, settings=settings, live=live)
+    watch = engine != engines.CLAUDE and _watched(engine, now, settings)
     failures = int(health.get("consecutiveFailures") or 0)
-    wait = RETRY_SECS[min(failures, len(RETRY_SECS)) - 1] if failures and engine != engines.CLAUDE else normal * 60
-    return min(wait, near_every * 60) if near else wait
+    wait: float
+    if failures and engine != engines.CLAUDE:
+        wait = RETRY_SECS[min(failures, len(RETRY_SECS)) - 1]
+    elif watch:
+        wait = RETRY_SECS[0]
+    else:
+        wait = (reset_schedule.probe_minutes(settings) or reset_schedule.PROBE_MINUTES) * 60
+    return near, watch, min(wait, reset_schedule.near_probe_minutes(settings) * 60) if near else wait
 
 
 def tick(now: float | None = None) -> None:
     """Single flight via orch.dispatch_watches. Never perform I/O under store.lock.
 
     Away from resets, Codex, Antigravity and OpenRouter are read at most every probe_minutes and only while no fresh
-    reading exists; a stale Yellow or Red reading keeps its level for routing meanwhile (windows(), HOLD_SECS). Inside a
-    reset window they are read every reset_probe_minutes. Idle Claude is checked only for passed Yellow/Red windows or
-    around a scheduled reset. Failed probes wait one, five, then fifteen minutes (_probe_wait)."""
+    reading exists; a stale Yellow or Red reading keeps its level for routing meanwhile (windows(), HOLD_SECS). Watched
+    accounts (_watched) are refreshed just before their readings turn stale instead. Inside a reset window they are read
+    every reset_probe_minutes. Idle Claude is checked only for passed Yellow/Red windows or around a scheduled reset.
+    Failed probes wait one, five, then fifteen minutes (_cadence)."""
     settings = continuity.settings()
     if not on() or settings.get("quota_probes") is False:
         return
-    normal = reset_schedule.probe_minutes(settings) or reset_schedule.PROBE_MINUTES
     near_every = reset_schedule.near_probe_minutes(settings)
     for engine, probe in ((engines.CLAUDE, probe_claude), (engines.CODEX, probe_codex),
                           (engines.ANTIGRAVITY, probe_agy), (engines.PI, probe_openrouter)):
@@ -821,10 +847,10 @@ def tick(now: float | None = None) -> None:
         with store.lock:
             before = dict(_readings(engine))
             live = reset_schedule.reported_resets(before)
-            near = reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live)
             last = _health.get(engine, {})
+            near, watch, wait = _cadence(engine, now_s, settings, last)
             since = now_s - last["lastProbeAt"] if "lastProbeAt" in last else math.inf
-            if since < _probe_wait(engine, last, near, normal, near_every):
+            if since < wait:
                 continue
             expired = {}
             if engine == engines.CLAUDE:
@@ -836,10 +862,11 @@ def tick(now: float | None = None) -> None:
                            and 0 < _epoch(row.get("resets")) <= now_s and _window_rank(row, y, r)}
                 if not expired and not reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live, include_live=False):
                     continue
-            elif not near:
-                current = windows(engine, now_s)
-                if current and all(not row["stale"] for row in current.values()):
-                    continue                       # passive readings are fresh: nothing to read
+            else:
+                current = windows(engine, now_s + (REFRESH_LEAD_SECS if watch else 0))
+                fresh = bool(current) and all(not row["stale"] for row in current.values())
+                if fresh and not (near and since >= near_every * 60):
+                    continue                       # fresh readings: nothing to read yet
             attempt = {"lastProbeAt": now_s}
             _health[engine] = {**last, **attempt}
         try:
@@ -854,15 +881,13 @@ def tick(now: float | None = None) -> None:
                 for name in retired:
                     del latest[name]
                 record(engine, measured, "probe")
-                health = {**attempt, "consecutiveFailures": 0}
-                _health[engine] = {**health, "retryAt": now_s + _probe_wait(engine, health, near, normal, near_every)}
+                _health[engine] = {**attempt, "consecutiveFailures": 0}
             if measured or retired:
                 store.save_and_push()
         except Exception as exc:
             with store.lock:
-                failed: dict[str, Any] = {**attempt, "lastError": type(exc).__name__,
-                                          "consecutiveFailures": last.get("consecutiveFailures", 0) + 1}
-                _health[engine] = {**failed, "retryAt": now_s + _probe_wait(engine, failed, near, normal, near_every)}
+                _health[engine] = {**attempt, "lastError": type(exc).__name__,
+                                   "consecutiveFailures": last.get("consecutiveFailures", 0) + 1}
 
 
 def view() -> dict[str, Any]:
@@ -878,7 +903,9 @@ def view() -> dict[str, Any]:
             current = windows(account, now)
             lv = "out" if continuity.is_out(account, stamp) else _level(account, current, y, r, hold=True)
             out[account] = {"level": lv, "windows": current, **_reset_facts(account, now, settings, current, lv)}
-        health = dict(_health)
+        # retryAt: the earliest next probe as of now; a reset window that opened since the last attempt shortens it.
+        health = {engine: dict(h, retryAt=h["lastProbeAt"] + _cadence(engine, now, settings, h)[2])
+                  if "lastProbeAt" in h else dict(h) for engine, h in _health.items()}
     return {"yellow": y, "red": r, "enforce": on(), "accounts": out, "probes": health}
 
 
