@@ -4,6 +4,7 @@ import re
 import time
 from typing import Any, cast
 from . import brakes, holds, store, textrules
+from .db import occurrence_time as lifecycle_timestamp
 from .shapes import Thread, Message, Option
 
 def read_only_probe(t: Thread) -> bool:
@@ -244,6 +245,7 @@ def bind_pr(
     merged_at: str = "",
     url: str = "",
     verified: bool = False,
+    pr_times: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Bind or update canonical PR metadata on t['pr'] without downgrading verified or MERGED state.
 
@@ -286,6 +288,11 @@ def bind_pr(
         # Never overwrite a verified or merged PR binding with an unverified text mention.
         if not verified and (existing.get("verified") is True or str(existing.get("state") or "").upper() == "MERGED"):
             return existing
+        if (state_norm == "CLOSED" and existing.get("verified") is True
+                and str(existing.get("state") or "").upper() in ("OPEN", "MERGED")):
+            # A closed predecessor is lifecycle evidence only; it never displaces the live binding.
+            _lifecycle_pr(t, ref, "CLOSED", times=pr_times or {}, merged="", head=head_norm, observed=time.time())
+            return existing
         base: dict[str, Any] = {}
     else:
         base = dict(existing) if existing else {}
@@ -326,7 +333,112 @@ def bind_pr(
         rec["mergedAt"] = now_iso
 
     t["pr"] = rec
+    if is_verified:
+        times = pr_times or {}
+        _lifecycle_pr(t, ref, effective_state, times=times, merged=merged_at, head=eff_head, observed=time.time())
     return rec
+
+
+_ORCH_POINTS = {"card-answered", "continue", "discarded-on-user-words", "message-sent", "start-when-changed",
+                "start-when-discarded", "start-when-met", "thread-created", "wait-set"}
+
+
+def lifecycle_decision_source(entry: dict[str, Any]) -> str | None:
+    source = entry.get("source")
+    if source == "engine" and entry.get("id"):
+        return "engine"
+    if source == "orchestrator" and entry.get("decision") in _ORCH_POINTS:
+        return "orchestrator"
+    return None
+
+
+def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[str, Any], merged: Any,
+                  head: str, observed: float) -> None:
+    """Store verified PR evidence by identity. Poll time is kept separate from occurrence time."""
+    prs = thread.setdefault("lifecyclePrs", {})
+    previous = prs.get(ref, {})
+    record = dict(previous) if previous else {"episodeId": thread.get("episodeId") or thread.get("id"), "origin": "verified"}
+    if head:
+        record["head"] = head
+    if (created_at := lifecycle_timestamp(times.get("createdAt"))) is not None:
+        record["createdAt"] = created_at
+        start = lifecycle_timestamp(thread.get("firstStartedAt"))
+        record["relationship"] = "preexisting" if start is not None and created_at < start else "linked"
+    merged_at, closed_at = lifecycle_timestamp(merged), lifecycle_timestamp(times.get("closedAt"))
+    revision = lifecycle_timestamp(times.get("updatedAt")) or merged_at or closed_at
+    old_revision = previous.get("eventAt")
+    fresh = old_revision is None or (revision is not None and revision >= old_revision)
+    old_state = previous.get("state")
+    confirmed_merge = state == "MERGED" and merged_at is not None
+    # A verified merge is final even when its source carries no revision time.
+    if state and (old_state is None or old_state == state or state == "MERGED" or (old_state != "MERGED" and fresh)):
+        record["state"] = state
+        if revision is not None and fresh:
+            record["eventAt"] = revision
+        if confirmed_merge:
+            record["mergedAt"] = merged_at
+        if state == "CLOSED" and closed_at is not None and fresh:
+            record["closedAt"] = closed_at
+            record["closedTimes"] = sorted(set(previous.get("closedTimes", [])) | {closed_at})
+        elif state in ("OPEN", "MERGED"):
+            record.pop("closedAt", None)
+            if old_state == "CLOSED" and state == "OPEN":
+                record["reopenObservedAt"] = observed
+                if (reopened := lifecycle_timestamp(times.get("reopenedAt"))) is not None:
+                    record["reopenedTimes"] = sorted(set(previous.get("reopenedTimes", [])) | {reopened})
+    if record != previous or ref not in prs:
+        record["observedAt"] = observed
+        prs[ref] = record
+
+    # The thread-level summary describes the current episode only. Earlier episodes keep
+    # their PR evidence in their own lifecycle events.
+    current = thread.get("episodeId") or thread.get("id")
+    episode_prs = [p for p in prs.values() if p.get("episodeId", current) == current]
+    dates = [p.get("createdAt") for p in episode_prs]
+    if dates and all(d is not None for d in dates):
+        thread["firstPrAt"], thread["lastPrAt"] = min(dates), max(dates)
+    else:
+        thread.pop("firstPrAt", None)
+        thread.pop("lastPrAt", None)
+    # A replacement takes over from an older PR. An observation without an occurrence time
+    # cannot decide which of two differently dated PRs is the final one.
+    latest = max(episode_prs, key=lambda p: p.get("createdAt", 0)) if len(episode_prs) == 1 or (dates and all(dates)) else None
+    thread.pop("mergedAt", None)
+    thread.pop("prClosedAt", None)
+    thread.pop("firstMergedAt", None)
+    if merged_times := [p["mergedAt"] for p in episode_prs if "mergedAt" in p]:
+        thread["firstMergedAt"] = min(merged_times)
+    if latest and latest.get("state") == "MERGED":
+        thread["outcome"] = "merged"
+        if "mergedAt" in latest:
+            thread["mergedAt"] = latest["mergedAt"]
+    elif thread.get("outcome") != "rejected":
+        if latest and latest.get("state") == "CLOSED" and "closedAt" in latest:
+            thread["prClosedAt"] = latest["closedAt"]
+        thread["outcome"] = "closed" if thread.get("closedAt") or (latest and latest.get("state") == "CLOSED") else "open"
+
+
+def close_lifecycle(thread: dict[str, Any], *, accepted: bool = False, rejected: bool = False) -> None:
+    """Record the end of the current episode. A merged episode keeps its merge outcome."""
+    at = time.time()
+    thread["closedAt"] = at
+    if accepted:
+        thread["acceptedAt"] = at
+    pr = thread.get("pr") or {}
+    if thread.get("outcome") == "merged" or (not thread.get("outcome") and pr.get("verified") and pr.get("state") == "MERGED"):
+        thread["outcome"] = "merged"
+    else:
+        thread["outcome"] = "rejected" if rejected else "closed"
+        if rejected:
+            thread["rejectedAt"] = at
+
+
+def reopen_lifecycle(thread: dict[str, Any]) -> None:
+    """Start a new episode: the previous episode's end and outcome stay in its own events."""
+    thread["lifecycleReopenedAt"] = time.time()
+    for field in ("acceptedAt", "closedAt", "rejectedAt", "mergedAt", "firstMergedAt", "prClosedAt", "firstPrAt", "lastPrAt"):
+        thread.pop(field, None)
+    thread["outcome"] = "open"
 
 
 def parked_to_needs() -> list[str]:

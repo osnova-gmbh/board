@@ -13,105 +13,37 @@ The same wait carries the board's own rests (rest, retry_run): a brake, an engin
 decision the board's restart cut off, a run that broke off. None of these is a question the user's policy keeps for the
 user, so the thread counts as working, the orchestrator's row hears about it as a board event, and the board goes on by
 itself when the rest is over."""
-import calendar
-import re
 import time
 from typing import Any
 from . import retries
 from . import brakes, decisions, events, runs, status, store, textrules, threads
-from .engines import wording
+from .engines import limits as recognise
 from .shapes import Message, Thread
 
-NOTICE = wording.NOTICE          # the notices of an agent CLI whose account stops: engines/wording.py
-RESETS = re.compile(r"(?i)\b(?:resets?|try\s+again|until)\s+(?:at\s+|on\s+|in\s+)?(?P<when>[^\n|\"]{1,60})")
-ISO = re.compile(r"\b(?P<d>\d{4}-\d{2}-\d{2})[T ](?P<t>\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(?P<z>Z|[+-]\d{2}:?\d{2})?")
-SPAN = re.compile(r"(?i)\b(?P<n>\d{1,3})\s*(?P<u>d|days?|h|hours?|hrs?|m|min|mins|minutes?)\b")
-SPAN_SECS = {"d": 86400, "h": 3600, "m": 60}
-CLOCK = re.compile(r"(?i)\b(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)\b")
-CLOCK24 = re.compile(r"\b(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)\b")
-MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-DATE = re.compile(r"(?i)\b(?P<mon>" + "|".join(MONTHS) + r")[a-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(?P<year>\d{4}))?\b")
-MAX_NOTICE = 300              # a longer text is a report that talks about limits, not the notice itself
-RETRY_SECS = 1800             # no usable time in the notice: try again this much later
-MARGIN_SECS = 90              # after the reset time, before the first try
-NEAR_SECS = 6 * 3600          # a reset time that has passed today means tomorrow only when that is this near
-JUST_SECS = 600               # a reset time that passed this recently: try again right away
+NOTICE = recognise.NOTICE          # the notices of an agent CLI whose account stops: engines/wording.py
+RESETS, ISO, SPAN, SPAN_SECS, CLOCK, CLOCK24 = recognise.RESETS, recognise.ISO, recognise.SPAN, recognise.SPAN_SECS, recognise.CLOCK, recognise.CLOCK24
+MONTHS, DATE = recognise.MONTHS, recognise.DATE
+MAX_NOTICE = recognise.MAX_NOTICE          # a longer text is a report that talks about limits, not the notice itself
+RETRY_SECS = recognise.RETRY_SECS          # no usable time in the notice: try again this much later
+MARGIN_SECS = recognise.MARGIN_SECS        # after the reset time, before the first try
+NEAR_SECS = recognise.NEAR_SECS            # a reset time that has passed today means tomorrow only when that is this near
+JUST_SECS = recognise.JUST_SECS            # a reset time that passed this recently: try again right away
 AGAIN_SECS = 120              # the thread was busy with something else when its time came: look again this much later
 
-
-def notice(text: str | None) -> str:
-    """'' when the text is no usage-limit notice of an agent CLI; else when it says the limit resets ('4:30am
-    (Europe/Berlin)'), or 'unknown time'. Only a short text counts."""
-    text = " ".join((text or "").split())
-    if not text or len(text) > MAX_NOTICE or not NOTICE.search(text):
-        return ""
-    when = RESETS.search(text)
-    return (when.group("when").strip(" .·∙,;") if when else "") or "unknown time"
+# Reading a notice (engines/limits.py): the text of a usage-limit notice and the time it names.
+notice = recognise.notice
+reset_at = recognise.reset_at
+exact = recognise.exact
+_stamp = recognise.stamp
 
 
 def until(when: str | None, now: float | None = None, engine: str = "") -> str:
-    """When the board tries again, as the board stamps time: the notice's time of day on this PC's clock plus a small
-    margin; RETRY_SECS from now when it names no time, or one that has passed. When the notice gives no usable time
-    (a time of day that has passed, a date with no time, no time at all) while the engine's account is known out
-    until later (state["accounts"]): that reset plus the margin, never a guess sooner than what the board knows
-    (18 Dec: 'resets 11am' read at 13:48 retried every 30 minutes until the next morning; 19 Dec, scratch board:
-    the decision engine's 'Dec 22' cut codex's known 3-day reset down to 30 minutes in mark_out)."""
+    """When the board tries again, as the board stamps time (engines/limits.py reads the notice). When the notice gives
+    no usable time while the engine's account is known out until later (state["accounts"], continuity.back_at): that
+    reset plus the margin, never a guess sooner than what the board knows."""
+    from . import continuity
     now = time.time() if now is None else now
-    at = reset_at(when, now)
-    if not at and engine:
-        from . import continuity
-        back = continuity.back_at(engine, _stamp(now))
-        if back:
-            at = continuity._secs(back)
-    return _stamp(at + MARGIN_SECS if at else now + RETRY_SECS)
-
-
-def reset_at(when: str | None, now: float) -> float:
-    """The reset the notice names, in seconds since the epoch; 0 when it names none, or one that has passed."""
-    at = exact(when or "", now)
-    m = None if at else CLOCK.search(when or "") or CLOCK24.search(when or "")
-    if m:
-        hour, minute, ap = int(m.group("h")), int(m.group("m") or 0), (m.groupdict().get("ap") or "").lower()
-        if not ap or 1 <= hour <= 12:
-            hour = hour % 12 + (12 if ap == "pm" else 0) if ap else hour
-            day, date = time.localtime(now), DATE.search(when or "")
-            if date:                                 # "Dec 10th, 2026 10:40 AM": the day is named
-                month = MONTHS.index(date.group("mon").lower()[:3]) + 1
-                year = int(date.group("year") or day.tm_year)
-                at = time.mktime((year, month, int(date.group("day")), hour, minute, 0, 0, 0, -1))
-                at = at if at > now else 0.0
-            else:
-                at = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, hour, minute, 0, 0, 0, -1))
-                if 0 <= now - at <= JUST_SECS:
-                    at = now                         # it has only just passed: the limit is over, or will be in a moment
-                elif at <= now:
-                    at = at + 86400 if at + 86400 - now <= NEAR_SECS else 0.0
-    return at
-
-
-def exact(when: str, now: float) -> float:
-    """The reset in seconds since the epoch when the notice names it exactly: a full date and time
-    ("2026-12-18T22:34:56Z": UTC, or the offset it names; with neither, this PC's clock), or a span from now ("in 6
-    days, 23 hours", "3h"). 0 when it names neither, or a time that has passed."""
-    iso = ISO.search(when)
-    if iso:
-        y, mo, d = (int(x) for x in iso.group("d").split("-"))
-        h, mi = (int(x) for x in iso.group("t").split(":"))
-        z = iso.group("z") or ""
-        if z:
-            off = 0 if z == "Z" else (1 if z[0] == "+" else -1) * (int(z[1:3]) * 3600 + int(z[-2:]) * 60)
-            at = float(calendar.timegm((y, mo, d, h, mi, 0, 0, 0, 0)) - off)
-        else:
-            at = time.mktime((y, mo, d, h, mi, 0, 0, 0, -1))
-        return float(at) if at > now else 0.0
-    if CLOCK.search(when) or CLOCK24.search(when) or DATE.search(when):
-        return 0.0                                   # a time of day: until() reads it as one
-    secs = sum(int(m.group("n")) * SPAN_SECS[m.group("u")[0].lower()] for m in SPAN.finditer(when))
-    return now + secs if secs else 0.0
-
-
-def _stamp(secs: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))
+    return recognise.until(when, now, engine, known_reset=lambda e: continuity.back_at(e, _stamp(now)))
 
 
 def why(when: str) -> str:

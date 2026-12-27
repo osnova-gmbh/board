@@ -115,7 +115,7 @@ def _default_view(repo: str, pr: int) -> dict[str, Any] | None:
         "trunk_webhooks",
         [
             "pr", "view", str(pr), "-R", repo, "--json",
-            "number,state,headRefName,headRefOid,url,mergedAt,mergeCommit,commits,comments,statusCheckRollup",
+            "number,state,headRefName,headRefOid,url,createdAt,updatedAt,closedAt,mergedAt,mergeCommit,commits,comments,statusCheckRollup",
         ],
         timeout=RECONCILE_TIMEOUT_S,
         ttl=0,
@@ -602,6 +602,11 @@ def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
         "branch": branch,
         "merge_commit": merge_commit,
         "event_ts": event_ts,
+        "pr_times": {camel: pr_obj.get(camel) or pr_obj.get(snake) for camel, snake in (
+            ("createdAt", "created_at"),
+            ("updatedAt", "updated_at"),
+            ("mergedAt", "merged_at"),
+        )},
         "checks": None,
         "reason": reason,
         "temp_pr": temp_pr,
@@ -1166,10 +1171,12 @@ def process_event(
                         "updatedAt": now_iso,
                     })
                     t["trunkQueue"] = tq
+                    pr_times = ev.get("pr_times") or {}
                     status.bind_pr(
                         t, repo, pr,
                         branch=tq["branch"], head=tq["head"], state="MERGED",
-                        merge_commit=tq["mergeCommit"], merged_at=now_iso, verified=True,
+                        merge_commit=tq["mergeCommit"], merged_at=str(pr_times.get("mergedAt") or ""),
+                        verified=True, pr_times=pr_times,
                     )
                     park = t.get("parked")
                     if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
@@ -1636,6 +1643,7 @@ def reconcile_pr(
             "head_sha": parsed["head_sha"],
             "branch": parsed["branch"],
             "merge_commit": parsed["merge_commit"],
+            "pr_times": {key: info.get(key) for key in ("createdAt", "updatedAt", "closedAt", "mergedAt")},
             "checks": parsed["checks"],
             "reason": parsed["reason"],
             "temp_pr": parsed["temp_pr"],
@@ -1659,7 +1667,8 @@ def reconcile_pr(
                 tq = t.get("trunkQueue")
                 if isinstance(tq, dict):
                     tq.update(state="closed", updatedAt=now_iso)
-                status.bind_pr(t, repo, pr, branch=parsed["branch"], head=parsed["head_sha"], state="CLOSED", verified=True)
+                status.bind_pr(t, repo, pr, branch=parsed["branch"], head=parsed["head_sha"], state="CLOSED",
+                               verified=True, pr_times=info)
                 park = t.get("parked")
                 if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
                     t.pop("parked", None)

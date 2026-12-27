@@ -722,6 +722,8 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                     else:
                         d = last               # the instruction as it stands: apply_decision holds what is the user's
                     info = {} if failed2 else info2
+        if source == "engine":
+            info = {**info, "decidedAt": time.time()}
         return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix, revision=revision)
     except Exception as e:
         return engine_failed(tid, t, msg, e, revision)
@@ -2076,7 +2078,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # message a continue or a review sends carries it, so the agent quotes it and the board can tell what was answered
     dec_id = orders.new_id() if source == "engine" else ""
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
-             **({"id": dec_id} if dec_id else {}),
+             **({"id": dec_id, "requestedAt": req_at, "decidedAt": info.get("decidedAt"),
+                 "messageId": msg.get("id")} if dec_id else {}),
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
              "asked": t.get("asked", ""), "source": source, "usage": info.get("usage"),
              **brakes.cost_fields(info),     # this call's own cost, once (none when its engine-fallback entry has it)
@@ -2171,6 +2174,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             raised = set(useronly.named_classes(answer))
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
             grants.orchestrator_sent(t, mid, named)
+        entry["appliedAt"] = time.time()
         store.log_decision(entry)
         # decided again with the same outcome (after a policy change): the user was told once, not twice
         told = tid in _again and kind in ("ask-user", "park", "pause") and (t.get("lastDecision") or {}).get("kind") == kind
@@ -2274,6 +2278,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
                     and not active_probes_of(tid, t) and not status.waiting_review(t)):
                 # Immediate guarded auto-accept (e.g. YOLO preset): hard guards, probes, and reviewgate all passed.
+                status.close_lifecycle(t)
                 t["status"], t["complete"], t["updated"] = "done", False, store.now()
                 t["needs"] = ""
                 t["autoAccepted"] = {"at": t["updated"], "after_minutes": 0}
@@ -2669,6 +2674,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             if delivery.pending(tid):
                 continue
             closed_at = store.now()
+            status.close_lifecycle(cur)
             cur.update(status="done", complete=False, needs="", updated=closed_at)
             cur["autoAccepted"] = {"at": closed_at, "after_minutes": delay // 60}
             cur.pop("snoozeUntil", None)
@@ -2888,6 +2894,7 @@ def mark_complete_if_ready(
                     from . import delivery
                     if not delivery.pending(tid):
                         closed_at = store.now()
+                        status.close_lifecycle(cur)
                         cur.update(status="done", complete=False, needs="", updated=closed_at)
                         cur["autoAccepted"] = {"at": closed_at, "after_minutes": 0}
                         cur.pop("snoozeUntil", None)

@@ -278,30 +278,42 @@ def rank(engine: str, now: float | None = None) -> int:
 
 def _reset_facts(account: str, now: float, settings: dict[str, Any], current: dict[str, dict[str, Any]],
                  level_: str) -> dict[str, Any]:
+    """Reset timing and spare allowance of an account. `unusedPct` is the smallest headroom among its fresh measured
+    windows; `fullResetHours` is when the last of its windows resets (its reported reset, else the time by which every
+    calendar entry has reset). Spare quota only expires when all of it resets soon, so `burnSoon` needs a fresh
+    measurement of every window that still counts: a short rolling window can neither stand in for nor hide a weekly
+    one."""
     live = reset_schedule.reported_resets(_readings(account))
     reset = reset_schedule.next_expected_reset(account, now, settings=settings, live=live)
-    expected = _epoch(reset.stamp)
-    used = None
+    calendar = reset_schedule.last_scheduled(account, now, settings=settings, live=live)
+    used: float | None = None
+    last, estimated, measured = 0.0, False, True
     for row in current.values():
-        stamp = _epoch(row.get("resets"))
-        if row.get("stale") or (stamp and stamp <= now):
-            continue
-        if reset.source == "live" and stamp != expected:
-            continue
         value = _num(row.get("used"))
-        if value is not None:
+        stamp = _epoch(row.get("resets"))
+        if stamp and stamp <= now:
+            last, measured = math.inf, False   # resetting right now: its next period is not known yet
+            continue
+        if row.get("stale") or value is None:
+            measured = False
+        else:
             used = value if used is None else max(used, value)
+        until = stamp or calendar or math.inf
+        if until > last:
+            last, estimated = until, not stamp
     unused = 100 - used if used is not None else None
-    burn = (account not in continuity.PAID_LAST and level_ == "green" and unused is not None and unused >= 25
-            and reset.hours is not None and 0 < reset.hours <= reset_schedule.burn_hours(settings))
+    full = (last - now) / 3600 if current and math.isfinite(last) else None
+    burn = (account not in continuity.PAID_LAST and level_ == "green" and measured and unused is not None
+            and unused >= 25 and full is not None and 0 < full <= reset_schedule.burn_hours(settings))
     return {"nextExpectedReset": reset.stamp, "resetSource": reset.source, "hoursToReset": reset.hours,
-            "unusedPct": unused, "burnSoon": burn}
+            "unusedPct": unused, "fullResetHours": full,
+            "fullResetSource": "none" if full is None else "schedule" if estimated else "live", "burnSoon": burn}
 
 
 def _burn_time(engine: str, now: float, settings: dict[str, Any]) -> float:
     with store.lock:
         facts = _reset_facts(continuity.account(engine), now, settings, windows(engine, now), "green")
-    return float(facts["hoursToReset"]) if facts["burnSoon"] else math.inf
+    return float(facts["fullResetHours"]) if facts["burnSoon"] else math.inf
 
 
 # ---- supervisor reserve ----------------------------------------------------------------------------------------------
@@ -1337,14 +1349,22 @@ def probe_claude() -> list[dict[str, Any]]:
 
 
 _health: dict[str, dict[str, Any]] = {}
+RETRY_SECS = (60, 300, 900)   # waits after one, two, three or more failed probes in a row; a probe that worked waits the first
+REFRESH_LEAD_SECS = 120       # a reading is refreshed this long before it turns stale: more than one round of probes
 
 
 def tick(now: float | None = None) -> None:
-    """Single flight via orch.dispatch_watches. Never perform I/O under store.lock."""
+    """Single flight via orch.dispatch_watches. Never perform I/O under store.lock.
+
+    Codex, Antigravity and OpenRouter readings are refreshed just before they turn stale; inside a reset window they are
+    also read every reset_probe_minutes. Idle Claude is checked only for passed Yellow/Red windows or around a scheduled
+    reset, at most every reset_probe_minutes there and every probe_minutes elsewhere. A failed probe waits one, five,
+    then fifteen minutes, at most reset_probe_minutes inside a reset window."""
     settings = continuity.settings()
     if not on() or settings.get("quota_probes") is False:
         return
     normal = reset_schedule.probe_minutes(settings) or reset_schedule.PROBE_MINUTES
+    near_every = reset_schedule.near_probe_minutes(settings)
     for engine, probe in ((engines.CLAUDE, probe_claude), (engines.CODEX, probe_codex),
                           (engines.ANTIGRAVITY, probe_agy), (engines.PI, probe_openrouter)):
         if engine == engines.PI and settings.get("probe_openrouter") is not True:
@@ -1354,25 +1374,27 @@ def tick(now: float | None = None) -> None:
             before = dict(_readings(engine))
             live = reset_schedule.reported_resets(before)
             near = reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live)
-            every = reset_schedule.near_probe_minutes(settings) if near else normal
             last = _health.get(engine, {})
-            if "lastProbeAt" in last and now_s - last["lastProbeAt"] < every * 60:
+            if now_s < last.get("retryAt", 0):
                 continue
+            since = now_s - last["lastProbeAt"] if "lastProbeAt" in last else math.inf
             expired = {}
             if engine == engines.CLAUDE:
                 if (settings.get("probe_claude") is False or _active(engine)
-                        or continuity.is_out(engine, continuity._stamp(now_s))):
+                        or continuity.is_out(engine, continuity._stamp(now_s))
+                        or since < (near_every if near else normal) * 60):
                     continue
                 y, r = thresholds()
                 expired = {name: row for name, row in before.items() if isinstance(row, dict)
                            and 0 < _epoch(row.get("resets")) <= now_s and _window_rank(row, y, r)}
                 if not expired and not reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live, include_live=False):
                     continue
-            elif not near:
-                current = windows(engine, now_s)
-                if current and all(not row["stale"] for row in current.values()):
+            else:
+                current = windows(engine, now_s + REFRESH_LEAD_SECS)
+                fresh = bool(current) and all(not row["stale"] for row in current.values())
+                if fresh and not (near and since >= near_every * 60):
                     continue
-            attempt = {"lastProbeAt": now_s, "retryAt": now_s + every * 60}
+            attempt = {"lastProbeAt": now_s}
             _health[engine] = {**last, **attempt}
         try:
             got = probe()
@@ -1386,13 +1408,17 @@ def tick(now: float | None = None) -> None:
                 for name in retired:
                     del latest[name]
                 record(engine, measured, "probe")
-                _health[engine] = {**attempt, "consecutiveFailures": 0}
+                _health[engine] = {**attempt, "consecutiveFailures": 0, "retryAt": now_s + RETRY_SECS[0]}
             if measured or retired:
                 store.save_and_push()
         except Exception as exc:
             with store.lock:
                 failures = last.get("consecutiveFailures", 0) + 1
-                _health[engine] = {**attempt, "lastError": type(exc).__name__, "consecutiveFailures": failures}
+                wait: float = RETRY_SECS[min(failures, len(RETRY_SECS)) - 1]
+                if near:
+                    wait = min(wait, near_every * 60)
+                _health[engine] = {**attempt, "lastError": type(exc).__name__, "consecutiveFailures": failures,
+                                   "retryAt": now_s + wait}
     if pool_cycling(settings):
         wake_parked_work(now)                 # a probe that read a reset: parked work goes on within this round
 
@@ -1439,8 +1465,8 @@ def note() -> str:
         lv = info["level"]
         if lv == "green":
             if info["burnSoon"]:
-                reset = "scheduled reset" if info["resetSource"] == "schedule" else "reported reset"
-                parts.append(f"{a} green with {info['unusedPct']:.0f}% unused ({reset} in {info['hoursToReset']:.1f}h)")
+                reset = "scheduled reset" if info["fullResetSource"] == "schedule" else "reported reset"
+                parts.append(f"{a} green with {info['unusedPct']:.0f}% unused ({reset} in {info['fullResetHours']:.1f}h)")
             continue
         warnings = True
         if lv == "out":

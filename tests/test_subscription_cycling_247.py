@@ -366,10 +366,11 @@ def test_the_reserve_gives_way_before_its_reset_and_as_a_last_resort_only_when_a
     store.state["accounts"]["antigravity"] = {"kind": "limit", "until": continuity._stamp(clock.now + 2 * 86400)}
     board.supervisor_run_reports(0.72)
     assert quota.reserved("claude")
-    # a short window about to reset mostly unused makes the account burnSoon, but the weekly window holds the reserve
+    # a short window about to reset mostly unused: the weekly window still holds the account (no burnSoon, which needs
+    # every window to reset soon) and the reserve
     quota.see("claude", {"type": "rate_limit_event", "rate_limit_info": {
         "status": "allowed", "rateLimitType": "five_hour", "utilization": 0.10, "resetsAt": int(clock.now + HOUR)}})
-    assert quota.view()["accounts"]["claude"]["burnSoon"]
+    assert not quota.view()["accounts"]["claude"]["burnSoon"]
     assert quota.reserved("claude")
     assert quota.route("codex") == "codex"                  # Red, but the reserved supervisor is worse without fallback
     assert quota.route("claude", "orch") == "claude"        # (orchestration never looks at the reserve)

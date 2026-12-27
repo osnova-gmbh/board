@@ -305,7 +305,8 @@ def _apply_history(tid, info, record, data, ready=None):
     store.flush(isolate_conflicts=True)
     with store.lock:
         t = store.state["threads"].get(tid) or {}
-        if cloudturns.guard_version(path) != info["version"] or t.get("hold") or tid in store.procs or t.get("run") == "running":
+        if (t.get("status") == "done" or cloudturns.guard_version(path) != info["version"]
+                or t.get("hold") or tid in store.procs or t.get("run") == "running"):
             return
         if reconcile_only:
             if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(
@@ -332,7 +333,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION)
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
+        if (not t or t.get("status") == "done" or t.get("hold") or tid in store.procs
+                or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
         blocked_msg = next(
             (m for m in store.state["messages"]
@@ -393,7 +395,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     msg_to_summarize = None
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
+        if (not t or t.get("status") == "done" or t.get("hold") or tid in store.procs
+                or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
         msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid and m.get("state") == "queued"), None)
         if msg is None:
@@ -430,7 +433,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
         with store.lock:
             current = store.state["threads"].get(tid)
-            if (current is t and not t.get("hold") and tid not in store.procs and t.get("run") != "running"
+            if (current is t and t.get("status") != "done" and not t.get("hold") and tid not in store.procs and t.get("run") != "running"
                     and msg.get("state") == "answered" and msg.get("answer") == answer
                     and any(item is msg for item in store.state["messages"]) and not cloudturns.has_guard(path)):
                 # Reference attribution can set ownershipChecked without requesting a merge.
