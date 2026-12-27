@@ -365,6 +365,149 @@ sys.exit(1)
             srv.server_close()
             store.state["messages"][:] = [self.msg]
 
+    def test_a_held_cloud_question_is_left_to_its_written_answer(self):
+        # the orchestrator holds a thread whose cloud task asked which file. The hold's "continue here", the Paused
+        # tab's "resume (N)", Settings' "Resume all held" and, snoozed, the Waiting tab's "release hold" and "run all"
+        # would each send the board's words where only the user's written answer goes on: the page offers and counts
+        # none of them for it, the server refuses or leaves it alone, and the answer the user writes lifts the hold
+        # and ends the pause, also past the board's words an older click left queued
+        self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause(queue=False)
+        self.thread.update(driver="board", title="Fix the parser", codex_sid=SID)
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import http.client
+        from http.server import ThreadingHTTPServer
+        from unittest import mock
+        import test_index_ui as page_ui          # the page's code, run in node
+        from board import holds, payload, peers, web
+        holds.put(self.tid, self.thread, "parked for the judge", "orchestrator")
+        ctl = "C" + self.tid[1:]                 # the same hold on a thread that asked nothing: resumed as ever
+        other = {"id": ctl, "title": "Export report", "driver": "board", "status": "need", "run": "idle",
+                 "cwd": str(self.folder), "updated": store.now()}
+        store.state["threads"][ctl] = other
+        holds.put(ctl, other, "parked for the judge", "orchestrator")
+        later = "2099-01-01T00:00:00Z"
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        # this test's own client stands in for the user's browser, as in tests/real_post.py: the board then files
+        # typed words as the user's own and a button's text as the board's, as it does for the real page
+        me = os.getpid()
+        browser = mock.patch.object(peers, "browser_peer", lambda c, s: peers.owner(c, s) == me)
+        browser.start()
+
+        def req(path, body):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("POST", path, body=json.dumps(body),
+                      headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
+                               "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}",
+                               "X-Board-Token": config.SESSION, "Sec-Fetch-Site": "same-origin"})
+            r = c.getresponse()
+            out = (r.status, json.loads(r.read() or b"{}"))
+            c.close()
+            return out
+
+        def drawn(thread, ctl_thread=None):
+            with store.lock:
+                page = payload.page_state(dict(store.state, threads={self.tid: thread, ctl: ctl_thread or other}),
+                                          lazy=True)
+            return page_ui.page_run(
+                f"const P={json.dumps(page)}, id={json.dumps(self.tid)}, cid={json.dumps(ctl)}; S.threads=P.threads;"
+                " S.messages=P.messages; S.permissions=P.permissions; threads=Object.values(S.threads);"
+                " const x=S.threads[id], y=S.threads[cid]; sel=id; renderPanel(); const c=scrOf(x),"
+                " spec=primaryActionSpec('paused');"
+                " console.log(JSON.stringify({tab:tabOf(x), row:rowActs(x,[],tabOf(x)).acts, line:holdLine(x),"
+                " card:c.acts.map(a=>a.label), lines:c.lines, chat:$('conv').innerHTML,"
+                " resume:spec.targets.map(t=>t.id), label:spec.label, held:isWaitingHeld(x),"
+                " runnable:isWaitingRunnable(x), ctlHeld:isWaitingHeld(y), ctlRow:rowActs(y,[],tabOf(y)).acts}));")
+
+        def own():
+            return [m for m in store.state["messages"] if m["thread"] == self.tid and m is not self.msg]
+        real_start, started = runs.start_run, []
+
+        def start_without_launch(tid, m):
+            # the board's own start, with its restart flag up only here: it goes as far as the launch
+            started.append((tid, m.get("text")))
+            quiet.RESTARTING.set()
+            try:
+                real_start(tid, m)
+            finally:
+                quiet.RESTARTING.clear()
+        try:
+            held = drawn(self.thread)
+            self.assertEqual(held["tab"], "paused")
+            self.assertNotIn("data-act-opt", held["row"])                  # no "continue here" on its row
+            self.assertIn("waits for your written answer", held["row"])
+            self.assertIn("its cloud task waits for your written answer", held["line"])
+            self.assertNotIn("nothing needed from you", held["line"])
+            self.assertEqual(held["card"], ["open the chat"])
+            self.assertTrue(any("only your written answer goes on" in line for line in held["lines"]), held["lines"])
+            self.assertFalse([line for line in held["lines"] if "Nothing is needed" in line or "continue here" in line])
+            self.assertNotIn('class="quick"', held["chat"])                # nor in its chat
+            # the Paused tab's "resume (N)" counts the thread that asked nothing, alone, which keeps its button
+            self.assertEqual((held["resume"], held["label"]), ([ctl], "resume (1)"))
+            self.assertIn("data-act-opt", held["ctlRow"])
+            mine = drawn(dict(self.thread, hold=dict(self.thread["hold"], by="user")))     # the user's own hold
+            self.assertNotIn("data-act-opt", mine["row"])
+            self.assertFalse([line for line in mine["lines"] if "continue here" in line], mine["lines"])
+            asleep = drawn(dict(self.thread, snoozeUntil=later), dict(other, snoozeUntil=later))
+            self.assertEqual((asleep["tab"], asleep["held"], asleep["runnable"], asleep["ctlHeld"]),
+                             ("waiting", False, False, True))
+            # the hold's button, sent as the page sends it: refused, the hold and the question stay, nothing is queued
+            code, reply = req("/api/send", {"thread": self.tid, "text": holds.RELEASE_TEXT, "by": "you",
+                                            "via": "button"})
+            self.assertEqual(code, 409, reply)
+            self.assertIn("written answer", reply["error"])
+            self.assertEqual((holds.hold_of(self.thread) or {}).get("by"), "orchestrator")
+            self.assertEqual((self.thread.get("cloudPaused"), own()), ("original", []))
+            runs.start_run = start_without_launch
+            try:
+                # the Paused tab's resume with both rows selected: the server resumes what the page counted
+                code, reply = req("/api/resume-held", {"tab": "paused", "threads": [ctl, self.tid]})
+                self.assertEqual((code, reply["resumed"]), (200, held["resume"]), reply)
+                self.assertIn("written answer", reply["skipped"][self.tid])
+                self.assertEqual([tid for tid, _ in started], [ctl])
+                code, reply = req("/api/resume-held", {})                      # Settings' "Resume all held"
+                self.assertNotIn(self.tid, reply["resumed"])
+                self.thread["snoozeUntil"] = later                             # snoozed, on the Waiting tab
+                code, reply = req("/api/waiting/release-hold", {})
+                self.assertNotIn(self.tid, reply["released"])
+                code, reply = req("/api/waiting/run-all", {"confirm": True})
+                self.assertNotIn(self.tid, reply["started"])
+                self.thread.pop("snoozeUntil")
+                self.assertEqual((holds.hold_of(self.thread) or {}).get("by"), "orchestrator")
+                self.assertEqual((self.thread.get("cloudPaused"), own()), ("original", []))
+                self.assertEqual([tid for tid, _ in started], [ctl])
+                # the board's words an older click left queued, and a message of the user's from before the question:
+                # a later start that is not the user's answer (as a send of the orchestrator's makes) ends the pause
+                # with neither
+                left = {"id": "left", "thread": self.tid, "state": "queued", "text": holds.RELEASE_TEXT,
+                        "principal": "board", "via": "button", "at": store.now()}
+                early = {"id": "early", "thread": self.tid, "state": "queued", "text": "also bump the version",
+                         "principal": "user", "at": store.now()}
+                store.state["messages"] += [left, early]
+                web._after_send(self.tid, left)
+                self.assertNotIn((self.tid, "also bump the version"), started)
+                self.assertEqual((self.thread.get("cloudPaused"), early["state"]), ("original", "queued"))
+                store.state["messages"].remove(early)
+                # the user's written answer goes past the board's words: it lifts the hold and ends the pause, and
+                # they wait for their turn after it
+                mark = len(started)
+                code, reply = req("/api/send", {"thread": self.tid, "text": "src/app.py", "via": "typed"})
+            finally:
+                runs.start_run = real_start
+            self.assertEqual(code, 200, reply)
+            self.assertEqual((reply["message"]["principal"], reply["message"]["text"]), ("user", "src/app.py"))
+            self.assertEqual([text for tid, text in started[mark:] if tid == self.tid][:1], ["src/app.py"])
+            self.assertNotIn("cloudPaused", self.thread)
+            self.assertIsNone(holds.hold_of(self.thread))
+            self.assertEqual(left["state"], "queued")
+        finally:
+            browser.stop()
+            srv.shutdown()
+            srv.server_close()
+            store.state["messages"][:] = [self.msg]
+            store.state["threads"].pop(ctl, None)
+
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}
         store.state["threads"][parent["id"]] = parent

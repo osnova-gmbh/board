@@ -356,6 +356,7 @@ def _after_send(tid, msg):
     def work():
         with guard:
             try:
+                from . import delivery
                 with store.lock:
                     answers = [(m, m["text"]) for m in store.state["messages"]
                                if m.get("principal") == "user" and m.get("notifyOrch") and m["thread"] == tid]
@@ -374,6 +375,11 @@ def _after_send(tid, msg):
                             tid == "ORCH" and (t.get("run") == "running" or (intake.running() and intake.eligible(msg))))):
                         return
                     if msg.get("review"):
+                        start_msg = msg
+                    elif t.get("cloudPaused") and delivery.owner(msg):
+                        # its cloud task waits for its question: the user's own written answer, just sent, goes on
+                        # (runs.start_run), past what the board, the orchestrator or a click queued before it, which
+                        # waits there; any other send leaves the queue's order as it was
                         start_msg = msg
                     else:
                         nxt = runs._next_queued(tid)
@@ -2436,6 +2442,13 @@ class H(BaseHTTPRequestHandler):
             compact = runs.COMPACT_RE.match(text)
             caller = None if self._page_or_supervisor() else self._agent()
             flags = self._message_flags(body, caller, tid)
+            with store.lock:
+                cloud_asks = bool(t.get("cloudPaused"))
+            if cloud_asks and text == holds.RELEASE_TEXT and flags["principal"] != "user":
+                # the hold's "continue here" on a thread whose cloud task asked a question: only the user's own
+                # written answer goes on there (runs.start_run), and it lifts the hold as well; the click would lift
+                # the hold and leave the board's words waiting behind the question
+                return (409, {"error": "its cloud task waits for your written answer: write it to the thread"})
             provenance = self._thread_request(actor=flags["principal"])
             sender = (caller or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
             if sender and sender != "ORCH":
@@ -3290,6 +3303,11 @@ class H(BaseHTTPRequestHandler):
                     if h and holds.hard_reason(t):
                         # owner holds, stop orders, customer, production and website threads stay held
                         resume_skip(tid, "a bulk resume never lifts this kind of hold: use the thread's own Resume")
+                        continue
+                    if t.get("cloudPaused"):
+                        # its cloud task asked a question: only the user's written answer goes on (it lifts the
+                        # hold too), and a resume would send the board's words to it as that answer
+                        resume_skip(tid, "its cloud task waits for your written answer: write it to the thread")
                         continue
                     if not h:
                         # Legacy held proposal (no hold record): release it the way the Waiting tab used to.

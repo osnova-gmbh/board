@@ -658,6 +658,8 @@ def _waiting_eligible(t: dict[str, Any], messages: list[dict[str, Any]], permiss
         return False
     if t.get("localWorktreePending"):
         return False
+    if t.get("cloudPaused"):
+        return False            # its cloud task asked a question: only the user's written answer starts it again
     if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
         return False
     return board_tab(t, messages, permissions, now_s) == "waiting"

@@ -73,7 +73,8 @@
   // filled the deck as "kept for you")
   const heldByYou=t=>onHold(t)&&t.hold.by==="user";
   const holdWho=t=>heldByYou(t)?"held by you":"held by the orchestrator";
-  const holdLine=t=>`<div class="row-dim clamp"><b>${holdWho(t)}</b> ${esc(t.hold.why||"")}${heldByYou(t)?" · write to it to go on":" · nothing needed from you"}</div>`;
+  // a held thread whose cloud task asked a question waits for the user's written answer, whoever holds it
+  const holdLine=t=>`<div class="row-dim clamp"><b>${holdWho(t)}</b> ${esc(t.hold.why||"")}${cloudAsks(t)?" · its cloud task waits for your written answer: write it to go on":heldByYou(t)?" · write to it to go on":" · nothing needed from you"}</div>`;
   // a thread whose own review runs in a review thread: nothing runs in the row itself, so it says where the work is
   // (13 Dec: four rows said "working" with no run, each waiting for a review in another thread)
   // a research thread's result (board/followups.py): what it found, what it recommends, what it costs, and what became of
@@ -393,8 +394,9 @@
   // ("Accept as done", "Close thread", "Move to done") would be the same click twice, so it is not drawn then
   const closeOpt=o=>!!o&&/^(accept( it| this( thread)?| the thread)? as (done|complete[d]?|finished)|close( it| this( thread)?| the thread| thread)|move( it| this( thread)?| the thread)? to done|mark( it| this( thread)?| the thread)?( as)? (done|complete[d]?)|done)$/i.test(String(o.label||"").replace(/[\s.!]+$/,"").replace(/\s+/g," ").trim());
   // while a cloud task's question waits (cloudAsks), the board's own "continue" and "where did you stop?" would only
-  // queue its words behind the question: only the user's written answer goes on there
-  const recoverOpt=o=>!!o&&(o.label==="continue"||o.label==="where did you stop?");
+  // queue its words behind the question, and the server refuses the hold's "continue here": only the user's written
+  // answer goes on there, and it lifts a hold as well
+  const recoverOpt=o=>!!o&&(o.label==="continue"||o.label==="where did you stop?"||o.label==="continue here");
   const dropOpt=(t,o)=>junkOpt(o)||(!!t&&!!t.complete&&closeOpt(o))||(cloudAsks(t)&&recoverOpt(o));
   const stripSummary=t=>String(t||"").split(/\r?\n/).filter(l=>!/^\s*[\*\-]*\s*(DONE|LEFT|NEEDS YOU|GOAL REACHED|OPTION|CHECKPOINT|VERDICT|MUST FIX):/i.test(l)).join("\n").trim();
   // a run's live text: what the agent wrote (its steps, the "· " lines, and its summary lines left out), and its latest step
@@ -718,7 +720,8 @@
   // thread, nor one whose own question waits for the user
   const needAcceptable=()=>threads.filter(t=>!!t.acceptable&&!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
   const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!t.holdHard&&!snoozed(t));
+  // never a held thread whose cloud task asked a question: the server leaves it to the user's written answer
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held)&&!t.holdHard&&!snoozed(t)&&!cloudAsks(t));
   const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
   function primaryActionSpec(tab){
     if(tab==="need"){
@@ -769,7 +772,8 @@
   }
   // Waiting tab's own controls (#962): Release Hold lifts holds on snoozed held threads still on Waiting, Run All force-starts
   // every runnable Waiting thread after a warning. They sit beside the contextual primary action (start).
-  const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting";
+  // as on the server (status._waiting_eligible), never a thread whose cloud task asked a question
+  const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting"&&!cloudAsks(t);
   const isWaitingDep=t=>waitingEligible(t)&&!!(t.startWhen||t.waitFor);
   const isWaitingHeld=t=>waitingEligible(t)&&!t.startWhen&&!t.waitFor&&!!(t.held||onHold(t));
   const isWaitingRunnable=t=>{
@@ -2341,7 +2345,7 @@
     // summary (what works, what is still open or risky, where it is), else its DONE and LEFT lines
     const sub=scrLine(held ? t.hold.why||"" : ask||(stuck?"Waits for: "+(parkOwn(t).replace(/^(?:it\s+)?(?:waits|is\s+waiting|waiting)\s+(?:for|on)\s+(?=\S)/i,"")||"nothing from you now"):"")||(m&&!broke&&m.subtitle)||"");
     const note=m&&!broke ? scrBody(m.summary || stripSummary(m.answer) || m.answer) : [];
-    const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
+    const lines=[held ? (cloudAsks(t) ? "Its cloud task asked a question: only your written answer goes on, and it lifts the hold." : heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
                                            nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);
     if(!base.orch&&t.followups&&!running){ const f=t.followups, fs=followSum(t);

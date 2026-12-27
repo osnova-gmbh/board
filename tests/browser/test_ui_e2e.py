@@ -3707,6 +3707,116 @@ def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width
         browser.close()
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
+    # The orchestrator holds T5, whose cloud task asked which file, and T6, which asked nothing. T6 alone gets the
+    # hold's "continue here" and the Paused tab's "resume (1)". T5's row, card and chat say its cloud task waits for
+    # the user's written answer and offer no button for it, the server refuses the hold's button and leaves T5 out of
+    # a resume, and the answer typed in its chat lifts the hold and ends the pause, past the board's words an older
+    # click left queued.
+    at, ran = "2026-12-27T09:00:00Z", "2026-11-30T09:00:00Z"
+    sid = "019f0000-0000-7000-8000-000000000001"
+    question = f"Cloud task {sid} paused. Question: Which file should the parser fix touch?"
+    release = "The hold is lifted: continue where you stopped."
+    threads = {
+        "T5": {"title": "Parser fix", "engine": "codex", "cloud": True, "cloudProvider": "codex", "codex_sid": sid,
+               "cloudSid": sid, "cloudPaused": "mT5"},
+        "T6": {"title": "Export report"},
+    }
+    for tid, thread in threads.items():
+        # cwd: anything run for it works in the test's own folder, never in the checkout
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path), needs="",
+                      hold={"why": "parked for the judge", "by": "orchestrator", "at": at, "stop": False},
+                      options=[{"label": "continue here", "text": release, "rec": False}])
+    messages = [
+        {"id": "mT5", "thread": "T5", "state": "failed", "cloudInput": True, "principal": "user", "at": ran,
+         "answeredAt": ran, "text": "fix the parser", "answer": question},
+        # the board's words an older "continue here" left waiting behind the question
+        {"id": "qT5", "thread": "T5", "state": "queued", "principal": "board", "via": "button", "at": ran,
+         "text": release},
+        {"id": "mT6", "thread": "T6", "state": "answered", "at": ran, "answeredAt": ran, "text": "carry on",
+         "answer": "Export report: half done.\nDONE: the export\nLEFT: the import\nNEEDS YOU: nothing\nGOAL REACHED: no"},
+    ]
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    OUT.mkdir(parents=True, exist_ok=True)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        hdr = {"Origin": url, "Content-Type": "application/json"}
+        listed = page.request.get("/api/state").json()["threads"]
+        assert {tid: listed[tid]["tab"] for tid in threads} == {"T5": "paused", "T6": "paused"}, listed
+        page.locator('.toolbar .tab[data-f="paused"]').click()
+        resume = page.locator("#accept-done")
+        expect(resume).to_have_text("resume (1)")
+        row5, row6 = page.locator('#rows [data-t="T5"]'), page.locator('#rows [data-t="T6"]')
+        expect(row5).to_contain_text("its cloud task waits for your written answer: write it to go on")
+        expect(row5.locator("[data-act-opt]")).to_have_count(0)
+        expect(row5.locator("[data-act-cont]")).to_have_count(0)
+        expect(row6).to_contain_text("nothing needed from you")
+        expect(row6.locator("[data-act-opt]", has_text="continue here")).to_have_count(1)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.screenshot(path=OUT / f"held-cloud-question-rows-{width}.png", full_page=True)
+        # the server: the hold's button for T5 is refused, and a resume that names T5 leaves it as it is
+        refused = page.request.post("/api/send", data=json.dumps({"thread": "T5", "text": release, "by": "you",
+                                                                  "via": "button"}), headers=hdr)
+        assert refused.status == 409 and "written answer" in refused.json()["error"], refused.text()
+        skipped = page.request.post("/api/resume-held", data=json.dumps({"tab": "paused", "threads": ["T5"]}),
+                                    headers=hdr)
+        assert skipped.json()["resumed"] == [] and "written answer" in skipped.json()["skipped"]["T5"], skipped.text()
+        # the page's "resume (1)" resumes T6 alone
+        with page.expect_response("**/api/resume-held") as resp:
+            resume.click()
+        assert resp.value.status == 200 and resp.value.json()["resumed"] == ["T6"], resp.value.text()
+        expect(page.locator("body")).to_contain_text("Resumed T6")
+        page.screenshot(path=OUT / f"held-cloud-question-resumed-{width}.png", full_page=True)
+        t5 = page.request.get("/api/state").json()["threads"]["T5"]
+        assert t5.get("hold") and t5.get("cloudPaused") == "mT5", t5
+        # its card: only the chat, and a line that says what goes on
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        cards.goto("/#T5")
+        expect(cards.locator('.scr-scroll[data-tid="T5"]')).to_be_visible()
+        expect(cards.locator("body")).to_contain_text("only your written answer goes on")
+        assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"]
+        cards.screenshot(path=OUT / f"held-cloud-question-card-{width}.png")
+        cards.close()
+        # its chat: the question, no quick button, and a play key that is off
+        page.goto("/#T5")
+        expect(page.locator('#conv [data-tid="T5"][data-mid="mT5"]')).to_contain_text("asks you")
+        expect(page.locator("#conv .quick")).to_have_count(0)
+        expect(page.locator("#runkey")).to_be_disabled()
+        page.screenshot(path=OUT / f"held-cloud-question-chat-{width}.png")
+        # the user's written answer: filed as the user's own, it lifts the hold and ends the pause, once
+        page.locator("#msg").fill("Only src/parser.py")
+        with page.expect_response("**/api/send") as sent:
+            page.locator("#msg").press("Enter")
+        assert sent.value.status == 200, sent.value.text()
+        filed = sent.value.json()["message"]
+        assert (filed["principal"], filed["text"]) == ("user", "Only src/parser.py"), filed
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            now = page.request.get("/api/state").json()
+            t5 = now["threads"]["T5"]
+            mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == "Only src/parser.py"]
+            if "cloudPaused" not in t5 and mine and mine[0]["state"] != "queued":
+                break
+            time.sleep(0.2)
+        assert "cloudPaused" not in t5 and not t5.get("hold"), t5
+        assert len(mine) == 1 and mine[0]["state"] != "queued", mine
+        page.goto("/")
+        page.goto("/#T5")
+        answer = page.locator("#conv .message").filter(has_text="Only src/parser.py")
+        expect(answer.first).to_be_visible()
+        expect(answer.first.locator(".who")).to_contain_text("you")
+        page.screenshot(path=OUT / f"held-cloud-question-answered-{width}.png", full_page=True)
+        browser.close()
+
+
 def test_working_status(tmp_path):
     from continuity.stand_in import make_claude  # noqa: F401  (same fixture family as the thread view test)
 
