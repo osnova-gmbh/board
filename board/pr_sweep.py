@@ -216,14 +216,31 @@ def repair_hold(repo, p, now, *, owned=False):
     return ""
 
 
+REPORTED_PER_HEAD = 20               # bound: reasons remembered for one head of a pull request
+
+
+def _first_for_head(memory, key, head, sig):
+    """True the first time this head of the pull request reaches sig. Only a new head resets the memory, so a step
+    that flips back and forth (review required, mergeability unknown, review required) is reported once. Under the
+    lock."""
+    seen = memory.get(key)
+    if not isinstance(seen, dict) or seen.get("head") != head:
+        seen = memory[key] = {"head": head, "sigs": []}
+    if sig in seen["sigs"]:
+        return False
+    seen["sigs"] = [*seen["sigs"], sig][-REPORTED_PER_HEAD:]
+    return True
+
+
 def _log_hold(key, head, why):
     """Say once per head why a pull request was left alone."""
     from . import ciwatch
+    sig = head + re.sub(r"[0-9]+", "n", why)          # the same reason with a newer hour count is no new decision
     with store.lock:
         seen = ciwatch.box().setdefault("repairHeld", {})
-        if seen.get(key) == head + why:
+        if seen.get(key) == sig:
             return
-        seen[key] = head + why
+        seen[key] = sig
     store.log_decision({"thread": "BOARD", "decision": "pr-repair-skipped", "reason": f"{key}: {why}"})
 
 
@@ -250,13 +267,17 @@ def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
     return (cloud_candidates[0], cloud_candidates[0]) if cloud_candidates else ("", "")
 
 
-def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None, owned: bool | None = None):
-    """owned: one of this board's threads has the pull request (default: tid names it)."""
+def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None, owned: bool | None = None,
+           held: list[str] | None = None):
+    """owned: one of this board's threads has the pull request (default: tid names it). held: gets repair_hold's reason
+    when that is what kept the repair back (a wait on purpose, not a failed admission)."""
     if production.skip(repo, "PR repair"):
         return ""
     why_held = repair_hold(repo, p, time.time(), owned=bool(tid) if owned is None else owned)
     if why_held:
         _log_hold(key, str(p.get("headRefOid") or ""), why_held)
+        if held is not None:
+            held.append(why_held)
         return ""
     number, head = p["number"], p["headRefOid"]
     branch = str(p.get("headRefName") or "")
@@ -371,21 +392,38 @@ def queue(repo, cwd, p, tid, *, default_branch="", steps=None):
     number, head = p["number"], p["headRefOid"]
     key = f"{repo}#{number}"
 
-    def defer(reason, *, owner=tid, stuck=False):
-        # The watchdog calls queue without a sweep ledger. Keep its decisions visible too.
+    def defer(reason, *, owner=tid, stuck=False, topic=""):
+        """topic: the reason without its changing details (GitHub's error text), so a repeat is no new decision."""
         if steps is not None:
             _note(steps, key, owner, reason, stuck=stuck)
             steps[key]["deferred"] = True
-        else:
+            if topic:
+                steps[key]["topic"] = topic
+            return False
+        # The watchdog calls queue without a sweep ledger. Keep its decisions visible too, once per head and reason.
+        from . import ciwatch
+        with store.lock:
+            first = _first_for_head(ciwatch.box().setdefault("deferLogged", {}), key, head,
+                                    f"{owner or ''}\n{topic or reason}")
+        if first:
             store.log_decision_once({"thread": owner or "BOARD", "decision": "pr-merge-deferred",
                                      "repo": repo, "pr": number, "head": head, "reason": reason},
-                                    f"{key}:{head}:{reason}")
+                                    f"{key}:{head}:{topic or reason}")
         return False
 
     def handoff(reason, current):
-        owner = repair(repo, cwd, current, reason, key, tid)
+        held: list[str] = []
+        owner = repair(repo, cwd, current, reason, key, tid, held=held)
         if owner:
             return defer(f"{reason}: {owner} owns the repair", owner=owner)
+        if held:
+            # Left alone on purpose (another board may have it, or it is no longer open): no open item of this board.
+            from . import ciwatch
+            with store.lock:
+                ciwatch.box().setdefault("hanging", {}).pop(key, None)
+            # the hours since its last push change with every look, the reason does not
+            stable = re.sub(r"[0-9]+", "n", held[0])
+            return defer(f"{reason}: left alone, {held[0]}", topic=f"{reason}: left alone, {stable}")
         return defer(f"{reason}: no repair was admitted, the sweep will retry", stuck=not tid)
 
     def review(kind, level="deep"):
@@ -485,7 +523,11 @@ def queue(repo, cwd, p, tid, *, default_branch="", steps=None):
     if why:
         if "does not contain the current" in why:
             return handoff("behind base with overlapping changes", p)
-        return defer(why, stuck="no admin-merge rule" in why)
+        # landing_gate marks its reasons on info: a missing admin-merge rule needs the user, an unverified branch
+        # protection is temporary and its text carries GitHub's changing error
+        temporary = bool(info.get("mergeTemporary"))
+        return defer(why, stuck=info.get("mergeHandoff") == "no admin-merge rule",
+                     topic="branch protection could not be verified" if temporary else "")
     with store.lock:
         wait = _owner_wait(tid, allow_parked=True, pr_key=key) if enabled() else "the sweep is off"
     if wait:
@@ -592,19 +634,26 @@ def _record_steps(repo, steps, prs, now):
         box = ciwatch.box()
         ledger = box.setdefault("prNext", {})
         hanging = box.setdefault("hanging", {})
-        for key in [k for k in ledger if k.startswith(repo + "#") and k not in by_key]:
-            del ledger[key]
+        told_before = box.setdefault("prTold", {})
+        logged_before = box.setdefault("prLogged", {})
+        for memory in (ledger, told_before, logged_before, box.setdefault("deferLogged", {})):
+            for key in [k for k in memory if k.startswith(repo + "#") and k not in by_key]:
+                del memory[key]
         for key, step in steps.items():
-            pr = by_key[key]
+            pr = by_key.get(key)
+            if pr is None:                                # not one of this repository's open pull requests
+                continue
             head = pr["head"]
-            sig = head + step["next"]
+            topic = step.get("topic") or step["next"]     # the step without its changing details
+            sig = head + topic
             prev = ledger.get(key) or {}
-            if step.get("deferred") and (prev.get("head"), prev.get("next"), prev.get("owner")) != (
-                    head, step["next"], step["owner"]):
+            old = prev.get("told")                        # an earlier version kept only the step told last
+            if isinstance(old, str) and old.startswith(head):
+                _first_for_head(told_before, key, head, old)
+            if step.get("deferred") and _first_for_head(logged_before, key, head, f"{step['owner']}\n{topic}"):
                 deferred.append({"thread": step["owner"] or "BOARD", "decision": "pr-merge-deferred",
                                  "repo": repo, "pr": pr["number"], "head": head, "reason": step["next"]})
-            ledger[key] = {**step, "head": head, "at": now,
-                           "told": prev.get("told") if prev.get("told") == sig else ""}
+            ledger[key] = {**step, "head": head, "at": now}
             if not step["stuck"] and (hanging.get(key) or {}).get("stuck"):
                 del hanging[key]                          # it moved on: no longer an open item of ours
             if step["stuck"] and enabled():
@@ -612,8 +661,7 @@ def _record_steps(repo, steps, prs, now):
                 age = f", inactive {max(0, int((now - updated) / 60))} min" if updated else ""
                 hanging[key] = {"line": f"{key} {step['next']}{age}", "sig": sig, "owner": step["owner"], "sweep": True,
                                 "stuck": True}
-                if ledger[key]["told"] != sig:
-                    ledger[key]["told"] = sig
+                if _first_for_head(told_before, key, head, sig):
                     told.append((step["owner"], f"{key} {step['next']}"))
     for entry in deferred:
         store.log_decision(entry)
@@ -663,6 +711,7 @@ def sweep(repo, w, prs, now):
     with store.lock:
         turns = ciwatch.box().setdefault("sweepTurn", {})
         start = turns.get(repo, 0) % len(prs) if prs else 0
+    rest = ""                                             # why the sweep stopped early, for the pull requests it left
     for i, pr in enumerate(prs[start:] + prs[:start]):
         p = pr.get("raw")
         key = f"{repo}#{pr['number']}"
@@ -746,7 +795,16 @@ def sweep(repo, w, prs, now):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"] + f" ({tid} stuck/waiting)", "now")
                     hanging[key]["notified"] = sig
                 if not cloud_stuck_eng:
-                    _note(steps, key, tid, f"{reason}: {owner_wait}")
+                    # A closed or missing owner never lands or repairs its pull request: the orchestrator hears of
+                    # it once per head (for a closed owner's broken one the event above already told it), and a
+                    # green one's wait is logged as a deferred merge.
+                    gone = bool(tid) and not ciwatch.running(tid) and (not owner_t or owner_t.get("status") == "done")
+                    green = reason == "green and unqueued"
+                    _note(steps, key, tid, f"{reason}: {owner_wait}" + (
+                        ", so nobody acts on it until the thread is reopened or the pull request is handed over or closed"
+                        if gone else ""), stuck=gone and (green or not owner_t))
+                    if gone and green:
+                        steps[key]["deferred"] = True
                     continue
             elif not budget:
                 _note(steps, key, tid, f"{reason}: the sweep's batch for this look is used up, next look")
@@ -756,16 +814,16 @@ def sweep(repo, w, prs, now):
                 continue
             turns[repo] = start + i + 1
         if not own(repo):
-            _note_rest(repo, w, prs, steps, now, "not a repository the board acts in: its pull requests are left to their authors")
-            return
+            rest = "not a repository the board acts in: its pull requests are left to their authors"
+            break
         if not w["cwd"]:
             w["cwd"] = cloud_folder(repo)
         if policy.repo_identity(w["cwd"]) != repo:
             _note(steps, key, tid, f"{reason}: the board has no checkout of {repo} to act from", stuck=True)
             continue
         if not enabled():
-            _note_rest(repo, w, prs, steps, now, "the sweep is off, it will retry when enabled")
-            return
+            rest = "the sweep is off, it will retry when enabled"
+            break
         if ghcalls.low("core") or ghcalls.low("graphql"):
             _note(steps, key, tid, f"{reason}: GitHub's rate limit is low, the sweep acts again at the next look")
             continue
@@ -805,7 +863,12 @@ def sweep(repo, w, prs, now):
                 if not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
                     hanging[key]["notified"] = sig
-    _record_steps(repo, steps, prs, now)
+    if rest:
+        # the pull requests this look did not reach keep what the board knows of them: only closed ones are dropped
+        seen.update(f"{repo}#{pr['number']}" for pr in prs)
+        _note_rest(repo, w, prs, steps, now, rest)
+    else:
+        _record_steps(repo, steps, prs, now)
     with store.lock:
         for items in (hanging, sent, sent_at):
             for key in list(items):

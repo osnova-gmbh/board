@@ -3211,6 +3211,47 @@ def test_reply_timestamp_once_in_header_24h_local(tmp_path, width, locale):
         browser.close()
 
 
+@pytest.mark.parametrize("zone, cases", [
+    ("America/New_York", [
+        ("ny-spring-before", "2027-03-14T06:58:10Z", "2027-03-14T06:59:20Z", "01:59"),  # the last minute of winter time
+        ("ny-spring-after", "2027-03-14T06:59:30Z", "2027-03-14T07:30:20Z", "03:30"),   # 02:xx does not exist that night
+        ("ny-fall-first", "2027-11-07T05:29:10Z", "2027-11-07T05:30:20Z", "01:30"),     # 01:30 in summer time
+        ("ny-fall-second", "2027-11-07T06:29:10Z", "2027-11-07T06:30:20Z", "01:30"),    # and an hour later again, in winter time
+    ]),
+    ("Australia/Sydney", [
+        ("syd-fall-first", "2027-04-03T15:29:10Z", "2027-04-03T15:30:20Z", "02:30"),    # 02:30 in summer time
+        ("syd-fall-second", "2027-04-03T16:29:10Z", "2027-04-03T16:30:20Z", "02:30"),   # and an hour later again, in winter time
+        ("syd-spring-before", "2027-10-02T15:58:10Z", "2027-10-02T15:59:20Z", "01:59"),
+        ("syd-spring-after", "2027-10-02T15:59:30Z", "2027-10-02T16:30:20Z", "03:30"),  # 02:xx does not exist that night
+    ]),
+])
+def test_message_times_across_daylight_saving_changes(tmp_path, zone, cases):
+    # both hemispheres: the clock goes forward over a missing hour and back over a repeated one, in the 24-hour clock of
+    # a locale whose own default is the 12-hour clock
+    msgs = [dict(id=i, state="answered", at=at, answeredAt=ans, text=f"Question {i}", answer=f"Answer {i}")
+            for i, at, ans, _ in cases]
+    tid = _stamped_state(tmp_path, msgs)
+    with server(tmp_path, settings={"agents": "claude"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(base_url=url, viewport={"width": 1440, "height": 844}, locale="en-US", timezone_id=zone)
+        page = ctx.new_page()
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto(f"/#{tid}")
+        conv = page.locator("#conv")
+        for mid, *_ in cases:
+            expect(conv).to_contain_text(f"Answer {mid}")
+        for mid, *_, want in cases:
+            reply_who = conv.locator(f'[data-mid="{mid}"]').locator(".who").first.inner_text()
+            assert re.search(rf"\b{re.escape(want)}\b", reply_who), (zone, mid, reply_who)
+            assert reply_who.count(":") == 1, reply_who          # one clock time in the reply header
+        text = conv.inner_text()
+        assert not re.search(r"\b(AM|PM|am|pm)\b|\b24:\d\d\b|Invalid|NaN", text), text
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=OUT / f"times-dst-{zone.replace('/', '-')}.png")
+        ctx.close()
+        browser.close()
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_opening_waiting_and_done_rows_keeps_counts_and_actions(tmp_path, width):
     future = "2099-01-01T00:00:00Z"
@@ -3246,6 +3287,76 @@ def test_opening_waiting_and_done_rows_keeps_counts_and_actions(tmp_path, width)
                 if tab == "done":
                     expect(row.locator(".acts")).to_have_text("reopen")
             capture(page, [], f"thread-{tab}-{width}.png", tab)
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path, width):
+    future = "2099-01-01T00:00:00Z"
+    threads = {
+        "T1": {"title": "Handed over", "status": "need", "needs": "",
+               "handoff": {"at": "2026-12-27T10:00:00Z", "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": "2026-12-27T10:00:00Z"}},
+        "T2": {"title": "Release", "status": "need", "needs": "Deploy to prod?", "snoozeUntil": future,
+               "options": [{"label": "Deploy it", "text": "Deploy to prod now"},
+                           {"label": "Not now", "text": "Leave the release for later"}]},
+        "T3": {"title": "Follow up", "status": "need", "needs": "the release window opens at noon",
+               "waitFor": {"text": "scheduled", "conds": [{"at": future}]}},
+        # waits for the independent review T9 runs (a review that is gone no longer holds it)
+        "T4": {"title": "Reviewed", "status": "need", "needs": "", "waitingReview": "T9",
+               "options": [{"label": "Ship it", "text": "Ship it now"}]},
+        "T9": {"title": "Review of T4", "status": "need", "kind": "review", "reviewOf": "T4"},
+    }
+    for tid, thread in threads.items():
+        thread.update(id=tid, driver="board", run="idle", updated="2026-12-27T10:00:00Z")
+    state = {"threads": threads, "messages": [], "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "waiting", "T4": "waiting", "T9": "need"}, tabs
+        page.locator('[data-f="waiting"]').click()
+        expect(page.locator("#n-waiting")).to_have_text("4")
+        rows = {tid: page.locator(f'#rows [data-t="{tid}"]') for tid in ("T1", "T2", "T3", "T4")}
+        # handed to the orchestrator: continue, quietly, and "decide again" after it
+        expect(rows["T1"].locator("[data-act-cont]")).to_have_count(1)
+        expect(rows["T1"].locator('[data-redecide="T1"]')).to_have_text("decide again")
+        # snoozed with a question: the question and its buttons stay on the row
+        expect(rows["T2"]).to_contain_text("Deploy to prod?")
+        expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Deploy it", "Not now"])
+        # waits for a time: it can still be continued now, and its own note is no question for you
+        expect(rows["T3"].locator("[data-act-cont]")).to_have_count(1)
+        expect(rows["T3"]).not_to_contain_text("the release window opens at noon")
+        # waits for its independent review: nothing on its row skips that wait
+        expect(rows["T4"].locator(".acts")).to_have_text("waiting for its review")
+        expect(rows["T4"].locator(".acts button")).to_have_count(0)
+        for row in rows.values():
+            # "accept" belongs to "needs you" alone (the id cell's own "move to done" icon is not a row action)
+            expect(row.locator(".acts .accept-button, .acts [data-act-status]")).to_have_count(0)
+            expect(row.locator(".acts")).to_be_visible()
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"waiting-rows-actions-{width}.png", "waiting")
+        # the same threads as cards: each keeps its buttons
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        for tid, labels, ask in (("T1", ["continue"], ""), ("T2", ["Deploy it", "Not now"], "Deploy to prod?"),
+                                 ("T3", ["continue"], ""), ("T4", ["open the chat"], "")):
+            cards.goto(f"/#{tid}")
+            card = cards.locator(f'.scr-scroll[data-tid="{tid}"]')
+            expect(card).to_be_visible()
+            if ask:
+                expect(card).to_contain_text(ask)
+            buttons = cards.locator("#scr-actions .scr-b")
+            expect(buttons).to_have_count(len(labels))
+            # each button's own label, read without its keyboard hint, matched exactly
+            shown = buttons.evaluate_all("bs => bs.map(b => { const c = b.cloneNode(true); "
+                                         "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+            assert shown == labels, (tid, shown)
+            assert cards.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
+            cards.screenshot(path=OUT / f"waiting-card-{tid}-{width}.png")
         browser.close()
 
 
