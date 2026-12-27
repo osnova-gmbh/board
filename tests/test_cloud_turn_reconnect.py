@@ -160,6 +160,9 @@ class Reconnect(unittest.TestCase):
             self.assertEqual(before["messages"][0]["answer"], "local watcher ended")
             self.assertEqual(before["messages"][1]["answer"], "finished")
             cloudobserve.observe(self.tid, "client")
+        # Summary scheduling begins only after the guard retires.
+        self.assertNotIn("summarizing", before["messages"][1])
+        before["messages"][1]["summarizing"] = True
         self.assertEqual(store.load()["messages"], before["messages"])
         self.assertFalse(cloudturns.has_guard(self.tid))
 
