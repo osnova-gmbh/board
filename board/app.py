@@ -395,6 +395,8 @@ def main() -> None:
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
         rounds.reconcile_handoffs(time.time())  # no cloud probe here: it would hold up startup (watchdog has one)
         status.surface_stagnant_at_start()
+        from .delivery import mark_before_questions_at_start    # questions asked before the board marked queues
+        mark_before_questions_at_start()
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():

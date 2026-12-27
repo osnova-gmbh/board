@@ -3713,7 +3713,8 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
     # hold's "continue here" and the Paused tab's "resume (1)". T5's row, card and chat say its cloud task waits for
     # the user's written answer and offer no button for it, the server refuses the hold's button and leaves T5 out of
     # a resume, and the answer typed in its chat lifts the hold and ends the pause, past the board's words an older
-    # click left queued.
+    # click left queued and the user's own words from before the question, which wait behind it. Neither gets a
+    # "send now" while the question waits, and nothing says the question was answered.
     at, ran = "2026-12-27T09:00:00Z", "2026-11-30T09:00:00Z"
     sid = "019f0000-0000-7000-8000-000000000001"
     question = f"Cloud task {sid} paused. Question: Which file should the parser fix touch?"
@@ -3734,6 +3735,9 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
         # the board's words an older "continue here" left waiting behind the question
         {"id": "qT5", "thread": "T5", "state": "queued", "principal": "board", "via": "button", "at": ran,
          "text": release},
+        # the user's own words, queued while its cloud turn ran: marked as from before the question when it came
+        {"id": "eT5", "thread": "T5", "state": "queued", "principal": "user", "at": ran, "beforeQuestion": "mT5",
+         "text": "also bump the version"},
         {"id": "mT6", "thread": "T6", "state": "answered", "at": ran, "answeredAt": ran, "text": "carry on",
          "answer": "Export report: half done.\nDONE: the export\nLEFT: the import\nNEEDS YOU: nothing\nGOAL REACHED: no"},
     ]
@@ -3768,6 +3772,9 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
         skipped = page.request.post("/api/resume-held", data=json.dumps({"tab": "paused", "threads": ["T5"]}),
                                     headers=hdr)
         assert skipped.json()["resumed"] == [] and "written answer" in skipped.json()["skipped"]["T5"], skipped.text()
+        for mid in ("qT5", "eT5"):          # "send now" on what waits behind the question: refused, the hold stays
+            sent_now = page.request.post("/api/send-now", data=json.dumps({"id": mid}), headers=hdr)
+            assert sent_now.status == 409 and "written answer" in sent_now.json()["error"], sent_now.text()
         # the page's "resume (1)" resumes T6 alone
         with page.expect_response("**/api/resume-held") as resp:
             resume.click()
@@ -3789,6 +3796,10 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
         page.goto("/#T5")
         expect(page.locator('#conv [data-tid="T5"][data-mid="mT5"]')).to_contain_text("asks you")
         expect(page.locator("#conv .quick")).to_have_count(0)
+        # nothing queued behind the question answers it, and what waits there gets no "send now"
+        expect(page.locator("#conv .q-gone")).to_have_count(0)
+        expect(page.locator("#conv [data-qnow]")).to_have_count(0)
+        expect(page.locator('#conv [data-qedit="eT5"]')).to_have_count(1)
         expect(page.locator("#runkey")).to_be_disabled()
         page.screenshot(path=OUT / f"held-cloud-question-chat-{width}.png")
         # the user's written answer: filed as the user's own, it lifts the hold and ends the pause, once
@@ -3808,6 +3819,7 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
             time.sleep(0.2)
         assert "cloudPaused" not in t5 and not t5.get("hold"), t5
         assert len(mine) == 1 and mine[0]["state"] != "queued", mine
+        assert mine[0].get("cloudAnswer") == "mT5", mine        # it went first, as the answer to the question
         page.goto("/")
         page.goto("/#T5")
         answer = page.locator("#conv .message").filter(has_text="Only src/parser.py")

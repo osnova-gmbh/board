@@ -105,6 +105,10 @@
   // its cloud task asked a question (cloudPaused): only the user's own written answer goes on, so no surface offers
   // "continue", which the server refuses there
   const cloudAsks=t=>!!(t&&t.cloudPaused&&t.run!=="running");
+  // a queued message the server takes on while its cloud task's question waits (delivery.answers_question,
+  // /api/send-now): the user's own, written after the question, or a review beside the thread
+  const answersAsk=(t,m)=>m.principal==="user"&&!(m.by_orch||m.from_agent||m.auto||m.review||m.event||m.compact||m.from_thread||m.from_orch)&&!(t.cloudPaused&&m.beforeQuestion===t.cloudPaused);
+  const sendsNow=(t,m)=>!t.cloudPaused||(!!m.review&&t.kind!=="review")||answersAsk(t,m);
   // a thread the board moved to another engine because its account ran out (board/continuity.py row_note)
   const movedLine=t=>{ const m=t&&t.movedFrom; return m&&m.from&&m.to ? `<div class="row-snooze" title="${esc((m.at||"")+(m.when?" · resets "+m.when:""))}">${m.note ? esc(m.note) : `moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||"")}`}</div>` : ""; };
   // what a parked thread waits for, in its note's own words; "" when that is just its LEFT line (shown on the row anyway)
@@ -997,7 +1001,7 @@
       const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with the message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? (t.run==="running" ? "running since "+hm(m.startedAt) : "stopped") : m.state==="answered" ? (m.cost!=null?"$"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns">${m.principal==="user"?`<button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button>`:""}<button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">${esc(sender(m))}${esc(whenSuffix(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns">${m.principal==="user"?`<button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button>`:""}${sendsNow(t,m)?`<button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button>`:""}<button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
@@ -1064,7 +1068,10 @@
     // of them, so every answer keeps its buttons until you click one or dismiss it, or the thread it asks about moves on
     // 5 Dec: the orchestrator's latest answer keeps its buttons until you click one, write to it, dismiss them or every
     // thread they act on moves on; a work thread's latest answer until anything newer comes in
-    const fate = ansRec<0 ? "" : outbox.some(o=>o.tid===t.id) ? "answered"
+    // its cloud task's question (cloudPaused names it) waits for the user's answer written after it: nothing queued
+    // behind it answers it, so nothing says so under it until the server ends the pause
+    const asksStill = ansRec>=0 && cloudAsks(t) && t.cloudPaused===all[ansRec].id;
+    const fate = ansRec<0 || asksStill ? "" : outbox.some(o=>o.tid===t.id) ? "answered"
                : orchT ? qFate(all[ansRec], t.options, false) : ansRec<all.length-1 ? "answered" : "";
     const answeredSince = !!fate;
     if(qHtml&&ansIdx>=0&&!answeredSince) html[ansIdx]=html[ansIdx].replace(/<\/div>$/, (ansRaw?qHtml.replace('class="quick"','class="quick flat"'):qHtml)+"</div>");

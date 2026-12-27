@@ -330,6 +330,17 @@ sys.exit(1)
             self.assertIn("waits for your written answer", kept["row"])
             self.assertEqual(kept["card"], ["open the chat"])
             self.assertNotIn('class="quick"', kept["chat"])
+            # nor does anything queued behind the question answer it: the chat says nothing answered it and draws no
+            # "send now" for the orchestrator's words there
+            orch = {"id": "orch", "thread": self.tid, "state": "queued", "text": "Orchestrator: go on.",
+                    "principal": "orchestrator", "by_orch": True, "at": store.now()}
+            store.state["messages"].append(orch)
+            told = drawn(dict(self.thread, options=recovery))
+            self.assertNotIn('class="q-gone"', told["chat"])
+            self.assertIn("write your answer below: only that goes on.", told["chat"])
+            self.assertNotIn('data-qnow="orch"', told["chat"])
+            self.assertIn('data-qnow="orch"', drawn(dict(self.thread, options=recovery, cloudPaused=None))["chat"])
+            store.state["messages"].remove(orch)
             broke = drawn({k: v for k, v in self.thread.items() if k != "cloudPaused"})    # a run that broke off
             self.assertIn("data-act-cont", broke["row"])
             self.assertEqual(broke["card"], ["continue"])
@@ -370,7 +381,8 @@ sys.exit(1)
         # tab's "resume (N)", Settings' "Resume all held" and, snoozed, the Waiting tab's "release hold" and "run all"
         # would each send the board's words where only the user's written answer goes on: the page offers and counts
         # none of them for it, the server refuses or leaves it alone, and the answer the user writes lifts the hold
-        # and ends the pause, also past the board's words an older click left queued
+        # and ends the pause, also past the board's words an older click left queued and the user's own words from
+        # before the question, which wait behind it; "send now" is neither offered nor taken for them meanwhile
         self.launch({"type": "input_required", "question": "Which file?"})
         self.check_pause(queue=False)
         self.thread.update(driver="board", title="Fix the parser", codex_sid=SID)
@@ -406,16 +418,17 @@ sys.exit(1)
             c.close()
             return out
 
-        def drawn(thread, ctl_thread=None):
+        def drawn(thread, ctl_thread=None, lazy=True):
+            # lazy: the page as first loaded; else with the thread's whole history, as its open chat has it
             with store.lock:
                 page = payload.page_state(dict(store.state, threads={self.tid: thread, ctl: ctl_thread or other}),
-                                          lazy=True)
+                                          lazy=lazy)
             return page_ui.page_run(
                 f"const P={json.dumps(page)}, id={json.dumps(self.tid)}, cid={json.dumps(ctl)}; S.threads=P.threads;"
                 " S.messages=P.messages; S.permissions=P.permissions; threads=Object.values(S.threads);"
                 " const x=S.threads[id], y=S.threads[cid]; sel=id; renderPanel(); const c=scrOf(x),"
                 " spec=primaryActionSpec('paused');"
-                " console.log(JSON.stringify({tab:tabOf(x), row:rowActs(x,[],tabOf(x)).acts, line:holdLine(x),"
+                " console.log(JSON.stringify({tab:tabOf(x), row:rowActs(x,[],tabOf(x)).acts, line:x.hold?holdLine(x):'',"
                 " card:c.acts.map(a=>a.label), lines:c.lines, chat:$('conv').innerHTML,"
                 " resume:spec.targets.map(t=>t.id), label:spec.label, held:isWaitingHeld(x),"
                 " runnable:isWaitingRunnable(x), ctlHeld:isWaitingHeld(y), ctlRow:rowActs(y,[],tabOf(y)).acts}));")
@@ -477,20 +490,39 @@ sys.exit(1)
                 self.assertEqual((holds.hold_of(self.thread) or {}).get("by"), "orchestrator")
                 self.assertEqual((self.thread.get("cloudPaused"), own()), ("original", []))
                 self.assertEqual([tid for tid, _ in started], [ctl])
-                # the board's words an older click left queued, and a message of the user's from before the question:
-                # a later start that is not the user's answer (as a send of the orchestrator's makes) ends the pause
-                # with neither
+                # the user's own words from before the question (marked so as it came: the next test) and the
+                # board's words an older click left queued: a later start that is not the user's answer (as a send
+                # of the orchestrator's makes) ends the pause with neither
+                early = {"id": "early", "thread": self.tid, "state": "queued", "text": "also bump the version",
+                         "principal": "user", "at": store.now(), "beforeQuestion": "original"}
                 left = {"id": "left", "thread": self.tid, "state": "queued", "text": holds.RELEASE_TEXT,
                         "principal": "board", "via": "button", "at": store.now()}
-                early = {"id": "early", "thread": self.tid, "state": "queued", "text": "also bump the version",
-                         "principal": "user", "at": store.now()}
-                store.state["messages"] += [left, early]
+                store.state["messages"] += [early, left]
                 web._after_send(self.tid, left)
-                self.assertNotIn((self.tid, "also bump the version"), started)
-                self.assertEqual((self.thread.get("cloudPaused"), early["state"]), ("original", "queued"))
-                store.state["messages"].remove(early)
-                # the user's written answer goes past the board's words: it lifts the hold and ends the pause, and
-                # they wait for their turn after it
+                self.assertEqual((self.thread.get("cloudPaused"), early["state"], left["state"]),
+                                 ("original", "queued", "queued"))
+                # while the question waits its chat says nothing answered it and draws "send now" for neither, and the
+                # server refuses it for both: the click would only lift the hold
+                waits = drawn(self.thread)                       # the page as first loaded: the queued rows
+                self.assertNotIn('class="q-gone"', waits["chat"])
+                self.assertNotIn("data-qnow", waits["chat"])
+                self.assertIn('data-qedit="early"', waits["chat"])
+                self.assertIn('data-del="left"', waits["chat"])
+                whole = drawn(self.thread, lazy=False)           # its open chat: the question above them
+                self.assertNotIn('class="q-gone"', whole["chat"])
+                self.assertIn("write your answer below: only that goes on.", whole["chat"])
+                self.assertNotIn("data-qnow", whole["chat"])
+                self.assertIn('data-qnow="left"', drawn(dict(self.thread, cloudPaused=None))["chat"])
+                mark = len(started)
+                for mid in ("early", "left"):
+                    code, reply = req("/api/send-now", {"id": mid})
+                    self.assertEqual(code, 409, reply)
+                    self.assertIn("written answer", reply["error"])
+                self.assertEqual((holds.hold_of(self.thread) or {}).get("by"), "orchestrator")
+                self.assertEqual((self.thread.get("cloudPaused"), len(started)), ("original", mark))
+                self.assertFalse(early.get("now") or left.get("now"))
+                # the user's written answer goes past both: it lifts the hold and ends the pause, and it goes first
+                # in the turn it starts while they wait for their turns after it
                 mark = len(started)
                 code, reply = req("/api/send", {"thread": self.tid, "text": "src/app.py", "via": "typed"})
             finally:
@@ -500,13 +532,107 @@ sys.exit(1)
             self.assertEqual([text for tid, text in started[mark:] if tid == self.tid][:1], ["src/app.py"])
             self.assertNotIn("cloudPaused", self.thread)
             self.assertIsNone(holds.hold_of(self.thread))
-            self.assertEqual(left["state"], "queued")
+            self.assertEqual((early["state"], left["state"]), ("queued", "queued"))
+            answer = next(m for m in own() if m.get("text") == "src/app.py")
+            self.assertEqual(answer.get("cloudAnswer"), "original")
+            self.assertIs(delivery.next_message([m for m in own() if m["state"] == "queued"]), answer)
+            # once it has gone the question is answered, and the chat says so where its buttons were
+            gone = drawn(dict(self.thread, options=[{"label": "ship it", "text": "Ship it."}]), lazy=False)
+            self.assertIn('class="q-gone"', gone["chat"])
+            self.assertIn('data-qnow="left"', drawn(self.thread)["chat"])          # and "send now" is back for them
         finally:
             browser.stop()
             srv.shutdown()
             srv.server_close()
             store.state["messages"][:] = [self.msg]
             store.state["threads"].pop(ctl, None)
+
+    def test_a_message_from_before_the_question_waits_behind_the_written_answer(self):
+        # the user and an older click queued words while the cloud turn ran, then it asked which file. Neither is the
+        # answer: a later start that is not the user's answer (as a send of the orchestrator's makes) leaves the pause
+        # in either queue order, and the answer the user then writes goes first while both wait behind it
+        from unittest import mock
+        from board import holds, web
+        self.launch({"type": "input_required", "question": "Which file?"})
+        early = {"id": "early", "thread": self.tid, "state": "queued", "text": "also bump the version",
+                 "principal": "user", "at": store.now()}
+        left = {"id": "left", "thread": self.tid, "state": "queued", "text": holds.RELEASE_TEXT,
+                "principal": "board", "via": "button", "at": store.now()}
+        store.state["messages"] += [early, left]
+        store.procs[self.tid] = self.process
+        runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual((self.thread.get("cloudPaused"), early.get("beforeQuestion"), left.get("beforeQuestion")),
+                         ("original", "original", "original"))
+        self.assertEqual((early["state"], left["state"]), ("queued", "queued"))
+        # by the mark, not the clock: words of the user's that came in the question's own second still answer it
+        self.assertFalse(delivery.answers_question(self.thread, early))
+        same = {k: v for k, v in early.items() if k != "beforeQuestion"}
+        same.update(id="same", at=self.msg.get("answeredAt") or store.now())
+        self.assertTrue(delivery.answers_question(self.thread, same))
+        orch = {"id": "orch", "thread": self.tid, "state": "queued", "text": "Orchestrator: go on.",
+                "principal": "orchestrator", "by_orch": True, "from_orch": True, "at": store.now()}
+        answer = {"id": "answer", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+                  "at": store.now()}
+        real_start, started = runs.start_run, []
+
+        def start_without_launch(tid, m):
+            # the board's own start, with its restart flag up only here: it goes as far as the launch
+            started.append(m["id"])
+            quiet.RESTARTING.set()
+            try:
+                real_start(tid, m)
+            finally:
+                quiet.RESTARTING.clear()
+        queued = []
+        runs.start_run = start_without_launch
+        try:
+            with mock.patch.object(store, "background", False):     # the send's start, done before it returns
+                for order in ([early, left], [left, early]):
+                    store.state["messages"][:] = [self.msg, *order, orch]
+                    web._after_send(self.tid, orch)
+                    self.assertEqual(started[-1], order[0]["id"])
+                    self.assertEqual((self.thread.get("cloudPaused"), early["state"], left["state"], orch["state"]),
+                                     ("original", "queued", "queued", "queued"), [m["id"] for m in order])
+                store.state["messages"].append(answer)
+                web._after_send(self.tid, answer)
+            queued = [m for m in store.state["messages"] if m["thread"] == self.tid and m["state"] == "queued"]
+        finally:
+            runs.start_run = real_start
+            store.state["messages"][:] = [self.msg]
+        self.assertEqual(started[-1], "answer")
+        self.assertNotIn("cloudPaused", self.thread)
+        self.assertEqual(answer.get("cloudAnswer"), "original")
+        # the turn it starts sends the answer; what was written before the question waits for the turns after it
+        self.assertEqual([m["id"] for m in queued], ["left", "early", "orch", "answer"])
+        self.assertIs(delivery.next_message(queued), answer)
+        self.assertNotIn("cloudAnswer", early)
+        # a thread whose cloud task asked nothing keeps its order: the user's own message first, as ever
+        self.assertIs(delivery.next_message([left, early]), early)
+
+    def test_a_question_asked_before_queues_were_marked_is_marked_at_start(self):
+        # a board started on a thread that was paused before it marked queues marks what waited from strictly before
+        # the question's own time, so the same rule holds there; what came in that second or later stays an answer
+        from board import holds
+        self.msg.update(state="failed", cloudInput=True, answer="Which file?", answeredAt="2026-12-01T10:00:00Z")
+        self.thread.update(run="idle", status="need", cloudPaused="original")
+        older = {"id": "older", "thread": self.tid, "state": "queued", "text": "also bump the version",
+                 "principal": "user", "at": "2026-12-01T09:59:59Z"}
+        clicked = {"id": "clicked", "thread": self.tid, "state": "queued", "text": holds.RELEASE_TEXT,
+                   "principal": "board", "via": "button", "at": "2026-12-01T09:00:00Z"}
+        same = {"id": "same", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+                "at": "2026-12-01T10:00:00Z"}
+        elsewhere = {"id": "elsewhere", "thread": "X" + self.tid, "state": "queued", "text": "hi",
+                     "principal": "user", "at": "2026-12-01T09:00:00Z"}
+        store.state["messages"] += [older, clicked, same, elsewhere]
+        with store.lock:
+            marked = delivery.mark_before_questions_at_start()
+        self.assertEqual(sorted(marked), ["clicked", "older"])
+        self.assertEqual([m.get("beforeQuestion") for m in (older, clicked, same, elsewhere)],
+                         ["original", "original", None, None])
+        self.assertFalse(delivery.answers_question(self.thread, older))
+        self.assertTrue(delivery.answers_question(self.thread, same))
+        with store.lock:
+            self.assertEqual(delivery.mark_before_questions_at_start(), [])
 
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}

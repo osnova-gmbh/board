@@ -376,7 +376,7 @@ def _after_send(tid, msg):
                         return
                     if msg.get("review"):
                         start_msg = msg
-                    elif t.get("cloudPaused") and delivery.owner(msg):
+                    elif t.get("cloudPaused") and delivery.answers_question(t, msg):
                         # its cloud task waits for its question: the user's own written answer, just sent, goes on
                         # (runs.start_run), past what the board, the orchestrator or a click queued before it, which
                         # waits there; any other send leaves the queue's order as it was
@@ -3092,12 +3092,19 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/send-now":
             # the user's "send now" on a queued message: a run that takes input mid-run gets it steered into its live
             # turn (board/steer.py) and keeps going; any other run is stopped and this message starts right away
-            from . import quota
+            from . import delivery, quota
             with store.lock:
                 m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started"})
                 tid = m["thread"]
+                waits_on = store.state["threads"].get(tid) or {}
+                side = bool(m.get("review")) and waits_on.get("kind") != "review"
+                if waits_on.get("cloudPaused") and not side and not delivery.answers_question(waits_on, m):
+                    # its cloud task asked a question: only the user's own answer written after it goes on, and
+                    # runs.start_run keeps this one queued behind it, so the click would only lift the hold
+                    return self._json(409, {"error": "its cloud task waits for your written answer: "
+                                                     "write it to the thread"})
                 self._lift_hold(tid, store.state["threads"][tid])
                 quota.lift_park(tid, store.state["threads"][tid], m)
                 steered = steer.send_now(tid, store.state["threads"][tid], m)

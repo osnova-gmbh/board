@@ -569,12 +569,13 @@ def start_run(tid, msg):
         if msg.get("state") == "stopped" or _closed_to(store.state["threads"].get(tid) or {}, msg):
             return
         from . import delivery
-        paused_wait = (not side and bool((store.state["threads"].get(tid) or {}).get("cloudPaused"))
-                       and not delivery.owner(msg))
+        t_now = store.state["threads"].get(tid) or {}
+        paused_wait = (not side and bool(t_now.get("cloudPaused"))
+                       and not delivery.answers_question(t_now, msg))
         if paused_wait and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
     if paused_wait:
-        # the remote Codex thread waits for its question: only the user's own new message goes to it
+        # the remote Codex thread waits for its question: only the user's own message written after it goes to it
         store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
                             "message": textrules.short(msg.get("text"), 200),
                             "reason": "its Codex Cloud turn waits for the user's answer: the message waits for it"})
@@ -591,8 +592,11 @@ def start_run(tid, msg):
         if busy and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
         if not busy and not side:
-            # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again
-            (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
+            # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again, and
+            # that answer goes first in the turn it starts (delivery.next_message)
+            asked = (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
+            if asked:
+                msg["cloudAnswer"] = asked
     if busy:
         store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
                             "message": textrules.short(msg.get("text"), 200),
@@ -2018,6 +2022,8 @@ def _read_run(
         elif paused:
             msg.update(state="failed", answer=final, cloudInput=True)
             t["cloudPaused"] = msg["id"]         # queued messages wait for a new message, not the end of this run
+            from . import delivery               # what waits in its queue goes after the user's answer to the question
+            delivery.mark_before_question(tid, msg["id"])
             t.pop("autoContinue", None)
             t.pop("limit", None)
         elif sandbox_down:
