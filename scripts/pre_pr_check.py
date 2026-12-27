@@ -2531,7 +2531,7 @@ def _host_default_workers(root: Path) -> int:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return int(mod.default_workers())
-    except (OSError, ImportError, SyntaxError, ValueError, TypeError, AttributeError):
+    except (OSError, ImportError, SyntaxError, AttributeError, TypeError, ValueError):
         return 6
 
 

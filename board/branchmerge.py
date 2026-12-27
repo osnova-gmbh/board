@@ -53,7 +53,8 @@ def notice(repo: str, branches: dict[str, str]) -> list[str]:
                 continue
             status.bind_pr(live, repo, number, branch=branch, head=str((p.get("head") or {}).get("sha") or ""),
                            state="MERGED", merge_commit=mc, merged_at=str(p.get("merged_at") or ""),
-                           url=str(p.get("html_url") or ""), verified=True)
+                           url=str(p.get("html_url") or ""), verified=True,
+                           pr_times={"createdAt": p.get("created_at"), "updatedAt": p.get("updated_at")})
         decisions.mark_complete_if_ready(tid, reason=f"PR {repo}#{number} merged", source="branch-merge",
                                          pr_merged=True, pr_ref=f"{repo}#{number}", pr_verified=True)
         found.append(tid)

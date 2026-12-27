@@ -64,10 +64,13 @@ def transition(state: Row) -> None:
             _previous[tid] = key
 
 
-def close(tid: str, t: Row, route: str, human: bool, actor: str = "") -> None:
+def close(tid: str, t: Row, route: str, human: bool, actor: str = "", *, rejected: bool = False) -> None:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
+    from . import status
+
     accepted = bool(human and t.get("complete"))
+    status.close_lifecycle(t, accepted=accepted, rejected=rejected)
     emit(
         "thread-accepted-done" if accepted else "closed",
         thread=tid,

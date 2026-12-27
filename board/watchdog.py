@@ -353,6 +353,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     probe_cadence = max(60.0, min(600.0, 60.0 * pr_sweep.threshold("pr_unqueued_minutes", 10)))
     seen_probe: set[str] = set()
     probed = 0
+    observed_pr = False
     for tid, cwd, repo, pr_num, was_verified, base in probe_candidates:
         if probed >= budget:
             break
@@ -373,7 +374,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 "pr", "view", str(pr_num), "-R", repo, "--json",
                 "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,"
                 "mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,updatedAt,createdAt,"
-                "mergedAt,mergeCommit,url,comments,statusCheckRollup",
+                "mergedAt,closedAt,mergeCommit,url,comments,statusCheckRollup",
             ],
             timeout=12,
         )
@@ -400,7 +401,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                     status.bind_pr(
                         live, repo, pr_num,
                         branch=branch if is_verified else "", head=head, state="MERGED",
-                        merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=is_verified,
+                        merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=is_verified, pr_times=info,
                     )
                     tq = live.get("trunkQueue")
                     if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo and int(tq.get("pr") or 0) == pr_num:
@@ -427,6 +428,13 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 report["prReconciled"] += 1
                 acted_prs.append(f"merged {key}@{head[:12]}")
             continue
+        if pr_state == "CLOSED" and is_verified:
+            with store.lock:
+                live = store.state["threads"].get(tid)
+                if isinstance(live, dict):
+                    status.bind_pr(live, repo, pr_num, branch=branch, head=head, state="CLOSED",
+                                   url=pr_url, verified=True, pr_times=info)
+                    observed_pr = True
         if pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft"):
             continue
         # first-pass green is the first complete check run of the open pull request, seen here (outside store.lock),
@@ -439,8 +447,9 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 status.bind_pr(
                     live, repo, pr_num,
                     branch=branch if is_verified else "", head=head, state="OPEN",
-                    url=pr_url, verified=is_verified,
+                    url=pr_url, verified=is_verified, pr_times=info,
                 )
+                observed_pr |= is_verified
         reason, _age = pr_sweep.classify(info, now, trunk_box.get(key, {}))
         if reason == "green and unqueued" and pr_sweep.own(repo):
             with store.lock:
@@ -455,6 +464,8 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             else:
                 SqliteBoardStore.signal_prs(config.DATA, repo, {pr_num}, 0.0)
 
+    if observed_pr:
+        store.persist()
     log_pr_recovery(report, dispatched_prs, pruned_keys, acted_prs)
     return report
 

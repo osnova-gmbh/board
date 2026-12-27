@@ -102,9 +102,11 @@ class Closing(unittest.TestCase):
 
         def close(path, body):
             store.state["threads"]["T01"] = json.loads(json.dumps(click))
+            before_precise = time.time()
             before = store.now()
             code, out = post(path, body)
             after = store.now()
+            after_precise = time.time()
             self.assertEqual((code, out), (200, {"ok": True}))
             t = dict(store.state["threads"]["T01"])
             # Each request sets its own close and decision cutoff times, possibly in different seconds.
@@ -112,6 +114,11 @@ class Closing(unittest.TestCase):
             self.assertLessEqual(before, updated)
             self.assertLessEqual(updated, cutoff)
             self.assertLessEqual(cutoff, after)
+            closed = t.pop("closedAt")
+            self.assertLessEqual(before_precise, closed)
+            self.assertLessEqual(closed, after_precise)
+            self.assertEqual(t.pop("acceptedAt"), closed)
+            self.assertEqual(t["outcome"], "closed")
             return t
 
         by_click = close("/api/status", {"thread": "T01", "status": "done", "by": "you"})
