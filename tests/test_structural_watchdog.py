@@ -543,6 +543,111 @@ def test_held_cloud_observe_collects_exact_history_and_defers_followup(
     """, settings=settings)
 
 
+_OBSERVER_SETUP = """
+    import json, os, pathlib, subprocess, sys, threading, time
+    from board import cloudobserve, cloudturns, config, holds, store
+
+    tid = "T_OBS"
+    t = store.state["threads"][tid] = dict(id=tid, driver="board", cloud=True, cloudProvider="codex",
+        engine="codex", run="idle", runId="run-obs", status="need", cwd=str(WORKDIR),
+        cloudSid="native", title="cloud observer")
+    msg = dict(id="original", thread=tid, state="queued", text="Finish the outstanding work",
+               principal="user", at="2020-01-01T00:00:00Z")
+    store.state["messages"].append(msg)
+    if HOLD:
+        holds.put(tid, t, "wait for release", "user", stop=True)
+    t.update(needs=cloudturns.WAIT, observingCloud=True)
+    path = cloudturns.claim(dict(thread=tid, message="original", run="run-obs", session="native",
+                                 request_guard=str(cloudturns.guard(tid))))
+    cloudturns.receipt(path, client_message="exact-client", watcher_pid=DEAD_PID)
+    pathlib.Path(RESPONSE).write_text(json.dumps({"session": "native", "history": [{
+        "turn": {"id": "turn", "status": "completed"},
+        "items": [
+            {"turnId": "turn", "item": {"type": "userMessage", "clientId": "exact-client", "text": msg["text"]}},
+            {"turnId": "turn", "item": {"type": "agentMessage", "phase": "final_answer", "text": "all done"}},
+        ],
+    }]}), encoding="utf-8")
+"""
+
+
+def _observer_code(work: pathlib.Path, response: pathlib.Path, hold: bool, body: str) -> str:
+    header = f"WORKDIR, HOLD, RESPONSE, DEAD_PID = {str(work)!r}, {hold!r}, {str(response)!r}, {DEAD_PID}\n"
+    return header + textwrap.dedent(_OBSERVER_SETUP) + textwrap.dedent(body)
+
+
+def _observer_client(path: pathlib.Path, response: pathlib.Path, *, wait_for: pathlib.Path | None = None,
+                     started: pathlib.Path | None = None) -> None:
+    path.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import pathlib, sys, time
+        assert sys.argv[1] == "--board-observe"
+        assert sys.stdin.read() == ""
+        if len(sys.argv) == 2:
+            print("board-history-v1")
+            raise SystemExit
+        if {str(started)!r} != "None":
+            pathlib.Path({str(started)!r}).write_text("probing")
+        while {str(wait_for)!r} != "None" and not pathlib.Path({str(wait_for)!r}).exists():
+            time.sleep(0.02)
+        print(pathlib.Path({str(response)!r}).read_text())
+    """), encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="observer fixture uses a POSIX shebang and inherited pipe")
+def test_cloud_observe_closes_stdin_for_an_unheld_request_in_a_valid_folder(tmp_path: pathlib.Path) -> None:
+    """The reported hang by itself: no hold, an existing working folder. The observer blocks until stdin ends."""
+    response = tmp_path / "history.json"
+    client = tmp_path / "codex-exec"
+    work = tmp_path / "work"
+    work.mkdir()
+    _observer_client(client, response)
+    _run_isolated(tmp_path / "data", _observer_code(work, response, False, f"""
+        stdin_read, stdin_write = os.pipe()
+        os.dup2(stdin_read, 0)
+        os.close(stdin_read)
+        # The writer stays open: an observer that inherits stdin never sees end of input.
+        cloudobserve.observe(tid, {str(client)!r})
+        assert msg["state"] == "answered" and msg["answer"] == "all done", msg
+        os.close(stdin_write)
+    """), extra_env={"BOARD_CODEX_CLOUD": str(client)}, settings={"agents": "codex"}, timeout=25)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="observer fixture uses a POSIX shebang")
+@pytest.mark.parametrize("hold", [False, True])
+def test_cloud_observe_drops_history_when_a_run_starts_during_the_probe(tmp_path: pathlib.Path, hold: bool) -> None:
+    """The history read happens outside the lock: a run that starts meanwhile keeps its message, banner and guard."""
+    response = tmp_path / "history.json"
+    started = tmp_path / "started"
+    release = tmp_path / "release"
+    client = tmp_path / "codex-exec"
+    work = tmp_path / "work"
+    work.mkdir()
+    _observer_client(client, response, wait_for=release, started=started)
+    _run_isolated(tmp_path / "data", _observer_code(work, response, hold, f"""
+        probe = threading.Thread(target=cloudobserve.observe, args=(tid, {str(client)!r}))
+        probe.start()
+        deadline = time.monotonic() + 15
+        while not pathlib.Path({str(started)!r}).exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pathlib.Path({str(started)!r}).exists(), "the observer never reached the history read"
+        runner = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        try:
+            with store.lock:
+                store.procs[tid] = runner
+                t["run"] = "running"
+            pathlib.Path({str(release)!r}).write_text("go")
+            probe.join(15)
+            assert not probe.is_alive()
+            assert msg["state"] == "queued" and "answer" not in msg, msg
+            assert t["needs"] == cloudturns.WAIT and t["observingCloud"], t
+            assert cloudturns.has_guard(tid)
+        finally:
+            runner.terminate()
+            runner.wait(10)
+    """), extra_env={"BOARD_CODEX_CLOUD": str(client)}, settings={"agents": "codex"}, timeout=40)
+
+
 def test_delivery_receipts_replays_pending_inbox_runs_backfill_and_clears_orphan_remote_wait(tmp_path: pathlib.Path) -> None:
     """Invariant 3: replays uncollected pending SQLite inbox receipts, runs runtime delivery.backfill(),
     clears orphaned remoteWait markers when no cloud guard exists, and persists to board.db."""

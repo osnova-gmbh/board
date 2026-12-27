@@ -145,6 +145,8 @@ def observe(tid, exe):
         t = store.state["threads"][tid]
         has_guard = cloudturns.has_guard(tid)
         held = bool(t.get("hold"))
+        if tid in store.procs or t.get("run") == "running":
+            return
         if (held or not has_guard) and t.get("runId") != info["run"]:
             return
         record = cloudturns.get_guard(tid) if has_guard else cloudturns.legacy_receipt(tid, t)
@@ -221,6 +223,8 @@ def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
         has_guard = cloudturns.has_guard(path)
         held = bool(t.get("hold"))
         exact_only = exact_only or held
+        if tid in store.procs or t.get("run") == "running":
+            return
         if (exact_only or not has_guard) and t.get("runId") != info["run"]:
             return
         if refused:
