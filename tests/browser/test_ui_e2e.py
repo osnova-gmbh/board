@@ -3575,6 +3575,138 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         browser.close()
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width):
+    # The Needs-you "accept (N)" counts exactly what its click closes: the two finished work threads, never the
+    # finished probe nor the finished thread whose own question waits for the user; a row that changed since the page
+    # counted it is named as left alone. A cloud task's question (T5) takes only the user's written answer: its row,
+    # card, chat and play key offer no "continue", the server refuses one, and the answer typed in the chat ends the
+    # pause once. (The runs answered a month back: the board's own sweep of undecided answers leaves them alone.)
+    at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
+    sid = "019f0000-0000-7000-8000-000000000001"
+    question = f"Cloud task {sid} paused. Question: Which file should the parser fix touch?"
+    threads = {
+        "T1": {"title": "Export report", "complete": True},
+        "T2": {"title": "Import report", "complete": True},
+        "T3": {"title": "Probe: does the export run", "complete": True, "kind": "probe", "probeDone": True},
+        "T4": {"title": "Export naming", "complete": True, "needs": "Which name should the export use?",
+               "lastDecision": {"kind": "ask-user", "at": asked_at}},
+        "T5": {"title": "Parser fix", "engine": "codex", "cloud": True, "cloudProvider": "codex", "codex_sid": sid,
+               "cloudSid": sid, "cloudPaused": "mT5", "needs": question},
+    }
+    messages = []
+    for tid, thread in threads.items():
+        # cwd: anything run for it works in the test's own folder, never in the checkout
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path), options=[])
+        thread.setdefault("needs", "")
+        if tid == "T5":       # the run that asked: it ended on the cloud task's question
+            messages.append({"id": "mT5", "thread": "T5", "state": "failed", "cloudInput": True, "principal": "user",
+                             "at": ran, "answeredAt": ran, "text": "fix the parser", "answer": question})
+        else:
+            # its closing lines say the goal is reached: the board keeps the thread finished
+            said = f"{thread['title']}: done.\nDONE: {thread['title']}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+            messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
+                             "text": "carry on", "answer": said, "summary": said})
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    OUT.mkdir(parents=True, exist_ok=True)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        hdr = {"Origin": url, "Content-Type": "application/json"}
+        listed = page.request.get("/api/state").json()["threads"]
+        assert {tid: listed[tid]["tab"] for tid in threads} == dict.fromkeys(threads, "need"), listed
+        # the server marks what its bulk accept closes; the page counts exactly those
+        assert {tid for tid in threads if listed[tid].get("acceptable")} == {"T1", "T2"}, listed
+        # the board's start gives a thread whose last run broke off "continue" / "where did you stop?": never the
+        # cloud task's question, which takes only the user's written answer
+        assert listed["T5"]["options"] == [], listed["T5"]
+        accept = page.locator("#accept-done")
+        expect(accept).to_have_text("accept (2)")
+        # the cloud task's question: no "continue" on its row, and the server refuses one
+        row5 = page.locator('#rows [data-t="T5"]')
+        expect(row5).to_contain_text("waits for your written answer")
+        expect(row5.locator("[data-act-cont]")).to_have_count(0)
+        expect(row5.locator("[data-act-opt]")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        # the whole page: on a phone the rows and the toolbar sit below the chat
+        page.screenshot(path=OUT / f"accept-count-rows-{width}.png", full_page=True)
+        refused = page.request.post("/api/continue", data=json.dumps({"thread": "T5"}), headers=hdr)
+        assert refused.status == 409 and "written answer" in refused.json()["error"], refused.text()
+        # nor in its chat: the question, asking for the written answer, and a play key that is off
+        page.goto("/#T5")
+        asked = page.locator('#conv [data-tid="T5"][data-mid="mT5"]')
+        expect(asked).to_contain_text("asks you")
+        expect(asked).to_contain_text("Which file should the parser fix touch?")
+        expect(page.locator("#conv")).not_to_contain_text("pick continue below")
+        expect(page.locator("#runkey")).to_be_disabled()
+        page.screenshot(path=OUT / f"cloud-question-chat-{width}.png")
+        # nor on its card: only the chat, where the answer is written
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        cards.goto("/#T5")
+        expect(cards.locator('.scr-scroll[data-tid="T5"]')).to_be_visible()
+        assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"]
+        cards.screenshot(path=OUT / f"cloud-question-card-{width}.png")
+        cards.close()
+
+        # the click sends the version each row showed: T2 changed since (an older version on the way), so the server
+        # closes T1 alone and the page names T2 as left alone
+        def older_t2(route):
+            body = json.loads(route.request.post_data)
+            body["threads"]["T2"] = "an older version"
+            route.continue_(post_data=json.dumps(body))
+        page.route("**/api/accept-done", older_t2)
+        with page.expect_response("**/api/accept-done") as first:
+            accept.click()
+        assert first.value.json()["closed"] == ["T1"], first.value.text()
+        expect(page.locator("body")).to_contain_text("Left alone: T2")
+        page.screenshot(path=OUT / f"accept-count-left-alone-{width}.png", full_page=True)
+        page.unroute("**/api/accept-done")
+        expect(accept).to_have_text("accept (1)")
+        with page.expect_response("**/api/accept-done") as second:
+            accept.click()
+        assert second.value.json()["closed"] == ["T2"], second.value.text()
+        expect(accept).to_have_text("accept")
+        after = page.request.get("/api/state").json()["threads"]
+        # T1 and T2 are done; the probe, the open question and the cloud task's question are left as they were
+        assert {tid: after[tid]["status"] for tid in threads} == {"T1": "done", "T2": "done", "T3": "need",
+                                                                    "T4": "need", "T5": "need"}, after
+
+        # the user's written answer, typed in the chat: filed as the user's own, it ends the pause, once
+        page.goto("/#T5")
+        expect(asked).to_be_visible()
+        page.locator("#msg").fill("Only src/parser.py")
+        with page.expect_response("**/api/send") as sent:
+            page.locator("#msg").press("Enter")
+        assert sent.value.status == 200, sent.value.text()
+        filed = sent.value.json()["message"]
+        assert (filed["principal"], filed["text"]) == ("user", "Only src/parser.py"), filed
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            now = page.request.get("/api/state").json()
+            mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == "Only src/parser.py"]
+            if "cloudPaused" not in now["threads"]["T5"] and mine and mine[0]["state"] != "queued":
+                break
+            time.sleep(0.2)
+        assert "cloudPaused" not in now["threads"]["T5"], now["threads"]["T5"]
+        assert len(mine) == 1 and mine[0]["state"] != "queued", mine
+        # its chat after the answer (the panel moved on when T5 left "needs you": open it again): the answer under the
+        # user's name, and the question no longer waits for it
+        page.goto("/")
+        page.goto("/#T5")
+        answer = page.locator("#conv .message").filter(has_text="Only src/parser.py")
+        expect(answer.first).to_be_visible()
+        expect(answer.first.locator(".who")).to_contain_text("you")
+        expect(page.locator("#conv")).not_to_contain_text("write your answer below")
+        page.screenshot(path=OUT / f"cloud-question-answered-{width}.png", full_page=True)
+        browser.close()
+
+
 def test_working_status(tmp_path):
     from continuity.stand_in import make_claude  # noqa: F401  (same fixture family as the thread view test)
 

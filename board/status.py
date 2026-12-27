@@ -104,6 +104,33 @@ def review_going(t: Thread) -> bool:
     return bool(rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done")
 
 
+BUSY_STATES = ("queued", "running", "steering", "pending", "intake")
+
+
+def bulk_acceptable(tid: str, t: Thread | None, msgs: list[Any], open_cards: set[str], tab: str) -> bool:
+    """The Needs-you bulk "accept" (POST /api/accept-done) closes this thread now: a finished work thread in "needs
+    you" with nothing running, queued, summarizing or being decided, no permission card open, no hold or wait, and no
+    question of its own put to the user. A review or probe thread closes only by its own accept. The page counts the
+    threads marked so (acceptable), so the number on the button is what a click closes.
+    msgs: messages holding all of the thread's own (those of other threads are skipped); open_cards: the threads with a
+    card waiting or being decided; tab: the thread's board_tab. Changes nothing. Called under the lock."""
+    from . import delivery, startwhen       # late: both import modules that import this one
+    if (not t or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
+            or not t.get("complete") or tab != "need" or tid in open_cards or tid in store.procs
+            or t.get("run") == "running" or deciding(t) or t.get("held") or t.get("hold") or t.get("waitFor")):
+        return False
+    own = [m for m in msgs if isinstance(m, dict) and m.get("thread") == tid]
+    if any(m.get("state") in BUSY_STATES or m.get("summarizing") for m in own):
+        return False
+    if startwhen.waiting(t) or review_going(t):
+        return False
+    last = next((m for m in reversed(own)
+                 if m.get("state") != "deleted" and not m.get("review") and not m.get("reviewThread")), None)
+    if asks_user(tid, t, last_msg=last):
+        return False
+    return not delivery.pending(tid, own)
+
+
 def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> bool:
     """Put the thread in "needs you" for msg's answer. Nothing changes when a newer turn has started (a late decision or
     summary for an older answer); while the answer's summary is still being written the thread stays "working" and

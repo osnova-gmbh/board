@@ -351,9 +351,11 @@ def main() -> None:
     with store.lock:
         pending_summaries = []
         for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
+            # not a thread whose cloud task asked a question (cloudPaused): only the user's written answer goes on there,
+            # and a click on either button would only queue the board's words behind that question
             _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
             if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
-                    and _tid not in cloud_blocked \
+                    and _tid not in cloud_blocked and not _t.get("cloudPaused") \
                     and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
                 _st = time.strftime("%H:%M")
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},

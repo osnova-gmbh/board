@@ -279,6 +279,12 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         # the page offers "decide again" exactly where the server would take the thread now (decisions.offers_again)
         if decisions.offers_again(tid, t, ms if tails is None else tails.get(tid, []), open_cards):
             nt["redecidable"] = True
+        # the Needs-you "accept (N)" counts exactly the threads the bulk accept closes now (status.bulk_acceptable);
+        # the database gives only each thread's latest messages, the rule reads them all
+        if t.get("complete") and tab == "need" and status.bulk_acceptable(
+                tid, t, ms if db_loaded is None else [m for m in messages if isinstance(m, dict) and m.get("thread") == tid],
+                open_cards, tab):
+            nt["acceptable"] = True
         t_runnable = status.runnable_states(t)
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),

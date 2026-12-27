@@ -13,9 +13,11 @@ def owner(m):
     return holds.user_message(m) and not (m.get("compact") or m.get("from_thread") or m.get("from_orch"))
 
 
-def pending(tid):
+def pending(tid, messages=None):
+    """An instruction of the user's own to the thread is not delivered yet. messages: a list holding all of the
+    thread's messages, in order (the whole state's by default)."""
     answered = set()
-    for m in reversed(store.state["messages"]):
+    for m in reversed(store.state["messages"] if messages is None else messages):
         if m.get("thread") != tid or m.get("dropped"):
             continue
         key = (m.get("text"), repr(m.get("attachments")))

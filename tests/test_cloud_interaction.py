@@ -270,6 +270,101 @@ sys.exit(1)
         for m in (relayed, answer):
             store.state["messages"].remove(m)
 
+    def test_a_cloud_question_takes_a_written_answer_and_never_a_continue(self):
+        # the cloud task asks which file: only the user's written answer goes on. So the server refuses "continue"
+        # and queues nothing, the row, the card, the open chat and its play key offer none (the same thread after a run
+        # that broke off does), and the user's written answer, sent as from the chat, ends the pause
+        self.launch({"type": "input_required", "question": "Which file?"})
+        self.check_pause(queue=False)
+        self.thread.update(driver="board", title="Fix the parser", codex_sid=SID)
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import http.client
+        from http.server import ThreadingHTTPServer
+        import test_index_ui as page_ui          # the page's code, run in node
+        from board import payload, web
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+        def req(path, body):
+            # as the user's own page: its session, and the token it sends with every request
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("POST", path, body=json.dumps(body),
+                      headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
+                               "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}",
+                               "X-Board-Token": config.SESSION})
+            r = c.getresponse()
+            out = (r.status, json.loads(r.read() or b"{}"))
+            c.close()
+            return out
+
+        def drawn(thread):
+            with store.lock:
+                page = payload.page_state(dict(store.state, threads={self.tid: thread}), lazy=True)
+            return page_ui.page_run(
+                f"const P={json.dumps(page)}, id={json.dumps(self.tid)}; S.threads=P.threads; S.messages=P.messages;"
+                " S.permissions=P.permissions; threads=Object.values(S.threads); const x=S.threads[id]; sel=id;"
+                " renderPanel(); const c=scrOf(x);"
+                " console.log(JSON.stringify({tab:tabOf(x), row:rowActs(x,[],tabOf(x)).acts, card:c.acts.map(a=>a.label),"
+                " tag:c.tag, chat:$('conv').innerHTML, key:$('runkey').disabled, title:$('runkey').title}));")
+        try:
+            code, reply = req("/api/continue", {"thread": self.tid})
+            self.assertEqual(code, 409)
+            self.assertIn("written answer", reply["error"])
+            self.assertEqual(store.state["messages"], [self.msg])           # nothing queued behind the question
+            asks = drawn(self.thread)
+            self.assertEqual(asks["tab"], "need")
+            self.assertNotIn("data-act-cont", asks["row"])
+            self.assertIn("waits for your written answer", asks["row"])
+            self.assertEqual((asks["card"], asks["tag"]), (["open the chat"], "asks you"))
+            self.assertIn("Which file?", asks["chat"])
+            self.assertIn("asks you", asks["chat"])
+            self.assertNotIn("pick continue below", asks["chat"])
+            self.assertTrue(asks["key"])
+            self.assertIn("written answer", asks["title"])
+            # a board started before this kept its own "continue" / "where did you stop?" on such a thread: no surface
+            # draws them while the question waits, as either would only queue the board's words behind the question
+            recovery = [{"label": "continue", "text": "Continue where you stopped (09:00).", "rec": True},
+                        {"label": "where did you stop?", "text": "Don't continue yet (09:00)."}]
+            kept = drawn(dict(self.thread, options=recovery))
+            self.assertNotIn("data-act-opt", kept["row"])
+            self.assertIn("waits for your written answer", kept["row"])
+            self.assertEqual(kept["card"], ["open the chat"])
+            self.assertNotIn('class="quick"', kept["chat"])
+            broke = drawn({k: v for k, v in self.thread.items() if k != "cloudPaused"})    # a run that broke off
+            self.assertIn("data-act-cont", broke["row"])
+            self.assertEqual(broke["card"], ["continue"])
+            self.assertFalse(broke["key"])
+            # and the same buttons on a thread whose run broke off are drawn as ever
+            self.assertIn("data-act-opt", drawn(dict(self.thread, options=recovery, cloudPaused=None))["row"])
+            real_start, started = runs.start_run, []
+
+            def start_without_launch(tid, m):
+                # the board's own start, with its restart flag up only here: it goes as far as the launch
+                started.append(m.get("text"))
+                quiet.RESTARTING.set()
+                try:
+                    real_start(tid, m)
+                finally:
+                    quiet.RESTARTING.clear()
+            runs.start_run = start_without_launch
+            try:
+                # a request from no browser of the user's (this test's own client): the board files its text under a
+                # sender it can't name, never as the user's answer, and the question stays open. The user's own written
+                # answer, typed in a real browser's chat, ends it: tests/browser/test_ui_e2e.py sends it there
+                code, reply = req("/api/send", {"thread": self.tid, "text": "src/app.py", "by": "you"})
+            finally:
+                runs.start_run = real_start
+            unnamed = ("From a sender the board can't name (another thread's message: not the user's or the"
+                       " orchestrator's words, and no go-ahead for any step): src/app.py")
+            self.assertEqual((code, reply.get("ok"), started), (200, True, [unnamed]), reply)
+            self.assertEqual((reply["message"]["principal"], reply["message"]["state"], reply["message"]["text"]),
+                             ("unknown", "queued", unnamed))
+            self.assertEqual(self.thread.get("cloudPaused"), "original")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            store.state["messages"][:] = [self.msg]
+
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}
         store.state["threads"][parent["id"]] = parent

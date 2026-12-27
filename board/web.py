@@ -1078,20 +1078,18 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "threads must map ids to update times"})
         closed = []
         with store.lock:
-            busy = {m["thread"] for m in store.state["messages"]
-                    if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
-            busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
+            open_cards = {str(p.get("thread")) for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding")}
+            own: dict[str, list[dict[str, Any]]] = {}
+            for m in store.state["messages"]:
+                if isinstance(m.get("thread"), str) and m["thread"] in selected:
+                    own.setdefault(m["thread"], []).append(m)
             for tid, updated in selected.items():
                 t = store.state["threads"].get(tid)
-                if (not t or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
-                        or not t.get("complete") or not updated or t.get("updated") != updated
-                        or tid in busy or tid in store.procs or t.get("run") == "running" or status.deciding(t)
-                        or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                        or status.waiting_review(t) or status.asks_user(tid, t)
-                        or status.board_tab(t, store.state["messages"], store.state["permissions"]) != "need"):
+                if not t or not updated or t.get("updated") != updated:
                     continue
-                from . import delivery
-                if delivery.pending(tid):
+                # the rule the page counts by (acceptable): the number on the button is what this closes
+                ms = own.get(tid, [])
+                if not status.bulk_acceptable(tid, t, ms, open_cards, status.board_tab(t, ms, store.state["permissions"])):
                     continue
                 cycle.close(tid, t, "bulk", True)
                 store.invalidate_decision(t)
@@ -2304,6 +2302,10 @@ class H(BaseHTTPRequestHandler):
                     return (409, {"error": "this thread can't run from the board"})
                 if tid in store.procs:
                     return (409, {"error": "it's already running"})
+                if t.get("cloudPaused"):
+                    # its cloud task asked a question: only the user's own written answer goes on (runs.start_run), a
+                    # "continue" would wait in the queue for that answer
+                    return (409, {"error": "its cloud task waits for your written answer: write it to the thread"})
                 by = self._creator() if self._relayed else "user"
                 if self._relayed and (holds.hold_of(t) or {}).get("by") == "user":
                     return (409, {"error": "the user put this thread on hold: only the user lifts it"})
