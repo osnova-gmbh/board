@@ -97,23 +97,49 @@ def usage_command(tmp_path, monkeypatch, reply="", fail=False):
     return lambda: len(log.read_text().splitlines()) if log.exists() else 0
 
 
-def test_red_reading_stays_red_between_calm_probes_away_from_resets(board, monkeypatch, tmp_path):
-    clock, _, _ = board
+@pytest.mark.parametrize("minutes", [45, 60])
+def test_red_reading_stays_red_between_calm_probes_away_from_resets(board, monkeypatch, tmp_path, minutes):
+    clock, settings, _ = board
+    settings(probe_minutes=minutes)
     far = continuity._stamp(RESET + 3 * 86400)
     calls = usage_command(tmp_path, monkeypatch, json.dumps({"limits": [
         {"name": "weekly", "remaining_fraction": 0.03, "reset_time": far}]}))
     start = clock.now
     quota.tick()
-    assert calls() == 1 and quota.level("antigravity") == "red"
-    while clock.now < start + 31 * 60:
+    assert calls() == 1
+    while clock.now < start + (minutes + 1) * 60:
         clock.now += 30
-        assert quota.level("antigravity") == "red", f"green {clock.now - start:.0f}s after the first probe"
+        held = quota.view()["accounts"]["antigravity"]
+        assert (quota.rank("antigravity"), held["level"]) == (2, "red"), f"not red {clock.now - start:.0f}s after the probe"
+        if clock.now - start == 20 * 60:
+            assert held["windows"]["weekly"]["stale"]
+            assert quota.level("antigravity") != "red"  # A stale sample cannot start a Red handover.
         quota.tick()
-        if clock.now - start == 780:
-            assert calls() == 1  # A fresh reading is not read again away from a reset.
-        if clock.now - start == 810:
-            assert calls() == 2  # Refreshed while the fifteen-minute idle reading is still fresh.
-    assert calls() == 3
+        assert calls() == (1 if clock.now - start < minutes * 60 else 2)  # One calm probe per probe_minutes.
+
+
+def test_stale_reading_without_a_reported_reset_is_held_only_between_refreshes(board):
+    clock, _, _ = board
+    put("codex", 97)
+    clock.now += 74 * 60
+    assert quota.rank("codex") == 2
+    clock.now += 2 * 60
+    assert quota.rank("codex") == 0
+
+
+def test_a_reset_window_opening_during_a_long_retry_wait_shortens_it(board, monkeypatch, tmp_path):
+    clock, settings, _ = board
+    settings(reset_schedule={"accounts": {"antigravity": WEEKLY}})
+    calls = usage_command(tmp_path, monkeypatch, fail=True)
+    clock.now = start = RESET - 22 * 60  # The third failure comes one minute before the window opens.
+    seen, attempts = 0, []
+    while len(attempts) < 4:
+        quota.tick()
+        if calls() > seen:
+            seen = calls()
+            attempts.append(clock.now - start)
+        clock.now += 30
+    assert attempts == [0, 60, 360, 660]
 
 
 @pytest.mark.parametrize("near", [False, True])
