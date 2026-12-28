@@ -264,18 +264,16 @@ def _level(account: str, current: dict[str, dict[str, Any]], y: float, r: float,
     worst = 0
     for w in current.values():
         lv = _window_rank(w, y, r)
-        if w.get("stale"):
-            if account == engines.CLAUDE:
-                lv = min(lv, 1) if w.get("resets") else 0
-            elif not (hold and w.get("held")):
-                lv = 0
+        if w.get("stale") and not (hold and w.get("held")):
+            lv = min(lv, 1) if account == engines.CLAUDE and w.get("resets") else 0
         worst = max(worst, lv)
     return LEVELS[worst]
 
 
 def level(engine: str, now: float | None = None, *, hold: bool = False) -> str:
-    """green, yellow or red for the engine's account, from its most used window. A Red handover needs a fresh reading;
-    with `hold` (routing, the quota view) a stale Codex, Antigravity or OpenRouter reading keeps its level while held."""
+    """green, yellow or red for the engine's account, from its most used window. A Red handover needs a fresh reading
+    (without `hold` a stale Claude reading with a reported reset counts as Yellow at most, any other stale reading as
+    Green); with `hold` (routing, the quota view) a stale reading of any account keeps its level while held."""
     return _level(continuity.account(engine), windows(engine, now), *thresholds(), hold=hold)
 
 
@@ -286,11 +284,12 @@ def rank(engine: str, now: float | None = None) -> int:
 
 def _reset_facts(account: str, now: float, settings: dict[str, Any], current: dict[str, dict[str, Any]],
                  level_: str) -> dict[str, Any]:
-    """Reset timing and spare allowance of an account. `unusedPct` is the smallest headroom among its fresh measured
-    windows; `fullResetHours` is when the last of its windows resets (its reported reset, else the time by which every
-    calendar entry has reset). Spare quota only expires when all of it resets soon, so `burnSoon` needs a fresh
-    measurement of every window that still counts: a short rolling window can neither stand in for nor hide a weekly
-    one."""
+    """Reset timing and spare allowance of an account. `fullResetHours` is when the last of its windows resets: the
+    latest of the windows' reported resets and the time by which every calendar entry has reset once more (a window
+    without a reported reset counts as that time). A calendar entry that no reading covers still counts, so a short
+    window read alone never stands in for a weekly one. Spare quota only expires when all of it resets soon, so
+    `unusedPct` (the smallest headroom) and `burnSoon` need a fresh measurement of every window that still counts:
+    a stale window can neither be skipped nor hide a fuller one."""
     live = reset_schedule.reported_resets(_readings(account))
     reset = reset_schedule.next_expected_reset(account, now, settings=settings, live=live)
     calendar = reset_schedule.last_scheduled(account, now, settings=settings, live=live)
@@ -309,7 +308,9 @@ def _reset_facts(account: str, now: float, settings: dict[str, Any], current: di
         until = stamp or calendar or math.inf
         if until > last:
             last, estimated = until, not stamp
-    unused = 100 - used if used is not None else None
+    if calendar is not None and calendar > last:
+        last, estimated = calendar, True       # a calendar entry resets after every window read so far
+    unused = 100 - used if used is not None and measured else None
     full = (last - now) / 3600 if current and math.isfinite(last) else None
     burn = (account not in continuity.PAID_LAST and level_ == "green" and measured and unused is not None
             and unused >= 25 and full is not None and 0 < full <= reset_schedule.burn_hours(settings))
@@ -1075,7 +1076,7 @@ def _build_return(engine: str, now: float, settings: dict[str, Any]) -> tuple[fl
             stamps.append(continuity._secs(str(w.get("resets") or "")))
     if stamps and all(stamps):
         return max(stamps), "live"
-    past = tuple(s for s in reset_schedule.reported_resets(_readings(acc)) if s <= now)   # anchors only
+    past = {n: s for n, s in reset_schedule.reported_resets(_readings(acc)).items() if s <= now}   # anchors only
     reset = reset_schedule.next_expected_reset(acc, now, settings=settings, live=past)
     stamp = _epoch(reset.stamp) if reset.stamp else 0.0
     return (stamp, "schedule") if stamp else (0.0, "")
@@ -2219,18 +2220,23 @@ def probe_claude() -> list[dict[str, Any]]:
 _health: dict[str, dict[str, Any]] = {}
 RETRY_SECS = (60, 300, 900)   # waits after one, two, three or more failed probes in a row
 REFRESH_LEAD_SECS = 120       # a watched reading is refreshed this long before it turns stale: more than one probe round
+WATCH_MARGIN_PCT = 15         # a running account only probes can read is kept fresh from this far below Yellow
 
 
 def _watched(engine: str, now: float, settings: dict[str, Any]) -> bool:
-    """Whether a Codex, Antigravity or OpenRouter account must stay fresh between calm probes: it is Yellow or Red with
-    a running thread (a Red handover needs a fresh reading), or, with prefer_expiring_quota, Green with all its windows
-    resetting within burn_before_reset_hours (burnSoon needs fresh readings). Under the lock."""
+    """Whether a Codex, Antigravity or OpenRouter account must stay fresh between calm probes: it has a running thread
+    and is Yellow or Red, or is read only by probes (no run reports its usage) and within WATCH_MARGIN_PCT of Yellow
+    (a Red handover needs a fresh reading); or, with prefer_expiring_quota, it is Green with all its windows resetting
+    within burn_before_reset_hours (burnSoon needs fresh readings). Under the lock."""
     acc = continuity.account(engine)
     current = windows(engine, now)
-    lv = _level(acc, current, *thresholds(), hold=True)
-    if lv != "green":
-        return _active(acc)
-    if settings.get("prefer_expiring_quota") is not True:
+    y, r = thresholds()
+    lv = _level(acc, current, y, r, hold=True)
+    climbing = bool(current) and all(row.get("source") == "probe" for row in current.values()) and max(
+        _num(row.get("used")) or 0.0 for row in current.values()) >= y - WATCH_MARGIN_PCT
+    if (lv != "green" or climbing) and _active(acc):
+        return True
+    if lv != "green" or settings.get("prefer_expiring_quota") is not True:
         return False
     full = _reset_facts(acc, now, settings, current, lv)["fullResetHours"]
     return full is not None and 0 < full <= reset_schedule.burn_hours(settings)
@@ -2255,14 +2261,31 @@ def _cadence(engine: str, now: float, settings: dict[str, Any], health: dict[str
     return near, watch, min(wait, reset_schedule.near_probe_minutes(settings) * 60) if near else wait
 
 
+def _claude_due(now: float, since: float, settings: dict[str, Any], live: dict[str, float], y: float, r: float) -> bool:
+    """Whether idle Claude is worth a check (a paid turn) besides a passed Yellow or Red window: a stale Yellow or Red
+    reading inside a scheduled reset window (a reported reset alone waits until it has passed), or, with
+    prefer_expiring_quota and at most once per probe_minutes, stale readings that would make burnSoon once refreshed.
+    Green or unread, it is left alone. Under the lock."""
+    current = windows(engines.CLAUDE, now)
+    stale = [row for row in current.values() if row["stale"]]
+    if any(_window_rank(row, y, r) for row in stale):
+        return reset_schedule.in_reset_window(engines.CLAUDE, now, settings=settings, live=live, include_live=False)
+    calm = (reset_schedule.probe_minutes(settings) or reset_schedule.PROBE_MINUTES) * 60
+    if not stale or settings.get("prefer_expiring_quota") is not True or since < calm:
+        return False
+    fresh = {name: dict(row, stale=False) for name, row in current.items()}
+    return bool(_reset_facts(engines.CLAUDE, now, settings, fresh, _level(engines.CLAUDE, fresh, y, r))["burnSoon"])
+
+
 def tick(now: float | None = None) -> None:
     """Single flight via orch.dispatch_watches. Never perform I/O under store.lock.
 
     Away from resets, Codex, Antigravity and OpenRouter are read at most every probe_minutes and only while no fresh
     reading exists; a stale Yellow or Red reading keeps its level for routing meanwhile (windows(), HOLD_SECS). Watched
     accounts (_watched) are refreshed just before their readings turn stale instead. Inside a reset window they are read
-    every reset_probe_minutes. Idle Claude is checked only for passed Yellow/Red windows or around a scheduled reset.
-    Failed probes wait one, five, then fifteen minutes (_cadence)."""
+    every reset_probe_minutes. Idle Claude is checked only for passed Yellow/Red windows, stale Yellow/Red readings
+    around a scheduled reset, or a likely burnSoon (_claude_due). Failed probes wait one, five, then fifteen minutes
+    (_cadence)."""
     settings = continuity.settings()
     if not on() or settings.get("quota_probes") is False:
         return
@@ -2288,7 +2311,7 @@ def tick(now: float | None = None) -> None:
                 y, r = thresholds()
                 expired = {name: row for name, row in before.items() if isinstance(row, dict)
                            and 0 < _epoch(row.get("resets")) <= now_s and _window_rank(row, y, r)}
-                if not expired and not reset_schedule.in_reset_window(engine, now_s, settings=settings, live=live, include_live=False):
+                if not expired and not _claude_due(now_s, since, settings, live, y, r):
                     continue
             else:
                 current = windows(engine, now_s + (REFRESH_LEAD_SECS if watch else 0))
@@ -2327,7 +2350,8 @@ def view() -> dict[str, Any]:
     now = time.time()
     stamp = continuity._stamp(now)
     with store.lock:
-        accs = set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {}) | reset_schedule.accounts(settings)
+        accs = (set(store.state.get("quota") or {}) | set(store.state.get("accounts") or {})
+                | reset_schedule.accounts(settings, agents.ENGINES))
         out = {}
         for account in sorted(accs):
             current = windows(account, now)
@@ -2338,7 +2362,7 @@ def view() -> dict[str, Any]:
                   if "lastProbeAt" in h else dict(h) for engine, h in _health.items()}
         parked = sum(1 for tid, t in store.state["threads"].items() if waiting_for_reset(tid, t))
     return {"yellow": y, "red": r, "enforce": on(), "accounts": out, "probes": health,
-            **cycling_view(now, settings, parked)}
+            "resetScheduleProblem": reset_schedule.problem(settings, agents.ENGINES), **cycling_view(now, settings, parked)}
 
 
 def cycling_view(now: float, settings: dict[str, Any], parked: int) -> dict[str, Any]:
@@ -2376,6 +2400,8 @@ def note() -> str:
         used = _num(w.get("used"))
         parts.append(f"{a} {lv}" + (f" ({used:.0f}% of {name}" if used is not None else f" ({name}")
                      + (f", resets {w['resets']})" if w.get("resets") else ")"))
+    if quota["resetScheduleProblem"]:
+        parts.append(f"part of continuity.reset_schedule is ignored ({quota['resetScheduleProblem']})")
     sup = quota.get("supervisor") or {}
     if sup.get("reserved") and quota["enforce"]:
         parts.append(f"{sup['engine']} is kept for supervision (at {sup['usedPct']:.0f}%, reserve "

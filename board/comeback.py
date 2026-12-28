@@ -79,7 +79,7 @@ def due(eng: str, mark: dict[str, Any], now_s: float) -> bool:
     acc = continuity.account(eng)
     live = reset_schedule.reported_resets((store.state.get("quota") or {}).get(acc) or {})
     if mark.get("kind") == "limit" and mark.get("when"):
-        live += (continuity._secs(str(mark.get("until") or "")),)
+        live["limit notice"] = continuity._secs(str(mark.get("until") or ""))
     if reset_schedule.in_reset_window(acc, now_s, settings=settings, live=live):
         every = reset_schedule.near_probe_minutes(settings)
     last = continuity._secs(str(mark.get("probedAt") or "")) or went
