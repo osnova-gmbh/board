@@ -433,7 +433,8 @@ def _held_rank(engine: str, now: float, settings: dict[str, Any]) -> int:
 
 def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "", *, remote: bool = False) -> str:
     """Keep the greenest eligible engine in the configured order, optionally preferring a Green account about to reset.
-    Work and reviews leave a protected supervisor engine once its usage reached the reserve (build_rank)."""
+    Work and reviews leave a protected supervisor engine once its usage reached the reserve (build_rank), also when
+    somebody chose that engine outside the order: the order's engines are its candidates then."""
     if not on() or not engine:
         return engine
     settings = continuity.settings()
@@ -443,13 +444,17 @@ def route(engine: str, kind: str = "work", t: Thread | None = None, tid: str = "
     if mine == 0 and not prefer_burn:
         return engine
     o = continuity.order(kind)
-    if engine not in o:
+    if engine in o:
+        at = o.index(engine)
+        others = o[at + 1:] + o[:at]
+    elif kind in BUILD_KINDS and reserved(engine, now, settings):
+        others = list(o)
+    else:
         return engine
-    at = o.index(engine)
     ro = agents.read_only(t) if t is not None else False
     best, best_rank = engine, mine
     best_burn = _burn_time(engine, now, settings) if prefer_burn and mine == 0 else math.inf
-    for e in continuity.paid_last(o[at + 1:] + o[:at]):
+    for e in continuity.paid_last(others):
         if e == engine or continuity.account(e) == continuity.account(engine):
             continue
         if ro and e not in continuity.READ_ONLY_ENGINES:
@@ -494,6 +499,71 @@ def kept_for_supervision(engine: str, kind: str = "review", now: float | None = 
     return kind in BUILD_KINDS and not work_fallback(settings) and reserved(engine, now, settings)
 
 
+def _bound_thread(tid: str, t: Any, settings: dict[str, Any] | None = None) -> bool:
+    """A work or review thread (never the orchestrator, the decider or a probe) whose next turn would spend the protected
+    supervisor past its reserve (reserved: not in its burnSoon window). Under the lock."""
+    return (isinstance(t, dict) and tid != "ORCH" and continuity.kind_of(tid, t) in BUILD_KINDS
+            and reserved(continuity.engine_of(t), settings=settings))
+
+
+def _reserve_bound(tid: str, t: Any, msg: dict[str, Any], settings: dict[str, Any] | None = None) -> bool:
+    """The reserve decides where this turn runs (_off_reserve), whoever sent it, the user's own words and clicks
+    included: a work or review thread's own turn on the protected supervisor past its reserve. Not a review the thread
+    asks for (it runs in a thread of its own, on a reviewer the reserve already filters), a compaction (the user's own
+    "/compact" of that conversation: no build work) or its cloud session's hand-over push turn (it does no build work
+    and is what lets the thread leave without its work left behind). Under the lock."""
+    if not isinstance(t, dict) or msg.get("compact") or msg.get("redHandover"):
+        return False
+    if msg.get("review") and continuity.kind_of(tid, t) != "review":
+        return False
+    return _bound_thread(tid, t, settings)
+
+
+def _reviewed(t: Any) -> str:
+    """The account a review thread reviews ('' for any other thread): a moved review avoids it while another can."""
+    if not isinstance(t, dict) or t.get("kind") != "review":
+        return ""
+    of = store.state["threads"].get(str(t.get("reviewOf") or ""))
+    return continuity.account(continuity.engine_of(of)) if isinstance(of, dict) else ""
+
+
+def _move_limit(kind: str, settings: dict[str, Any]) -> float:
+    """The build_rank below which an engine takes a turn the reserve keeps off the supervisor: Green or Yellow, and Red
+    too where route() places new work on Red (pool cycling off, or a review), but not with the fallback, which ranks
+    the supervisor above Red. _off_reserve picks by it, and a cloud session's hand-over off the supervisor holds by it
+    (_pool_switch_holds)."""
+    return 1.5 if work_fallback(settings) else 2.0 if kind == "work" and pool_cycling(settings) else 3.0
+
+
+def _off_reserve(own: str, pool: dict[str, float], now: float, settings: dict[str, Any], kind: str = "work",
+                 avoid: str = "") -> str | None:
+    """Where a turn the reserve binds (_reserve_bound) runs: the greenest engine of its pool that may take it, never one
+    on the supervisor's account or one that is out: Green or Yellow, and Red too where route() places new work on Red
+    (pool cycling off, or a review) but not with the fallback, which ranks the supervisor above Red. A review keeps off
+    the reviewed account (`avoid`) while another can take it. Else `own` when supervisor_allow_work_fallback lets the
+    supervisor take build work as the last resort; None: no turn starts on it, it waits. Under the lock."""
+    fallback = work_fallback(settings)
+    limit = _move_limit(kind, settings)
+    acc = continuity.account(own)
+    usable = {e: r for e, r in pool.items() if continuity.account(e) != acc and r < limit}
+    if avoid and any(continuity.account(e) != avoid for e in usable):
+        usable = {e: r for e, r in usable.items() if continuity.account(e) != avoid}
+    if usable:
+        return _best_build(usable, own, now, settings, kind)
+    return own if fallback else None
+
+
+def _keeps_off(tid: str, t: Thread, old: str, new: str,
+               available_cloud: frozenset[str] | set[str] | None) -> bool:
+    """A woken parked thread's hand-over did not move it: its parked build message still stays off `old`, because old
+    takes no build work (Red, out, or kept for supervision without the fallback), or old is the protected supervisor
+    past its reserve whose fallback takes build work only while no other engine can, and `new` still can
+    (_pool_switch_holds). Under the lock."""
+    if build_rank(old, "work") >= 2:
+        return True
+    return reserved(old) and _pool_switch_holds(tid, t, old, new, available_cloud)
+
+
 RED_WHY = "usage near its limit (Red)"
 RESERVE_WHY = "usage reserve for supervision"     # reads in "<engine> ended at its …" and "wip: … (cut off: …)"
 PUSH_REASON = {RED_WHY: "this subscription is close to its usage limit",
@@ -510,6 +580,11 @@ NOTE_MAX = 2000                       # characters of the session's hand-over no
 PUSH_ON_ITS_WAY = ("git fetch origin", "origin does not point", "no commit on origin")   # verify_wip errors a later
                                       # look at origin can still clear (a woken parked thread's push waits for them)
 POOL_PUSH_WAIT = 30 * 60              # how long a woken parked thread waits for its session's push to reach origin
+POOL_PUSH_TRIES = 3                   # hand-over push turns such a session gets; after a failed one the next waits
+                                      # POOL_PUSH_WAIT, then twice that (_push_failed)
+PUSH_KEYS = ("pushAsked", "pushTries", "pushRetry", "pushStopped", "pushRefused", "noHandover",
+             "keepRow")               # t["parked"]: its session's hand-over (_kept)
+PUSH_STUCK_SECS = 120                 # a pool push turn that ended without the hand-over step counts as ended after this
 
 
 def leave_why(tid: str, t: Thread, engine: str) -> str:
@@ -784,7 +859,8 @@ def _pool_switch_holds(tid: str, t: Thread, old: str, new: str,
                        available_cloud: frozenset[str] | set[str] | None) -> bool:
     """A woken parked thread's hand-over still goes where its wake chose: `new` is an available subscription cloud
     provider within its cost cap that takes build work, and it is greener than `old` for build work (old did not
-    come back meanwhile). Under the lock."""
+    come back meanwhile). Off the supervisor past its reserve, `new` takes the turn by the rule that chose it
+    (_move_limit: a Red provider too while pool cycling is off). Under the lock."""
     if new not in cloud.PROVIDERS or continuity.over_cap(new, tid):
         return False
     if not ((new in available_cloud) if available_cloud is not None else cloud.available(new)):
@@ -792,7 +868,8 @@ def _pool_switch_holds(tid: str, t: Thread, old: str, new: str,
     settings = continuity.settings()
     now = time.time()
     to = build_rank(new, "work", now, settings)
-    return to < 2 and to < build_rank(old, "work", now, settings)
+    limit = _move_limit(continuity.kind_of(tid, t), settings) if reserved(old, now, settings) else 2.0
+    return to < limit and to < build_rank(old, "work", now, settings)
 
 
 def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, proof: dict[str, Any],
@@ -805,13 +882,34 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
     A woken parked thread's hand-over (pending["pool"]) keeps its parked message held until origin holds the commit:
     while the push may still arrive (origin not there yet, or a fetch failed) it waits, and every round's wake checks
     origin again (_confirm_handovers); it moves once that proof is there. After POOL_PUSH_WAIT, or when the session's
-    answer can never prove a push, the thread stays on its session and the parked message runs there."""
+    answer can never prove a push, the thread stays on its session, and its parked message stays parked while that
+    provider takes no build work (Red, or kept for supervision without supervisor_allow_work_fallback), parked again
+    when something took its park off meanwhile (_held_back): the wake asks the session for another push later
+    (_push_failed). Only a provider that takes build work again, or the reserve's fallback once no other provider can
+    take the work (_keeps_off), runs the parked message there."""
     t.pop("redHandover", None)
     pool = bool(pending.get("pool"))
     old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
     if not new or new == old or new not in cloud.PROVIDERS:
         if pool:
             _unpark(t)
+        return ""
+    if pool and pending.get("stale"):         # a user's turn ran on the session after the push (_mark_stale)
+        park = (_held_back(tid, t, pending)
+                if _keeps_off(tid, t, old, new, available_cloud) and t.get("status") != "done" else {})
+        if park:                              # (no try counted: the wake asks for a new push when one is due)
+            _park_says(t, park, f"its {old} session's next hand-over push, then {new}",
+                       f"a turn of the user's ran on the {old} session after its hand-over push, so that push misses "
+                       f"its work; {old} takes no build work now, so its build work stays off it",
+                       str(park.get("pushRetry") or ""))
+        else:
+            _unpark(t)
+        store.log_decision({"thread": tid, "decision": "red-handover-cancelled", "from": old, "to": new,
+                            "source": "rule", "cloud": True, "parked": bool(park),
+                            "reason": "a turn of the user's ran on the session after its hand-over push: that push "
+                                      "misses its work, so it moves nothing"
+                                      + ("; the parked message stays parked and the session is asked for a new push"
+                                         if park else "")})
         return ""
     if (not proof.get("sha") or proof.get("error") or not pending.get("token")
             or proof.get("token") != pending["token"] or pending.get("msg") != msg_id):
@@ -827,8 +925,11 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
             t["redHandover"] = {**pending, "awaiting": True, "awaitingSince": since, "checked": store.now()}
             t["now"] = f"{old} hand-over: waiting for its pushed work to reach origin, then {new} takes over"
             return ""
+        if pool and _keeps_off(tid, t, old, new, available_cloud) and _held_back(tid, t, pending):
+            _push_failed(tid, t, old, new, error or "no proof of the hand-over commit")
+            return ""                         # (its build work stays off the spent provider; the session is kept)
         if pool:
-            _unpark(t)                        # (the parked message goes on where the thread is)
+            _unpark(t)                        # (its provider takes build work again: the parked message goes on there)
         t["now"] = f"{old} hand-over: its hand-over commit is not on origin, so it stays on its session"
         store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
                             "source": "rule", "cloud": True, "branch": str(pending.get("branch") or ""),
@@ -841,12 +942,18 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
             or (not _pool_switch_holds(tid, t, old, new, available_cloud) if pool else
                 (not leave_why(tid, t, old)
                  or _successor(tid, t, old, cloud_only=True, available_cloud=available_cloud) != new))):
-        if pool and build_rank(old, "work") < 2:
-            _unpark(t)                        # (its provider takes build work again: the parked message runs there;
-                                              # else it stays parked and the next wake decides again)
+        keep_off = pool and _keeps_off(tid, t, old, new, available_cloud)
+        if pool and not keep_off:
+            _unpark(t)                        # (its provider takes build work again: the parked message runs there)
         t["now"] = f"Hand-over to {new} no longer eligible, staying on {old}"
+        reason = t["now"]
+        if keep_off and t.get("status") != "done" and _held_back(tid, t, pending):
+            if t.get("hold") or t.get("held"):    # (the hold stopped it, not the push: no try counted)
+                reason += "; it stays parked, and the hand-over is asked again once the hold ends"
+            else:                             # it stays parked: a try counted, so a reason that holds asks no push
+                reason += "; it waits for " + _next_try(tid, t, old, new, "the hand-over was no longer eligible")
         store.log_decision({"thread": tid, "decision": "red-handover-cancelled", "from": old, "to": new,
-                            "source": "rule", "cloud": True, "reason": t["now"], "sha": proof["sha"]})
+                            "source": "rule", "cloud": True, "reason": reason, "sha": proof["sha"]})
         return ""
     if pool:                                  # its parked message starts on the new provider, once, past the pool
         _unpark(t)
@@ -896,13 +1003,14 @@ def pool_cycling(settings: dict[str, Any] | None = None) -> bool:
     return on() and (continuity.settings() if settings is None else settings).get("pool_cycling") is True
 
 
-def local_ready(t: Thread | None = None) -> frozenset[str]:
-    """The engines of the work order this PC can start: their program is found and, for a thread, its account offers
-    the thread's model. Program checks may start a process: call it outside store.lock (pass a snapshot of the
-    thread). GET /api/quota reuses the last answer."""
+def local_ready(t: Thread | None = None, kind: str = "work") -> frozenset[str]:
+    """The engines of the work order (a review thread: of the review order) this PC can start: their program is found
+    and, for a thread, its account offers the thread's model. Program checks may start a process: call it outside
+    store.lock (pass a snapshot of the thread). GET /api/quota reuses the last answer for the work order."""
     global _local_seen
-    present = frozenset(e for e in continuity.order("work") if not agents.engine_missing(e))
-    _local_seen = present
+    present = frozenset(e for e in continuity.order(kind) if not agents.engine_missing(e))
+    if kind == "work":
+        _local_seen = present
     if t is None:
         return present
     return frozenset(e for e in present if not continuity.model_unavailable(e, continuity.model_for(e, t)))
@@ -911,17 +1019,19 @@ def local_ready(t: Thread | None = None) -> frozenset[str]:
 def build_pool(t: Thread | None = None, tid: str = "", *, cloud_only: bool = False,
                available_cloud: frozenset[str] | set[str] | None = None,
                ready_local: frozenset[str] | set[str] | None = None, now: float | None = None,
-               settings: dict[str, Any] | None = None, check_caps: bool = True) -> dict[str, float]:
-    """The engines of the owner's work order that could take build work here, with their build_rank (0 Green, 1
-    Yellow, 2 Red, 3 out; a reserved supervisor 1.5 or 2.5). A cloud thread counts only available subscription cloud
-    providers (`available_cloud`, probed outside the lock), a local one the engines this PC can start (`ready_local`
-    from local_ready; without it the last known answer, or every engine before the first check). Runs no program."""
+               settings: dict[str, Any] | None = None, check_caps: bool = True,
+               kind: str = "work") -> dict[str, float]:
+    """The engines of the owner's work order (`kind` "review": its review order) that could take build work here, with
+    their build_rank (0 Green, 1 Yellow, 2 Red, 3 out; a reserved supervisor 3.5, or 1.5 with the fallback). A cloud
+    thread counts only available subscription cloud providers (`available_cloud`, probed outside the lock), a local one
+    the engines this PC can start (`ready_local` from local_ready; without it the last known answer, or every engine
+    before the first check). Runs no program."""
     settings = continuity.settings() if settings is None else settings
     now = time.time() if now is None else now
     ro = agents.read_only(t) if t is not None else False
     local = ready_local if ready_local is not None else _local_seen
     pool: dict[str, float] = {}
-    for e in continuity.order("work"):
+    for e in continuity.order(kind):
         if ro and e not in continuity.READ_ONLY_ENGINES:
             continue
         if check_caps and continuity.over_cap(e, tid):
@@ -931,7 +1041,7 @@ def build_pool(t: Thread | None = None, tid: str = "", *, cloud_only: bool = Fal
                 continue
         elif local is not None and e not in local:
             continue
-        pool[e] = build_rank(e, "work", now, settings)
+        pool[e] = build_rank(e, kind, now, settings)
     return pool
 
 
@@ -1014,19 +1124,24 @@ def _users(m: dict[str, Any]) -> bool:
 
 def waiting_for_reset(tid: str, t: Any) -> bool:
     """A work thread parked on "quota-reset" whose message still waits: queued, nobody holds the thread, it is not
-    running, no message of the user's is queued on it (that one starts it anyway) and no other wait of the board's
-    holds it. Its board rest (t["limit"]) may be gone: limits.due takes that mark off once another message of the
-    thread went on, and the park stays. Under the lock."""
+    running, no message of the user's is queued on it (that one starts it anyway, but not on the protected supervisor
+    past its reserve: _bound_thread) and no other wait of the board's holds it. A park the reserve made (park
+    "reserve") keeps waiting with the user's message queued even once the reserve no longer binds (burnSoon, the
+    reserve turned off): the reserve held that message too, so the wake starts the thread. Its board rest
+    (t["limit"]) may be gone: limits.due takes that mark off once another message of the thread went on, and the park
+    stays. Under the lock."""
     p, lim = _park_of(t), t.get("limit") if isinstance(t, dict) else None
     if (not p or tid == "ORCH" or t.get("status") == "done" or tid in store.procs or t.get("run") == "running"
             or t.get("hold") or t.get("held") or (isinstance(lim, dict) and lim.get("rest") != QUOTA_RESET)):
         return False
-    waits = False
+    waits, bound = False, None
     for m in store.state["messages"]:
         if m.get("thread") != tid or m.get("state") != "queued":
             continue
-        if _users(m):
-            return False
+        if _users(m) and not p.get("reserve"):
+            bound = _bound_thread(tid, t) if bound is None else bound
+            if not bound:
+                return False
         waits = waits or m.get("id") == p.get("msg")
     return waits
 
@@ -1038,6 +1153,68 @@ def _pool_handover(t: Any) -> bool:
     return isinstance(pending, dict) and bool(pending.get("pool"))
 
 
+def keeps_park(t: Any, msg: dict[str, Any]) -> bool:
+    """A woken parked thread's own hand-over push turn starts or ends: the park stays (runs drops it at any other run's
+    start and end), because its parked message still waits for that push to reach origin; the queue sweep leaves it
+    to the hand-over and the page counts it as parked work. _cloud_switch ends the park. Under the lock."""
+    return bool(msg.get("redHandover")) and _pool_handover(t) and bool(_park_of(t))
+
+
+def push_queued(tid: str, t: Any) -> bool:
+    """A woken parked thread whose session's hand-over push turn is still queued, not started (its start met another
+    start of the thread, as when the rest's timer started the parked message while a round's wake queued the push):
+    the queue sweep starts it (runs.stranded), the push turn first in line. Under the lock."""
+    pending = t.get("redHandover") if isinstance(t, dict) else None
+    if not _pool_handover(t) or not isinstance(pending, dict) or pending.get("awaiting"):
+        return False
+    return any(m.get("id") == pending.get("msg") and m.get("thread") == tid and m.get("state") == "queued"
+               for m in store.state["messages"])
+
+
+def _waits_for_push(t: Any, msg: dict[str, Any]) -> bool:
+    """The message waits (stays queued) because its thread was woken onto another provider and its session's push has
+    not reached origin yet: anything but the push turn itself, the user's own message, a review or a compaction. Under
+    the lock."""
+    if (not _pool_handover(t) or msg.get("redHandover") or _users(msg) or msg.get("review")
+            or msg.get("compact")):
+        return False
+    if msg.get("state") in (None, "failed", "pending"):
+        msg["state"] = "queued"
+    return True
+
+
+def _handover_on(tid: str, t: Any) -> bool:
+    """A hand-over of the thread's cloud session is under way: its push turn is queued or running, or it ended and
+    origin is awaited. Under the lock."""
+    pending = t.get("redHandover") if isinstance(t, dict) else None
+    if not isinstance(pending, dict):
+        return False
+    return bool(pending.get("awaiting")) or any(
+        m.get("id") == pending.get("msg") and m.get("thread") == tid and m.get("state") in ("queued", "running", "steering")
+        for m in store.state["messages"])
+
+
+def push_first(tid: str, t: Any, queued: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The thread's queued hand-over push turn while the reserve binds its turns: every other message of the thread,
+    the user's own included, waits for that hand-over (_waits_on_handover), so the push goes ahead of them
+    (runs.cloud_next). None otherwise: the queue's own order holds. Under the lock."""
+    pending = t.get("redHandover") if isinstance(t, dict) else None
+    if not isinstance(pending, dict) or pending.get("awaiting") or not _bound_thread(tid, t):
+        return None
+    return next((m for m in queued if m.get("id") == pending.get("msg") and m.get("redHandover")), None)
+
+
+def _waits_on_handover(tid: str, t: Any, msg: dict[str, Any], bound: bool) -> bool:
+    """_waits_for_push; and a turn the reserve binds (_reserve_bound), the user's own included, waits for any hand-over
+    of its session under way (a turn boundary's too): it runs where that hand-over takes the thread, never on the
+    supervisor's session meanwhile. Under the lock."""
+    if bound and _handover_on(tid, t):
+        if msg.get("state") in (None, "failed", "pending"):
+            msg["state"] = "queued"
+        return True
+    return _waits_for_push(t, msg)
+
+
 def _unpark(t: Thread) -> None:
     """The park and its board rest end. Under the lock."""
     if _park_of(t):
@@ -1046,12 +1223,261 @@ def _unpark(t: Thread) -> None:
         t.pop("limit", None)
 
 
+def _stay_parked(t: Thread) -> None:
+    """The park stays: the thread waits on the board, not on the user. No board rest is set for it: limits.due drops
+    one once a later message of the thread went on (the hand-over push turn did), and every round's wake looks at the
+    park anyway (_wake: _push_due, the provider's rank). A hold or a close owns the thread's state: only the park's
+    own facts change then. Under the lock."""
+    t["updated"] = store.now()
+    if not (t.get("hold") or t.get("held") or t.get("status") == "done"):
+        t.update(run="idle", needs="", status="working")
+
+
+def _park_says(t: Thread, park: dict[str, Any], note: str, why: str, until: str, *, aside: bool = False,
+               stay: bool = True) -> bool:
+    """What a kept park waits for now, on the thread's row (t["now"]) and for ORCH (the park's note and why, quoted by
+    orch.thread_now), instead of the reset it was parked for. `aside`: a passing state (a round without the session's
+    provider); the note it replaces comes back once that is over (_note_back). `stay`: the thread's state is left
+    alone, as it always is once a stop's question is on the row (park keepRow). True when it changed. Under the
+    lock."""
+    line = f"parked, waiting for {note}"
+    if (park.get("note"), park.get("why"), park.get("until"), t.get("now")) == (note, why[:240], until, line):
+        return False
+    if aside:
+        park.setdefault("noteBefore", [str(park.get("note") or ""), str(park.get("why") or ""),
+                                       str(park.get("until") or "")])
+    else:
+        park.pop("noteBefore", None)
+    park.update(note=note, why=why[:240], until=until)
+    t["now"] = line
+    if stay and not park.get("keepRow"):
+        _stay_parked(t)
+    return True
+
+
+def _note_back(t: Thread, park: dict[str, Any]) -> bool:
+    """The note a passing state replaced (_park_says aside) comes back. True when it changed. Under the lock."""
+    before = park.pop("noteBefore", None)
+    return bool(before) and _park_says(t, park, *before)
+
+
+def _can_hand_over(t: Thread) -> bool:
+    """The thread may leave its cloud session by a hand-over push at all: _cloud_switch cancels one of a read-only
+    thread, of one that adopted a pull request, or while the controller is off, however often it is asked."""
+    return on() and not agents.read_only(t) and not t.get("adoptedPr")
+
+
+def _pushed_unsaved(park: dict[str, Any]) -> bool:
+    """A hand-over push turn of the parked thread's session ran and its commit is not known on origin: the session
+    holds work no other provider can see."""
+    return bool(park.get("pushTries") or park.get("pushStopped"))
+
+
+def _kept(park: dict[str, Any]) -> bool:
+    """A park the wake keeps for the thread's session: its session was asked for a hand-over push (pushAsked; one did
+    not go through, _pushed_unsaved, or a hold cancelled it), the policy refuses one (pushRefused), or the thread
+    never leaves its session (noHandover). A round in which no provider answers does not release its parked build
+    message onto the spent provider, and one without the session's own provider does not move the thread without its
+    session (_wake)."""
+    return _pushed_unsaved(park) or any(park.get(k) for k in ("pushAsked", "pushRefused", "noHandover"))
+
+
+def _held_back(tid: str, t: Thread, pending: dict[str, Any]) -> dict[str, Any]:
+    """The park of a woken parked thread whose hand-over did not move it: the one it has while its parked message
+    waits, or the same park again (its hand-over's facts kept) when something took it off while the push was under
+    way (a rest of the push turn's own, the user's send now on that turn, a user's turn) and that message still waits.
+    A park whose message no longer waits ends. {} when no parked message waits. Under the lock."""
+    queued = {m.get("id") for m in store.state["messages"] if m.get("thread") == tid and m.get("state") == "queued"}
+    park = _park_of(t)
+    if park and park.get("msg") in queued:
+        return park
+    if park:
+        _unpark(t)                            # (its message went: deleted, or started by the user)
+    if pending.get("after") not in queued:
+        return {}
+    t["parked"] = {"on": QUOTA_RESET, "msg": pending["after"], "at": store.now(), "note": "", "why": "", "until": "",
+                   "onEngine": str(pending.get("from") or continuity.engine_of(t)), "engines": [], "pushAsked": True,
+                   **{k: park[k] for k in PUSH_KEYS if k in park}}
+    return t["parked"]
+
+
+def _push_due(park: dict[str, Any], now: float) -> bool:
+    """A woken parked thread's session may be asked for its hand-over push now: no push of it failed yet, or the next
+    try's time has come and it has tries left (_next_try)."""
+    return not park.get("pushStopped") and now >= continuity._secs(str(park.get("pushRetry") or ""))
+
+
+def _next_try(tid: str, t: Thread, old: str, new: str, what: str) -> str:
+    """A woken parked thread's hand-over push did not move it (`what` happened) while its provider still takes no
+    build work (Red, or kept for supervision without the reserve's fallback): its parked build message does not run
+    on that provider, and the thread keeps its session, with the work in it, and its park. The wake asks the session
+    for another push POOL_PUSH_WAIT later, then twice that; after POOL_PUSH_TRIES pushes it asks no more and the
+    parked message waits until the provider takes build work again (its reset, or its reserve lifted); ORCH hears that
+    once. Returns what the park waits for now. Under the lock."""
+    park = _park_of(t)
+    now = time.time()
+    tries = int(park.get("pushTries") or 0) + 1
+    park["pushTries"] = tries
+    park.pop("pushRefused", None)
+    why = (f"{what}; {old} takes no build work now (kept for supervision or near its limit), so its build work stays "
+           "off it and the thread keeps its session")
+    if tries < POOL_PUSH_TRIES:
+        park["pushRetry"] = continuity._stamp(now + POOL_PUSH_WAIT * 2 ** (tries - 1))
+        note = (f"its {old} session's next hand-over push {_when(park['pushRetry'], now)} ({tries + 1} of "
+                f"{POOL_PUSH_TRIES}), then {new}")
+        _park_says(t, park, note, why, park["pushRetry"])
+        return note
+    park.pop("pushRetry", None)
+    park["pushStopped"] = True
+    note = f"{old} to take build work again: its session holds work that is not on origin"
+    _park_says(t, park, note, why, _window_facts(old)[1])
+    store.state.setdefault("restEvents", []).append(
+        {"thread": tid, "kind": "rest",
+         "line": f"its {old} session's hand-over did not go through in {tries} pushes: its parked work waits until "
+                 f"{old} takes build work again"})
+    return note
+
+
+def _push_failed(tid: str, t: Thread, old: str, new: str, reason: str) -> None:
+    """A woken parked thread's hand-over push is not on origin after POOL_PUSH_WAIT (or its answer can't prove one)
+    while its provider still takes no build work: the park stays (_next_try). Under the lock."""
+    note = _next_try(tid, t, old, new, f"its pushed work is not on origin ({reason})")
+    park = _park_of(t)
+    store.log_decision({"thread": tid, "decision": "red-handover-unverified", "from": old, "to": new,
+                        "source": "rule", "cloud": True, "parked": True, "tries": park.get("pushTries"),
+                        "retry": str(park.get("pushRetry") or ""),
+                        "reason": f"{reason}; the parked message stays off {old} (no build work there) and the thread "
+                                  f"keeps its session; it waits for {note}"})
+
+
+def _push_refused(tid: str, t: Thread, park: dict[str, Any], old: str, new: str) -> bool:
+    """The policy refuses a woken parked thread's hand-over push (_queue_push queued nothing) while its provider takes
+    no build work: the park stays and its parked build message does not run there. Every round's wake asks the policy
+    again (that costs no turn); the thread's row, the decision log and ORCH hear it once. True when it said so now.
+    Under the lock."""
+    if park.get("pushRefused"):
+        return False
+    park["pushRefused"] = store.now()
+    _park_says(t, park, f"{old} to take build work again, or a hand-over push the policy allows",
+               f"the policy refuses the {old} session's hand-over push; {old} takes no build work now, so its build "
+               "work stays off it", _window_facts(old)[1])
+    store.log_decision({"thread": tid, "decision": "red-handover-refused", "from": old, "to": new, "source": "rule",
+                        "cloud": True, "resets": _window_facts(old)[1],
+                        "reason": "the policy refuses the session's hand-over push; the parked message stays off "
+                                  f"{old} (no build work there) until it takes build work again or a push is allowed"})
+    store.state.setdefault("restEvents", []).append(
+        {"thread": tid, "kind": "rest",
+         "line": f"the policy refuses its {old} session's hand-over push: its parked work waits until {old} takes "
+                 "build work again or the push is allowed"})
+    return True
+
+
+def _push_ended(t: Thread, pending: dict[str, Any]) -> bool:
+    """A woken parked thread's hand-over push turn is over, but its end never reached the hand-over step
+    (_cloud_switch): it failed, or it was answered and its end did not run that step (an unsaved transcript); one the
+    user stopped or deleted ends the hand-over instead (_push_dropped). Seen a first time it is marked;
+    PUSH_STUCK_SECS later it counts as ended, and its answer, if any, is checked like an awaited one
+    (_confirm_handovers). A retry of that turn the board set (a rest for it) keeps it waiting. Under the lock."""
+    push = next((m for m in store.state["messages"] if m.get("id") == pending.get("msg")), None)
+    lim = t.get("limit")
+    if (push is not None and push.get("state") in ("queued", "running", "steering", "intake", "pending")) or (
+            isinstance(lim, dict) and lim.get("msg") == pending.get("msg")):
+        pending.pop("stuckSince", None)
+        return False
+    since = continuity._secs(str(pending.get("stuckSince") or ""))
+    if not since:
+        pending["stuckSince"] = store.now()
+        return False
+    return time.time() - since >= PUSH_STUCK_SECS
+
+
+def _push_dropped(tid: str, t: Thread, pending: dict[str, Any], state: str) -> None:
+    """The user stopped a woken parked thread's hand-over push turn, or it was deleted (by the user, or by a stop on
+    hold): the hand-over ends and the board asks that session for no other push turn (a run the user stopped is
+    theirs). While its provider takes no build work (_keeps_off: also the supervisor past its reserve whose fallback
+    takes build work only while no other provider can) the park stays and its parked message stays off that provider,
+    until the provider takes build work again or the user starts it; the stop's own question stays on the row. Under
+    the lock."""
+    t.pop("redHandover", None)
+    old, new = str(pending.get("from") or cloud.provider(t)), str(pending.get("to") or "")
+    park = _held_back(tid, t, pending) if _keeps_off(tid, t, old, new, None) and t.get("status") != "done" else {}
+    if park:
+        park.update(pushStopped=True, keepRow=True)       # (the stop's question stays on the row from now on)
+        park.pop("pushRetry", None)
+        _park_says(t, park, f"{old} to take build work again: its hand-over push turn was {state}",
+                   f"its {old} session's hand-over push turn was {state}, so no other one is asked; {old} takes no "
+                   "build work now, so its build work stays off it", _window_facts(old)[1], stay=False)
+    else:
+        _unpark(t)
+    store.log_decision({"thread": tid, "decision": "red-handover-cancelled", "from": old, "to": new, "source": "rule",
+                        "cloud": True, "parked": bool(park),
+                        "reason": f"the hand-over push turn was {state}: no other push is asked"
+                                  + (f"; the parked message stays off {old} until it takes build work again"
+                                     if park else "")})
+
+
+def _stopped_on_purpose(push: dict[str, Any]) -> str:
+    """'stopped' or 'deleted' when somebody stopped or deleted a hand-over push turn on purpose (the stop button or a
+    stop order, runs.stop_run; the delete button; a stop on hold); '' for a turn the board itself cut off (a restart,
+    a runner that died, a cloud turn it retired): that one counts as a push that did not go through (_push_ended)."""
+    if push.get("state") == "stopped" and push.get("stoppedBy"):
+        return "stopped"
+    if push.get("state") == "deleted" and (push.get("deletedAt") or push.get("dropped") in ("hold", "stop-all")):
+        return "deleted"
+    return ""
+
+
+def _mark_stale(tid: str, t: Thread) -> None:
+    """The user's own message (or one they started past the pool) runs on a woken parked thread's session after its
+    hand-over push turn ran: that push misses what this turn does, so it must not move the thread. The hand-over is
+    marked stale and stays pending, so the parked message stays held (_waits_for_push) however the turn ends; its end
+    (finish_turn, or _confirm_handovers if it never answers) asks the session for a new push instead (_cloud_switch).
+    A push turn still queued runs after this turn and takes its work along. Under the lock."""
+    pending = t.get("redHandover")
+    if not isinstance(pending, dict) or pending.get("stale"):
+        return
+    push = next((m for m in store.state["messages"] if m.get("id") == pending.get("msg")), None)
+    if push is not None and push.get("state") == "queued":
+        return
+    t["redHandover"] = {**pending, "stale": store.now()}
+    store.log_decision({"thread": tid, "decision": "red-handover-stale", "source": "rule", "cloud": True,
+                        "from": str(pending.get("from") or ""), "to": str(pending.get("to") or ""),
+                        "reason": "the user's message runs on the session after its hand-over push: that push misses "
+                                  "its work, so it moves nothing; the session is asked for a new push afterwards"})
+
+
+def sweep_leaves(tid: str, t: Any) -> bool:
+    """The queue sweep leaves a parked thread's queue to its wake (runs.stranded, runs._sweep_waits): it waits for a
+    reset (waiting_for_reset), or somebody holds a thread whose park still holds its message: a park kept after a
+    hand-over has no board rest to wait on, so the sweep would take each stay for a refusal and fail the message; the
+    wake takes it once the hold ends. Its hand-over push turn, once queued, starts from the sweep (push_queued).
+    Under the lock."""
+    if push_queued(tid, t):
+        return False
+    if waiting_for_reset(tid, t):
+        return True
+    p = _park_of(t)
+    if not p or not (t.get("hold") or t.get("held")) or t.get("status") == "done":
+        return False
+    mine = [m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") == "queued"]
+    return any(m.get("id") == p.get("msg") for m in mine) and not any(_users(m) for m in mine)
+
+
 def lift_park(tid: str, t: Any, msg: dict[str, Any], how: str = "send now") -> None:
     """The user starts a message of a thread (send now, Run all, the play key): it starts past a spent pool, once
     (quotaPass), parked or not, as the user's own words and clicks do; a park for a reset ends with it. Any other
-    message of the thread checks the pool again when its turn comes. Under the lock."""
+    message of the thread checks the pool again when its turn comes. Not past the supervisor's reserve: a park of a
+    thread whose turn would run on the protected supervisor past it stays (_reserve_bound: only another engine, the
+    supervisor's reset or burnSoon, or the reserve's fallback with no other engine starts it). Under the lock."""
     msg["quotaPass"] = True
     if not _park_of(t):
+        return
+    if _reserve_bound(tid, t, msg):
+        engine = continuity.engine_of(t)
+        store.log_decision({"thread": tid, "decision": "quota-reset-park-kept", "source": "rule",
+                            "reason": f"the user's {how} starts no build turn on {engine}: it is kept for supervision "
+                                      "(its usage reserve), so the message starts once another engine can take it or "
+                                      f"{engine} resets"})
         return
     _unpark(t)
     store.log_decision({"thread": tid, "decision": "quota-reset-park-lifted", "source": "user",
@@ -1076,45 +1502,99 @@ def hold_for_reset(tid: str, msg: dict[str, Any]) -> bool:
     "quota-reset" (t["parked"], with the soonest reset of the pool) under a board rest (t["limit"], rest
     "quota-reset", that tries the message again at that reset at the latest), its message stays queued, and
     wake_parked_work starts it as soon as an engine is back. A message with a pass (quotaPass, once: the user's send
-    now, Run all or play key, or the wake that checked the pool) runs. True when held."""
+    now, Run all or play key, or the wake that checked the pool) runs.
+
+    The supervisor reserve holds before every work or review turn, with pool cycling on or off and whoever sent the
+    message (_reserve_bound): a turn that would run on the protected supervisor past its reserve starts on the greenest
+    engine that may take it instead (_off_reserve; _leave_reserve, or for a cloud session a hand-over push first,
+    _reserve_push), or, with none, it waits parked the same way and is woken the same way. Only the supervisor's
+    burnSoon window (reserved() is False then) or the reserve's fallback with no other engine lets it run there; a pass
+    does not. True when held."""
     settings = continuity.settings()
     cycling = pool_cycling(settings)
     with store.lock:
         t = store.state["threads"].get(tid)
         passed = bool(msg.pop("quotaPass", False))
-        if (_pool_handover(t) and not passed and not msg.get("redHandover") and not _users(msg)
-                and not msg.get("review") and not msg.get("compact")):
-            if msg.get("state") in (None, "failed", "pending"):
-                msg["state"] = "queued"
+        bound = _reserve_bound(tid, t, msg, settings)
+        if (bound or not passed) and _waits_on_handover(tid, t, msg, bound):
             return True                       # woken onto another provider: its session's push reaches origin first
-        marked = bool(_park_of(t))
-        if not cycling or passed or not _parkable(tid, t, msg):
+        park = _park_of(t)
+        marked = bool(park)
+        if (cycling and not passed and marked and _kept(park) and park.get("msg") == msg.get("id") and not _users(msg)
+                and continuity.engine_of(t) not in continuity.order("work")):
+            return True                       # (kept for its session on an engine that left the work order: the
+                                              # wake decides, _wake)
+        if not bound and (not cycling or passed or not _parkable(tid, t, msg)):
             if marked and not msg.get("review") and not msg.get("compact") and not msg.get("redHandover"):
                 _unpark(t)                    # this run goes ahead (the user's message, a pass, the board's own turn,
-            return False                      # or the rule turned off): the park is over
+                                              # or the rule turned off): the park is over
+            if (passed or _users(msg)) and _pool_handover(t) and not msg.get("redHandover") \
+                    and not msg.get("review") and not msg.get("compact"):
+                _mark_stale(tid, t)           # (the pending push would miss what this turn does)
+            return False
         snap = dict(t)
+    kind = continuity.kind_of(tid, snap)
     is_cloud = bool(snap.get("cloud"))
     ready = cloud.available_providers() if is_cloud else None       # (outside the lock: CLI checks)
-    local = None if is_cloud else local_ready(snap)
+    local = None if is_cloud else local_ready(snap, kind)
     now = time.time()
+    push: dict[str, Any] | None = None
+    first = timer = said = False
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not _parkable(tid, t, msg) or msg.get("state") not in (None, "queued", "failed", "pending"):
+        bound = _reserve_bound(tid, t, msg, settings)
+        if _waits_on_handover(tid, t, msg, bound):
+            return True                       # a wake handed the thread over while the pool was read (another watch)
+        _drop_stale_park(tid, t, msg)
+        parkable = cycling and not passed and _parkable(tid, t, msg)
+        if (not bound and not parkable) or msg.get("state") not in (None, "queued", "failed", "pending"):
             return False
         pool = build_pool(t, tid, cloud_only=is_cloud, available_cloud=ready, ready_local=local, now=now,
-                          settings=settings)
-        timer = not exhausted(pool)
-        if timer and not _park_of(t):
+                          settings=settings, kind=kind)
+        own = continuity.engine_of(t)
+        target = _off_reserve(own, pool, now, settings, kind, _reviewed(t)) if bound else own
+        if target is None:                    # no other engine may take it and no fallback: it waits, parked
+            if not _kept(_park_of(t)):
+                first = _park(tid, t, msg, pool, now, settings, reserve=True)
+            elif msg.get("state") in (None, "failed", "pending"):
+                msg["state"] = "queued"       # (a park kept for its session: the wake says what it waits for)
+        elif target != own and _park_of(t):
+            timer = True                      # (parked: the wake moves it, with every other parked thread)
+        elif target != own:
+            if not _pushes_first(t, own, pool, now, ready):
+                _leave_reserve(tid, t, msg, own, target)
+                return False                  # (its turn starts on target)
+            push = _reserve_push(tid, t, msg, own, target, pool, now, settings)
+            said = True
+        elif not parkable:                    # the reserve's fallback and no other engine: it runs on the supervisor
             _unpark(t)
             return False
-        first = False if timer else _park(tid, t, msg, pool, now, settings)
+        else:
+            timer = not exhausted(pool)
+            if timer and not _park_of(t):
+                _unpark(t)
+                return False
+            first = False if timer else _park(tid, t, msg, pool, now, settings)
     if timer:                                 # the rest's own timer ran out before a wake: the wake itself runs now
         return _timer_wake(tid, msg, now)
     store.save_and_push()
-    if first:
-        from . import limits
+    from . import limits, runs
+    if first or said:
         limits.flush_rest_events()
+    if push is not None:
+        runs.start_run(tid, push)             # its session's hand-over push turn goes first
     return True
+
+
+def _drop_stale_park(tid: str, t: Thread, msg: dict[str, Any]) -> None:
+    """A park whose own message no longer waits (deleted, or it ran) holds nothing: it ends before another message of
+    the thread is checked against the pool and the reserve, so that message is not handed to a wake that skips the
+    thread (waiting_for_reset). Under the lock."""
+    park = _park_of(t)
+    if park and park.get("msg") != msg.get("id") and not any(
+            m.get("id") == park.get("msg") and m.get("thread") == tid and m.get("state") == "queued"
+            for m in store.state["messages"]):
+        _unpark(t)
 
 
 def _timer_wake(tid: str, msg: dict[str, Any], now: float) -> bool:
@@ -1138,10 +1618,14 @@ def _timer_wake(tid: str, msg: dict[str, Any], now: float) -> bool:
 
 
 def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now: float,
-          settings: dict[str, Any]) -> bool:
+          settings: dict[str, Any], *, reserve: bool = False, quiet: bool = False, note: str = "",
+          to: str = "") -> bool:
     """Parks the thread on "quota-reset". A thread has one park, on its oldest held message (the one its queue starts
     first): a later board message of a parked thread just stays queued behind it. True when it is the first thread
-    parked (ORCH hears that once). Under the lock."""
+    parked (ORCH hears that once). `reserve`: its turn would run on the protected supervisor past its reserve and no
+    other engine may take it (_off_reserve); the supervisor's own reset counts among the returns it waits for. `quiet`:
+    no line for ORCH (a park only while its session pushes its work, _reserve_push), `to`: the engine it moves to then.
+    Under the lock."""
     prev = _park_of(t)
     held = prev.get("msg")
     if held and held != msg.get("id") and any(m.get("id") == held and m.get("thread") == tid
@@ -1149,14 +1633,22 @@ def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now:
         if msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
         return False
+    own, kind = continuity.engine_of(t), continuity.kind_of(tid, t)
+    if reserve and own not in pool:
+        pool = {**pool, own: build_rank(own, kind, now, settings)}
     nxt = next_build_reset(pool, now, settings)
     stamp = str(nxt["at"]) if nxt else ""
     until = continuity._stamp((continuity._secs(stamp) if stamp else now + RECHECK_SECS) + MARGIN_SECS)
-    note = (f"a build subscription to reset (next: {nxt['engine']} {_when(stamp, now)})" if nxt
-            else "a build subscription to reset")
-    why = ("every engine of the work order is near its usage limit or out ("
-           + ", ".join(f"{e} {_rank_word(r)}" for e, r in pool.items())
-           + "): the board starts this message once one is back. Nothing for you to do")
+    note = note or (f"a build subscription to reset (next: {nxt['engine']} {_when(stamp, now)})" if nxt
+                    else "a build subscription to reset")
+    ranks = ", ".join(f"{e} {_rank_word(r)}" for e, r in pool.items())
+    by_reserve = reserve and not (kind == "work" and pool_cycling(settings) and exhausted(pool))
+    why = (f"{own} is kept for supervision (its usage reached the reserve): its session pushes its work first, then "
+           f"this turn starts on {to}. Nothing for you to do" if reserve and to else
+           f"{own} is kept for supervision (its usage reached the reserve) and no other engine can take this turn here "
+           f"({ranks}): the board starts it once one can, or once {own} resets. Nothing for you to do" if by_reserve else
+           f"every engine of the work order is near its usage limit or out ({ranks}): the board starts this message "
+           "once one is back. Nothing for you to do")
     again = held == msg.get("id") if prev else False
     first = not any(waiting_for_reset(x, other) for x, other in store.state["threads"].items())
     if msg.get("state") in (None, "failed", "pending"):
@@ -1165,8 +1657,10 @@ def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now:
                   "at": store.now(), "why": why[:240]}
     t["parked"] = {"on": QUOTA_RESET, "note": note, "why": why[:240], "msg": msg.get("id"), "until": stamp,
                    "at": str(prev.get("at") or store.now()) if again else store.now(),
-                   "onEngine": continuity.engine_of(t), "engines": list(pool),
-                   **({"engine": nxt["engine"], "source": nxt["source"]} if nxt else {})}
+                   "onEngine": own, "engines": list(pool),
+                   **({"engine": nxt["engine"], "source": nxt["source"]} if nxt else {}),
+                   **({"reserve": True} if reserve else {}),
+                   **({k: prev[k] for k in PUSH_KEYS if k in prev} if again else {})}   # (its failed pushes count on)
     t.pop("slotWait", None)
     t.update(run="idle", needs="", updated=store.now())
     t["status"] = "working"
@@ -1175,20 +1669,22 @@ def _park(tid: str, t: Thread, msg: dict[str, Any], pool: dict[str, float], now:
         store.log_decision({"thread": tid, "decision": "quota-reset-park", "source": "rule", "until": until,
                             "engines": {e: _rank_word(r) for e, r in pool.items()}, "nextReset": nxt or {},
                             "message": str(msg.get("text") or "")[:200], "reason": why})
-    if first and not again:
+    if first and not again and not quiet:
         store.state.setdefault("restEvents", []).append(
-            {"thread": "BOARD", "kind": "rest",
-             "line": "all build engines Red or out: new work parks until "      # (an event line keeps 160 characters)
-                     + (f"{nxt['engine']} resets {_when(stamp, now)}" if nxt else "one resets")
-                     + ", then starts by itself; supervision goes on, nothing for the user"})
-    return first and not again
+            {"thread": "BOARD", "kind": "rest",                                 # (an event line keeps 160 characters)
+             "line": (f"{own} kept for supervision, no other engine free: build work waits until" if by_reserve
+                      else "all build engines Red or out: new work parks until")
+                     + (f" {nxt['engine']} resets {_when(stamp, now)}" if nxt else " one resets")
+                     + (", then starts by itself; nothing for the user" if by_reserve
+                        else ", then starts by itself; supervision goes on, nothing for the user")})
+    return first and not again and not quiet
 
 
-def _best_build(pool: dict[str, float], old: str, now: float, settings: dict[str, Any]) -> str:
-    """The greenest engine of the pool: the thread's own when it is as green, else the first in the work order; with
-    prefer_expiring_quota, the Green one whose spare allowance resets soonest."""
+def _best_build(pool: dict[str, float], old: str, now: float, settings: dict[str, Any], kind: str = "work") -> str:
+    """The greenest engine of the pool: the thread's own when it is as green, else the first in the work order (a
+    review's: the review order); with prefer_expiring_quota, the Green one whose spare allowance resets soonest."""
     best = min(pool.values())
-    ordered = [e for e in continuity.order("work") if pool.get(e) == best]
+    ordered = [e for e in continuity.order(kind) if pool.get(e) == best]
     if best == 0 and settings.get("prefer_expiring_quota") is True:
         burn = {e: _burn_time(e, now, settings) for e in ordered}
         soonest = min(burn.values(), default=math.inf)
@@ -1211,19 +1707,68 @@ def _wake_target(t: Thread, pool: dict[str, float], now: float, settings: dict[s
     return _best_build(pool, old, now, settings)
 
 
-def _pushes_first(t: Thread, old: str, pool: dict[str, float], now: float) -> bool:
-    """A woken cloud thread leaves a session that can still run a turn here (its provider is available and not out):
-    the session pushes its work before the thread moves (_queue_push), so nothing it did is left behind. A provider
-    that is out or unavailable can't run that turn: the thread moves at once, on its last confirmed branch."""
-    return bool(t.get("cloud") and t.get("cloudSid") and old in pool
+def _pushes_first(t: Thread, old: str, pool: dict[str, float], now: float,
+                  ready: frozenset[str] | set[str] | None = None) -> bool:
+    """A woken cloud thread leaves a session that can still run a turn here (its provider is available and not out;
+    `ready`: the available providers, for a provider outside the work order, as a supervisor somebody picked): the
+    session pushes its work before the thread moves (_queue_push), so nothing it did is left behind. A provider that
+    is out or unavailable can't run that turn: the thread moves at once, on its last confirmed branch."""
+    return bool(t.get("cloud") and t.get("cloudSid") and (old in pool or (ready is not None and old in ready))
                 and not continuity.is_out(old, continuity._stamp(now)))
 
 
-def _move(tid: str, t: Thread, msg: dict[str, Any], old: str, new: str) -> None:
+def _leave_reserve(tid: str, t: Thread, msg: dict[str, Any], own: str, target: str) -> None:
+    """A turn the reserve binds starts on `target` instead of the protected supervisor: a fresh conversation there, with
+    a hand-over note when the thread worked before (_move; its folder's work stays where it is), recorded as a reserve
+    move (movedFrom kind "reserve", as at a turn boundary: the return rule brings it back only once the reserve no
+    longer holds). Under the lock."""
+    resets = _window_facts(own)[1]
+    _move(tid, t, msg, own, target, why=RESERVE_WHY)
+    _unpark(t)
+    moved = {"from": own, "to": target, "why": RESERVE_WHY, "kind": "reserve", "until": resets, "at": store.now(),
+             "msg": str(msg.get("id") or ""), **({"cloud": True} if t.get("cloud") else {})}
+    t.setdefault("failovers", []).append(moved)
+    t["movedFrom"] = moved
+    t["now"] = continuity.row_note(t)
+    store.log_decision({"thread": tid, "decision": "reserve-move", "from": own, "to": target, "source": "rule",
+                        "resets": resets, "message": str(msg.get("text") or "")[:200],
+                        "reason": f"{own} is kept for supervision (its usage reached the reserve): this turn starts on "
+                                  f"{target} instead"})
+
+
+def _reserve_push(tid: str, t: Thread, msg: dict[str, Any], own: str, target: str, pool: dict[str, float],
+                  now: float, settings: dict[str, Any]) -> dict[str, Any] | None:
+    """A cloud thread whose session is on the protected supervisor past its reserve gets a turn that must not run
+    there: it parks (on the reserve, ORCH not told) and its session first pushes its work in one hand-over turn, as a
+    woken parked thread's does (_wake); the turn starts on `target` once origin holds that push (_cloud_switch), and a
+    push that fails keeps it parked off the supervisor (_keeps_off). Returns that push turn; None when none is asked
+    (the thread never leaves its session, or the policy refuses the push): it stays parked then, saying why. Under the
+    lock."""
+    _park(tid, t, msg, pool, now, settings, reserve=True, quiet=True,
+          note=f"its {own} session's hand-over push, then {target}", to=target)
+    park = _park_of(t)
+    if not _can_hand_over(t):
+        park["noHandover"] = True
+        _park_says(t, park, f"{own} to take build work again: this thread does not leave its session",
+                   "a read-only thread, one with an adopted pull request, or the controller off does not hand over; "
+                   f"{own} is kept for supervision, so its build work stays off it", _window_facts(own)[1])
+        return None
+    push = _queue_push(tid, t, own, target, RESERVE_WHY, str(msg.get("id") or ""), pool=True)
+    if push is None:
+        _push_refused(tid, t, park, own, target)
+        return None
+    park["pushAsked"] = True              # (kept for its session from now on: _kept)
+    return push
+
+
+POOL_WHY = "usage limit (every build subscription was near its limit)"     # a woken parked thread's hand-over note
+
+
+def _move(tid: str, t: Thread, msg: dict[str, Any], old: str, new: str, why: str = POOL_WHY) -> None:
     """A parked thread goes on on another engine: a fresh conversation there, with a hand-over when it worked before
     (a cloud thread moves this way only without a session to keep or off a provider that can't run one; else its
     session pushes its work first, _pushes_first). Not a failover (its chain stays unspent, and nothing moves it
-    back). Under the lock."""
+    back). `why` reads in its hand-over note. Under the lock."""
     from_cloud = bool(t.get("cloud"))
     worked = any(m.get("thread") == tid and m.get("state") == "answered" for m in store.state["messages"])
     branch = continuity._cloud_branch(tid, t) if from_cloud and worked else ""
@@ -1237,9 +1782,8 @@ def _move(tid: str, t: Thread, msg: dict[str, Any], old: str, new: str) -> None:
     t["model"] = (continuity._cloud_default_model(tid, t, new) if from_cloud
                   else "" if new == continuity.CODEX_NAME else continuity.model_for(new, t))
     if worked:
-        t["handoverNote"] = continuity.handover_note(
-            tid, t, old, new, "usage limit (every build subscription was near its limit)", "",
-            branch, from_cloud=from_cloud, to_cloud=from_cloud)
+        t["handoverNote"] = continuity.handover_note(tid, t, old, new, why, "", branch, from_cloud=from_cloud,
+                                                     to_cloud=from_cloud)
     msg["now"] = True
 
 
@@ -1248,7 +1792,8 @@ def wake_parked_work(now: float | None = None) -> list[str]:
     reset rolled over, an outage cleared), the work threads parked on "quota-reset" move to the best engine of the work
     order (_wake_target: build_rank, burnSoon), lose their park and start; runs.start_run keeps the normal slot limits.
     ORCH hears one line, "<engine> reset (Green): woke N parked work threads". With pool_cycling turned off, every
-    parked thread starts where it is. Returns the threads woken. Never blocks on another wake, and costs nothing
+    parked thread starts where it is, but one whose turn the supervisor reserve keeps off its engine (_wake). Returns
+    the threads woken. Never blocks on another wake, and costs nothing
     while no thread is parked."""
     if not _wake_lock.acquire(blocking=False):
         return []
@@ -1262,18 +1807,36 @@ def wake_parked_work(now: float | None = None) -> list[str]:
 def _confirm_handovers() -> list[str]:
     """Woken parked threads whose session's push had not reached origin when its turn ended (_cloud_switch: awaiting):
     origin is checked again (verify_wip, outside the lock), and a thread whose push is there now moves to its new
-    provider and starts its parked message, once. One past POOL_PUSH_WAIT stays on its session and its parked message
-    runs there. Returns the threads whose parked message it started."""
+    provider and starts its parked message, once. One past POOL_PUSH_WAIT stays on its session: its parked message
+    stays parked while that provider takes no build work (the wake asks for another push later, _push_failed), and
+    runs there only once it does, or with the reserve's fallback. A push turn the user stopped or deleted ends the
+    hand-over (_push_dropped). Returns the threads whose parked message it started."""
+    dropped = False
     with store.lock:
         waiting = []
         for tid, t in store.state["threads"].items():
             pending = t.get("redHandover")
-            if (not _pool_handover(t) or not isinstance(pending, dict) or not pending.get("awaiting")
-                    or tid in store.procs or t.get("run") == "running"):
+            if (not _pool_handover(t) or not isinstance(pending, dict) or tid in store.procs
+                    or t.get("run") == "running"):
                 continue
+            if not pending.get("awaiting"):
+                push = next((m for m in store.state["messages"] if m.get("id") == pending.get("msg")), None)
+                stopped = _stopped_on_purpose(push) if push is not None else ""
+                if stopped:
+                    _push_dropped(tid, t, pending, stopped)
+                    dropped = True
+                    continue
+                if not _push_ended(t, pending):
+                    continue
+                # its push turn ended without the hand-over step: checked like an awaited one from now on
+                pending = t["redHandover"] = {**pending, "awaiting": True, "awaitingSince": store.now(),
+                                              "checked": store.now()}
+                pending.pop("stuckSince", None)
             push = next((m for m in store.state["messages"] if m.get("id") == pending.get("msg")), None)
             waiting.append((tid, dict(t), str((push or {}).get("answer") or "")))
     if not waiting:
+        if dropped:
+            store.save_and_push()
         return []
     ready = cloud.available_providers()
     proofs = {tid: verify_wip(tid, snap, answer) for tid, snap, answer in waiting}     # (git against origin)
@@ -1289,9 +1852,10 @@ def _confirm_handovers() -> list[str]:
             nxt = next((m for m in store.state["messages"] if m.get("id") == pending.get("after")
                         and m.get("thread") == tid and m.get("state") == "queued"), None)
             if nxt is not None and (moved or not (_pool_handover(t) or _park_of(t))):
-                starts.append((tid, nxt))     # (moved; or it gave up waiting and the parked message runs where it is)
+                starts.append((tid, nxt))     # (moved; or it gave up waiting where the parked message may run)
     store.save_and_push()
-    from . import runs
+    from . import limits, runs
+    limits.flush_rest_events()                # (a session that stopped getting push turns: ORCH hears it)
     for tid, nxt in starts:
         runs.start_run(tid, nxt)
     return [tid for tid, _ in starts]
@@ -1299,19 +1863,28 @@ def _confirm_handovers() -> list[str]:
 
 def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
     """`starting`: (thread, message) whose start is already going (_timer_wake): when the wake lets that very message
-    start, it leaves the start to the caller."""
+    start, it leaves the start to the caller.
+
+    A parked thread whose turn would run on the protected supervisor past its reserve (_bound_thread) is woken by the
+    same rules, also while pool cycling is off: onto the engine _off_reserve names (a cloud session pushing its work
+    first), on its own engine only by the reserve's fallback with no other engine, else it stays parked."""
     settings = continuity.settings()
     cycling = pool_cycling(settings)
     with store.lock:
-        parked = [(tid, dict(t)) for tid, t in store.state["threads"].items() if waiting_for_reset(tid, t)]
+        parked = [(tid, dict(t), _bound_thread(tid, t, settings)) for tid, t in store.state["threads"].items()
+                  if waiting_for_reset(tid, t)]
     if not parked:
         return []
-    ready = cloud.available_providers() if cycling and any(s.get("cloud") for _, s in parked) else None
-    local = {tid: local_ready(s) for tid, s in parked if cycling and not s.get("cloud")}   # (outside the lock)
-    woken: list[tuple[str, dict[str, Any], str, str, str]] = []
+    pooled_snaps = [(tid, s) for tid, s, bound in parked if cycling or bound]
+    ready = cloud.available_providers() if any(s.get("cloud") for _, s in pooled_snaps) else None
+    local = {tid: local_ready(s, continuity.kind_of(tid, s))                                  # (outside the lock)
+             for tid, s in pooled_snaps if not s.get("cloud")}
+    woken: list[tuple[str, dict[str, Any], str, str, str, str]] = []    # (tid, msg, old, new, engine back, report)
     starts: list[tuple[str, dict[str, Any]]] = []
+    kept: list[str] = []                      # threads whose park changed while it stays (saved too)
+    work_order = list(continuity.order("work")) if pooled_snaps else []   # (one read: an empty one means unknown)
     with store.lock:
-        for tid, _ in sorted(parked, key=lambda x: str(_park_of(x[1]).get("at") or "")):
+        for tid, _, _ in sorted(parked, key=lambda x: str(_park_of(x[1]).get("at") or "")):
             t = store.state["threads"].get(tid)
             if not isinstance(t, dict) or not waiting_for_reset(tid, t) or isinstance(t.get("redHandover"), dict):
                 continue                      # (a hand-over under way settles it: _cloud_switch, _confirm_handovers)
@@ -1321,22 +1894,93 @@ def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
             if msg is None:
                 continue
             old = new = came = continuity.engine_of(t)
-            push = None
-            if cycling:
+            push, retried, gone = None, False, False
+            bound = _bound_thread(tid, t, settings)
+            if cycling or bound:
+                kind = continuity.kind_of(tid, t)
                 pool = build_pool(t, tid, cloud_only=bool(t.get("cloud")), available_cloud=ready,
-                                  ready_local=local.get(tid), now=now, settings=settings)
+                                  ready_local=local.get(tid), now=now, settings=settings, kind=kind)
                 rest = isinstance(t.get("limit"), dict) and t["limit"].get("rest") == QUOTA_RESET
-                if (pool and exhausted(pool)) or (not pool and rest):
-                    continue                  # (no engine can run it here right now: its rest's timer tries again)
-                if pool:
-                    new = _wake_target(t, pool, now, settings)
-                    if new != old and _pushes_first(t, old, pool, now):
+                kept_park = _kept(park)
+                # (a session kept on a provider the owner took off the work order; not the supervisor past its
+                # reserve: its turns follow the reserve, in the order or not, and their pushes the usual tries)
+                gone = kept_park and bool(work_order) and old not in work_order and not bound
+                target = _off_reserve(old, pool, now, settings, kind, _reviewed(t)) if bound else old
+                blocked = (target is None or (target == old and cycling and kind == "work" and old in pool
+                                              and exhausted(pool))) if bound else bool(pool) and exhausted(pool)
+                if not gone and (blocked or (not pool and (rest or kept_park))):
+                    if pool and old in pool and _note_back(t, park):
+                        kept.append(tid)      # (its provider answers again: what it waited for before)
+                    continue                  # (no engine can run it here right now: its rest's timer, or for a park
+                                              # kept for its session the next round, tries again)
+                if gone and build_rank(old, "work", now, settings) >= 2:
+                    # the owner took old off the work order: moving would leave the session behind, and old takes
+                    # no build work; it waits for old (ORCH hears it once: a person may decide)
+                    if _park_says(t, park, f"{old} to take build work again: it is no longer in the work order",
+                                  f"{old} left the work order while this thread's session is kept on it; {old} takes "
+                                  "no build work now, so its build work stays off it", _window_facts(old)[1]):
+                        kept.append(tid)
+                    if not park.get("goneSaid"):
+                        park["goneSaid"] = True
+                        kept.append(tid)
+                        store.state.setdefault("restEvents", []).append(
+                            {"thread": tid, "kind": "rest",
+                             "line": f"its session is kept on {old}, which left the work order: its parked work waits "
+                                     f"until {old} takes build work again, or a person starts it"})
+                    continue
+                if gone:
+                    came = ""                 # old left the work order but takes build work: the pool rule no longer
+                                              # holds this thread (_parkable), and moving would leave its session
+                                              # behind: its parked message starts on its session
+                elif pool:
+                    new = (target or old) if bound else _wake_target(t, pool, now, settings)
+                    seen = ready if bound else None   # (a supervisor somebody picked outside the order: its session)
+                    off = pool.get(old, 3) >= 2 or (bound and new != old)   # (its build work stays off old: no turn
+                                                      # there, not even by the fallback while another engine can)
+                    if new != old and pool.get(old, 3) >= 2 and kept_park and not _pushes_first(t, old, pool, now,
+                                                                                                  seen):
+                        # its session is kept and its provider can't run a turn here now: moving would leave that
+                        # session behind (with work that is not on origin), and old takes no build work; it waits
+                        if _park_says(t, park, f"{old} to run its session again" + (
+                                ": it holds work that is not on origin" if _pushed_unsaved(park)
+                                else ": this thread keeps its session"),
+                                f"{old} can't run a turn here now (out or unavailable); moving now would leave its "
+                                "session behind", _window_facts(old)[1], aside=True):
+                            kept.append(tid)
+                        continue
+                    if new != old and _pushes_first(t, old, pool, now, seen):
                         why = RESERVE_WHY if reserved(old, now, settings) else RED_WHY
-                        push = _queue_push(tid, t, old, new, why, str(msg.get("id") or ""), pool=True)
-                        new = new if push else old    # (the policy refuses its push: it starts where it is)
+                        tries, asked_before = int(park.get("pushTries") or 0), bool(park.get("pushAsked"))
+                        if _push_due(park, now) and _can_hand_over(t):
+                            push = _queue_push(tid, t, old, new, why, str(msg.get("id") or ""), pool=True)
+                            if push is None and off and _push_refused(tid, t, park, old, new):
+                                kept.append(tid)
+                        if push is None and off:
+                            # no push now (the policy refuses it, an earlier one failed and the next try is later, or
+                            # this thread never leaves its session): its build work stays parked, off the spent provider
+                            if not _can_hand_over(t):
+                                park["noHandover"] = True
+                                said = _park_says(
+                                    t, park, f"{old} to take build work again: this thread does not leave its session",
+                                    "a read-only thread, one with an adopted pull request, or the controller off does "
+                                    f"not hand over; {old} takes no build work now", _window_facts(old)[1])
+                            else:             # (what it waited for before a round without its provider)
+                                said = _note_back(t, park)
+                            if said:
+                                kept.append(tid)
+                            continue
+                        for k in ("pushRefused", "noHandover", "noteBefore", "keepRow", "goneSaid"):
+                            park.pop(k, None)
+                        if push:
+                            park["pushAsked"] = True          # (kept for its session from now on: _kept)
+                        retried = bool(push) and (tries > 0 or asked_before)   # (another push: no reset to report)
+                        new = new if push else old    # (the reserve's fallback lets it take the work: it starts there)
                     elif new != old:
-                        _move(tid, t, msg, old, new)
-                    came = new if pool.get(new, 3) < 2 else min(pool, key=lambda e: pool[e])   # the engine back
+                        _move(tid, t, msg, old, new, RESERVE_WHY if bound else POOL_WHY)
+                    if bound:                 # (the engine back: none when it takes the turn though Red, pool cycling
+                        came = new if new != old and pool.get(new, 3) < 2 else ""   # off, or by the fallback)
+                    else:
+                        came = new if pool.get(new, 3) < 2 else min(pool, key=lambda e: pool[e])   # the engine back
                 else:
                     came = ""                 # no engine of the work order can run it here: the pool rule no longer
                                               # applies (as at its first start), and it is no reset to report
@@ -1348,17 +1992,36 @@ def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
                         + (f"; runs on {new}" if came != new else "")
                         + (f" (moving from {old}: its session pushes its work first)" if push
                            else f" (moved from {old})" if new != old else "")
-                        ) if cycling else "pool cycling is off: the parked message starts again"
+                        ) if cycling or bound else "pool cycling is off: the parked message starts again"
+            if bound and not came:
+                t["now"] = (f"{old} is kept for supervision and no other engine can take this turn: the reserve's "
+                            f"fallback runs it there" if new == old else
+                            f"{old} is kept for supervision: the parked message runs on {new}"
+                            + (" (its session pushes its work first)" if push else f" (moved from {old})"))
+            if retried:
+                t["now"] = (f"{old} hand-over, push {int(park.get('pushTries') or 0) + 1} of {POOL_PUSH_TRIES}: its "
+                            f"session pushes its work again, then {new} takes over")
+            elif gone:
+                t["now"] = f"{old} is no longer in the work order: the parked message starts on its session"
             t["updated"] = store.now()
-            store.log_decision({"thread": tid, "decision": "quota-reset-wake", "source": "rule", "from": old, "to": new,
-                                "since": str(park.get("at") or ""), "reason": t["now"],
-                                **({"handover": push["id"]} if push else {})})
-            woken.append((tid, msg, old, new, came))
+            store.log_decision({"thread": tid, "decision": "red-handover-retry" if retried else "quota-reset-wake",
+                                "source": "rule", "from": old, "to": new, "since": str(park.get("at") or ""),
+                                "reason": t["now"], **({"handover": push["id"]} if push else {}),
+                                **({"tries": int(park.get("pushTries") or 0)} if retried else {})})
+            # ORCH's line: an engine back, or a start without a reset (pool cycling off, the reserve's fallback, a move
+            # onto an engine that takes the turn though Red); none for a retried push (it heard of its reset already)
+            # or a thread no engine of the work order can run here (no reset)
+            report = ("" if retried else "back" if (cycling or bound) and came
+                      else "again" if bound or not cycling else "")
+            woken.append((tid, msg, old, new, report and came, report))
             starts.append((tid, push or msg))
-        line = _wake_line(woken, cycling, now, settings) if woken else ""
-        if line:
+        for line in _wake_lines(woken, cycling, now, settings):
             store.state.setdefault("restEvents", []).append({"thread": "BOARD", "kind": "rest", "line": line})
     if not woken:
+        if kept:
+            store.save_and_push()
+            from . import limits
+            limits.flush_rest_events()        # (a refused push: ORCH hears it)
         return []
     store.save_and_push()
     from . import limits, runs
@@ -1369,27 +2032,39 @@ def _wake(now: float, starting: tuple[str, str] = ("", "")) -> list[str]:
     return [w[0] for w in woken]
 
 
-def _wake_line(woken: list[tuple[str, dict[str, Any], str, str, str]], cycling: bool, now: float,
-               settings: dict[str, Any]) -> str:
+def _wake_lines(woken: list[tuple[str, dict[str, Any], str, str, str, str]], cycling: bool, now: float,
+                settings: dict[str, Any]) -> list[str]:
     """ORCH's one line for a wake: the engine that is back below Red (the one most woken threads owe their start to),
-    its level, the threads and where they run (a cloud thread whose session moves pushes its work there first). Threads
-    released because no engine can run them here are no reset: '' when only those started."""
-    if cycling:
-        woken = [w for w in woken if w[4]]
-        if not woken:
-            return ""
-    n = len(woken)
-    tids = [w[0] for w in woken]
-    listed = ", ".join(tids[:6]) + (", …" if n > 6 else "")
-    plural = "s" if n != 1 else ""
-    if not cycling:                           # (the instruction comes before the ids: an event line keeps 160 characters)
-        return (f"pool cycling is off: {n} parked work thread{plural} " + ("starts again where it is" if n == 1 else
-                "start again where they are") + f", nothing for the user to do ({listed})")
-    targets, came = [w[3] for w in woken], [w[4] for w in woken]
-    engine = max(dict.fromkeys(came), key=came.count)
-    word = _rank_word(build_rank(engine, "work", now, settings)).capitalize()
-    return (f"{engine} reset ({word}): woke {n} parked work thread{plural}, nothing for the user to do; on "
-            + ", ".join(sorted(set(targets))) + f": {listed}")
+    its level, the threads and where they run (a cloud thread whose session moves pushes its work there first), for the
+    threads the pool rule or the supervisor reserve woke onto it (report "back"). Threads that start again without a
+    reset to report (report "again": pool cycling off, the reserve's fallback, a move off the supervisor onto an engine
+    that takes the turn though Red) follow in the same line, or have it to themselves. Threads released because no
+    engine of the work order can run them here are no reset, and a retried push was reported already: no word."""
+    line = ""
+    back = [w for w in woken if w[5] == "back"]
+    if back:
+        n = len(back)
+        listed = ", ".join(w[0] for w in back[:6]) + (", …" if n > 6 else "")
+        targets, came = [w[3] for w in back], [w[4] for w in back]
+        engine = max(dict.fromkeys(came), key=came.count)
+        word = _rank_word(build_rank(engine, "work", now, settings)).capitalize()
+        line = (f"{engine} reset ({word}): woke {n} parked work thread{'s' if n != 1 else ''}, nothing for the user to "
+                "do; on " + ", ".join(sorted(set(targets))) + f": {listed}")
+    again = [w for w in woken if w[5] == "again"]
+    if again:                                 # (the instruction comes before the ids: an event line keeps 160 characters)
+        n = len(again)
+        listed = ", ".join(w[0] + (f" on {w[3]}" if w[3] != w[2] else "") for w in again[:6]) + (", …" if n > 6 else "")
+        if line:
+            line += f"; {n} more start{'s' if n == 1 else ''} again: {listed}"
+        else:
+            stay = all(w[3] == w[2] for w in again)
+            cause = ("pool cycling is off: " if not cycling else
+                     "the reserve's fallback (no other engine): " if stay else "kept off the supervisor's reserve: ")
+            line = (f"{cause}{n} parked work thread{'s' if n != 1 else ''} "
+                    + (("starts again where it is" if n == 1 else "start again where they are") if stay
+                       else "starts again" if n == 1 else "start again")
+                    + f", nothing for the user to do ({listed})")
+    return [line] if line else []
 
 
 def probe_codex() -> list[dict[str, Any]]:

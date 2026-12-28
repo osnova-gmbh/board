@@ -338,25 +338,25 @@ def _profile(page, launch_args):
     return profile
 
 
+def _wait_for_measurement(browser, result, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise queue.Empty
+        try:
+            return result.get(timeout=min(0.5, remaining))
+        except queue.Empty:
+            if browser.poll() is not None:
+                return result.get_nowait()
+
+
 def _render_once(page, launch_args, timeout=45.0):
     profile = _profile(page, launch_args)
     with serve(page, report=True) as (url, result):
         with _browser([*launch_args, url], profile) as browser:
-            deadline = time.monotonic() + timeout
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise queue.Empty
-                try:
-                    html = result.get(timeout=min(0.5, remaining))
-                    return subprocess.CompletedProcess(launch_args, 0, html, "")
-                except queue.Empty:
-                    if browser.poll() is not None:
-                        try:
-                            html = result.get_nowait()
-                            return subprocess.CompletedProcess(launch_args, 0, html, "")
-                        except queue.Empty:
-                            raise
+            html = _wait_for_measurement(browser, result, timeout)
+            return subprocess.CompletedProcess(launch_args, 0, html, "")
 
 
 def render(page, args, *, timeout=45.0):

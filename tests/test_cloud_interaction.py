@@ -11,6 +11,8 @@ import time
 import unittest
 import uuid
 
+from fixtures.continuity.stand_in import make_python_cli
+
 TEMP = tempfile.TemporaryDirectory(prefix="board-test-cloud-input-")
 ROOT = pathlib.Path(TEMP.name)
 os.environ["BOARD_DATA"] = str(ROOT / "data")
@@ -24,7 +26,6 @@ SID = "019f0000-0000-7000-8000-000000000001"
 DIAGNOSTIC = f"Error: Cloud thread {SID} is waiting for approval or user input. Open it in an interactive client to continue."
 
 
-@unittest.skipIf(os.name == "nt", "posix only: executable fake codex script and POSIX process checks")
 class CloudInteraction(unittest.TestCase):
     def setUp(self):
         self.tid = "T" + uuid.uuid4().hex[:8]
@@ -38,15 +39,16 @@ class CloudInteraction(unittest.TestCase):
                        "engine": "codex", "run": "running", "runId": self.run_id, "log": str(self.log), "status": "working"}
         self.msg = {"id": "original", "thread": self.tid, "state": "running", "text": "fix", "principal": "user", "at": store.now()}
         store.state.update(threads={self.tid: self.thread}, messages=[self.msg])
-        self.cfg = {"codex": str(self.folder / "codex"), "cwd": str(self.folder), "text": "fix",
+        self.cfg = {"cwd": str(self.folder), "text": "fix",
                     "standalone": False, "session": "", "environment": "", "thread": self.tid,
                     "message": "original", "run": self.run_id, "request_guard": str(self.path),
                     "stop_file": str(self.folder / "stop")}
 
     def launch(self, event=None, error="", hang=True, ignore_interrupt=False, wait=12, delay=0, before_turn=None):
-        exe = self.folder / "codex"
-        exe.write_text(f"""#!{sys.executable}
-import json, os, pathlib, signal, sys, time
+        if os.name == "nt":
+            wait += 15  # Windows terminates the launcher and its children with a bounded taskkill call.
+        script = self.folder / "provider.py"
+        script.write_text(f"""import json, os, pathlib, signal, sys, time
 def interrupted(*_):
     pathlib.Path("sigint").touch()
     sys.exit(130)
@@ -66,10 +68,10 @@ if {event!r}:
 if {error!r}:
     print({error!r}, file=sys.stderr)
 if {hang!r}:
-    time.sleep(20)
+    time.sleep({wait + 20})  # A hung watcher must outlive the assertion unless the runner stops it.
 sys.exit(1)
 """, encoding="utf-8")
-        exe.chmod(0o700)
+        self.cfg["codex"] = make_python_cli(self.folder, script, name="codex")
         launch = self.folder / "run.json"
         launch.write_text(json.dumps(self.cfg), encoding="utf-8")
         with self.log.open("w", encoding="utf-8") as output:
@@ -83,8 +85,8 @@ sys.exit(1)
             p.wait(timeout=10)
             raise
         self.assertNotEqual(rc, 0)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int((self.folder / "pid").read_text()), 0)
+        pid = int((self.folder / "pid").read_text())
+        self.assertFalse(runs.pid_alive(pid), f"provider process {pid} outlived its runner")
         self.events = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
         self.process = p
 
