@@ -69,7 +69,7 @@ def read(exe, cwd, *args):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def match(record, data, *, exact_only=False):
+def match(record, data, *, exact_only=False, distinguish_empty=False):
     if not isinstance(data, dict) or not record.get("session") or data.get("session") != record["session"]:
         return None
     fuzzy_matches = []
@@ -93,7 +93,11 @@ def match(record, data, *, exact_only=False):
             answers = [i["text"] for i in items if i.get("type") == "agentMessage" and i.get("phase") == "final_answer"]
             if len(answers) == 1 and isinstance(answers[0], str) and answers[0].strip():
                 return answers[0]
+            if distinguish_empty and all(isinstance(a, str) and not a.strip() for a in answers):
+                return ""
             return None
+        if record.get("client_message") and any(i.get("type") == "userMessage" and i.get("clientId") for i in items):
+            continue
         if not exact_only and not record.get("turn") and _fuzzy_prompt_match(record, items):
             if turn["status"] != "completed" or turn.get("error"):
                 continue
@@ -432,7 +436,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         except (OSError, ValueError, subprocess.SubprocessError):
             data = {}
         if isinstance(data, dict) and data.get("session") == record.get("session"):
-            exact_answer = match(record, data, exact_only=True)
+            exact_answer = match(record, data, exact_only=True, distinguish_empty=interrupted)
+            empty_turn = exact_answer == ""
             answer = exact_answer if held or interrupted else match(record, data)
             if answer is None and not interrupted:
                 pre = pre_receipt_turn(record, data)
@@ -444,8 +449,6 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                     continue
                 if record.get("turn") and turn.get("id") != record.get("turn"):
                     continue
-                if interrupted and turn.get("id") and turn.get("id") == record.get("turn"):
-                    empty_turn = turn.get("status") == "completed" and not turn.get("error") and not answer
                 if (turn.get("status") == "completed" and answer is None) or turn.get("status") in ("failed", "interrupted", "cancelled"):
                     turn_failed = True
                 elif turn.get("status") == "inProgress":
@@ -524,6 +527,7 @@ def worker():
         with store.lock:
             waiting = {m["thread"] for m in store.state["messages"]
                        if m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)}
+            interrupted = {tid for tid, t in store.state["threads"].items() if t.get("cutOff")}
             blocked_queued = {
                 m["thread"] for m in store.state["messages"]
                 if m.get("state") == "queued" and not m.get("review")
@@ -550,7 +554,7 @@ def worker():
                 if probes >= 8:
                     break
                 continue
-            if not exe and tid not in waiting and tid not in blocked_queued and not cloudturns.has_guard(tid):
+            if not exe and tid not in interrupted and tid not in waiting and tid not in blocked_queued and not cloudturns.has_guard(tid):
                 continue
             if not cloudturns.has_guard(tid):
                 if _reconcile_collected(tid, exe):

@@ -152,6 +152,8 @@ msg.update(state="stopped", answer=store.CUT_OFF_ANSWER)
 path = cloudturns.claim(dict(thread="T5", message="T5", run="T5", session="previous",
                              request_guard=str(cloudturns.guard("T5"))))
 cloudturns.receipt(path, client_message="original")
+cloudobserve.observe("T5", sys.argv[2])
+assert cloudturns.has_guard(path) and t.get("cutOff") == "T5"
 cloudturns.completed(path)
 changed = cloudobserve._reconcile_collected("T5", sys.argv[2])
 print(json.dumps([changed, t.get("cutOff"), msg["state"], msg["answer"] == store.CUT_OFF_ANSWER]))

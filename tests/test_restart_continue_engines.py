@@ -830,14 +830,15 @@ else:
 
 
 def _restart_with_receipt(data: Path, *, completed: bool) -> None:
-    _run_board(data, f"""
+    _run_board(data, """
+        completed = os.environ["TEST_COMPLETED"] == "1"
         tid = "T27"
         store.state["threads"][tid] = dict(id=tid, title=tid, cloud=True, engine="codex", cloudProvider="codex",
             runId="run", run="running", pid=os.getpid(), status="working", driver="board", cwd=str(config.DATA))
         store.state["messages"].append(dict(id="original", thread=tid, state="running", text="work", at=store.now()))
         path = cloudturns.claim(dict(thread=tid, message="original", run="run",
-            session={"'remote'" if completed else "''"}, request_guard=str(cloudturns.guard(tid))))
-        if {completed!r}:
+            session="remote" if completed else "", request_guard=str(cloudturns.guard(tid))))
+        if completed:
             cloudturns.receipt(path, turn="turn")
             cloudturns.completed(path)
         else:
@@ -845,7 +846,7 @@ def _restart_with_receipt(data: Path, *, completed: bool) -> None:
             with sqlite3.connect(config.DATA / "board.db") as db:
                 db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
         store.flush()
-    """)
+    """, extra_env={"TEST_COMPLETED": str(int(completed))})
 
 
 def test_expired_launch_without_session_needs_no_reader(tmp_path: Path) -> None:
@@ -902,4 +903,28 @@ def test_unavailable_history_hands_off_once_after_observation_window(tmp_path: P
         assert t["handoff"]["msg"] == "original" and not t.get("cutOff"), t
         assert not cloudobserve._reconcile_collected("T27", "")
         assert cloudturns.reason("T27", t, "original")
+    """)
+
+
+def test_ambiguous_answers_cannot_authorize_continuation(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=True)
+    script = tmp_path / "ambiguous.py"
+    script.write_text("""
+import json
+print(json.dumps({"session": "remote", "history": [
+    {"turn": {"id": "turn", "status": "completed"}, "items": [
+        {"turnId": "turn", "item": {"type": "agentMessage", "phase": "final_answer", "text": text}}
+        for text in ("one", "two")]}]}))
+""", encoding="utf-8")
+    reader = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        from board import threads
+        assert not cloudobserve._reconcile_collected("T27", {reader!r})
+        t = store.state["threads"]["T27"]
+        assert not app._resume_ready("T27", t, "original")
+        t.pop("cutOff")
+        t["cloudObservedPending"] = "original"
+        with store.lock:
+            assert threads.change_engine("T27", "claude", "")
+        assert t["cloudProvider"] == "codex"
     """)
