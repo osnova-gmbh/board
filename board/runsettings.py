@@ -294,7 +294,7 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
     """The value as it is written, or why it can't be."""
     t, title = s["type"], s["title"]
     if t == "reset_schedule":
-        return v, reset_schedule.validate(v)
+        return v, reset_schedule.validate(v, ENGINES)
     if t == "bool":
         if not isinstance(v, bool):
             return None, f"{title}: on or off"

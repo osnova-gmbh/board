@@ -481,7 +481,8 @@ def test_a_hand_over_skips_an_engine_whose_stale_red_reading_still_holds(board):
     board.agy(30)
     board.round()
     assert quota.build_pool() == {"codex": 2, "claude": 2, "antigravity": 0}
-    assert quota.level("claude", hold=True) == "yellow"     # (on its own the stale Claude reading says only Yellow)
+    assert quota.level("claude", hold=True) == "red"        # (held until its reset, for routing too)
+    assert quota.level("claude") == "yellow"                # (a Red handover needs a fresh reading)
     assert quota.route("codex") == "antigravity"
     red_repo = repo(board.tmp)
     store.state["threads"]["T7"] = {"id": "T7", "title": "schema", "engine": "codex", "status": "working",
