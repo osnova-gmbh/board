@@ -780,6 +780,45 @@ sys.exit(1)
                          ("failed", "the run couldn't start: the thread has no working folder", None))
         self.assertNotIn("cloudAnswer", ran)
 
+    def test_a_message_the_side_lane_gave_back_waits_behind_the_question(self):
+        # the orchestrator's side lane took the user's message while its main cloud turn ran; that turn then asked
+        # which file, and the lane gave the message back. Written before the question, it is no answer: it waits
+        # behind the question, which stays. When the user's written answer then can't start (the thread has no
+        # working folder), the question waits for their answer again, with the given-back message still behind it
+        from board import intake, web
+        self.tid = self.thread["id"] = self.msg["thread"] = "ORCH"
+        store.state["threads"] = {"ORCH": self.thread}
+        self.path = cloudturns.guard("ORCH")
+        self.cfg.update(thread="ORCH", request_guard=str(self.path))
+        lane = {"id": "lane", "thread": "ORCH", "state": "queued", "text": "also bump the version",
+                "principal": "user", "at": store.now()}
+        store.state["messages"].append(lane)
+        with store.lock:                            # as the side lane takes it (intake.tick)
+            lane.update(state="intake", startedAt=store.now(), live="", lane="intake")
+            intake.box()["cur"] = {"run": "lane-run", "msgs": ["lane"], "at": store.now(), "made": [], "claims": []}
+        self.launch({"type": "input_required", "question": "Which file?"})
+        store.procs["ORCH"] = self.process
+        runs.read_run("ORCH", self.msg, self.process.pid, self.log)
+        self.assertEqual((self.thread.get("cloudPaused"), lane.get("beforeQuestion")), ("original", "original"))
+        said = "the run couldn't start: the thread has no working folder"
+        answer = {"id": "answer", "thread": "ORCH", "state": "queued", "text": "src/app.py", "principal": "user",
+                  "at": store.now()}
+        cwd = self.thread["cwd"]
+        self.assertFalse(store.background)          # a send's start is done before it returns
+        self.thread["cwd"] = ""                     # any start fails before a launch
+        try:
+            self.assertTrue(intake.give_back("lane-run", [lane], "the intake run failed"))
+            self.assertEqual((lane["state"], self.thread.get("cloudPaused")), ("queued", "original"))
+            self.assertNotIn("cloudAnswer", lane)
+            store.state["messages"].append(answer)
+            web._after_send("ORCH", answer)
+        finally:
+            self.thread["cwd"] = cwd
+        self.assertEqual((answer["state"], answer.get("answer"), self.thread.get("cloudPaused")),
+                         ("failed", said, "original"))
+        self.assertEqual((lane["state"], lane.get("beforeQuestion")), ("queued", "original"))
+        self.assertFalse(delivery.answers_question(self.thread, lane))
+
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}
         store.state["threads"][parent["id"]] = parent
