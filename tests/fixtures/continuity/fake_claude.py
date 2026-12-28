@@ -237,7 +237,23 @@ def load_session(c, sid):
 
 
 def save_session(c, sid, s):
-    session_file(c, sid).write_text(json.dumps(s), encoding="utf-8")
+    path = session_file(c, sid)
+    temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_text(json.dumps(s), encoding="utf-8")
+        # A capacity check must see the old or the new session, never a partial rewrite.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                temp.replace(path)
+                return
+            except PermissionError:
+                # Windows can refuse replacement until a concurrent reader closes its handle.
+                if os.name != "nt" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def home(c):
