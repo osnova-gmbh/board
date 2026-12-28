@@ -153,7 +153,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     with store.lock:
-        late = msg.get("state") == "stopped"        # stopped while it started (stop_run)
+        late = msg.get("state") == "stopped" or retry_exhausted(msg)   # stopped while it started (stop_run), or failed meanwhile
         if not late:
             store.procs[tid] = p
             refresh_local_running()
@@ -378,6 +378,11 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
     return True, None
 
 
+def retry_exhausted(msg) -> bool:
+    """The queue sweep gave up on this message (its retries ran out): it is finished and nothing starts or rewrites it."""
+    return bool(msg.get("queueExhausted")) and msg.get("state") == "failed"
+
+
 def waits_for_slot(tid, msg) -> bool:
     """True when this run must wait for a free local slot: the message stays queued, the thread's row says so, and
     free_slots starts it when a local run ends. Otherwise the thread's wait (if any) ends and the run may start."""
@@ -387,6 +392,8 @@ def waits_for_slot(tid, msg) -> bool:
     with store.lock:
         if _closed_to(t, msg):
             return True
+        if retry_exhausted(msg):
+            return True                        # failed by retry exhaustion: never queued again, never waits for a slot
         pool, cap, n = capacity(tid, t)
         if cap <= 0 or n < cap:
             if tid in _starting:
@@ -638,7 +645,7 @@ def _start_run(tid, msg):
     from . import cloudturns
     with store.lock:
         t = store.state["threads"][tid]
-        if _cloud_observation_wait(t):
+        if retry_exhausted(msg) or _cloud_observation_wait(t):
             return
         stale = stale_continue(tid, msg)
         if stale:
@@ -821,7 +828,7 @@ def _start_run(tid, msg):
         plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
     with store.lock:
-        if _closed_to(t, msg):
+        if _closed_to(t, msg) or retry_exhausted(msg):
             return
         if cloud_thread is not None and plan.stop_file:
             t["cloudStopFile"] = plan.stop_file
@@ -845,7 +852,7 @@ def _start_run(tid, msg):
         return fail_start(tid, msg, str(e)[:300])
     pid_started = peers.started(p.pid)        # read process start time outside store.lock
     with store.lock:
-        late = msg.get("state") == "stopped" or _closed_to(t, msg)
+        late = msg.get("state") == "stopped" or _closed_to(t, msg) or retry_exhausted(msg)
         if not late:
             store.procs[tid] = p
             refresh_local_running()
@@ -2888,6 +2895,10 @@ SWEEP_TRIES = 3                              # starts the sweep tries for one qu
 def _sweep_waits(tid: str) -> bool:
     """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
     t = store.state["threads"].get(tid) or {}
+    if t and not t.get("cloud"):
+        _pool, cap, n = capacity(tid, t)
+        if cap > 0 and n >= cap:
+            return True                      # every local slot is busy: it waits for one (free_slots starts it), not refused
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
                 or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t)
                 or t.get("status") == "done" or quota.sweep_leaves(tid, t))
@@ -2923,7 +2934,7 @@ def sweep_queue() -> list[str]:
                 m.pop("sweepNext", None)
             elif gave_up:
                 m.pop("sweepNext", None)
-                m.update(state="failed", sweepTries=tries, answeredAt=store.now(),
+                m.update(state="failed", sweepTries=tries, queueExhausted=True, answeredAt=store.now(),
                          answer=f"the queued message couldn't start after {tries} tries: {why}")
                 if t:
                     t["run"], t["updated"] = "idle", store.now()
