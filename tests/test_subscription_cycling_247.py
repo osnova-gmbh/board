@@ -2110,10 +2110,10 @@ class LiveBoard:
         self.log = open(tmp / "server.log", "w", encoding="utf-8")
         self.start()
 
-    def reports(self, utilization, resets):
+    def reports(self, utilization, resets, *, response="Did the next part.\n\nGOAL REACHED: no"):
         """What the subscription's next runs read in their stream: the usage of its five-hour window."""
         self.corpus.write_text(json.dumps([{"turns": [{
-            "response": "Did the next part.\n\nGOAL REACHED: no",
+            "response": response,
             "events": [{"type": "rate_limit_event", "rate_limit_info": {
                 "status": "allowed_warning" if utilization >= 0.75 else "allowed", "rateLimitType": "five_hour",
                 "utilization": utilization, "resetsAt": int(resets)}}]}]}]), encoding="utf-8")
@@ -2307,27 +2307,42 @@ def test_a_live_reset_reading_wakes_every_parked_thread_through_one_run_slot_wit
     5 % in its stream. Thresholds stay as
     they are and the board's own start path runs everything: the next round wakes all three, they start one at a time
     through the one slot, the queue drains, and the orchestrator hears one Green reset line."""
-    live = LiveBoard(tmp_path, local_runs_max=1)
+    live = LiveBoard(tmp_path, local_runs_max=1,
+                     fixture_agent={"enabled": True, "decider_mode": "stub", "decision": "complete"})
+    finished = ("Verified live: the fixture process emitted its rate-limit reading.\n"
+                "DONE: Sent the quota reading.\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes")
     try:
+        # An unfinished report can queue an automatic follow-up on the first
+        # thread and park it too. Each part here is a complete unit of work.
+        live.reports(0.93, time.time() + 3 * HOUR, response=finished)
         first = live.new_thread("first part")
         live.until(lambda: live.get("/api/quota")[1]["accounts"].get("fixture-agent", {}).get("level") == "red")
-        live.until(lambda: [m for m in live.messages(first) if m["state"] == "answered"])
+        def first_finished():
+            state = live.get("/api/state")[1]["threads"][first]
+            return state.get("complete") or state.get("status") == "done"
+
+        live.until(first_finished)
+        assert [(m["text"], m["state"]) for m in live.messages(first)] == [("Build first part.", "answered")]
         parked = [live.new_thread(f"part {n}") for n in (1, 2, 3)]
         state = live.get("/api/state")[1]["threads"]
         assert all(state[tid]["parked"]["on"] == "quota-reset" for tid in parked), [state[t] for t in parked]
         assert all([m["state"] for m in live.messages(tid)] == ["queued"] for tid in parked)
         q = live.get("/api/quota")[1]
         assert (q["poolExhausted"], q["parkedWorkCount"], q["red"]) == (True, 3, 90)
-        live.reports(0.05, time.time() + 5 * HOUR)         # the subscription reset: its next reading is Green
+        live.reports(0.05, time.time() + 5 * HOUR, response=finished)
         code, went = live.post("/api/continue", {"thread": first})    # the user's play key on the first thread
         assert code == 200, went
         live.until(lambda: live.get("/api/quota")[1]["accounts"]["fixture-agent"]["level"] == "green")
-        live.until(lambda: all(m["state"] == "answered" for tid in parked for m in live.messages(tid)), seconds=120)
-        live.until(lambda: all(m["state"] == "answered" for m in live.messages(first)))
+        live.until(lambda: all([m["state"] for m in live.messages(tid)] == ["answered"] for tid in parked), seconds=120)
+        live.until(lambda: [m["state"] for m in live.messages(first)] == ["answered", "answered"])
         q = live.get("/api/quota")[1]
         assert (q["poolExhausted"], q["parkedWorkCount"], q["red"]) == (False, 0, 90)
-        state = live.get("/api/state")[1]["threads"]
-        assert all(state[tid]["engine"] == "fixture-agent" and not state[tid].get("parked") for tid in parked)
+
+        def all_released():
+            state = live.get("/api/state")[1]["threads"]
+            return all(state[tid]["engine"] == "fixture-agent" and not state[tid].get("parked") for tid in parked)
+
+        live.until(all_released)
         assert sorted(d["thread"] for d in live.decisions("quota-reset-wake")) == sorted(parked)
         everyone = [first, *parked]
 
@@ -2342,6 +2357,7 @@ def test_a_live_reset_reading_wakes_every_parked_thread_through_one_run_slot_wit
         time.sleep(8)                                      # (still drained a round later: nothing left queued)
         runs_of = live.until(drained)
         # each parked message ran once, after the reset, and every run of these threads answered exactly one message
+        assert [m["text"] for m in runs_of[first]] == ["Build first part.", "continue"]
         assert all(runs_of[tid][0]["text"] == f"Build part {n}." for n, tid in enumerate(parked, 1))
         launches = {tid: len(list((live.data / "logs").glob(f"{tid}-*.jsonl"))) for tid in everyone}
         assert launches == {tid: len(runs_of[tid]) for tid in everyone}, (launches, runs_of)
