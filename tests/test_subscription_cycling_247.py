@@ -139,7 +139,13 @@ def board(tmp_path, monkeypatch):
     b.real_start = runs.start_run
 
     def start(tid, msg):
-        """The rest of a run's start after its first guard: the agent's turn is taken as done at once."""
+        """A run's start from its cloud message pick (runs.cloud_next) and its first guard on; the agent's turn is taken
+        as done at once."""
+        with store.lock:
+            t = store.state["threads"][tid]
+            if t.get("cloud") and msg.get("state") == "queued" and not msg.get("review"):
+                msg = runs.cloud_next(tid, t, [m for m in store.state["messages"]
+                                               if m["thread"] == tid and m["state"] == "queued"]) or msg
         if quota.hold_for_reset(tid, msg):
             return
         with store.lock:
@@ -671,8 +677,8 @@ def test_a_parked_thread_none_of_whose_engines_can_run_here_waits_for_its_rest_t
     with store.lock:
         thread(stuck)["noProgramHere"] = True
     real_ready = quota.local_ready
-    monkeypatch.setattr(quota, "local_ready",
-                        lambda snap=None: frozenset() if (snap or {}).get("noProgramHere") else real_ready(snap))
+    monkeypatch.setattr(quota, "local_ready", lambda snap=None, kind="work": frozenset() if (snap or {}).get(
+        "noProgramHere") else real_ready(snap, kind))
     board.clock.now = CODEX_RESET + 60
     board.codex(3, CODEX_RESET + 7 * 86400)
     board.round()
@@ -751,14 +757,16 @@ def test_parked_cloud_work_goes_to_the_provider_that_reset_its_session_pushing_i
         assert quota._wake_target(moved, pool, now, settings) == "antigravity"
 
 
-def _parked_cloud_session(board, monkeypatch):
-    """A cloud thread on the reserved Claude, in a real clone of a bare origin, parked while Codex is Red; Codex has
-    just reset (no wake ran yet). Returns (git, work, asked)."""
+def _parked_cloud_session(board, monkeypatch, red=False):
+    """A cloud thread on the reserved Claude (`red`: on a Claude that is Red, with no reserve), in a real clone of a bare
+    origin, parked while Codex is Red; Codex has just reset (no wake ran yet). Returns (git, work, asked)."""
     monkeypatch.setattr(quota.cloud, "available_providers", lambda: frozenset({"claude", "codex"}))
     monkeypatch.setattr(quota.cloud, "available", lambda e: e in ("claude", "codex"))
+    if red:
+        board.settings(**{**CYCLING, "supervisor_reserve_pct": 0})
     board.codex(91, CODEX_RESET)
     board.agy(95)
-    board.supervisor_run_reports(0.72)
+    board.supervisor_run_reports(0.93 if red else 0.72)
     board.round()
 
     def git(*args, cwd=None):
@@ -789,11 +797,11 @@ def _parked_cloud_session(board, monkeypatch):
     return git, work, asked
 
 
-def _woken_session_with_its_push_on_the_way(board, monkeypatch):
-    """A parked cloud thread on the reserved Claude, woken by Codex's reset onto Codex: its session's push turn ran and
-    committed the hand-over on a real clone of a bare origin, but the commit is not on origin when the turn ends.
-    Returns (git, work, asked, sha)."""
-    git, work, asked = _parked_cloud_session(board, monkeypatch)
+def _woken_session_with_its_push_on_the_way(board, monkeypatch, red=False):
+    """A parked cloud thread on the reserved Claude (`red`: on a Red Claude, no reserve), woken by Codex's reset onto
+    Codex: its session's push turn ran and committed the hand-over on a real clone of a bare origin, but the commit is
+    not on origin when the turn ends. Returns (git, work, asked, sha)."""
+    git, work, asked = _parked_cloud_session(board, monkeypatch, red)
     board.round()
     assert board.launched == [("C3", "claude")]              # only the session's push turn, on its own provider
     pending = thread("C3")["redHandover"]
@@ -944,12 +952,23 @@ def test_a_session_whose_pushes_keep_failing_gets_no_more_after_its_tries_and_wa
     assert len(board.launched) == quota.POOL_PUSH_TRIES + 1
 
 
-def test_with_the_reserves_fallback_a_failed_hand_over_runs_on_the_session(board, monkeypatch):
+def test_with_the_reserves_fallback_a_failed_hand_over_runs_on_the_session_only_once_no_other_provider_can(board,
+                                                                                                         monkeypatch):
     """supervisor_allow_work_fallback is the owner's explicit exception: the kept supervisor takes build work as a last
-    resort. Turned on while the push was on its way, the wait's end runs the parked message on the session, once."""
+    resort, only while no other engine can. Turned on while the push was on its way, the wait's end keeps the parked
+    message off the session while Codex can still take it (and whatever starts it); once Codex is Red too, the next
+    round runs it on the session, once."""
     _, _, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
     board.settings(**CYCLING, supervisor_allow_work_fallback=True)
     board.clock.now += quota.POOL_PUSH_WAIT + 60
+    board.round()
+    t = thread("C3")
+    assert board.launched == [("C3", "claude")] and asked["state"] == "queued" and "quotaPass" not in asked
+    assert t["parked"]["on"] == "quota-reset" and t["parked"]["pushTries"] == 1 and "redHandover" not in t
+    board.start("C3", asked)                                 # whatever starts it: no turn on the kept Claude
+    assert board.launched == [("C3", "claude")] and asked["state"] == "queued"
+    board.codex(93, CODEX_RESET + 7 * 86400)                 # Codex is Red: no other provider can take it
+    board.clock.now += HOUR                                  # (the next probe of Codex reads it)
     board.round()
     assert board.launched == [("C3", "claude"), ("C3", "claude")] and asked["state"] == "answered"
     t = thread("C3")
@@ -1109,15 +1128,21 @@ def test_a_refused_hand_over_push_keeps_the_park_until_a_push_is_allowed(board, 
     assert asked["state"] == "queued" and "pushRefused" not in thread("C3")["parked"]
 
 
-def test_a_refused_hand_over_push_with_the_reserves_fallback_runs_on_the_session(board, monkeypatch):
-    """With supervisor_allow_work_fallback (the owner's explicit exception) a refused push lets the parked message run on
-    the session, once."""
+def test_a_refused_hand_over_push_with_the_reserves_fallback_runs_on_the_session_once_no_other_provider_can(
+        board, monkeypatch):
+    """With supervisor_allow_work_fallback (the owner's explicit exception) a refused push keeps the parked message off
+    the session while Codex can take it; once Codex is Red too, it runs on the session, once."""
     _refusing_pushes(monkeypatch)
     _, _, asked = _parked_cloud_session(board, monkeypatch)
     board.settings(**CYCLING, supervisor_allow_work_fallback=True)
     board.round()
+    assert board.launched == [] and asked["state"] == "queued" and thread("C3")["parked"]["pushRefused"]
+    assert len(decisions("red-handover-refused")) == 1
+    board.codex(93, CODEX_RESET + 7 * 86400)                 # Codex is Red: no other provider can take it
+    board.clock.now += HOUR                                  # (the next probe of Codex reads it)
+    board.round()
     assert board.launched == [("C3", "claude")] and asked["state"] == "answered"
-    assert not thread("C3").get("parked") and not decisions("red-handover-refused")
+    assert not thread("C3").get("parked")
 
 
 @pytest.mark.parametrize("kept_for", ["refused push", "adopted pull request"])
@@ -1153,23 +1178,39 @@ def test_a_park_kept_for_its_session_survives_rounds_with_providers_missing_once
     assert board.launched == [] and asked["state"] == "queued" and not decisions("red-handover")
 
 
-def test_a_kept_park_whose_provider_leaves_the_work_order_waits_for_it_and_orch_hears_it_once(board, monkeypatch):
-    """The owner takes Claude off the work order while a park is kept for its session on the kept Claude: moving would
+@pytest.mark.parametrize("provider", ["red", "reserved"])
+def test_a_kept_park_whose_provider_leaves_the_work_order_waits_for_it_and_orch_hears_it_once(board, monkeypatch,
+                                                                                              provider):
+    """The owner takes Claude off the work order while a park is kept for its session on a Red Claude: moving would
     leave the session's unpushed work behind, and Claude takes no build work, so the parked message stays parked,
-    whatever starts it, and ORCH hears it once (a person may decide). Once Claude takes build work again (its week
-    resets), the pool rule no longer holds a thread on an engine outside the order: the parked message runs on its
-    session, once."""
-    _, _, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    whatever starts it, and ORCH hears it once (a person may decide). On the supervisor past its reserve the reserve
+    decides, in the work order or not: the session is asked for its next push on the usual schedule, and nobody is
+    told Claude left the order. Once Claude takes build work again (its week resets), the pool rule no longer holds a
+    thread on an engine outside the order: the parked message runs on its session, once."""
+    red = provider == "red"
+    _, _, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch, red=red)
     board.clock.now += quota.POOL_PUSH_WAIT + 60
     board.round()                                            # gave up: the park stays
-    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "work": ["codex", "antigravity"]}})
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "work": ["codex", "antigravity"]},
+                      **({"supervisor_reserve_pct": 0} if red else {})})
     for _ in range(3):
         board.round()
         board.start("C3", asked)
     t = thread("C3")
     assert board.launched == [("C3", "claude")] and asked["state"] == "queued" and t["parked"]["on"] == "quota-reset"
-    assert "no longer in the work order" in t["now"] and (t["cloudProvider"], t["cloudSid"]) == ("claude", "session-3")
-    assert len([line for line in orch_lines() if "left the work order" in line]) == 1
+    assert (t["cloudProvider"], t["cloudSid"]) == ("claude", "session-3")
+    if red:
+        assert "no longer in the work order" in t["now"]
+        assert len([line for line in orch_lines() if "left the work order" in line]) == 1
+    else:
+        assert "next hand-over push" in t["now"] and "(2 of 3), then codex" in t["now"]
+        assert not [line for line in orch_lines() if "left the work order" in line]
+        board.clock.now = continuity._secs(t["parked"]["pushRetry"]) + 60     # its next push is due: asked once
+        board.round()
+        board.round()
+        assert board.launched == [("C3", "claude")] * 2 and asked["state"] == "queued"
+        assert thread("C3")["redHandover"]["to"] == "codex" and len(decisions("red-handover-retry")) == 1
+        return
     board.clock.now = CLAUDE_RESET + 120                     # Claude's week resets: it takes build work again
     board.supervisor_run_reports(0.05, CLAUDE_RESET + 7 * 86400)
     board.round()
@@ -1229,11 +1270,12 @@ def test_a_push_that_fails_while_the_thread_is_held_counts_and_leaves_the_holds_
 
 @pytest.mark.parametrize("turn_ends", ["answered", "failed"])
 def test_the_users_message_during_the_hand_over_makes_its_push_stale(board, monkeypatch, turn_ends):
-    """The user writes while the session's push is on its way: their message runs on the session at once, and the
-    parked build message stays held, however that turn ends. The pending push misses what that turn does, so it moves
-    nothing even once it reaches origin (the user's turn would be left behind in the session): the session is asked
-    for a new push, with no try counted and no second reset for ORCH, and that one moves the thread."""
-    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    """The user writes while the session's push is on its way off a Red provider (no reserve): their message runs on
+    the session at once, and the parked build message stays held, however that turn ends. The pending push misses what
+    that turn does, so it moves nothing even once it reaches origin (the user's turn would be left behind in the
+    session): the session is asked for a new push, with no try counted and no second reset for ORCH, and that one
+    moves the thread."""
+    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch, red=True)
     mine = {"id": "c3-user", "thread": "C3", "state": "queued", "principal": "user", "text": "Also add a test.",
             "at": store.now()}
     store.state["messages"].append(mine)
@@ -1258,9 +1300,10 @@ def test_the_users_message_during_the_hand_over_makes_its_push_stale(board, monk
 
 def test_the_users_send_now_on_the_parked_message_during_the_hand_over_runs_it_on_the_session_and_moves_nothing(
         board, monkeypatch):
-    """The user starts the parked message itself (send now) while the session's push is on its way: it runs on the
-    session, as the user asked, and the pending push, which misses that turn, no longer moves the thread."""
-    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    """The user starts the parked message itself (send now) while the session's push off a Red provider (no reserve) is
+    on its way: it runs on the session, as the user asked, and the pending push, which misses that turn, no longer
+    moves the thread."""
+    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch, red=True)
     with store.lock:
         quota.lift_park("C3", thread("C3"), asked)
     board.start("C3", asked)
@@ -1270,6 +1313,41 @@ def test_the_users_send_now_on_the_parked_message_during_the_hand_over_runs_it_o
     t = thread("C3")
     assert (t["cloudProvider"], t["cloudSid"]) == ("claude", "session-3") and not decisions("red-handover")
     assert "redHandover" not in t and not t.get("parked") and len(board.launched) == 2
+
+
+@pytest.mark.parametrize("how", ["message", "send now"])
+def test_the_users_turn_during_a_hand_over_off_the_reserved_supervisor_waits_and_runs_where_it_moves(board, monkeypatch,
+                                                                                                     how):
+    """The session's push off the supervisor kept for supervision is on its way when the user writes, or starts the
+    parked message with send now: no turn runs on the kept Claude. Their turn waits, the push stays good, and once it
+    reaches origin the thread moves to Codex once, where both run: the user's own message first (the queue's order for
+    a cloud session, runs.cloud_next), then the parked one."""
+    git, work, asked, _ = _woken_session_with_its_push_on_the_way(board, monkeypatch)
+    mine = asked
+    if how == "message":
+        mine = {"id": "c3-user", "thread": "C3", "state": "queued", "principal": "user", "text": "Also add a test.",
+                "at": store.now()}
+        store.state["messages"].append(mine)
+    else:
+        with store.lock:
+            quota.lift_park("C3", thread("C3"), asked)
+        assert decisions("quota-reset-park-kept")[-1]["reason"].startswith("the user's send now starts no build turn")
+        assert thread("C3")["parked"]["on"] == "quota-reset"
+    board.start("C3", mine)
+    t = thread("C3")
+    assert board.launched == [("C3", "claude")] and mine["state"] == "queued"      # (only the push turn ran there)
+    assert not t["redHandover"].get("stale") and not decisions("red-handover-stale")
+    with store.lock:
+        assert quota.waiting_for_reset("C3", t)              # (the user's queued words don't start it on the supervisor)
+    git("push", "-q", "origin", "HEAD:feature/c3", cwd=work)     # the push reaches origin
+    board.round()
+    assert board.launched == [("C3", "claude"), ("C3", "codex")] and mine["state"] == "answered"
+    assert thread("C3")["cloudProvider"] == "codex" and [d["to"] for d in decisions("red-handover")] == ["codex"]
+    if how == "message":
+        assert asked["state"] == "queued"
+        board.start("C3", asked)                             # the queue's next start: the parked message, on Codex
+    assert board.launched[-1] == ("C3", "codex") and asked["state"] == "answered"
+    assert len(board.launched) == (3 if how == "message" else 2)
 
 
 def test_a_park_taken_off_while_the_push_is_on_its_way_comes_back_when_the_push_fails(board, monkeypatch):
@@ -1513,6 +1591,486 @@ def test_cycling_settings_are_validated_strictly_and_hand_edited_values_fail_saf
     assert quota.supervisor() == agents.own_engine("orch") != ""   # no orchestrator order: the engine it runs on
     board.settings(**{**CYCLING, "pool_cycling": "true"})
     assert not quota.pool_cycling()
+
+
+# ---- the reserve before every build turn ------------------------------------------------------------------------------
+
+
+def _turn(tid, n, principal="board"):
+    msg = {"id": f"{tid}-{n}", "thread": tid, "state": "queued", "principal": principal, "text": f"Go on ({n}).",
+           "at": store.now()}
+    store.state["messages"].append(msg)
+    return msg
+
+
+@pytest.mark.parametrize("cycling", [True, False], ids=["cycling", "no-cycling"])
+@pytest.mark.parametrize("sender", ["board", "user"])
+def test_a_turn_that_resumes_an_idle_thread_on_the_reserved_supervisor_starts_on_another_engine(board, cycling, sender):
+    """A work thread started on Claude before Claude reached its reserve. Its next turn, the board's or the user's own,
+    with pool cycling on or off, starts on the next engine of the work order that may take it, never on the kept
+    Claude: its conversation there gets a hand-over note and the move is recorded as a reserve move (the return rule
+    brings it back only once the reserve no longer holds)."""
+    board.settings(**{**CYCLING, "pool_cycling": cycling})
+    board.round()
+    w = board.new_work("ui", "claude")                      # Claude below its reserve: the thread starts there
+    assert board.launched == [(w, "claude")]
+    board.supervisor_run_reports(0.72)
+    nxt = _turn(w, 1, sender)
+    board.start(w, nxt)
+    assert board.launched == [(w, "claude"), (w, "codex")] and nxt["state"] == "answered"
+    t = thread(w)
+    assert (t["movedFrom"]["from"], t["movedFrom"]["to"], t["movedFrom"]["kind"]) == ("claude", "codex", "reserve")
+    assert "claude ended at its usage reserve for supervision" in t["handoverNote"]
+    assert [(d["thread"], d["from"], d["to"]) for d in decisions("reserve-move")] == [(w, "claude", "codex")]
+    assert not t.get("parked") and not [line for line in orch_lines() if "kept for supervision" in line]
+
+
+def test_with_cycling_off_a_turn_no_other_engine_can_take_waits_off_the_reserved_supervisor(board, monkeypatch):
+    """Pool cycling off: Codex is out and Antigravity's program is missing here, so no engine but the kept Claude could
+    run the thread's next turn. Without the fallback none starts there, whoever asks (the board, the user's own
+    message, their send now, the wake): the thread waits, parked, and ORCH hears it once. Once Codex is back, the next
+    wake starts it on Codex."""
+    board.settings(**{**CYCLING, "pool_cycling": False})
+    board.round()
+    w = board.new_work("api", "claude")
+    board.supervisor_run_reports(0.72)
+    with store.lock:
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": continuity._stamp(board.clock.now + 86400),
+                             "when": "tomorrow"})
+    monkeypatch.setattr(quota, "local_ready", lambda snap=None, kind="work": frozenset({"codex", "claude"}))
+    nxt = _turn(w, 1)
+    board.start(w, nxt)
+    t = thread(w)
+    assert board.launched == [(w, "claude")] and nxt["state"] == "queued"
+    assert t["parked"]["reserve"] and t["parked"]["msg"] == nxt["id"] and t["limit"]["rest"] == "quota-reset"
+    assert t["parked"]["why"].startswith("claude is kept for supervision (its usage reached the reserve)")
+    assert t["parked"]["engine"] == "codex" and t["needs"] == "" and t["run"] == "idle"
+    said = [line for line in orch_lines() if line.startswith("claude kept for supervision, no other engine free")]
+    assert len(said) == 1 and "until codex resets" in said[0] and len(said[0]) <= 160
+    mine = _turn(w, 2, "user")
+    board.start(w, mine)                                    # the user's own message: no turn on the kept Claude
+    with store.lock:
+        quota.lift_park(w, thread(w), nxt)                   # their send now: none either
+        assert quota.waiting_for_reset(w, thread(w)) and thread(w)["parked"]["msg"] == nxt["id"]
+    board.start(w, nxt)
+    assert quota.wake_parked_work() == []                    # (pool cycling is off: the reserve still holds it)
+    assert board.launched == [(w, "claude")] and nxt["state"] == "queued" and mine["state"] == "queued"
+    assert len([d for d in decisions("quota-reset-park") if d["thread"] == w]) == 1
+    assert decisions("quota-reset-park-kept")[-1]["thread"] == w
+    with store.lock:
+        store.state["accounts"].pop("codex")                 # Codex is back
+    assert quota.wake_parked_work() == [w]
+    assert board.launched[-1] == (w, "codex") and nxt["state"] == "answered" and not thread(w).get("parked")
+    assert f"codex reset (Green): woke 1 parked work thread, nothing for the user to do; on codex: {w}" in orch_lines()
+    board.start(w, mine)                                    # the queue's next start: the user's turn, on Codex
+    assert board.launched[-1] == (w, "codex") and mine["state"] == "answered"
+
+
+def test_a_supervisor_picked_outside_the_work_order_takes_no_build_turn_past_its_reserve(board):
+    """The work order leaves Claude out, but somebody put a thread on it. Past the reserve a new thread asked for Claude
+    starts on the work order instead, and that thread's next turn (the user's own) starts on Codex; while every engine
+    of the order is Red, such a thread waits, parked, rather than running on the kept Claude."""
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "work": ["codex", "antigravity"]}})
+    board.round()
+    board.supervisor_run_reports(0.72)
+    assert quota.route("claude") == "codex" and quota.route("claude", "orch") == "claude"
+    n = board.new_work("new", "claude")
+    assert board.launched == [(n, "codex")]
+    for tid in ("T5", "T6"):
+        store.state["threads"][tid] = {"id": tid, "title": "picked", "engine": "claude", "status": "working",
+                                       "run": "idle", "cwd": str(board.work)}
+    go = _turn("T5", 1, "user")
+    board.start("T5", go)
+    assert board.launched[-1] == ("T5", "codex") and go["state"] == "answered"
+    assert thread("T5")["movedFrom"]["kind"] == "reserve"
+    board.codex(91, CODEX_RESET)                            # every engine of the order Red
+    board.agy(95)
+    board.clock.now += HOUR
+    board.round()
+    go = _turn("T6", 1)
+    board.start("T6", go)
+    t = thread("T6")
+    assert ("T6", "claude") not in board.launched and go["state"] == "queued" and t["parked"]["reserve"]
+    assert "claude reserved for the supervisor" in t["parked"]["why"] and t["engine"] == "claude"
+
+
+def test_only_burnsoon_or_the_fallback_with_no_other_engine_lets_a_build_turn_start_on_the_reserved_supervisor(board):
+    """Past the reserve a build turn starts on the kept Claude only while its spare allowance is about to reset unused
+    (burnSoon) or with supervisor_allow_work_fallback while no other engine can take it: with the fallback and Codex
+    Green it goes to Codex; with every other engine Red it runs on Claude; without the fallback it waits."""
+    board.round()
+    w = board.new_work("ui", "claude")
+    board.supervisor_run_reports(0.72)
+    board.settings(**CYCLING, supervisor_allow_work_fallback=True)
+    board.start(w, _turn(w, 1))
+    assert board.launched[-1] == (w, "codex")               # (another engine can take it: the fallback does not apply)
+    with store.lock:
+        thread(w).update(engine="claude", model="")          # (somebody puts it back on Claude)
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.clock.now += HOUR
+    board.round()                                            # no other engine can take build work now
+    m = _turn(w, 2)
+    board.start(w, m)
+    assert board.launched[-1] == (w, "claude") and m["state"] == "answered"     # the fallback: the last resort
+    board.settings(**CYCLING)                                # without it, it waits
+    m = _turn(w, 3)
+    board.start(w, m)
+    assert len(board.launched) == 3 and m["state"] == "queued" and thread(w)["parked"]["on"] == "quota-reset"
+    board.clock.now = CLAUDE_RESET - 3 * HOUR                # Claude's week resets in 3 hours with 28 % unused
+    board.codex(91, CLAUDE_RESET + 86400)                    # (Codex filled up again after its Thursday reset)
+    quota.tick()                                             # fresh readings before the rest's timer: all still Red
+    board.round()
+    assert len(board.launched) == 3 and m["state"] == "queued"
+    board.supervisor_run_reports(0.72)
+    assert quota.view()["accounts"]["claude"]["burnSoon"] and not quota.reserved("claude")
+    assert quota.wake_parked_work() == [w]                   # burnSoon: the reserve gives way
+    assert board.launched[-1] == (w, "claude") and m["state"] == "answered"
+
+
+def test_orchestration_and_the_decider_keep_running_on_the_reserved_supervisor(board):
+    """The reserve keeps build work off the supervisor, never supervision: with Codex Green right behind Claude in both
+    orders, the orchestrator and the decider stay on the kept Claude, the orchestrator's turns start there, whoever
+    sent them, and an orchestrator failover may land there."""
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "orch": ["claude", "codex"],
+                                           "decider": ["claude", "codex"]}})
+    board.round()
+    board.supervisor_run_reports(0.72)
+    assert quota.reserved("claude") and quota.route("claude") == "antigravity"
+    assert quota.route("claude", "orch") == "claude" and quota.route("claude", "decider") == "claude"
+    store.state["threads"]["ORCH"] = {"id": "ORCH", "engine": "claude", "status": "working", "run": "idle",
+                                      "cwd": str(board.work)}
+    for who in ("user", "board"):
+        om = _turn("ORCH", who, who)
+        board.start("ORCH", om)
+        assert board.launched[-1] == ("ORCH", "claude") and om["state"] == "answered"
+    assert "parked" not in thread("ORCH") and not decisions("reserve-move")
+    assert quota.leave_why("ORCH", thread("ORCH"), "claude") == ""
+    with store.lock:
+        assert continuity.next_engine(thread("ORCH"), "codex", "orch", "ORCH") == "claude"
+    assert agents.own_engine("orch") == "claude" and agents.own_engine("decider") == "claude"
+    assert continuity.decider_chain("codex") == ["claude"]
+
+
+def test_new_cloud_and_review_threads_start_no_turn_on_the_reserved_supervisor(board, monkeypatch):
+    """Past the reserve a new cloud thread asked for Claude starts on Codex's cloud, and one placed on Claude past the
+    routing (a cloud environment chosen for Claude) moves before its first turn. A new review thread asked for Claude
+    goes to the next reviewer, and a review thread already on Claude starts on a reviewer that is not the reviewed
+    engine."""
+    _providers(monkeypatch, "claude", "codex")
+    board.round()
+    board.supervisor_run_reports(0.72)
+    c = threads.new_thread("cloud ui", "build it", str(board.work), "Build it.", engine="claude", cloud=True)
+    assert board.launched == [(c, "codex")] and thread(c)["cloudProvider"] == "codex"
+    store.state["threads"]["C9"] = {"id": "C9", "title": "env", "engine": "claude", "cloud": True,
+                                    "cloudProvider": "claude", "cloudEnv": "env-1", "status": "working", "run": "idle",
+                                    "cwd": str(board.work)}
+    board.start("C9", _turn("C9", 1))
+    assert board.launched[-1] == ("C9", "codex") and thread("C9")["cloudProvider"] == "codex"
+    assert thread("C9")["movedFrom"]["kind"] == "reserve"
+    store.state["threads"]["T1"] = {"id": "T1", "title": "api", "engine": "codex", "status": "working", "run": "idle",
+                                    "cwd": str(board.work)}
+    r = threads.new_thread("review", "review it", str(board.work), "Review it.", engine="claude", kind="review",
+                           reviewOf="T1")
+    assert board.launched[-1] == (r, "antigravity")
+    store.state["threads"]["R7"] = {"id": "R7", "kind": "review", "reviewOf": "T1", "engine": "claude",
+                                    "status": "working", "run": "idle", "cwd": str(board.work)}
+    rm = {**_turn("R7", 1), "review": "quality"}
+    store.state["messages"][-1] = rm
+    board.start("R7", rm)
+    assert board.launched[-1] == ("R7", "antigravity") and rm["state"] == "answered"      # (not Codex: it wrote T1)
+    assert not [e for tid, e in board.launched if e == "claude"]
+
+
+def test_the_wake_leaves_a_closed_or_running_parked_thread_alone(board):
+    """Codex resets while three threads are parked: one was closed meanwhile and one is running a turn. The wake starts
+    only the third; the running one goes on at a later wake once its run is over, the closed one never."""
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.supervisor_run_reports(0.95)
+    board.round()
+    closed, running, idle = (board.new_work(name, "codex") for name in ("closed", "running", "idle"))
+    assert all(thread(x)["parked"]["on"] == "quota-reset" for x in (closed, running, idle))
+    with store.lock:
+        thread(closed)["status"] = "done"
+        thread(running)["run"] = "running"
+    board.clock.now = CODEX_RESET + 60
+    board.codex(3, CODEX_RESET + 7 * 86400)
+    board.round()
+    assert board.launched == [(idle, "codex")]
+    assert first_message(closed)["state"] == "queued" and first_message(running)["state"] == "queued"
+    with store.lock:
+        thread(running)["run"] = "idle"
+        store.procs[running] = SimpleNamespace()             # (its process is still there)
+    assert quota.wake_parked_work() == []
+    with store.lock:
+        store.procs.pop(running)
+    assert quota.wake_parked_work() == [running]
+    assert board.launched == [(idle, "codex"), (running, "codex")]
+    assert quota.wake_parked_work() == [] and first_message(closed)["state"] == "queued"
+
+
+@pytest.mark.parametrize("prefer", [True, False], ids=["prefer-expiring", "work-order"])
+def test_the_wake_puts_parked_work_on_the_green_subscription_about_to_reset_unused_first(board, prefer):
+    """With prefer_expiring_quota a woken thread goes to the Green subscription whose spare allowance resets soonest
+    (burnSoon), ahead of the work order; without it, to the first Green engine of the work order."""
+    board.settings(**{**CYCLING, "supervisor_reserve_pct": 0, "prefer_expiring_quota": prefer})
+    board.clock.now = CLAUDE_RESET - 5 * HOUR
+    board.codex(91, CLAUDE_RESET + 3 * 86400)
+    board.agy(95)
+    board.round()
+    with store.lock:
+        continuity.mark_out({"engine": "claude", "kind": "limit", "until": continuity._stamp(CLAUDE_RESET - 3 * HOUR),
+                             "when": "soon"})
+    p = board.new_work("burn", "codex")
+    assert thread(p)["parked"]["on"] == "quota-reset"
+    board.clock.now = CLAUDE_RESET - 3 * HOUR + 30
+    board.codex(10, CLAUDE_RESET + 3 * 86400)               # Codex Green, its window days from a reset
+    with store.lock:
+        store.state["accounts"].pop("claude")                # Claude's outage is over, with 40 % of its week left
+    board.supervisor_run_reports(0.60, CLAUDE_RESET)         # (resetting in 3 hours: burnSoon)
+    board.round()
+    assert quota.view()["accounts"]["claude"]["burnSoon"] and not quota.view()["accounts"]["codex"]["burnSoon"]
+    assert board.launched == [(p, "claude" if prefer else "codex")]
+
+
+def test_a_rest_timer_that_runs_out_while_the_pool_is_still_spent_parks_again_without_a_word(board):
+    """No reset is known (no calendar entry, and the usage command names none): the park tries again every
+    RECHECK_SECS. When that timer runs out while every engine is still Red, the thread parks again silently: no
+    second park decision, no line for ORCH, the same park with a new timer."""
+    board.settings(**{**CYCLING, "reset_schedule": {"timezone": "UTC", "accounts": {}},
+                      "order": {**CYCLING["order"], "work": ["antigravity"]}})
+    board.agy(95)
+    board.round()
+    tid = board.new_work("wait", "antigravity")
+    t = thread(tid)
+    assert t["parked"]["on"] == "quota-reset" and t["parked"]["until"] == "" and "engine" not in t["parked"]
+    first_until, since = t["limit"]["until"], t["parked"]["at"]
+    lines, parks = list(orch_lines()), len(decisions("quota-reset-park"))
+    board.clock.now = continuity._secs(first_until) + 60
+    board.round()                                            # its rest's timer starts the message: still spent
+    t = thread(tid)
+    assert board.launched == [] and first_message(tid)["state"] == "queued"
+    assert t["parked"]["at"] == since and t["limit"]["rest"] == "quota-reset"
+    assert continuity._secs(t["limit"]["until"]) > continuity._secs(first_until)
+    assert len(decisions("quota-reset-park")) == parks and orch_lines() == lines
+
+
+def _idle_session_on_the_kept_supervisor(board, monkeypatch, **settings):
+    """Cloud thread C3 with a live session on Claude, in a real clone of a bare origin, idle after a turn it ran before
+    Claude reached its reserve; now Claude is past it (72 %, reserve 70 %). Returns (git, work)."""
+    board.settings(**{**CYCLING, **settings})
+    _providers(monkeypatch, "claude", "codex")
+    board.supervisor_run_reports(0.72)
+    board.round()
+
+    def git(*args, cwd=None):
+        return subprocess.run(["git", *config.GIT_SAFE, *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    origin, work = board.tmp / "origin.git", board.tmp / "c3"
+    git("init", "-q", "--bare", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    for key, value in (("user.name", "t"), ("user.email", "t@t")):
+        git("config", key, value, cwd=work)
+    git("checkout", "-q", "-b", "feature/c3", cwd=work)
+    git("commit", "-q", "--allow-empty", "-m", "the first part", cwd=work)
+    git("push", "-q", "origin", "HEAD:feature/c3", cwd=work)
+    store.state["threads"]["C3"] = {"id": "C3", "title": "C3", "engine": "claude", "cloud": True, "cloudProvider": "claude",
+                                    "cloudSid": "session-3", "branch": "feature/c3", "status": "working", "run": "idle",
+                                    "cwd": str(work)}
+    store.state["messages"].append({"id": "c3-done", "thread": "C3", "state": "answered", "principal": "board",
+                                    "text": "Build the first part.", "answer": "Built it.", "at": store.now()})
+    ownbranches.record("C3", "git checkout -b feature/c3")
+    return git, work
+
+
+@pytest.mark.parametrize("sender", ["user", "board"])
+def test_a_turn_that_resumes_an_idle_cloud_session_on_the_reserved_supervisor_pushes_first_then_runs_elsewhere(
+        board, monkeypatch, sender):
+    """The user's own message (or the board's) resumes an idle cloud thread whose session is on the kept Claude while
+    Codex is Green: the session's hand-over push turn goes first, ahead of the user's message in the queue, and no
+    build turn runs on Claude; the message waits, parked off Claude, saying where it goes. Once origin holds the push,
+    the thread moves to Codex and the message runs there."""
+    git, work = _idle_session_on_the_kept_supervisor(board, monkeypatch)
+    go = _turn("C3", 1, sender)
+    board.start("C3", go)
+    t = thread("C3")
+    pending = t["redHandover"]
+    push = next(m for m in store.state["messages"] if m["id"] == pending["msg"])
+    assert board.launched == [("C3", "claude")] and push["state"] == "answered" and go["state"] == "queued"
+    assert (pending["from"], pending["to"], pending["why"]) == ("claude", "codex", quota.RESERVE_WHY)
+    assert t["parked"]["reserve"] and t["parked"]["msg"] == go["id"] and t["parked"]["pushAsked"]
+    assert "its session pushes its work first, then this turn starts on codex" in t["parked"]["why"]
+    assert not [line for line in orch_lines() if "kept for supervision" in line]
+    board.start("C3", go)                                    # the queue's next start: it waits for the hand-over
+    assert len(board.launched) == 1 and go["state"] == "queued"
+    _push_turn_ends(git, work, on_origin=True)
+    t = thread("C3")
+    assert t["cloudProvider"] == "codex" and t["movedFrom"]["kind"] == "reserve" and not t.get("parked")
+    board.start("C3", go)
+    assert board.launched == [("C3", "claude"), ("C3", "codex")] and go["state"] == "answered"
+
+
+def test_with_cycling_off_a_session_handed_over_to_a_red_provider_off_the_reserve_moves(board, monkeypatch):
+    """Pool cycling off: route() puts new work on a Red engine, so the reserve moves a turn there too. A cloud session
+    on the kept Claude pushes its work for the Red Codex, and once origin holds it the hand-over holds by the same
+    rule: the thread moves to Codex (no cancelled hand-over, no push turn wasted on Claude)."""
+    git, work = _idle_session_on_the_kept_supervisor(board, monkeypatch, pool_cycling=False)
+    board.codex(91, CODEX_RESET)
+    board.clock.now += HOUR
+    board.round()
+    go = _turn("C3", 1)
+    board.start("C3", go)
+    assert board.launched == [("C3", "claude")] and thread("C3")["redHandover"]["to"] == "codex"
+    _push_turn_ends(git, work, on_origin=True)
+    t = thread("C3")
+    assert t["cloudProvider"] == "codex" and not decisions("red-handover-cancelled")
+    board.start("C3", go)
+    assert board.launched[-1] == ("C3", "codex") and go["state"] == "answered"
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["no-fallback", "fallback"])
+def test_a_failed_push_off_a_supervisor_outside_the_work_order_is_asked_again_on_schedule_only(board, monkeypatch,
+                                                                                                fallback):
+    """Claude is outside the work order but somebody put a cloud thread on it; past the reserve its turn needs the
+    session's push first, and that push never reaches origin. The park stays (nobody is told Claude left the order: it
+    was never in it), and the next push comes on the usual schedule, not every round; with the fallback too, no build
+    turn runs on Claude while Codex can take it, not even by the user's send now."""
+    git, work = _idle_session_on_the_kept_supervisor(
+        board, monkeypatch, order={**CYCLING["order"], "work": ["codex", "antigravity"]},
+        **({"supervisor_allow_work_fallback": True} if fallback else {}))
+    go = _turn("C3", 1)
+    board.start("C3", go)
+    assert board.launched == [("C3", "claude")]
+    _push_turn_ends(git, work, on_origin=False)
+    board.clock.now += quota.POOL_PUSH_WAIT + 60
+    board.round()                                            # gave up waiting: the park stays, a later push is due
+    park = thread("C3")["parked"]
+    assert park["pushTries"] == 1 and park["reserve"] and go["state"] == "queued"
+    for _ in range(3):
+        board.clock.now += 5 * 60
+        board.round()
+        board.start("C3", go)
+    with store.lock:
+        quota.lift_park("C3", thread("C3"), go)             # the user's send now
+    board.start("C3", go)
+    assert board.launched == [("C3", "claude")] and go["state"] == "queued"
+    assert thread("C3")["parked"]["pushTries"] == 1 and len(decisions("red-handover-push")) == 1
+    assert not [line for line in orch_lines() if "left the work order" in line]
+    board.clock.now = continuity._secs(thread("C3")["parked"]["pushRetry"]) + 60
+    board.round()
+    assert board.launched == [("C3", "claude")] * 2 and len(decisions("red-handover-retry")) == 1
+
+
+def test_with_the_fallback_a_push_turn_the_user_stopped_is_not_asked_again(board, monkeypatch):
+    """With supervisor_allow_work_fallback the kept Claude ranks below Red, yet while Codex can take the turn its
+    build work stays off Claude: when the user stops the session's push turn, the hand-over ends, the park stays and no
+    other push turn is asked for."""
+    _idle_session_on_the_kept_supervisor(board, monkeypatch, supervisor_allow_work_fallback=True)
+    go = _turn("C3", 1)
+    board.start("C3", go)
+    t = thread("C3")
+    push = next(m for m in store.state["messages"] if m["id"] == t["redHandover"]["msg"])
+    push.update(state="stopped", stoppedBy="user")
+    board.round()
+    t = thread("C3")
+    assert "redHandover" not in t and t["parked"]["pushStopped"] and go["state"] == "queued"
+    for _ in range(3):
+        board.clock.now += quota.POOL_PUSH_WAIT
+        board.round()
+        board.start("C3", go)
+    assert board.launched == [("C3", "claude")] and len(decisions("red-handover-push")) == 1
+
+
+def test_turning_cycling_off_sends_one_line_and_claims_no_reset_for_a_move_onto_a_red_engine(board):
+    """Every other engine is Red: a thread on the kept Claude waits for the reserve, one on Codex for the pool. The
+    owner turns pool cycling off: the Codex thread starts where it is, and the reserve moves the other one onto the
+    still Red Codex (pool cycling off takes Red). ORCH gets one line for both, and it names no reset."""
+    board.codex(91, CODEX_RESET)
+    board.agy(95)
+    board.supervisor_run_reports(0.72)
+    board.round()
+    store.state["threads"]["T1"] = {"id": "T1", "title": "kept", "engine": "claude", "status": "working", "run": "idle",
+                                    "cwd": str(board.work)}
+    board.start("T1", _turn("T1", 1))
+    board.clock.now += 60
+    t2 = board.new_work("pool", "codex")
+    assert thread("T1")["parked"]["reserve"] and thread(t2)["parked"]["on"] == "quota-reset"
+    before = list(orch_lines())
+    board.settings(**{**CYCLING, "pool_cycling": False})
+    board.round()
+    assert sorted(board.launched) == sorted([("T1", "codex"), (t2, "codex")])
+    new = [line for line in orch_lines() if line not in before]
+    assert new == [f"pool cycling is off: 2 parked work threads start again, nothing for the user to do (T1 on codex, "
+                   f"{t2})"]
+
+
+def test_a_users_message_the_reserve_held_starts_once_burnsoon_lifts_the_reserve(board):
+    """The thread on the kept Claude waits for the reserve (every other engine Red) and the user writes to it: the
+    reserve holds their message too. When Claude's spare allowance is about to reset unused (burnSoon) the reserve gives
+    way: the next wake starts the thread on Claude, not its rest's timer days later."""
+    board.settings(**{**CYCLING, "reset_schedule": {"timezone": "UTC", "accounts": {}}})   # (Claude's reset comes first)
+    board.codex(91, CODEX_RESET + 7 * 86400)
+    board.agy(95)
+    board.supervisor_run_reports(0.72)
+    board.round()
+    store.state["threads"]["T1"] = {"id": "T1", "title": "kept", "engine": "claude", "status": "working", "run": "idle",
+                                    "cwd": str(board.work)}
+    parked = _turn("T1", 1)
+    board.start("T1", parked)
+    mine = _turn("T1", 2, "user")
+    board.start("T1", mine)
+    assert board.launched == [] and parked["state"] == mine["state"] == "queued" and thread("T1")["parked"]["reserve"]
+    board.clock.now = CLAUDE_RESET - 3 * HOUR                # Claude's week resets in 3 hours with 28 % unused
+    board.supervisor_run_reports(0.72)
+    assert quota.view()["accounts"]["claude"]["burnSoon"] and not quota.reserved("claude")
+    assert continuity._secs(thread("T1")["limit"]["until"]) > board.clock.now      # (its timer is not due yet)
+    assert quota.wake_parked_work() == ["T1"]
+    assert board.launched == [("T1", "claude")] and parked["state"] == "answered" and not thread("T1").get("parked")
+    board.start("T1", mine)
+    assert board.launched[-1] == ("T1", "claude") and mine["state"] == "answered"
+
+
+def test_a_message_after_its_parked_message_was_deleted_starts_where_the_reserve_sends_it(board, monkeypatch):
+    """Pool cycling off: the thread on the kept Claude waits for the reserve while no other engine can run here. The
+    user deletes the parked message; Codex is back, and the user writes again: the stale park ends and their message
+    starts on Codex at once, not left to a wake that no longer sees the thread."""
+    board.settings(**{**CYCLING, "pool_cycling": False})
+    board.round()
+    w = board.new_work("api", "claude")
+    board.supervisor_run_reports(0.72)
+    with store.lock:
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": continuity._stamp(board.clock.now + 86400),
+                             "when": "tomorrow"})
+    monkeypatch.setattr(quota, "local_ready", lambda snap=None, kind="work": frozenset({"codex", "claude"}))
+    gone = _turn(w, 1)
+    board.start(w, gone)
+    assert thread(w)["parked"]["msg"] == gone["id"]
+    gone.update(state="deleted", deletedAt=store.now())      # (/api/delete: the park stays behind)
+    with store.lock:
+        store.state["accounts"].pop("codex")                 # Codex is back
+    mine = _turn(w, 2, "user")
+    board.start(w, mine)
+    assert board.launched == [(w, "claude"), (w, "codex")] and mine["state"] == "answered"
+    assert not thread(w).get("parked") and thread(w)["movedFrom"]["kind"] == "reserve"
+
+
+def test_a_review_moved_off_the_reserve_follows_the_review_order(board):
+    """The review order differs from the work order: a review thread on the kept Claude (reviewing a thread on Claude,
+    so the reviewed account rules out nothing else) starts on the first reviewer of the review order that may take it,
+    not on the first engine of the work order."""
+    board.settings(**{**CYCLING, "order": {**CYCLING["order"], "review": ["antigravity", "claude"]}})
+    board.round()
+    board.supervisor_run_reports(0.72)
+    store.state["threads"]["T1"] = {"id": "T1", "title": "api", "engine": "claude", "status": "working", "run": "idle",
+                                    "cwd": str(board.work)}
+    store.state["threads"]["R8"] = {"id": "R8", "kind": "review", "reviewOf": "T1", "engine": "claude",
+                                    "status": "working", "run": "idle", "cwd": str(board.work)}
+    rm = {**_turn("R8", 1), "review": "quality"}
+    store.state["messages"][-1] = rm
+    board.start("R8", rm)
+    assert board.launched == [("R8", "antigravity")] and rm["state"] == "answered"
 
 
 def _free_port() -> int:
@@ -1796,5 +2354,131 @@ def test_a_live_reset_reading_wakes_every_parked_thread_through_one_run_slot_wit
         assert len(woke) == 1 and woke[0].startswith(
             "fixture-agent reset (Green): woke 3 parked work threads, nothing for the user to do; on fixture-agent: "), woke
         assert all(tid in woke[0] for tid in parked)
+    finally:
+        live.stop()
+
+
+def _utc(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def _ran_on(live: LiveBoard, tid: str) -> list:
+    """The engine of every turn the board launched for the thread, from its run folders."""
+    engines = []
+    for rj in (live.data / "runs").glob(f"{tid}-*/run.json"):
+        try:
+            engines.append(json.loads(rj.read_text(encoding="utf-8")).get("engine"))
+        except ValueError:
+            pass
+    return engines
+
+
+def _reserve_board(tmp_path, order):
+    """A real board whose supervisor is claude (a program that fails if it is ever run) with a 70 % reserve and pool
+    cycling off; the fixture agent's runs read 10 %. The board's PATH holds system folders only, so no other engine's
+    program on this machine can run. A thread's first turn runs on the fixture agent; then, with the board stopped,
+    its store gets claude at 78 % of its week (the week resets in 3 days: no burnSoon) and the board restarts."""
+    live = LiveBoard(tmp_path, continuity={
+        "enabled": True, "order": {"work": order}, "yellow": 75, "red": 90, "pool_cycling": False,
+        "supervisor_reserve_pct": 70, "supervisor_engine": "claude", "quota_probes": False})
+    live.reports(0.10, time.time() + 3 * HOUR)
+    live.halt()
+    live.env["PATH"] = os.pathsep.join(["/usr/local/bin", "/usr/bin", "/bin"])
+    live.start()
+    tid = live.new_thread("first part")
+    live.until(lambda: [m for m in live.messages(tid) if m["state"] == "answered"], seconds=90)
+
+    def settled():
+        t = live.get("/api/state")[1]["threads"][tid]
+        return t.get("run") != "running" and all(m["state"] not in ("queued", "running", "steering")
+                                                 for m in live.messages(tid))
+
+    deadline = time.monotonic() + 120               # the board's own check-in turn, when it comes, runs first
+    while time.monotonic() < deadline and not [m for m in live.messages(tid) if m.get("principal") == "decision-engine"
+                                               and m["state"] == "answered"]:
+        time.sleep(0.5)
+    live.until(settled, seconds=90)
+    time.sleep(5)
+    live.until(settled, seconds=90)
+    live.halt()
+    from board.db import SqliteBoardStore
+    db = SqliteBoardStore(live.data / "board.db")
+    st = db.read_state()
+    now = time.time()
+    st.setdefault("quota", {})["claude"] = {"seven_day": {
+        "window": "seven_day", "used": 78.0, "resets": _utc(now + 3 * 86400), "status": "", "at": _utc(now),
+        "source": "live-check", "basis": "subscription_allowance"}}
+    db.write_state(st)
+    live.start()
+    q = live.get("/api/quota")[1]
+    sup = q["supervisor"]
+    assert (sup["engine"], sup["reserved"], round(sup["usedPct"])) == ("claude", True, 78), sup
+    assert not (q["accounts"].get("claude") or {}).get("burnSoon"), q["accounts"].get("claude")
+    def picked():                                   # the user's "run on claude", once the thread is idle again
+        if not settled():
+            return None
+        code, went = live.post("/api/threads/engine", {"thread": tid, "engine": "claude"})
+        return code == 200 and went
+
+    live.until(picked, seconds=120)
+    assert _ran_on(live, tid) and "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+    return live, tid
+
+
+@pytest.mark.parametrize("order", [["claude", "fixture-agent"], ["fixture-agent"]],
+                         ids=["claude-in-the-work-order", "claude-picked-by-hand-outside-it"])
+def test_a_live_board_moves_a_turn_off_the_reserved_supervisor_before_it_starts(tmp_path, order):
+    """A real board: the thread is idle on claude, which is past its reserve. A new message resumes it: the turn moves
+    to the fixture agent before it starts and runs there, recorded as a reserve move; claude runs nothing. A new thread
+    asked for on claude starts on the fixture agent."""
+    live, tid = _reserve_board(tmp_path, order)
+    try:
+        assert live.get("/api/state")[1]["threads"][tid]["engine"] == "claude"
+        code, sent = live.post("/api/send", {"thread": tid, "text": "Now the second part."})
+        assert code == 200 and sent.get("ok"), sent
+        mine = live.until(lambda: [m for m in live.messages(tid) if "second part" in m.get("text", "")
+                                   and m["state"] in ("answered", "failed")], seconds=90)
+        assert mine[0]["state"] == "answered", mine
+        t = live.get("/api/state")[1]["threads"][tid]
+        assert t["engine"] == "fixture-agent" and (t.get("movedFrom") or {}).get("kind") == "reserve", t.get("movedFrom")
+        moves = [(d.get("from"), d.get("to")) for d in live.decisions("reserve-move") if d.get("thread") == tid]
+        assert moves == [("claude", "fixture-agent")], moves
+        assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+        code, made = live.post("/api/threads/new", {"size": "small", "cloud": False, "title": "on claude", "goal": "g",
+                                                    "cwd": str(live.work), "engine": "claude", "where": "local",
+                                                    "first_message": "Build the third part."})
+        assert code == 200, made
+        other = str(made["thread"])
+        assert live.get("/api/state")[1]["threads"][other]["engine"] == "fixture-agent"
+        live.until(lambda: [m for m in live.messages(other) if m["state"] == "answered"], seconds=90)
+        assert _ran_on(live, other) and "claude" not in _ran_on(live, other), _ran_on(live, other)
+    finally:
+        live.stop()
+
+
+def test_a_live_board_holds_a_turn_on_the_reserved_supervisor_when_no_other_engine_can_run_it(tmp_path):
+    """A real board: the thread is idle on claude, past its reserve, and the only other engine of the work order
+    (antigravity) cannot run here. A new message does not start: the thread waits as a reserve park, nobody is asked,
+    the orchestrator gets one line, and nothing moves. With the fallback switched on, the turn goes to claude as the
+    last resort."""
+    live, tid = _reserve_board(tmp_path, ["claude", "antigravity"])
+    try:
+        code, sent = live.post("/api/send", {"thread": tid, "text": "Now the second part."})
+        assert code == 200 and sent.get("ok"), sent
+        time.sleep(25)                                  # several rounds of the board's loop
+        t = live.get("/api/state")[1]["threads"][tid]
+        mine = [m for m in live.messages(tid) if "second part" in m.get("text", "")]
+        assert [m["state"] for m in mine] == ["queued"], [(m.get("principal"), m["state"]) for m in live.messages(tid)]
+        park = t.get("parked") or {}
+        assert (park.get("on"), park.get("reserve"), (t.get("limit") or {}).get("rest")) == (
+            "quota-reset", True, "quota-reset"), park
+        assert "kept for supervision" not in str(t.get("needs") or "")
+        assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+        assert not [d for d in live.decisions("reserve-move") if d.get("thread") == tid]
+        lines = live.until(lambda: [x for x in live.orch_lines() if "kept for supervision, no other engine free" in x])
+        assert len(lines) == 1, lines
+        code, _ = live.post("/api/settings", {"key": "continuity.supervisor_allow_work_fallback", "value": True})
+        assert code == 200
+        live.until(lambda: "claude" in _ran_on(live, tid), seconds=60)
     finally:
         live.stop()
