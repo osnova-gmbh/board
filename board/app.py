@@ -80,7 +80,7 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         return False
     # The observer needs the marker to distinguish a dead watcher from a
     # user stop, even if a newer instruction has queued behind the guard.
-    if check_cloud and cloudturns.reason(tid, t, cut):
+    if check_cloud and cloudturns.restart_reason(tid, t, cut):
         return False
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
     if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
@@ -115,7 +115,7 @@ def continue_cut_off() -> list[str]:
         candidates = [(tid, t, t["cutOff"], dict(t)) for tid, t in store.state["threads"].items()
                       if t.get("cutOff")]
     # Check cloudturns guard/receipts outside store.lock before _resume_ready may drop cutOff.
-    unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.reason(tid, t_snap, cut)]
+    unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.restart_reason(tid, t_snap, cut)]
     with store.lock:
         todo = [(tid, t, cut) for tid, t, cut in unblocked if _resume_ready(tid, t, cut, check_cloud=False)]
     continued: list[str] = []

@@ -827,3 +827,79 @@ else:
         assert [(m["supersedes"], m["answer"]) for m in saved["messages"]
                 if m["thread"] == "collected" and m["state"] == "answered"] == [("collected", "recovered")]
     """)
+
+
+def _restart_with_receipt(data: Path, *, completed: bool) -> None:
+    _run_board(data, f"""
+        tid = "T27"
+        store.state["threads"][tid] = dict(id=tid, title=tid, cloud=True, engine="codex", cloudProvider="codex",
+            runId="run", run="running", pid=os.getpid(), status="working", driver="board", cwd=str(config.DATA))
+        store.state["messages"].append(dict(id="original", thread=tid, state="running", text="work", at=store.now()))
+        path = cloudturns.claim(dict(thread=tid, message="original", run="run",
+            session={"'remote'" if completed else "''"}, request_guard=str(cloudturns.guard(tid))))
+        if {completed!r}:
+            cloudturns.receipt(path, turn="turn")
+            cloudturns.completed(path)
+        else:
+            import sqlite3
+            with sqlite3.connect(config.DATA / "board.db") as db:
+                db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
+        store.flush()
+    """)
+
+
+def test_expired_launch_without_session_needs_no_reader(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=False)
+    _run_board(tmp_path, """
+        from board import watchdog
+        watchdog.check_cloud_observe(exe="")
+        assert not cloudturns.has_guard("T27")
+        assert cloudturns.seen(cloudturns.guard("T27"), "original")
+        assert not store.state["threads"]["T27"].get("cutOff")
+    """)
+
+
+def test_switch_after_observer_retires_launch(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=False)
+    _run_board(tmp_path, """
+        from board import threads
+        cloudobserve.observe("T27", "")
+        with store.lock:
+            assert not threads.change_engine("T27", "claude", "")
+        assert store.state["threads"]["T27"]["engine"] == "claude"
+        assert not store.state["threads"]["T27"].get("cutOff")
+    """)
+
+
+def test_completed_empty_turn_allows_fresh_continuation(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=True)
+    script = tmp_path / "empty.py"
+    script.write_text("""
+import json
+print(json.dumps({"session": "remote", "history": [
+    {"turn": {"id": "turn", "status": "completed"}, "items": []}]}))
+""", encoding="utf-8")
+    reader = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        assert cloudobserve._reconcile_collected("T27", {reader!r})
+        t = store.state["threads"]["T27"]
+        assert cloudturns.reason("T27", t, "original")
+        assert app._resume_ready("T27", t, "original"), t
+        assert t["cloudSid"] == "remote"
+    """)
+
+
+def test_unavailable_history_hands_off_once_after_observation_window(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=True)
+    _run_board(tmp_path, """
+        from board import watchdog
+        t = store.state["threads"]["T27"]
+        watchdog.check_cloud_observe(exe="")
+        assert t["cutOff"] == "original" and not t.get("handoff")
+        msg = next(m for m in store.state["messages"] if m["thread"] == "T27")
+        msg["answeredAt"] = "2020-01-01T00:00:00Z"
+        watchdog.check_cloud_observe(exe="")
+        assert t["handoff"]["msg"] == "original" and not t.get("cutOff"), t
+        assert not cloudobserve._reconcile_collected("T27", "")
+        assert cloudturns.reason("T27", t, "original")
+    """)

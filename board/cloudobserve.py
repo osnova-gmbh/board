@@ -167,6 +167,8 @@ def observe(tid, exe):
                     tid, info["run"], state="abandoned", reason=why, expected_run=info["run"],
                     expected_version=info["version"], audit_extra={"by": "observer", "remote_status": "unknown"}):
                 return
+            if t.get("runId") == info["run"] and t.get("cutOff") == record["message"]:
+                t.pop("cutOff")
             if str(t.get("needs") or "").startswith((cloudturns.NO_SESSION, cloudturns.WAIT, "Observing active Codex Cloud turn")):
                 t["needs"] = ""
             t.pop("observingCloud", None)
@@ -414,12 +416,13 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     record = cloudturns.collected_receipt(tid, mid)
     if record:
         record = {**record, "prompt_text": prompt_text, "msg_ref": msg_ref, "prev_answers": prev_answers}
-    if (held or interrupted) and (not record or record.get("status") != "completed"
+    if held and (not record or record.get("status") != "completed"
                                   or not (record.get("turn") or record.get("client_message"))):
         return False
     answer = None
     exact_answer = None
     turn_failed = False
+    empty_turn = False
     if record and record.get("status") == "completed" and record.get("session") and exe:
         args = [str(record["session"])]
         if record.get("turn"):
@@ -441,6 +444,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                     continue
                 if record.get("turn") and turn.get("id") != record.get("turn"):
                     continue
+                if interrupted and turn.get("id") and turn.get("id") == record.get("turn"):
+                    empty_turn = turn.get("status") == "completed" and not turn.get("error") and not answer
                 if (turn.get("status") == "completed" and answer is None) or turn.get("status") in ("failed", "interrupted", "cancelled"):
                     turn_failed = True
                 elif turn.get("status") == "inProgress":
@@ -452,23 +457,42 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         if (not t or t.get("held") or t.get("status") == "done" or t.get("cloudObservedPending")
                 or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
-        if held or t.get("hold") or interrupted:
-            if (not exact_answer or not record or record.get("run") != t.get("runId")
-                    or t.get("cloudSid") not in (None, "", record["session"])):
-                return False
-            answer = exact_answer
-        if answer is None and not turn_failed:
-            return False
         msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid
                     and not m.get("dropped") and not m.get("review")), None)
         if msg is not blocked_msg:
             return False
-        if interrupted:
-            if not _interrupted(t, msg):
+        if held or t.get("hold") or interrupted:
+            if (not record or record.get("run") != t.get("runId")
+                    or t.get("cloudSid") not in (None, "", record.get("session"))):
                 return False
+            answer = exact_answer
+            if (held or t.get("hold")) and not answer:
+                return False
+        if interrupted:
+            if not _interrupted(t, msg) or not record:
+                return False
+            if not answer:
+                if record.get("status") == "abandoned":
+                    t.pop("cutOff")
+                elif record.get("status") != "completed" or t.get("observedRun") == record["run"]:
+                    return False
+                elif empty_turn:
+                    # Only a fresh continuation can use this session. Keep the original receipt fenced.
+                    t.update(observedRun=record["run"], cloudSid=record["session"])
+                else:
+                    stopped = store.ts(msg.get("answeredAt"))
+                    if not stopped or time.time() - stopped < delivery.OBSERVE_SECONDS:
+                        return False
+                    from . import limits
+                    t.pop("cutOff")
+                    limits.handoff(tid, t, msg, "Check the interrupted cloud turn before continuing",
+                                   "The relay finished but its answer could not be verified", from_agent=False)
+                _clear_wait_banner(t)
+                store.save_and_push()
+                return True
             t.pop("cutOff")
             store.preserve_finished(msg)
-        elif msg.get("state") != "queued":
+        elif msg.get("state") != "queued" or (answer is None and not turn_failed):
             return False
         if answer:
             msg.update(state="answered", answer=answer, answeredAt=store.now(),

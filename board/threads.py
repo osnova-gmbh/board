@@ -122,7 +122,7 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
 def _cloud_switch_blocked(tid: str, t: Thread, queued: list[Message]) -> str:
     """A stale wait can go. A real request still needs its observer on the original session."""
     from . import cloudturns
-    why = cloudturns.reason(tid, t, str(t.get("cutOff") or ""))
+    why = cloudturns.restart_reason(tid, t, str(t.get("cutOff") or ""))
     if why:
         return why
     if any(m.get("remoteWait") for m in queued) and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t)):
