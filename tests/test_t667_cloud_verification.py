@@ -126,8 +126,10 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch, provider):
                    check=True, capture_output=True)
     folder = data / "runs" / "T667-proof"
     folder.mkdir(parents=True)
+    pushed_at = folder / "pushed-at"
     script = folder / "provider.py"
-    script.write_text(f'''import json, re, subprocess, sys
+    script.write_text(f'''import json, re, subprocess, sys, time
+from pathlib import Path
 def send(obj):
     print(json.dumps(obj), flush=True)
 def push(prompt):
@@ -138,6 +140,7 @@ def push(prompt):
     git("-c", "user.name=Evidence", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "work")
     head = git("rev-parse", "HEAD")
     git("push", "origin", head + ":refs/heads/" + branch)
+    Path({str(pushed_at)!r}).write_text(str(time.time()), encoding="utf-8")
     return "MERGE REQUEST: org/repo#12 " + head
 if sys.argv[1] == "acp":
     for line in sys.stdin:
@@ -168,6 +171,7 @@ else:
     started = time.time()
     out = subprocess.run([sys.executable, "-I", str(runner), str(plan)], env=environment, timeout=120,
                          text=True, capture_output=True)
+    ended = time.time()
     assert out.returncode == 0, (out.stdout, out.stderr)
     events = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
     head = subprocess.check_output(["git", *own.config.GIT_SAFE, "--git-dir", str(bare), "rev-parse",
@@ -182,10 +186,12 @@ else:
     assert policy.head_branch(str(repo)) == "local/unrelated"
     answers = [e.get("result") or e.get("item", {}).get("text", "") for e in events]
     assert cloudmerge.parse("\n".join(answers)) == [("org/repo", 12, head)]
-    stamp = datetime.datetime.now(datetime.UTC).isoformat()
+    # Use the actual push inside this launch, at GitHub's timestamp precision.
+    pushed = float(pushed_at.read_text(encoding="utf-8"))
+    stamp = datetime.datetime.fromtimestamp(pushed, datetime.UTC).isoformat(timespec="seconds")
     (data / "usage.jsonl").write_text(json.dumps({"ev": "start", "thread": "T667", "run": "proof",
         "where": "cloud", "engine": provider, "at": started, "cwd": str(repo), "repo": "org/repo"}) + "\n"
-        + json.dumps({"ev": "end", "run": "proof", "end": time.time(), "outcome": "answered"}))
+        + json.dumps({"ev": "end", "run": "proof", "end": ended, "outcome": "answered"}))
     activity = {"timestamp": stamp, "actor": {"login": "owner"}, "ref": "refs/heads/" + branch,
                 "after": head, "activity_type": "branch_creation"}
     policy_file = data / "policy.json"
