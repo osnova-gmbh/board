@@ -117,7 +117,9 @@ class ReviewDelivery(PolicyDecisionBoard):
 
     def test_actual_review_with_only_production_work_opens_a_durable_user_card(self):
         tid, _ = self.finish_review("VERDICT: changes-needed\n1. [high] parser.py:3 Fix: Deploy it to production now.")
-        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("needs")))
+        # reviewDone can be saved while the parent still says it is waiting for review.
+        state = self.until(self.snapshot, lambda s: s["threads"]["T5"]["status"] == "need"
+                           and "only you may approve" in s["threads"]["T5"].get("needs", ""))
         parent = state["threads"]["T5"]
         self.assertEqual(parent["status"], "need")
         self.assertIn("only you may approve", parent["needs"])
