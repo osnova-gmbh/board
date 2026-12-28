@@ -1307,7 +1307,8 @@ class SqliteBoardStore:
         try:
             with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
                 con.execute("BEGIN")
-                threads = list(con.execute("SELECT display_id, body_json FROM threads"))
+                # The row id is the thread's identity; a body written before identities were attached has none.
+                threads = list(con.execute("SELECT display_id, json_set(body_json, '$.uuid', id) FROM threads"))
                 tables = {name for name, in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 con.row_factory = sqlite3.Row
                 events = [dict(row) for row in con.execute(
