@@ -269,7 +269,7 @@ def stats(samples: list[float]) -> dict[str, float]:
 def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
     """Wall-clock ms of every request kind; the server's own CPU ms for each ("<kind>_cpu", from its Server-Timing); and,
     around each health probe, the round trip of a request that does no board work ("baseline_<when>"). Under page load
-    an additional control starts alongside the probe, so both clients see the same burst of runner contention."""
+    the probe and its concurrent control start at the same barrier, and their wall-time difference is recorded."""
     out: dict[str, Any] = {"ready_s": round(board.ready_s, 2)}
     wall: dict[str, list[float]] = {}
     cpu: dict[str, list[float]] = {}
@@ -283,10 +283,22 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
     def health_probe(sample: str, parallel_control: ThreadPoolExecutor | None = None) -> None:
         control = wall.setdefault(f"baseline_{sample}", [])
         control.extend(board.baseline_ms() for _ in range(3))
-        concurrent = parallel_control.submit(board.baseline_ms) if parallel_control else None
-        timed(f"health_{sample}", board.get("/api/health", auth=False))
-        if concurrent is not None:
-            control.append(concurrent.result())
+        if parallel_control is None:
+            timed(f"health_{sample}", board.get("/api/health", auth=False))
+        else:
+            start = threading.Barrier(2)
+
+            def paired_control() -> float:
+                start.wait()
+                return board.baseline_ms()
+
+            concurrent = parallel_control.submit(paired_control)
+            start.wait()
+            probe = board.get("/api/health", auth=False)
+            timed(f"health_{sample}", probe)
+            baseline_ms = concurrent.result()
+            control.append(baseline_ms)
+            wall.setdefault(f"health_{sample}_overhead", []).append(probe[2] - baseline_ms)
         # A burst of runner load can start after the first control requests finish.
         control.extend(board.baseline_ms() for _ in range(3))
 
