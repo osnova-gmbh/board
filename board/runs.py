@@ -112,6 +112,8 @@ def fail_start(tid, msg, why):
         if _closed_to(t, msg):
             return
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
+        from .delivery import question_waits_again
+        question_waits_again(t, msg)             # an answer to its cloud task's question that never went
         if tid == "ORCH":
             intake.settle_merged(msg)
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
@@ -713,6 +715,8 @@ def _start_run(tid, msg):
                 return
             msg.update(state="failed", answer=why, answeredAt=store.now())
             t.update(run="idle", status="need", needs=why, updated=store.now())
+            from .delivery import question_waits_again
+            question_waits_again(t, msg)         # an answer to its cloud task's question that never went
         store.save_and_push()
         return
     if not t.get("cwd"):

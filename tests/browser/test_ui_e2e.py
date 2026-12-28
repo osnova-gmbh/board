@@ -3575,6 +3575,23 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         browser.close()
 
 
+def codex_cloud_client(folder, sid):
+    """A Codex cloud client standing in for an installed one: it says it has `exec --cloud --json`, and each turn sent
+    to it (a new task or the resumed one) runs for two seconds and finishes with a short answer."""
+    client = folder / "codex-exec"
+    client.write_text(f"""#!/bin/sh
+if [ "$1" = "--help" ]; then echo '--cloud --json'; exit 0; fi
+cat >/dev/null
+echo '{{"type":"thread.started","thread_id":"{sid}"}}'
+echo '{{"type":"turn.started"}}'
+sleep 2
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"Done."}}}}'
+echo '{{"type":"turn.completed","usage":{{}}}}'
+""", encoding="utf-8")
+    client.chmod(0o755)
+    return str(client)
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width):
     # The Needs-you "accept (N)" counts exactly what its click closes: the two finished work threads, never the
@@ -3612,7 +3629,9 @@ def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width
     labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
                  "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
     OUT.mkdir(parents=True, exist_ok=True)
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    # an installed Codex cloud client stands ready (a stand-in), so the answer's run starts and comes back
+    client = codex_cloud_client(tmp_path, sid)
+    with server(tmp_path, overrides={"BOARD_CODEX_CLOUD": client}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
@@ -3686,15 +3705,16 @@ def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width
         assert sent.value.status == 200, sent.value.text()
         filed = sent.value.json()["message"]
         assert (filed["principal"], filed["text"]) == ("user", "Only src/parser.py"), filed
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             now = page.request.get("/api/state").json()
             mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == "Only src/parser.py"]
-            if "cloudPaused" not in now["threads"]["T5"] and mine and mine[0]["state"] != "queued":
+            if "cloudPaused" not in now["threads"]["T5"] and mine and mine[0]["state"] == "answered":
                 break
             time.sleep(0.2)
         assert "cloudPaused" not in now["threads"]["T5"], now["threads"]["T5"]
         assert len(mine) == 1 and mine[0]["state"] != "queued", mine
+        assert mine[0]["state"] == "answered" and mine[0].get("cloudAnswer") == "mT5", mine   # its run went and came back
         # its chat after the answer (the panel moved on when T5 left "needs you": open it again): the answer under the
         # user's name, and the question no longer waits for it
         page.goto("/")
@@ -3707,14 +3727,16 @@ def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width
         browser.close()
 
 
+@pytest.mark.parametrize("launcher", ["installed", "missing"])
 @pytest.mark.parametrize("width", [1440, 390])
-def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
+def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width, launcher):
     # The orchestrator holds T5, whose cloud task asked which file, and T6, which asked nothing. T6 alone gets the
     # hold's "continue here" and the Paused tab's "resume (1)". T5's row, card and chat say its cloud task waits for
     # the user's written answer and offer no button for it, the server refuses the hold's button and leaves T5 out of
     # a resume, and the answer typed in its chat lifts the hold and ends the pause, past the board's words an older
     # click left queued and the user's own words from before the question, which wait behind it. Neither gets a
-    # "send now" while the question waits, and nothing says the question was answered.
+    # "send now" while the question waits, and nothing says the question was answered. Where its run can't start (no
+    # Codex cloud client), the question waits for a written answer again, and a later answer is taken as the first was.
     at, ran = "2026-12-27T09:00:00Z", "2026-11-30T09:00:00Z"
     sid = "019f0000-0000-7000-8000-000000000001"
     question = f"Cloud task {sid} paused. Question: Which file should the parser fix touch?"
@@ -3735,8 +3757,8 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
         # the board's words an older "continue here" left waiting behind the question
         {"id": "qT5", "thread": "T5", "state": "queued", "principal": "board", "via": "button", "at": ran,
          "text": release},
-        # the user's own words, queued while its cloud turn ran: marked as from before the question when it came
-        {"id": "eT5", "thread": "T5", "state": "queued", "principal": "user", "at": ran, "beforeQuestion": "mT5",
+        # the user's own words, queued while its cloud turn ran, before it asked: the board marks them so as it starts
+        {"id": "eT5", "thread": "T5", "state": "queued", "principal": "user", "at": "2026-11-30T08:59:00Z",
          "text": "also bump the version"},
         {"id": "mT6", "thread": "T6", "state": "answered", "at": ran, "answeredAt": ran, "text": "carry on",
          "answer": "Export report: half done.\nDONE: the export\nLEFT: the import\nNEEDS YOU: nothing\nGOAL REACHED: no"},
@@ -3746,7 +3768,9 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
     labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
                  "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
     OUT.mkdir(parents=True, exist_ok=True)
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    # the answer's run: a Codex cloud client stands ready (a stand-in), or there is none and the run can't start
+    client = codex_cloud_client(tmp_path, sid) if launcher == "installed" else str(tmp_path / "no-codex-client")
+    with server(tmp_path, overrides={"BOARD_CODEX_CLOUD": client}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
@@ -3802,30 +3826,57 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width):
         expect(page.locator('#conv [data-qedit="eT5"]')).to_have_count(1)
         expect(page.locator("#runkey")).to_be_disabled()
         page.screenshot(path=OUT / f"held-cloud-question-chat-{width}.png")
-        # the user's written answer: filed as the user's own, it lifts the hold and ends the pause, once
-        page.locator("#msg").fill("Only src/parser.py")
-        with page.expect_response("**/api/send") as sent:
-            page.locator("#msg").press("Enter")
-        assert sent.value.status == 200, sent.value.text()
-        filed = sent.value.json()["message"]
-        assert (filed["principal"], filed["text"]) == ("user", "Only src/parser.py"), filed
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            now = page.request.get("/api/state").json()
-            t5 = now["threads"]["T5"]
-            mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == "Only src/parser.py"]
-            if "cloudPaused" not in t5 and mine and mine[0]["state"] != "queued":
-                break
-            time.sleep(0.2)
-        assert "cloudPaused" not in t5 and not t5.get("hold"), t5
-        assert len(mine) == 1 and mine[0]["state"] != "queued", mine
-        assert mine[0].get("cloudAnswer") == "mT5", mine        # it went first, as the answer to the question
+        def answer_with(text):
+            # the user's written answer, typed in its chat: filed as the user's own, then it goes on as the answer
+            page.locator("#msg").fill(text)
+            with page.expect_response("**/api/send") as sent:
+                page.locator("#msg").press("Enter")
+            assert sent.value.status == 200, sent.value.text()
+            filed = sent.value.json()["message"]
+            assert (filed["principal"], filed["text"]) == ("user", text), filed
+            deadline, behind = time.monotonic() + 30, None
+            while time.monotonic() < deadline:
+                now = page.request.get("/api/state").json()
+                mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == text]
+                if mine and mine[0]["state"] != "queued" and behind is None:
+                    # the moment it left the queue, first: what waited from before the question was still there
+                    behind = {m["id"]: m["state"] for m in now["messages"] if m["id"] in ("qT5", "eT5")}
+                if mine and mine[0]["state"] in ("answered", "failed"):
+                    break
+                time.sleep(0.2)
+            assert behind == {"qT5": "queued", "eT5": "queued"}, behind
+            assert len(mine) == 1, mine
+            return now["threads"]["T5"], mine[0]
+
+        t5, mine = answer_with("Only src/parser.py")
+        assert not t5.get("hold"), t5                       # the user's own words lift the hold
+        if launcher == "installed":
+            # its run went and came back: the pause is over, and it went first, as the answer to the question
+            assert mine["state"] == "answered" and "cloudPaused" not in t5, (t5, mine)
+            assert mine.get("cloudAnswer") == "mT5", mine
+        else:
+            # no client to run it: the answer never reached the cloud task, so its question waits for a written answer
+            # again, and what was written before it still waits behind that answer
+            assert mine["state"] == "failed" and mine["answer"].startswith("the run couldn't start"), mine
+            assert t5.get("cloudPaused") == "mT5" and "cloudAnswer" not in mine, (t5, mine)
+            page.goto("/")
+            page.goto("/#T5")
+            expect(page.locator("#conv")).to_contain_text("write your answer below: only that goes on.")
+            expect(page.locator("#conv [data-qnow]")).to_have_count(0)
+            # and the note under the answer that couldn't start points to the written answer, not to a continue
+            expect(page.locator("#conv")).to_contain_text("its cloud task still waits for your written answer: write it below.")
+            expect(page.locator("#conv")).not_to_contain_text("pick continue below")
+            page.screenshot(path=OUT / f"held-cloud-question-not-started-{width}.png", full_page=True)
+            # a later written answer is taken as the answer again, past what waited, and fails here as the first did
+            t5, again = answer_with("Only src/parser.py, please")
+            assert again["state"] == "failed" and t5.get("cloudPaused") == "mT5", (t5, again)
         page.goto("/")
         page.goto("/#T5")
         answer = page.locator("#conv .message").filter(has_text="Only src/parser.py")
         expect(answer.first).to_be_visible()
         expect(answer.first.locator(".who")).to_contain_text("you")
-        page.screenshot(path=OUT / f"held-cloud-question-answered-{width}.png", full_page=True)
+        page.screenshot(path=OUT / (f"held-cloud-question-answered-{width}.png" if launcher == "installed"
+                                    else f"held-cloud-question-answered-again-{width}.png"), full_page=True)
         browser.close()
 
 

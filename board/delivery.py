@@ -20,6 +20,14 @@ def answers_question(t, m):
     return owner(m) and not (paused and m.get("beforeQuestion") == paused)
 
 
+def question_waits_again(t, m):
+    """Under the lock: the user's answer to its cloud task's question (cloudAnswer: it ended the pause) failed before
+    it went, so the question waits for their written answer again, and what waited from before it stays behind it."""
+    asked = m.pop("cloudAnswer", None)
+    if asked and not t.get("cloudPaused"):
+        t["cloudPaused"] = asked
+
+
 def mark_before_question(tid, question_id):
     """Under the lock, as the thread's cloud task asks question_id: what waits in its queue was written before it."""
     for o in store.state["messages"]:

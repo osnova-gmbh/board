@@ -371,6 +371,24 @@ sys.exit(1)
             self.assertEqual((reply["message"]["principal"], reply["message"]["state"], reply["message"]["text"]),
                              ("unknown", "queued", unnamed))
             self.assertEqual(self.thread.get("cloudPaused"), "original")
+            # words of the user's written after the question answer it, also as they wait in the queue (a start held
+            # back): the chat offers "send now" for them alone, and the click starts them as the answer
+            late = {"id": "late", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+                    "at": store.now()}
+            store.state["messages"].append(late)
+            both = drawn(self.thread)
+            self.assertIn('data-qnow="late"', both["chat"])
+            self.assertNotIn(f'data-qnow="{reply["message"]["id"]}"', both["chat"])
+            runs.start_run = start_without_launch
+            try:
+                refused = req("/api/send-now", {"id": reply["message"]["id"]})
+                code, now = req("/api/send-now", {"id": "late"})
+            finally:
+                runs.start_run = real_start
+            self.assertEqual(refused[0], 409, refused)
+            self.assertEqual((code, now.get("ok"), started[-1]), (200, True, "src/app.py"), now)
+            self.assertNotIn("cloudPaused", self.thread)
+            self.assertEqual(late.get("cloudAnswer"), "original")
         finally:
             srv.shutdown()
             srv.server_close()
@@ -497,8 +515,9 @@ sys.exit(1)
                          "principal": "user", "at": store.now(), "beforeQuestion": "original"}
                 left = {"id": "left", "thread": self.tid, "state": "queued", "text": holds.RELEASE_TEXT,
                         "principal": "board", "via": "button", "at": store.now()}
-                store.state["messages"] += [early, left]
+                store.state["messages"] += [left, early]
                 web._after_send(self.tid, left)
+                self.assertNotIn((self.tid, "also bump the version"), started)
                 self.assertEqual((self.thread.get("cloudPaused"), early["state"], left["state"]),
                                  ("original", "queued", "queued"))
                 # while the question waits its chat says nothing answered it and draws "send now" for neither, and the
@@ -633,6 +652,73 @@ sys.exit(1)
         self.assertTrue(delivery.answers_question(self.thread, same))
         with store.lock:
             self.assertEqual(delivery.mark_before_questions_at_start(), [])
+
+    def test_an_answer_that_could_not_start_leaves_the_question_waiting(self):
+        # the user's answer fails where a start fails before any launch (the engine's cap is reached; the thread has
+        # no working folder): it never reached the cloud task, so its question waits for a written answer again, and
+        # what was written before it still waits behind that answer, whatever starts the queue. The user's next
+        # written answer then goes on, first
+        from unittest import mock
+        from board import holds, web
+        self.launch({"type": "input_required", "question": "Which file?"})
+        early = {"id": "early", "thread": self.tid, "state": "queued", "text": "also bump the version",
+                 "principal": "user", "at": store.now()}
+        left = {"id": "left", "thread": self.tid, "state": "queued", "text": holds.RELEASE_TEXT,
+                "principal": "board", "via": "button", "at": store.now()}
+        store.state["messages"] += [early, left]
+        store.procs[self.tid] = self.process
+        runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual((self.thread.get("cloudPaused"), early.get("beforeQuestion"), left.get("beforeQuestion")),
+                         ("original", "original", "original"))
+        cwd = self.thread["cwd"]
+        failures = {"cap": ("codex has reached its cap of runs", cwd, "codex has reached its cap of runs"),
+                    "folder": ("", "", "the run couldn't start: the thread has no working folder")}
+        try:
+            for name, (cap, folder, said) in failures.items():
+                with self.subTest(name):
+                    answer = {"id": "answer-" + name, "thread": self.tid, "state": "queued", "text": "src/app.py",
+                              "principal": "user", "at": store.now()}
+                    store.state["messages"].append(answer)
+                    self.thread["cwd"] = folder
+                    try:
+                        with mock.patch.object(runs.continuity, "over_cap", return_value=cap), \
+                                mock.patch.object(store, "background", False):
+                            web._after_send(self.tid, answer)       # the board's own start, up to the failure
+                    finally:
+                        self.thread["cwd"] = cwd
+                    self.assertEqual((answer["state"], answer.get("answer")), ("failed", said))
+                    self.assertEqual(self.thread.get("cloudPaused"), "original")
+                    self.assertNotIn("cloudAnswer", answer)
+                    orch = {"id": "orch-" + name, "thread": self.tid, "state": "queued", "text": "Orchestrator: go on.",
+                            "principal": "orchestrator", "by_orch": True, "from_orch": True, "at": store.now()}
+                    store.state["messages"].append(orch)
+                    quiet.RESTARTING.set()          # the board's own restart flag: a start stops before any launch
+                    try:
+                        for m in (early, left):     # as the queue's sweep would start them
+                            runs.start_run(self.tid, m)
+                        with mock.patch.object(store, "background", False):
+                            web._after_send(self.tid, orch)          # a later send that is not the user's answer
+                    finally:
+                        quiet.RESTARTING.clear()
+                    self.assertEqual((early["state"], left["state"], orch["state"], self.thread.get("cloudPaused")),
+                                     ("queued", "queued", "queued", "original"))
+            again = {"id": "again", "thread": self.tid, "state": "queued", "text": "src/app.py, please",
+                     "principal": "user", "at": store.now()}
+            store.state["messages"].append(again)
+            quiet.RESTARTING.set()
+            try:
+                with mock.patch.object(store, "background", False):
+                    web._after_send(self.tid, again)
+            finally:
+                quiet.RESTARTING.clear()
+            self.assertNotIn("cloudPaused", self.thread)
+            self.assertEqual(again.get("cloudAnswer"), "original")
+            queued = [m for m in store.state["messages"] if m["thread"] == self.tid and m["state"] == "queued"]
+            self.assertIs(delivery.next_message(queued), again)
+            self.assertEqual((early["state"], left["state"]), ("queued", "queued"))
+        finally:
+            self.thread["cwd"] = cwd
+            store.state["messages"][:] = [self.msg]
 
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}
