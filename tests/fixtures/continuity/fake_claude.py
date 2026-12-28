@@ -448,7 +448,9 @@ def trigger_answer(c, inp, direct=False):
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
-            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
+            ready_file = (c.get("create_ready_files") or {}).get(body.get("name"))
+            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]],
+                                  **({"ready_file": ready_file} if ready_file else {})})
         return 200, json.dumps({"trigger": {"id": trig}}), None
     if action == "list":
         # the account's triggers: the ones made here (switched off by "update"), then the control's "account": other
@@ -488,7 +490,10 @@ def trigger_answer(c, inp, direct=False):
                 return 200, json.dumps({"next_cursor": None}), body
             finally:
                 conn.close()
-        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
+        session = load_session(c, inp.get("session_id"))
+        if (ready_file := session.get("ready_file")) and not pathlib.Path(ready_file).exists():
+            return 200, json.dumps({"next_cursor": None}), ""
+        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in session.get("events", [])
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
     return 400, json.dumps({"error": f"unknown action {action}"}), None
