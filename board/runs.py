@@ -160,7 +160,9 @@ def launch(tid, msg, args, cwd, prompt=None):
             t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
             t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
             t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
-            t.pop("parked", None)                # it runs again: no longer waiting
+            if not quota.keeps_park(t, msg):
+                t.pop("parked", None)            # it runs again: no longer waiting (a woken thread's push turn
+                                                 # keeps it: its parked message waits for that push)
             msg.pop("providerAt", None)
             msg.update(state="running", startedAt=store.now(), live="",
                        answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
@@ -555,6 +557,13 @@ def is_current(tid, pid, run_id) -> bool:
     return held is not None and getattr(held, "pid", None) == pid
 
 
+def cloud_next(tid, t, queued):
+    """The queued message a cloud thread's next turn sends to its session: the hand-over push its other messages wait
+    for (quota.push_first), else the user's own, else one the board sends now, else the oldest. Call with the lock."""
+    from . import delivery
+    return quota.push_first(tid, t, queued) or delivery.next_message(queued)
+
+
 def start_run(tid, msg):
     """Start msg as the thread's next run: one run per thread, always. Every caller checks "busy" and then starts,
     but between the two the lock is let go (a save, the orchestrator's notes), and on 13 Dec three callers started
@@ -626,7 +635,7 @@ def stale_continue(tid, msg):
 
 
 def _start_run(tid, msg):
-    from . import cloudturns, delivery
+    from . import cloudturns
     with store.lock:
         t = store.state["threads"][tid]
         if _cloud_observation_wait(t):
@@ -650,7 +659,7 @@ def _start_run(tid, msg):
         if t.get("cloud") and msg.get("state") == "queued" and not msg.get("review"):
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
                       and not _closed_to(t, m)]
-            msg = delivery.next_message(queued) or msg
+            msg = cloud_next(tid, t, queued) or msg
             if any(m.get("remoteWait") for m in queued):
                 return
         t_snap = dict(t)
@@ -669,6 +678,8 @@ def _start_run(tid, msg):
                 t.pop("limit", None)
         store.save_and_push()
         return
+    if quota.hold_for_reset(tid, msg):
+        return                                   # every build subscription is spent: it waits for a reset (pool_cycling)
     held, first = engine_known_out(tid, msg)
     if held:
         return
@@ -841,7 +852,9 @@ def _start_run(tid, msg):
             t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
             t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
             t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
-            t.pop("parked", None)                # it runs again: no longer waiting
+            if not quota.keeps_park(t, msg):
+                t.pop("parked", None)            # it runs again: no longer waiting (a woken thread's push turn
+                                                 # keeps it: its parked message waits for that push)
             t.pop("stopping", None)
             if not msg.get("review"):
                 if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
@@ -1923,8 +1936,8 @@ def _read_run(
             and not (expected and not all(turn.verified(name) for name in expected))
         )
         need_cloud_probe = not clean_answer
-        if not need_cloud_probe and (quota.level(src_cloud_snap) == "red" or t_snap.get("redHandover")):
-            need_cloud_probe = True          # a Red cloud thread hands over at this turn boundary (quota.red_handover)
+        if not need_cloud_probe and (quota.leave_why(tid, t_snap, src_cloud_snap) or t_snap.get("redHandover")):
+            need_cloud_probe = True          # a Red or reserved cloud thread hands over at this turn boundary (quota.red_handover)
     if is_cloud_thread and not paused and msg.get("review") and final:
         final = reviews.restore_cloud_review(final)
     review_error = bool(msg.get("review") and (errored or (
@@ -2187,7 +2200,9 @@ def _read_run(
             # decision engine after it checked the thread's original task (the user, 3 Dec: agents judged themselves done)
             t["claimsDone"] = (summ.get("goal_reached") or "").lower().startswith("yes")
             t["complete"] = False
-        t.pop("parked", None)                # every finished run is judged fresh
+        if not quota.keeps_park(t, msg):
+            t.pop("parked", None)            # every finished run is judged fresh (a woken thread's push turn keeps
+                                             # it: its parked message waits for that push)
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         closed = t.get("status") == "done"
         if current and not closed:
@@ -2545,7 +2560,7 @@ def stop_run(tid, by="user"):
         p = store.procs.get(tid)
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
         if m:
-            m["state"] = "stopped"
+            m["state"], m["stoppedBy"] = "stopped", by    # (stopped on purpose, unlike a turn a restart cut off)
         t = store.state["threads"].get(tid) or {}
         rhand = None
         if not p and not m and t.get("kind") == "review" and not t.get("reviewDone"):
@@ -2825,10 +2840,11 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
-                or t.get("cloudPaused"):
+                or t.get("cloudPaused") or quota.sweep_leaves(tid, t):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
-                                             # observer or the user
+                                             # observer or the user; work parked for a quota reset by its wake, held
+                                             # or not (its hand-over push turn, once queued, starts from here)
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
@@ -2873,7 +2889,8 @@ def _sweep_waits(tid: str) -> bool:
     """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
     t = store.state["threads"].get(tid) or {}
     return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
-                or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t) or t.get("status") == "done")
+                or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t)
+                or t.get("status") == "done" or quota.sweep_leaves(tid, t))
 
 
 def sweep_queue() -> list[str]:

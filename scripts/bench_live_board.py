@@ -268,7 +268,7 @@ def stats(samples: list[float]) -> dict[str, float]:
 
 def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
     """Wall-clock ms of every request kind; the server's own CPU ms for each ("<kind>_cpu", from its Server-Timing); and,
-    three before each health probe, the same moment's round trip of a request that does no board work
+    three on either side of each health probe, the same moment's round trip of a request that does no board work
     ("baseline_<when>"): what the machine itself adds."""
     out: dict[str, Any] = {"ready_s": round(board.ready_s, 2)}
     wall: dict[str, list[float]] = {}
@@ -280,8 +280,12 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
             cpu.setdefault(key, []).append(own)
         return got[1]
 
-    def baseline(key: str) -> None:
-        wall.setdefault(key, []).extend(board.baseline_ms() for _ in range(3))
+    def health_probe(sample: str) -> None:
+        control = wall.setdefault(f"baseline_{sample}", [])
+        control.extend(board.baseline_ms() for _ in range(3))
+        timed(f"health_{sample}", board.get("/api/health", auth=False))
+        # A burst of runner load can start after the first control requests finish.
+        control.extend(board.baseline_ms() for _ in range(3))
 
     for _ in range(rounds):
         timed("login", board.get("/login", auth=False))
@@ -291,12 +295,10 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
         for _ in range(3):
             timed(name, board.get("/static/" + name))
     for _ in range(max(rounds * 3, 30)):
-        baseline("baseline_idle")
-        timed("health_idle", board.get("/api/health", auth=False))
+        health_probe("idle")
     for _ in range(3):                    # a probe every few seconds: past any short cache
         time.sleep(5.5)
-        baseline("baseline_spaced")
-        timed("health_spaced", board.get("/api/health", auth=False))
+        health_probe("spaced")
     sizes = {}
     for key, path in (("state", "/api/state"), ("state_lazy", "/api/state?lazy=1")):
         for _ in range(rounds):
@@ -319,8 +321,7 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
         try:
             time.sleep(0.2)
             for _ in range(30):
-                baseline("baseline_under_load")
-                timed("health_under_load", board.get("/api/health", auth=False))
+                health_probe("under_load")
         finally:
             stop.set()
         for worker in workers:

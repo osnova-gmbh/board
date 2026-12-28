@@ -31,7 +31,16 @@ class MergePermissionsHTTP(MergeGitCase):
         self.hold = threading.Event()
         self.entered = threading.Event()
         self.release = threading.Event()
+        self.decide = importlib.import_module("board.steps").decide
+        self.addCleanup(self.join_decisions)
         self.addCleanup(self.release.set)
+
+    def join_decisions(self):
+        # BoardCase imports a fresh board for each test, so this target identifies only our workers.
+        for worker in threading.enumerate():
+            if getattr(worker, "_target", None) is self.decide:
+                worker.join(timeout=10)
+                self.assertFalse(worker.is_alive(), "permission decision still writing to the test board")
 
     def github(self, args, cwd, timeout):
         def probe():
@@ -149,9 +158,11 @@ class MergePermissionsHTTP(MergeGitCase):
     def test_unavailable_remote_result_is_not_requeried_under_the_store_lock(self):
         self.unavailable = True
         self.ask(self.question())
+        # A successful HTTP response acknowledges submission. The worker can still write to SQLite afterward.
+        self.join_decisions()
         self.assertEqual(len(self.remote), 1)
         self.assertEqual(self.lock_free, [True])
-        self.assertNotEqual(self.persisted()[0]["state"], "allowed")
+        self.assertIn(self.persisted()[0]["state"], ("denied", "waiting"))
 
     def test_verified_hook_process_and_http_route_refuse_actual_overlap(self):
         root = Path(__file__).resolve().parents[1]
