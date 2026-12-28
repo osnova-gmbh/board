@@ -1,4 +1,5 @@
 """Closed rows stay Done and consistent across a real Board restart; open work keeps its own tab."""
+import http.client
 import json
 import time
 from typing import ClassVar
@@ -94,9 +95,24 @@ class ClosedRows(FullBoard):
     def test_closed_idle_rows_hold_and_permission_stay_put_across_restart(self):
         self.settle()
         self.check_closed_and_open_rows()
-        before = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+
+        def instance():
+            conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+            try:
+                conn.request('GET', '/api/health')
+                with conn.getresponse() as response:
+                    if response.status == 503:
+                        return None
+                    self.assertEqual(response.status, 200)
+                    return json.load(response)['instance']
+            finally:
+                conn.close()
+
+        # Health identifies the serving instance. A socket-table lookup can
+        # still show the old process while Windows tears down its connections.
+        before = self.until(instance, bool)
         self.request('/api/restart', {})
-        self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != before)
+        self.until(instance, lambda current: bool(current) and current != before)
         self.until(lambda: self.tabs(), lambda tabs: tabs['D2'] == 'done')
         time.sleep(3)
         self.check_closed_and_open_rows()
@@ -107,7 +123,9 @@ class ClosedRows(FullBoard):
         self.addCleanup(self.request, '/api/stop', {'thread': 'D2'})
         tabs = self.until(self.tabs, lambda t: t['D2'] == 'working')
         self.assertEqual(tabs['T5'], 'done')
-        by_id = {m['id']: m for m in self.snapshot()['messages']}
+        # The live tab can change before the background writer commits the stop.
+        by_id = self.until(lambda: {m['id']: m for m in self.snapshot()['messages']},
+                           lambda messages: messages['old2']['state'] != 'queued')
         self.assertEqual(by_id['old2']['state'], 'stopped')
         self.assertFalse(by_id['old2'].get('startedAt'))
         self.until(lambda: (self.tabs(), self.counts()), lambda pair: pair[1]['working'] == sum(1 for v in pair[0].values() if v == 'working'))

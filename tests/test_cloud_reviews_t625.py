@@ -182,7 +182,9 @@ def test_gemini_review_args(tmp_path: Path, isolated_board: Path, monkeypatch: p
     assert (gate_dir / '.agents' / 'hooks.json').is_file()
     assert '--settings' in argv
     settings = json.loads(argv[argv.index('--settings') + 1])
-    assert settings == {'permissions': {'allow': [], 'deny': []}, 'trustedWorkspaces': [str(repo)]}
+    assert settings == {'permissions': {'allow': [], 'deny': ['write_file(*)', 'write(*)', 'edit(*)']},
+                        'trustedWorkspaces': [str(repo)]}
+    assert '--disable-slash-commands' not in argv          # agy ignores --mode plan beside it
 
 
 @pytest.mark.parametrize('path,ui', [('static/board.js', True), ('tests/browser/test_ui.py', True),

@@ -9,8 +9,8 @@ What is measured is the board's own work, never a busy machine's wall-clock time
 round trip, so a fixed wall-clock limit failed there without any change in the board.
 
 - /api/health has a 50 ms CPU budget and may add at most 50 ms to the median round trip of a request the same server
-  refuses at its first check, measured before each probe. The Git shim checks that stale snapshots refresh in the
-  background.
+  refuses at its first check. Under load we measure the median difference within pairs started together and bound the
+  CPU tail. The Git shim checks that stale snapshots refresh in the background.
 - /api/state, the first live-update frame (first paint), the page and a send: the server's own CPU time for each (its
   Server-Timing, the thread that answered) under 500 ms, at most 1 s for any one.
 - Counted: health reads git status only in its background refreshes, and the page's files are read from git
@@ -153,9 +153,10 @@ class LiveRequestPathAtScale(unittest.TestCase):
 
     def test_health_stays_fast_while_the_page_state_is_built_in_parallel(self) -> None:
         r, base = self.result["health_under_load"], self.result["baseline_under_load"]
-        self.assertLess(r["median"], base["median"] + HEALTH_MS, (r, base))
-        self.assertLess(r["p95"], base["max"] + HEALTH_MS, (r, base))
-        # A descheduled client or worker can inflate an individual round trip independently of Board work.
+        paired = self.result["health_under_load_overhead"]
+        self.assertEqual(paired["n"], r["n"])
+        self.assertLess(paired["median"], HEALTH_MS, (paired, r, base))
+        # A descheduled client or worker can inflate the wall-time tail independently of the server's own work.
         own = self.result["health_under_load_cpu"]
         self.assertEqual(own["n"], r["n"])
         self.assertLess(own["p95"], HEALTH_MS, (own, r, base))

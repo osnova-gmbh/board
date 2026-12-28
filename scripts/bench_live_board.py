@@ -268,8 +268,8 @@ def stats(samples: list[float]) -> dict[str, float]:
 
 def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
     """Wall-clock ms of every request kind; the server's own CPU ms for each ("<kind>_cpu", from its Server-Timing); and,
-    three on either side of each health probe, the same moment's round trip of a request that does no board work
-    ("baseline_<when>"): what the machine itself adds."""
+    around each health probe, the round trip of a request that does no board work ("baseline_<when>"). Under page load
+    the probe and its concurrent control start at the same barrier, and their wall-time difference is recorded."""
     out: dict[str, Any] = {"ready_s": round(board.ready_s, 2)}
     wall: dict[str, list[float]] = {}
     cpu: dict[str, list[float]] = {}
@@ -280,10 +280,25 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
             cpu.setdefault(key, []).append(own)
         return got[1]
 
-    def health_probe(sample: str) -> None:
+    def health_probe(sample: str, parallel_control: ThreadPoolExecutor | None = None) -> None:
         control = wall.setdefault(f"baseline_{sample}", [])
         control.extend(board.baseline_ms() for _ in range(3))
-        timed(f"health_{sample}", board.get("/api/health", auth=False))
+        if parallel_control is None:
+            timed(f"health_{sample}", board.get("/api/health", auth=False))
+        else:
+            start = threading.Barrier(2)
+
+            def paired_control() -> float:
+                start.wait()
+                return board.baseline_ms()
+
+            concurrent = parallel_control.submit(paired_control)
+            start.wait()
+            probe = board.get("/api/health", auth=False)
+            timed(f"health_{sample}", probe)
+            baseline_ms = concurrent.result()
+            control.append(baseline_ms)
+            wall.setdefault(f"health_{sample}_overhead", []).append(probe[2] - baseline_ms)
         # A burst of runner load can start after the first control requests finish.
         control.extend(board.baseline_ms() for _ in range(3))
 
@@ -316,12 +331,12 @@ def measure(board: Board, rounds: int = 10) -> dict[str, Any]:
         while not stop.is_set():
             board.get("/api/state")
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool, ThreadPoolExecutor(max_workers=1) as control_pool:
         workers = [pool.submit(load) for _ in range(2)]
         try:
             time.sleep(0.2)
             for _ in range(30):
-                health_probe("under_load")
+                health_probe("under_load", control_pool)
         finally:
             stop.set()
         for worker in workers:

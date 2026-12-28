@@ -154,7 +154,9 @@ def test_without_a_helper_a_run_makes_its_calls_the_old_way(stage):
 
 
 def test_a_run_started_a_moment_before_its_helper_waits_for_it(stage):
-    p = stage.run()                                          # as the first cloud run of a board that just started
+    # Allow for interpreter startup on a loaded runner. The helper is still
+    # started after the run, which must make every call through it.
+    p = stage.run(env={"BOARD_CLOUD_HELPER_WAIT_S": "30"})
     time.sleep(2)
     stage.helper()
     seen = events(p)

@@ -76,10 +76,21 @@ finally:
         probe.close()
     if ready.exists():
         import shutil
-        shutil.rmtree(json.loads(ready.read_text())['data'])
+        data=json.loads(ready.read_text())['data']
+        deadline=time.monotonic()+10
+        while True:
+            try:
+                shutil.rmtree(data)
+                break
+            except PermissionError as exc:
+                # The process handles already signalled. Wait for Windows to
+                # finish releasing inherited log handles, with a firm deadline.
+                if getattr(exc,'winerror',None) not in (32,33) or time.monotonic()>=deadline:
+                    raise
+                time.sleep(.05)
 print('owner death reaped the complete actual fixture tree')
 '''
     result = subprocess.run([sys.executable, '-B', '-I', '-c', observer, str(ROOT), str(tmp_path)],
-                            env=os.environ.copy(), capture_output=True, text=True, encoding='utf-8', timeout=45)
+                            env=os.environ.copy(), capture_output=True, text=True, encoding='utf-8', timeout=55)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'reaped the complete actual fixture tree' in result.stdout

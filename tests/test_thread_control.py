@@ -185,12 +185,14 @@ class StandInCloud(unittest.TestCase):
     def report(self):
         return self.control_call({"op": "report"})["report"]
 
-    def settle(self, want, timeout=240):
+    def settle(self, want, timeout=240, *, cloud_started=False):
         """Wait until the report's counts are `want` (and stay so for a few seconds); the last report."""
         deadline, stable_since, rep = time.time() + timeout, None, None
         while time.time() < deadline:
             rep = self.report()
-            if all(rep["counts"][k] == v for k, v in want.items()):
+            if all(rep["counts"][k] == v for k, v in want.items()) and (not cloud_started or all(
+                self.task_turns(row["thread"]) for row in rep["threads"] if row["state"] == "running"
+            )):
                 stable_since = stable_since or time.time()
                 if time.time() - stable_since >= 4:
                     return rep
@@ -229,11 +231,16 @@ class StandInCloud(unittest.TestCase):
         return made
 
     def test_thirty_starts_a_cap_of_ten_a_group_stop_and_a_restart_leave_each_thread_in_one_state_with_one_turn(self):
+        stops_ready = self.dir / "stops-ready"
+        self.addCleanup(stops_ready.touch)
+        self.ctl.write_text(json.dumps({"dir": str(self.fake), "max_working": CAP, "stop_release_file": str(stops_ready)}),
+                            encoding="utf-8")
         self.start_board()
         got = self.control_call({"op": "start", "threads": self.ids, "text": TASK})
         self.assertEqual(set(got["threads"].values()) - {"started", "queued"}, set(), got["threads"])
         # the cloud takes ten; the other twenty wait in the launch queue, nobody re-tunes anything
-        rep = self.settle({"running": CAP, "queued": 30 - CAP, "held": 0})
+        # A local watcher can be marked running before its task has reached the cloud.
+        rep = self.settle({"running": CAP, "queued": 30 - CAP, "held": 0}, cloud_started=True)
         self.assertTrue(rep["launch"]["held"], rep["launch"])
         again = self.control_call({"op": "start", "threads": self.ids, "text": TASK})
         self.assertEqual(set(again["threads"].values()), {"running"}, "a second start sends no second turn")
@@ -241,10 +248,15 @@ class StandInCloud(unittest.TestCase):
         # one call stops the batch: its ten threads are held, their freed sessions go to queued launches
         batch = self.ids[::3]                    # started early and late: some run, some wait in the launch queue
         self.assertEqual({r["state"] for r in rep["threads"] if r["thread"] in batch}, {"running", "queued"})
-        stopped = self.control_call({"op": "stop", "batch": "B1", "why": "stopped: the brief was wrong"})
+        # The provider acknowledges stops after the whole group has been held.
+        # This keeps freed slots from starting a launch that the same call is stopping.
+        try:
+            stopped = self.control_call({"op": "stop", "batch": "B1", "why": "stopped: the brief was wrong"})
+        finally:
+            stops_ready.touch()
         self.assertEqual(sorted(stopped["threads"]), batch)
         self.assertTrue(set(stopped["threads"].values()) <= {"stopped", "held"})
-        rep = self.settle({"running": CAP, "queued": 10, "held": 10})
+        rep = self.settle({"running": CAP, "queued": 10, "held": 10}, cloud_started=True)
         held = sorted(r["thread"] for r in rep["threads"] if r["state"] == "held")
         self.assertEqual(held, batch)
         twice = self.control_call({"op": "stop", "batch": "B1", "why": "stopped: the brief was wrong"})

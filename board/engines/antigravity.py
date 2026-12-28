@@ -49,8 +49,13 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     agy = config.agy_command()
     if not agy:
         raise RuntimeError("agy (the Antigravity CLI) was not found: install it, or set BOARD_AGY to agy.exe")
-    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
-            "--add-dir", gate(tid, run_id)]
+    read_only = agents.read_only(t)
+    # --disable-slash-commands keeps a message that starts with /name text, never an agy command. agy ignores
+    # --mode plan while it is set ("warning: --mode plan has no effect while slash command expansion is disabled.",
+    # 26-27 Dec: every Antigravity review ran with plan mode off), so a read-only run leaves it out: plan mode wins,
+    # and the runner keeps a leading "/" of a message text (steer_runner.AgyAdapter)
+    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
+            *([] if read_only else ["--disable-slash-commands"]), "--add-dir", gate(tid, run_id)]
     if t.get("agy_sid"):
         args += ["--conversation", t["agy_sid"]]
     model = config.agy_model(t)
@@ -62,8 +67,9 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     cwd = str(t.get("cwd") or "").strip()
     allow: list[str] = []
     deny: list[str] = []
-    if agents.read_only(t):
+    if read_only:
         args += ["--mode", "plan"]                         # it only reads and plans
+        deny += list(READ_ONLY_DENY_ACTIONS)               # and, should plan mode ever be off again, still writes nothing
     else:
         dirs = git_dirs(cwd)
         if dirs:
@@ -99,6 +105,7 @@ GIT_READ_DENY_PARTS = ("config", "config.worktree")          # may hold embedded
 # Valid agy permission action(target) rules (agy 1.6.x ignores bare names like "read_file" or "*").
 # Keep legacy write(*)/edit(*) alongside write_file(*) so writes, edits, commands, URLs and MCP tools stay denied.
 DECIDER_DENY_ACTIONS = ("command(*)", "write_file(*)", "write(*)", "edit(*)", "read_url(*)", "execute_url(*)", "mcp(*)")
+READ_ONLY_DENY_ACTIONS = ("write_file(*)", "write(*)", "edit(*)")   # a read-only run (a review, plan mode): no file writes
 PROMPT_ONLY_DENY_ACTIONS = ("read_file(*)", *DECIDER_DENY_ACTIONS)
 
 

@@ -330,7 +330,7 @@ class FolderTrustAutomationTests(unittest.TestCase):
         self.assertIn("--settings", argv)
         cfg = json.loads(argv[argv.index("--settings") + 1])
         self.assertEqual(cfg["trustedWorkspaces"], [str(cwd)])
-        self.assertEqual(cfg["permissions"], {"allow": [], "deny": []})
+        self.assertEqual(cfg["permissions"], {"allow": [], "deny": list(antigravity.READ_ONLY_DENY_ACTIONS)})
 
     def test_antigravity_cloud_bootstrap_passes_session_trust_and_still_refuses_interactive_prompt(self) -> None:
         cwd = TMP / "agy-cloud-dir"

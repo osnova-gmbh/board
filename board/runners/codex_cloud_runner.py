@@ -25,6 +25,9 @@ from board.engines.base import json_line, kill_child_tree
 from board import cloudturns, fence
 
 PROVIDER = "codex"
+# Codex Cloud keeps a turn open, sending nothing more, while its agent waits for the user's answer to a question it
+# asked (request_user_input_async): `exec --json` shows only the question as the turn's final answer, and no turn end.
+ANSWER_WAIT_S = float(os.environ.get("BOARD_CODEX_CLOUD_ANSWER_WAIT_S") or 90)
 
 
 def emit(event: dict[str, Any]) -> None:
@@ -166,8 +169,31 @@ def _interaction(event: dict[str, Any], session: str, turn: str) -> str | None:
         question = " ".join(q["question"] for q in questions if isinstance(q, dict) and isinstance(q.get("question"), str))
     if not isinstance(question, str):
         return ""
-    text = fence.clean(question[:2000], fence.new_marker())
+    return _question(question)
+
+
+def _question(text: str) -> str:
+    text = fence.clean(text[:2000], fence.new_marker())
     return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:500]
+
+
+def _final_answer(event: dict[str, Any]) -> str | None:
+    """The text of the agent's final answer in this event, else None."""
+    item = event.get("item")
+    if (event.get("type") != "item.completed" or not isinstance(item, dict) or item.get("type") != "agent_message"
+            or item.get("phase") != "final_answer" or not isinstance(item.get("text"), str)):
+        return None
+    return _question(item["text"])
+
+
+def _waiting(child: subprocess.Popen[str], cfg: dict[str, Any], question: str, resumed: bool) -> tuple[bool, bool]:
+    # A resumed session that already waits before this run's turn went out never got this message:
+    # it is refused like an active turn, not retired as delivered.
+    cfg["interaction" if cfg["turn_submitted"] or not resumed else "interaction_unsent"] = question
+    # No interrupt: SIGINT could cancel the remote turn the user is asked to answer.
+    kill_child_tree(child)
+    child.wait(timeout=5)
+    return False, False
 
 
 def _pause(request: pathlib.Path | None, cfg: dict[str, Any], session: str, question: str) -> int:
@@ -209,33 +235,40 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     cfg["native_event"] = False
     cfg["turn_submitted"] = False
     cfg["reported_errors"] = []
+    answer: str | None = None            # the current turn's final answer, while no turn end has followed it
+    heard = time.monotonic()
     while True:
         if pathlib.Path(cfg["stop_file"]).exists():
             _interrupt(child)
             emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
             return True, False
+        unanswered = answer is not None and not ended and not reported_error and bool(cfg["native_session"])
         try:
             raw = lines.get(timeout=0.25)
         except queue.Empty:
-            continue                     # a living watcher is not proof that the remote agent is making progress
+            # A living watcher is not proof that the remote agent is making progress. A final answer that no turn
+            # end follows is the remote agent waiting for the user's answer.
+            if unanswered and time.monotonic() - heard >= ANSWER_WAIT_S:
+                return _waiting(child, cfg, answer or "", resumed)
+            continue
         if raw is None:
+            if unanswered:               # the stream closed after the question, the turn still open
+                return _waiting(child, cfg, answer or "", resumed)
             return ended, reported_error
+        heard = time.monotonic()
         event = event_of(raw, stream_cfg)
         if event:
             cfg["native_event"] = True
             etype = event.get("type")
             if etype == "turn.started":
                 turn = str(event.get("turn_id") or event.get("turnId") or event.get("id") or turn)
+                answer = None
+            elif str(etype).startswith("item."):
+                answer = _final_answer(event)
             if not ended and not reported_error and cfg["native_session"]:
                 question = _interaction(event, cfg["native_session"], turn)
                 if question is not None:
-                    # A resumed session that already waits before this run's turn went out never got this message:
-                    # it is refused like an active turn, not retired as delivered.
-                    cfg["interaction" if cfg["turn_submitted"] or not resumed else "interaction_unsent"] = question
-                    # No interrupt: SIGINT could cancel the remote turn the user is asked to answer.
-                    kill_child_tree(child)
-                    child.wait(timeout=5)
-                    return False, False
+                    return _waiting(child, cfg, question, resumed)
             if etype in ("board.submitting", "board.submitted", "turn.started", "turn.completed"):
                 cfg["turn_submitted"] = True
             if etype == "turn.completed":

@@ -368,12 +368,16 @@ class AgyAdapter(Adapter):
         self.sid = ""
         self.model = ""                              # the model agy's init event says it runs (the served slug)
         self.errors: list[str] = []                  # what agy wrote on stderr (an auth or quota error says it there)
+        self.answered = False                        # agy gave a turn's result: its stderr is no longer the answer
+        self.slash = False                           # agy expands a message starting with /name (no --disable-slash-commands)
 
     @staticmethod
     def argv(argv):
         return list(argv)
 
     def _user(self, text):
+        if self.slash and str(text or "").lstrip().startswith("/"):
+            text = "The user's message: " + str(text)   # text, never an agy slash command (it could leave plan mode)
         self.write({"event": "user", "message": {"content": text}})
         self.sent += 1
 
@@ -434,6 +438,7 @@ class AgyAdapter(Adapter):
                 self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
             else:
                 self._said(body.get("response") or "".join(self.texts.values()))
+            self.answered = True
             self.last = ""                           # reset per-turn dedup so a later steered turn's reply isn't dropped
             self.texts.clear()                       # no partial text leaks into the next turn
             # agy's result.usage is the whole conversation's running total, not this turn's: say so, with the session,
@@ -456,8 +461,9 @@ class AgyAdapter(Adapter):
 
     def ended(self):
         """agy went away: when it gave no answer at all, what it said on stderr is the run's answer (an auth or quota
-        error comes there), so the run doesn't end silent."""
-        if not self.last and self.errors:
+        error comes there), so the run doesn't end silent. Never after an answer: a warning agy printed at startup
+        ("--mode plan has no effect ...", 26-27 Dec) replaced every review's VERDICT with "the run ended with an error"."""
+        if not self.answered and not self.last and self.errors:
             self._said("the run ended with an error: " + " ".join(self.errors)[-500:])
 
     def stop(self):
@@ -664,6 +670,8 @@ def run(cfg):
                             text=True, encoding="utf-8", errors="replace", bufsize=1,
                             start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     ad = cls(proc)
+    if type(ad) is AgyAdapter:                      # the fixture CLI expands nothing
+        ad.slash = "--disable-slash-commands" not in [str(a) for a in cfg["argv"]]
     if errs:
         def err_reader():
             try:
