@@ -68,7 +68,10 @@ class Reconnect(unittest.TestCase):
         script = self.folder / "provider.py"
         script.write_text("import json, sys\nsys.stdin.read()\n" + body, encoding="utf-8")
         events = []
-        with mock.patch.object(relay, "arguments", return_value=[sys.executable, "-I", str(script)]), \
+        # The Windows venv launcher is a separate process. The stdlib-only
+        # provider can run directly so the watcher's wait covers its stderr.
+        python = sys._base_executable if os.name == "nt" else sys.executable
+        with mock.patch.object(relay, "arguments", return_value=[python, "-I", str(script)]), \
                 mock.patch.object(relay, "emit", events.append):
             code = relay.run(self.cfg)
         return code, events
