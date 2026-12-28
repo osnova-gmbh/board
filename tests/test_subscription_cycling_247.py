@@ -2356,3 +2356,129 @@ def test_a_live_reset_reading_wakes_every_parked_thread_through_one_run_slot_wit
         assert all(tid in woke[0] for tid in parked)
     finally:
         live.stop()
+
+
+def _utc(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def _ran_on(live: LiveBoard, tid: str) -> list:
+    """The engine of every turn the board launched for the thread, from its run folders."""
+    engines = []
+    for rj in (live.data / "runs").glob(f"{tid}-*/run.json"):
+        try:
+            engines.append(json.loads(rj.read_text(encoding="utf-8")).get("engine"))
+        except ValueError:
+            pass
+    return engines
+
+
+def _reserve_board(tmp_path, order):
+    """A real board whose supervisor is claude (a program that fails if it is ever run) with a 70 % reserve and pool
+    cycling off; the fixture agent's runs read 10 %. The board's PATH holds system folders only, so no other engine's
+    program on this machine can run. A thread's first turn runs on the fixture agent; then, with the board stopped,
+    its store gets claude at 78 % of its week (the week resets in 3 days: no burnSoon) and the board restarts."""
+    live = LiveBoard(tmp_path, continuity={
+        "enabled": True, "order": {"work": order}, "yellow": 75, "red": 90, "pool_cycling": False,
+        "supervisor_reserve_pct": 70, "supervisor_engine": "claude", "quota_probes": False})
+    live.reports(0.10, time.time() + 3 * HOUR)
+    live.halt()
+    live.env["PATH"] = os.pathsep.join(["/usr/local/bin", "/usr/bin", "/bin"])
+    live.start()
+    tid = live.new_thread("first part")
+    live.until(lambda: [m for m in live.messages(tid) if m["state"] == "answered"], seconds=90)
+
+    def settled():
+        t = live.get("/api/state")[1]["threads"][tid]
+        return t.get("run") != "running" and all(m["state"] not in ("queued", "running", "steering")
+                                                 for m in live.messages(tid))
+
+    deadline = time.monotonic() + 120               # the board's own check-in turn, when it comes, runs first
+    while time.monotonic() < deadline and not [m for m in live.messages(tid) if m.get("principal") == "decision-engine"
+                                               and m["state"] == "answered"]:
+        time.sleep(0.5)
+    live.until(settled, seconds=90)
+    time.sleep(5)
+    live.until(settled, seconds=90)
+    live.halt()
+    from board.db import SqliteBoardStore
+    db = SqliteBoardStore(live.data / "board.db")
+    st = db.read_state()
+    now = time.time()
+    st.setdefault("quota", {})["claude"] = {"seven_day": {
+        "window": "seven_day", "used": 78.0, "resets": _utc(now + 3 * 86400), "status": "", "at": _utc(now),
+        "source": "live-check", "basis": "subscription_allowance"}}
+    db.write_state(st)
+    live.start()
+    q = live.get("/api/quota")[1]
+    sup = q["supervisor"]
+    assert (sup["engine"], sup["reserved"], round(sup["usedPct"])) == ("claude", True, 78), sup
+    assert not (q["accounts"].get("claude") or {}).get("burnSoon"), q["accounts"].get("claude")
+    def picked():                                   # the user's "run on claude", once the thread is idle again
+        if not settled():
+            return None
+        code, went = live.post("/api/threads/engine", {"thread": tid, "engine": "claude"})
+        return code == 200 and went
+
+    live.until(picked, seconds=120)
+    assert _ran_on(live, tid) and "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+    return live, tid
+
+
+@pytest.mark.parametrize("order", [["claude", "fixture-agent"], ["fixture-agent"]],
+                         ids=["claude-in-the-work-order", "claude-picked-by-hand-outside-it"])
+def test_a_live_board_moves_a_turn_off_the_reserved_supervisor_before_it_starts(tmp_path, order):
+    """A real board: the thread is idle on claude, which is past its reserve. A new message resumes it: the turn moves
+    to the fixture agent before it starts and runs there, recorded as a reserve move; claude runs nothing. A new thread
+    asked for on claude starts on the fixture agent."""
+    live, tid = _reserve_board(tmp_path, order)
+    try:
+        assert live.get("/api/state")[1]["threads"][tid]["engine"] == "claude"
+        code, sent = live.post("/api/send", {"thread": tid, "text": "Now the second part."})
+        assert code == 200 and sent.get("ok"), sent
+        mine = live.until(lambda: [m for m in live.messages(tid) if "second part" in m.get("text", "")
+                                   and m["state"] in ("answered", "failed")], seconds=90)
+        assert mine[0]["state"] == "answered", mine
+        t = live.get("/api/state")[1]["threads"][tid]
+        assert t["engine"] == "fixture-agent" and (t.get("movedFrom") or {}).get("kind") == "reserve", t.get("movedFrom")
+        moves = [(d.get("from"), d.get("to")) for d in live.decisions("reserve-move") if d.get("thread") == tid]
+        assert moves == [("claude", "fixture-agent")], moves
+        assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+        code, made = live.post("/api/threads/new", {"size": "small", "cloud": False, "title": "on claude", "goal": "g",
+                                                    "cwd": str(live.work), "engine": "claude", "where": "local",
+                                                    "first_message": "Build the third part."})
+        assert code == 200, made
+        other = str(made["thread"])
+        assert live.get("/api/state")[1]["threads"][other]["engine"] == "fixture-agent"
+        live.until(lambda: [m for m in live.messages(other) if m["state"] == "answered"], seconds=90)
+        assert _ran_on(live, other) and "claude" not in _ran_on(live, other), _ran_on(live, other)
+    finally:
+        live.stop()
+
+
+def test_a_live_board_holds_a_turn_on_the_reserved_supervisor_when_no_other_engine_can_run_it(tmp_path):
+    """A real board: the thread is idle on claude, past its reserve, and the only other engine of the work order
+    (antigravity) cannot run here. A new message does not start: the thread waits as a reserve park, nobody is asked,
+    the orchestrator gets one line, and nothing moves. With the fallback switched on, the turn goes to claude as the
+    last resort."""
+    live, tid = _reserve_board(tmp_path, ["claude", "antigravity"])
+    try:
+        code, sent = live.post("/api/send", {"thread": tid, "text": "Now the second part."})
+        assert code == 200 and sent.get("ok"), sent
+        time.sleep(25)                                  # several rounds of the board's loop
+        t = live.get("/api/state")[1]["threads"][tid]
+        mine = [m for m in live.messages(tid) if "second part" in m.get("text", "")]
+        assert [m["state"] for m in mine] == ["queued"], [(m.get("principal"), m["state"]) for m in live.messages(tid)]
+        park = t.get("parked") or {}
+        assert (park.get("on"), park.get("reserve"), (t.get("limit") or {}).get("rest")) == (
+            "quota-reset", True, "quota-reset"), park
+        assert "kept for supervision" not in str(t.get("needs") or "")
+        assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+        assert not [d for d in live.decisions("reserve-move") if d.get("thread") == tid]
+        lines = live.until(lambda: [x for x in live.orch_lines() if "kept for supervision, no other engine free" in x])
+        assert len(lines) == 1, lines
+        code, _ = live.post("/api/settings", {"key": "continuity.supervisor_allow_work_fallback", "value": True})
+        assert code == 200
+        live.until(lambda: "claude" in _ran_on(live, tid), seconds=60)
+    finally:
+        live.stop()
