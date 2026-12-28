@@ -792,7 +792,9 @@ sys.exit(1)
         self.cfg.update(thread="ORCH", request_guard=str(self.path))
         lane = {"id": "lane", "thread": "ORCH", "state": "queued", "text": "also bump the version",
                 "principal": "user", "at": store.now()}
-        store.state["messages"].append(lane)
+        settled = {"id": "settled", "thread": "ORCH", "state": "merged", "mergedInto": "older", "text": "and the docs",
+                   "principal": "user", "at": store.now(), "answeredAt": store.now()}    # history: answered long ago
+        store.state["messages"] += [lane, settled]
         with store.lock:                            # as the side lane takes it (intake.tick)
             lane.update(state="intake", startedAt=store.now(), live="", lane="intake")
             intake.box()["cur"] = {"run": "lane-run", "msgs": ["lane"], "at": store.now(), "made": [], "claims": []}
@@ -800,6 +802,7 @@ sys.exit(1)
         store.procs["ORCH"] = self.process
         runs.read_run("ORCH", self.msg, self.process.pid, self.log)
         self.assertEqual((self.thread.get("cloudPaused"), lane.get("beforeQuestion")), ("original", "original"))
+        self.assertNotIn("beforeQuestion", settled)
         said = "the run couldn't start: the thread has no working folder"
         answer = {"id": "answer", "thread": "ORCH", "state": "queued", "text": "src/app.py", "principal": "user",
                   "at": store.now()}
@@ -818,6 +821,46 @@ sys.exit(1)
                          ("failed", said, "original"))
         self.assertEqual((lane["state"], lane.get("beforeQuestion")), ("queued", "original"))
         self.assertFalse(delivery.answers_question(self.thread, lane))
+
+    def test_a_second_written_answer_left_queued_by_a_failed_one_goes_on_by_itself(self):
+        # words written before the question wait in the queue; the user then wrote two answers to it. The first one's
+        # start fails (the thread has no working folder) and its question waits again, while the second still waits
+        # in the queue: the queue's sweep starts that one as the answer, without a click of the user's, and what was
+        # written before the question stays behind it
+        from board import web
+        self.launch({"type": "input_required", "question": "Which file?"})
+        early = {"id": "early", "thread": self.tid, "state": "queued", "text": "also bump the version",
+                 "principal": "user", "at": store.now()}
+        store.state["messages"].append(early)
+        store.procs[self.tid] = self.process
+        runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual((self.thread.get("cloudPaused"), early.get("beforeQuestion")), ("original", "original"))
+        first = {"id": "first", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+                 "at": store.now()}
+        second = {"id": "second", "thread": self.tid, "state": "queued", "text": "src/app.py, the main one",
+                  "principal": "user", "at": store.now()}
+        store.state["messages"] += [first, second]
+        cwd = self.thread["cwd"]
+        self.assertFalse(store.background)          # a send's start is done before it returns
+        self.thread["cwd"] = ""
+        try:
+            web._after_send(self.tid, first)
+        finally:
+            self.thread["cwd"] = cwd
+        self.assertEqual((first["state"], second["state"], early["state"], self.thread.get("cloudPaused")),
+                         ("failed", "queued", "queued", "original"))
+        quiet_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - runs.SWEEP_AFTER - 2))
+        self.thread["updated"] = early["at"] = second["at"] = quiet_since    # the sweep's quiet time has passed
+        quiet.RESTARTING.set()                      # the board's own restart flag: a start stops before any launch
+        try:
+            runs.sweep_queue()
+        finally:
+            quiet.RESTARTING.clear()
+        self.assertEqual((second.get("cloudAnswer"), self.thread.get("cloudPaused")), ("original", None))
+        self.assertEqual((early["state"], early.get("beforeQuestion")), ("queued", "original"))
+        self.assertNotIn("cloudAnswer", early)
+        queued = [m for m in store.state["messages"] if m["thread"] == self.tid and m["state"] == "queued"]
+        self.assertIs(delivery.next_message(queued), second)
 
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}

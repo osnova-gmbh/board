@@ -2808,6 +2808,7 @@ def _cloud_observation_wait(t) -> bool:
 
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
+    from . import delivery
     now_s = time.time() if now_s is None else now_s
     # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them,
     # and index queued messages by thread in a single pass.
@@ -2836,16 +2837,21 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
                     queued_by_tid.setdefault("ORCH", []).append(m)
     out = []
     for tid, t in store.state["threads"].items():
+        # a thread whose cloud task waits for its question goes on only with the user's written answer from after it
+        answer_waits = bool(t.get("cloudPaused")) and any(
+            delivery.answers_question(t, m) for m in queued_by_tid.get(tid, ()))
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
-                or t.get("cloudPaused") or quota.waiting_for_reset(tid, t):
+                or (t.get("cloudPaused") and not answer_waits) or quota.waiting_for_reset(tid, t):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
                                              # observer or the user; work parked for a quota reset by its wake
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
+        if answer_waits:                     # what was written before the question stays behind that answer
+            queued = [m for m in queued if delivery.answers_question(t, m)]
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
         if t.get("status") == "done":        # a closed thread is reopened by its owner or by a relayed supervisor order,

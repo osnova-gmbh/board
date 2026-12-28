@@ -29,16 +29,19 @@ def question_waits_again(t, m):
         t["cloudPaused"] = asked
 
 
-# where a message waits for its run: the thread's queue, or the orchestrator's side lane (intake), which takes messages
-# only while its main run goes, so before any question that run asks; one it gives back is queued again
-WAITING = ("queued", "steering", "intake", "merged")
+def waiting(o):
+    """The message waits for its run: in the thread's queue, or held by the orchestrator's side lane (intake), which
+    takes messages only while its main run goes, so before any question that run asks (one it gives back is queued
+    again). A merged message waits with the one it went into until that is settled (answeredAt); then it is history."""
+    state = o.get("state")
+    return state in ("queued", "steering", "intake") or (state == "merged" and not o.get("answeredAt"))
 
 
 def mark_before_question(tid, question_id):
-    """Under the lock, as the thread's cloud task asks question_id: what waits for its run (WAITING) was written
+    """Under the lock, as the thread's cloud task asks question_id: what waits for its run (waiting) was written
     before it."""
     for o in store.state["messages"]:
-        if o.get("thread") == tid and o.get("id") != question_id and o.get("state") in WAITING:
+        if o.get("thread") == tid and o.get("id") != question_id and waiting(o):
             o["beforeQuestion"] = question_id
 
 
@@ -54,7 +57,7 @@ def mark_before_questions_at_start():
         if not cut:
             continue
         for o in store.state["messages"]:
-            if (o.get("thread") == tid and o is not asked and o.get("state") in WAITING
+            if (o.get("thread") == tid and o is not asked and waiting(o)
                     and "beforeQuestion" not in o and 0 < store.ts(o.get("at")) < cut):
                 o["beforeQuestion"] = asked_id
                 marked.append(o["id"])
