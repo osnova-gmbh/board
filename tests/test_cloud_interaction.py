@@ -24,6 +24,12 @@ from board import cloudturns, config, delivery, quiet, runs, status, store
 assert config.DATA == ROOT / "data"
 SID = "019f0000-0000-7000-8000-000000000001"
 DIAGNOSTIC = f"Error: Cloud thread {SID} is waiting for approval or user input. Open it in an interactive client to continue."
+# How Codex Cloud shows a question its agent asked with request_user_input_async: the question is the turn's final answer,
+# then the turn stays open, with no further event and no turn.completed, until someone answers it.
+QUESTION = {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message",
+                                               "text": "Which file?\n- a.txt\n- b.txt", "phase": "final_answer"}}
+COMPLETED = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+QUIET = "BOARD_CODEX_CLOUD_ANSWER_WAIT_S"
 
 
 class CloudInteraction(unittest.TestCase):
@@ -44,7 +50,8 @@ class CloudInteraction(unittest.TestCase):
                     "message": "original", "run": self.run_id, "request_guard": str(self.path),
                     "stop_file": str(self.folder / "stop")}
 
-    def launch(self, event=None, error="", hang=True, ignore_interrupt=False, wait=12, delay=0, before_turn=None):
+    def launch(self, event=None, error="", hang=True, ignore_interrupt=False, wait=12, delay=0, before_turn=None,
+               then=(), then_delay=0, code=1, env=None):
         if os.name == "nt":
             wait += 15  # Windows terminates the launcher and its children with a bounded taskkill call.
         script = self.folder / "provider.py"
@@ -65,11 +72,15 @@ send({{"type": "turn.started", "turn_id": "current"}})
 time.sleep({delay!r})
 if {event!r}:
     send({event!r})
+if {list(then)!r}:
+    time.sleep({then_delay!r})
+for later in {list(then)!r}:
+    send(later)
 if {error!r}:
     print({error!r}, file=sys.stderr)
 if {hang!r}:
     time.sleep({wait + 20})  # A hung watcher must outlive the assertion unless the runner stops it.
-sys.exit(1)
+sys.exit({code!r})
 """, encoding="utf-8")
         self.cfg["codex"] = make_python_cli(self.folder, script, name="codex")
         launch = self.folder / "run.json"
@@ -77,14 +88,17 @@ sys.exit(1)
         with self.log.open("w", encoding="utf-8") as output:
             p = subprocess.Popen([sys.executable, "-I", config.RUNNERS / "codex_cloud_runner.py", launch],
                                  stdout=output, env=dict(os.environ, BOARD_DATA=str(config.DATA),
-                                                         RUST_BACKTRACE="1", RUST_LIB_BACKTRACE="1"))
+                                                         RUST_BACKTRACE="1", RUST_LIB_BACKTRACE="1", **(env or {})))
         try:
             rc = p.wait(timeout=wait)
         except subprocess.TimeoutExpired:
             pathlib.Path(self.cfg["stop_file"]).touch()
             p.wait(timeout=10)
             raise
-        self.assertNotEqual(rc, 0)
+        if code == 0 and not hang:
+            self.assertEqual(rc, 0)
+        else:
+            self.assertNotEqual(rc, 0)
         pid = int((self.folder / "pid").read_text())
         self.assertFalse(runs.pid_alive(pid), f"provider process {pid} outlived its runner")
         self.events = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
@@ -281,6 +295,48 @@ sys.exit(1)
         self.assertFalse(self.thread.get("probeDone"))
         self.assertEqual(parent.get("waitingProbe"), self.tid)
         self.assertFalse([m for m in store.state["messages"] if m["thread"] == parent["id"]])
+
+    def test_final_answer_then_silence_is_a_pause(self):
+        self.launch(QUESTION, env={QUIET: "1"})
+        self.check_pause()
+
+    def test_final_answer_then_a_closed_stream_is_a_pause(self):
+        self.launch(QUESTION, error="Error: app-server stream disconnected: Cloud stream ended. "
+                    "Reopen the conversation to reconnect.", hang=False, env={QUIET: "30"})
+        self.check_pause()
+
+    def check_completed(self):
+        self.assertIn("turn.completed", [e["type"] for e in self.events])
+        self.assertFalse([e for e in self.events if e.get("subtype") == "cloud_input_required"])
+        self.assertFalse(cloudturns.has_guard(self.path))
+        self.assertTrue(cloudturns.seen(self.path, "original"))
+        self.assertFalse(cloudturns.reason(self.tid, self.thread, "reply"))
+
+    def test_final_answer_and_turn_end_complete_normally(self):
+        self.launch(QUESTION, then=[COMPLETED], hang=False, code=0, env={QUIET: "1"})
+        self.check_completed()
+
+    def test_a_turn_end_some_seconds_after_the_final_answer_completes_normally(self):
+        self.launch(QUESTION, then=[COMPLETED], then_delay=2, hang=False, code=0, env={QUIET: "6"})
+        self.check_completed()
+
+    def check_still_working(self, event, then=()):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.launch(event, then=then, wait=4, env={QUIET: "1"})
+        events = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        relayed = [e for e in events if e["type"] == "item.completed"]
+        self.assertEqual(len(relayed), 1 + len(then))             # everything the agent sent reached the board
+        self.assertIn("board.cloud-stopped", [e["type"] for e in events])   # then the board's stop, not a pause
+        self.assertFalse([e for e in events if e.get("subtype") == "cloud_input_required"])
+        self.assertTrue(cloudturns.has_guard(self.path))
+
+    def test_silence_after_a_progress_note_is_not_a_pause(self):
+        self.check_still_working({"type": "item.completed", "item": {"type": "agent_message", "text": "Reading the files",
+                                                                     "phase": "commentary"}})
+
+    def test_work_after_the_final_answer_is_not_a_pause(self):
+        self.check_still_working(QUESTION, then=[{"type": "item.completed", "item": {
+            "type": "command_execution", "command": "ls", "aggregated_output": "a.txt", "exit_code": 0}}])
 
     def check_pending(self):
         self.assertTrue(cloudturns.has_guard(self.path))
