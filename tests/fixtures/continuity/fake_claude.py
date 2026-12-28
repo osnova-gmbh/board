@@ -650,6 +650,12 @@ def take(c, sid, text):
         text = text[:int(c["arrive_cut"])]
     append_line(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", json.dumps({"at": time.time(), "text": text}, ensure_ascii=False))
     if text.startswith("BOARD STOP:"):                    # the board's stop order: the turn ends now
+        if release := c.get("stop_release_file"):
+            deadline = time.monotonic() + 60
+            while not pathlib.Path(release).exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("test did not release simulated cloud stops")
+                time.sleep(0.05)
         now = time.time()
         s = load_session(c, sid)
         s["events"] = [e for e in s.get("events", []) if e[0] <= now] + [
