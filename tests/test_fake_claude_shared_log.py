@@ -45,7 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, sys.argv[1])
 import fake_claude
 
-control = {"dir": sys.argv[2]}
+control = {"dir": sys.argv[2], "max_working": 1}
 sid = "session_working"
 now = time.time()
 session = {"events": [[now, "user", "task"], [now, "assistant", "working" * 100000]]}
@@ -63,7 +63,8 @@ with ThreadPoolExecutor(max_workers=1) as pool:
     start.wait()
     counts = []
     while not writes.done():
-        counts.append(fake_claude.working(control, now))
+        with fake_claude.cloud_lock(control):
+            counts.append(fake_claude.working(control, now))
         time.sleep(0.001)
     writes.result()
 assert counts and all(count == 1 for count in counts), counts

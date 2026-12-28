@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 
 
 def append_line(path, line):
@@ -241,17 +242,19 @@ def save_session(c, sid, s):
     temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
     try:
         temp.write_text(json.dumps(s), encoding="utf-8")
-        # A capacity check must see the old or the new session, never a partial rewrite.
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                temp.replace(path)
-                return
-            except PermissionError:
-                # Windows can refuse replacement until a concurrent reader closes its handle.
-                if os.name != "nt" or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.01)
+        # Windows readers can briefly miss an entry during replacement. Serialize capped session updates
+        # with capacity checks. A create already holding the lock passes max_working_locked instead.
+        with cloud_lock(c) if c.get("max_working") is not None else nullcontext():
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    temp.replace(path)
+                    return
+                except PermissionError:
+                    # Windows can refuse replacement until a concurrent reader closes its handle.
+                    if os.name != "nt" or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
     finally:
         temp.unlink(missing_ok=True)
 
