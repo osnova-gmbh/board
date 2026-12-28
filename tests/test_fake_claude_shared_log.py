@@ -38,6 +38,41 @@ class SharedLog(unittest.TestCase):
             self.assertTrue(all(r["text"] == (r["who"] + str(r["i"])) * 6000 for r in rows))
             self.assertFalse(log.with_name("calls.jsonl.lock").exists())
 
+    def test_updating_a_working_session_never_frees_its_slot(self):
+        probe = """
+import sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+sys.path.insert(0, sys.argv[1])
+import fake_claude
+
+control = {"dir": sys.argv[2]}
+sid = "session_working"
+now = time.time()
+session = {"events": [[now, "user", "task"], [now, "assistant", "working" * 100000]]}
+fake_claude.save_session(control, sid, session)
+start = threading.Barrier(2)
+
+def update():
+    start.wait()
+    for update_number in range(80):
+        session["update"] = update_number
+        fake_claude.save_session(control, sid, session)
+
+with ThreadPoolExecutor(max_workers=1) as pool:
+    writes = pool.submit(update)
+    start.wait()
+    counts = []
+    while not writes.done():
+        counts.append(fake_claude.working(control, now))
+        time.sleep(0.001)
+    writes.result()
+assert counts and all(count == 1 for count in counts), counts
+"""
+        with tempfile.TemporaryDirectory(prefix="shared-session-") as d:
+            run = subprocess.run([sys.executable, "-I", "-c", probe, str(FIXTURE), d],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
