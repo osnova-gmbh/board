@@ -114,13 +114,15 @@ def fail_start(tid, msg, why):
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         from .delivery import question_waits_again
         question_waits_again(t, msg)             # an answer to its cloud task's question that never went
+        # (that question then waits for the user's written answer: no retry of the board's below)
         if tid == "ORCH":
             intake.settle_merged(msg)
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
         if msg.get("review") and t.get("kind") == "review":
             eng = cloud.provider(t) if t.get("cloud") else t.get("engine", "")
             moved = reviews.engine_fallback(tid, t, msg, continuity.classify(eng, why), eng, available_cloud=ready)
-        elif not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
+        elif not t.get("cloudPaused") and \
+                not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()

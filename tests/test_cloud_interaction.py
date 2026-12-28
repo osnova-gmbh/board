@@ -720,6 +720,66 @@ sys.exit(1)
             self.thread["cwd"] = cwd
             store.state["messages"][:] = [self.msg]
 
+    def test_a_first_answer_that_could_not_start_with_nothing_queued_stays_in_needs_you(self):
+        # nothing else waits when the user's answer can't start (the thread has no working folder): its question
+        # waits for their written answer again, so the thread stays in Needs you with the failure, and the board
+        # doesn't continue it by itself (no retry of its own due later, nothing of its queued)
+        from board import web
+        self.launch({"type": "input_required", "question": "Which file?"})
+        store.procs[self.tid] = self.process
+        runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual(self.thread.get("cloudPaused"), "original")
+        said = "the run couldn't start: the thread has no working folder"
+        answer = {"id": "answer", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+                  "at": store.now()}
+        store.state["messages"].append(answer)
+        cwd = self.thread["cwd"]
+        self.assertFalse(store.background)          # a send's start is done before it returns
+        self.thread["cwd"] = ""
+        try:
+            web._after_send(self.tid, answer)       # the board's own start, up to the failure
+        finally:
+            self.thread["cwd"] = cwd
+        self.assertEqual((answer["state"], answer.get("answer"), self.thread.get("cloudPaused")),
+                         ("failed", said, "original"))
+        self.assertNotIn("cloudAnswer", answer)
+        self.assertNotIn("limit", self.thread)      # no continue of the board's due later
+        self.assertEqual((self.thread.get("status"), self.thread.get("needs")), ("need", said))
+        self.assertEqual(status.board_tab(self.thread, store.state["messages"], []), "need")
+        self.assertEqual([m["id"] for m in store.state["messages"]
+                          if m["thread"] == self.tid and m["state"] == "queued"], [])
+
+    def test_a_started_answer_that_could_not_start_again_leaves_its_question_closed(self):
+        # the user's written answer ended the question and started, then was queued again to go on (startedAt: it
+        # ran once); when that next start fails (the thread has no working folder) the question it answered stays
+        # closed: the failure is the thread's own, as for any run that couldn't start
+        from board import web
+        self.launch({"type": "input_required", "question": "Which file?"})
+        store.procs[self.tid] = self.process
+        runs.read_run(self.tid, self.msg, self.process.pid, self.log)
+        self.assertEqual(self.thread.get("cloudPaused"), "original")
+        ran = {"id": "ran", "thread": self.tid, "state": "queued", "text": "src/app.py", "principal": "user",
+               "at": store.now()}
+        store.state["messages"].append(ran)
+        self.assertFalse(store.background)          # a send's start is done before it returns
+        quiet.RESTARTING.set()                      # the board's own restart flag: a start stops before any launch
+        try:
+            web._after_send(self.tid, ran)          # the written answer ends the pause
+        finally:
+            quiet.RESTARTING.clear()
+        self.assertEqual((ran["state"], ran.get("cloudAnswer"), self.thread.get("cloudPaused")),
+                         ("queued", "original", None))
+        ran["startedAt"] = store.now()              # it started, and was queued again to go on
+        cwd = self.thread["cwd"]
+        self.thread["cwd"] = ""
+        try:
+            web._after_send(self.tid, ran)
+        finally:
+            self.thread["cwd"] = cwd
+        self.assertEqual((ran["state"], ran.get("answer"), self.thread.get("cloudPaused")),
+                         ("failed", "the run couldn't start: the thread has no working folder", None))
+        self.assertNotIn("cloudAnswer", ran)
+
     def test_paused_probe_does_not_hand_back(self):
         parent = {"id": "P" + self.tid, "status": "working", "run": "idle", "waitingProbe": self.tid}
         store.state["threads"][parent["id"]] = parent

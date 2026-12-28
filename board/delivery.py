@@ -22,9 +22,10 @@ def answers_question(t, m):
 
 def question_waits_again(t, m):
     """Under the lock: the user's answer to its cloud task's question (cloudAnswer: it ended the pause) failed before
-    it went, so the question waits for their written answer again, and what waited from before it stays behind it."""
+    it went, so the question waits for their written answer again, and what waited from before it stays behind it.
+    An answer that ran once (startedAt) and was queued again is past its question: nothing comes back for it."""
     asked = m.pop("cloudAnswer", None)
-    if asked and not t.get("cloudPaused"):
+    if asked and not m.get("startedAt") and not t.get("cloudPaused"):
         t["cloudPaused"] = asked
 
 
