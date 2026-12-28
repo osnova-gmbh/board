@@ -109,22 +109,31 @@ class Queue(unittest.TestCase):
 
 class RefusalHoldsLaunches(Queue):
     def test_a_refusal_pauses_every_launch_one_probe_goes_and_its_start_resumes_them_all(self):
-        self.control(busy_creates=2)                       # the cloud refuses the first two sessions made
+        probe_ready = self.dir / "probe-ready"
+        others_ready = self.dir / "others-ready"
+        self.addCleanup(others_ready.touch)
+        self.addCleanup(probe_ready.touch)
+        self.control(busy_creates=2, create_ready_files={"board A: work": str(probe_ready),
+                                                       "board B: work": str(others_ready),
+                                                       "board C: work": str(others_ready)})
         a, a_log = self.runner("A")
         self.assertTrue(self.wait_for(lambda: "A" in self.queue()), "the refused launch never went into the queue")
         b, b_log = self.runner("B")
-        time.sleep(0.5)
         c, c_log = self.runner("C")
+        self.assertTrue(self.wait_for(lambda: {"B", "C"} <= self.queue().keys()), "both later launches must wait")
+        probe_ready.touch()
+        # Both followers must create their sessions before either startup can
+        # complete. Interpreter startup speed cannot change this ordering.
+        self.assertTrue(self.wait_for(lambda: {"B", "C"} <= set(self.creates())), "the probe did not release both launches")
+        for log in (b_log, c_log):
+            self.assertNotIn('"type": "board.cloud"', log.read_text(encoding="utf-8"))
+        others_ready.touch()
         for p in (a, b, c):
             p.wait(timeout=180)
         # B and C never launched while the cloud refused: A probed alone (twice refused, then through) ...
         made = self.creates()
         self.assertEqual(made[:3], ["A", "A", "A"])
         self.assertEqual(sorted(made[3:]), ["B", "C"])
-        # ... and its accepted start resumed the queue: B and C went together, not one after the other's start (a
-        # launch here takes 4 s or more to be accepted)
-        at = self.create_times()
-        self.assertLess(abs(at["B"][0] - at["C"][0]), 3, at)
         for log in (a_log, b_log, c_log):
             result = self.events(log)[-1]
             self.assertEqual(result["type"], "result")

@@ -49,9 +49,7 @@ class Base(unittest.TestCase):
             store.DECISIONS_LOG.unlink(missing_ok=True)
         self.started, self.engine_calls, self.reply = [], [], ASK
         runs.start_run = lambda tid, msg: self.started.append(msg)
-        self.gate = threading.Event()
-        self.gate.set()
-        summaries.summarize = lambda msg: self.gate.wait(5)
+        summaries.summarize = lambda msg: None
         decider.ENGINE = self.fake_engine
         config.SLEEP = lambda s: None
         for tid in ("T1", "ORCH"):
@@ -131,34 +129,49 @@ class StaleAnswers(Base):
 class SummaryHold(Base):
     """B17: after a run the thread stays working until its summary is written and a decision exists."""
 
+    def hold_summary(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        summaries.summarize = lambda msg: release.wait()
+        return release
+
     def test_no_engine_waits_for_summary(self):
-        self.gate.clear()
-        self.finish("ORCH")
+        release = self.hold_summary()
+        msg = self.finish("ORCH")
         t = store.state["threads"]["ORCH"]
         self.assertEqual(t["status"], "working")
-        self.gate.set()
-        self.assertTrue(wait_for(lambda: t["status"] == "need"))
+        self.assertEqual(t.get("needAfterSummary"), msg["id"])
+        release.set()
+        self.assertTrue(wait_for(lambda: t["status"] == "need", secs=30))
         self.assertNotIn("needAfterSummary", t)
 
     def test_decision_before_summary(self):
-        self.gate.clear()
-        self.finish("T1")
+        release = self.hold_summary()
+        msg = self.finish("T1")
         t = store.state["threads"]["T1"]
-        self.assertTrue(wait_for(lambda: not t.get("deciding") and t.get("lastDecision")))
+        self.assertTrue(wait_for(lambda: not t.get("deciding") and t.get("lastDecision"), secs=30))
         self.assertEqual(t["lastDecision"]["kind"], "ask-user")
         self.assertEqual(t["status"], "working")                  # decided, but the summary isn't written yet
-        self.gate.set()
-        self.assertTrue(wait_for(lambda: t["status"] == "need"))
+        self.assertEqual(t.get("needAfterSummary"), msg["id"])
+        release.set()
+        self.assertTrue(wait_for(lambda: t["status"] == "need", secs=30))
 
     def test_summary_before_decision(self):
-        slow = threading.Event()
-        decider.ENGINE = lambda p, c: (slow.wait(5), (self.reply, {"secs": 0.1}))[1]
-        self.finish("T1")
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def held_decision(prompt, cwd):
+            release.wait()
+            return self.fake_engine(prompt, cwd)
+
+        decider.ENGINE = held_decision
+        msg = self.finish("T1")
         t = store.state["threads"]["T1"]
-        self.assertTrue(wait_for(lambda: not any(m.get("summarizing") for m in store.state["messages"])))
+        self.assertTrue(wait_for(lambda: not msg.get("summarizing"), secs=30))
         self.assertEqual(t["status"], "working")                  # summary done, the engine still deciding
-        slow.set()
-        self.assertTrue(wait_for(lambda: t["status"] == "need"))
+        self.assertTrue(t.get("deciding"))
+        release.set()
+        self.assertTrue(wait_for(lambda: t["status"] == "need", secs=30))
 
     def test_stopped_run_needs_you_at_once(self):
         m = self.msg("T1", state="running")

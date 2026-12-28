@@ -183,11 +183,19 @@ class UpdateBoardTest(unittest.TestCase):
                 self.server.kill()
             self.server.wait(timeout=10)
 
-    def start_server(self):
+    def start_server(self, *, job=None):
         self.server_launch = uuid.uuid4().hex
         self.server = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=self.clone,
                                        env=dict(self.env, BOARD_UPDATE_LAUNCH=self.server_launch),
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       creationflags=(subprocess.CREATE_NO_WINDOW | 0x4) if job else 0)
+        if job:
+            try:
+                job.start(self.server)
+            except BaseException:
+                self.server.kill()
+                self.server.wait(timeout=10)
+                raise
         for _ in range(150):
             info = health(self.port)
             if info and info.get("launch") == self.server_launch:
@@ -314,11 +322,17 @@ class UpdateBoardTest(unittest.TestCase):
                 other.terminate()
 
     def test_reused_port_cannot_stop_a_different_board_start(self):
-        first = self.start_server()
+        job = None
+        if WINDOWS:
+            from restart_runner_cleanup import RestartJob
+            job = RestartJob()
+            self.addCleanup(job.close)
+            self.addCleanup(job.drain)
+        first = self.start_server(job=job)
         stop = self.control("stop", first["revision"], f"{first['pid']}-{first['instance']}")
         self.assertEqual(stop.returncode, 0, stop.stderr)
         self.server.wait(timeout=10)
-        second = self.start_server()
+        second = self.start_server(job=job)
         self.assertNotEqual(first["instance"], second["instance"])
         for pid in (first["pid"], second["pid"]):
             result = self.control("stop", first["revision"], f"{pid}-{first['instance']}")

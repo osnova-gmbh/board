@@ -448,7 +448,9 @@ def trigger_answer(c, inp, direct=False):
             save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
                                                                [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
         else:
-            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
+            ready_file = (c.get("create_ready_files") or {}).get(body.get("name"))
+            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]],
+                                  **({"ready_file": ready_file} if ready_file else {})})
         return 200, json.dumps({"trigger": {"id": trig}}), None
     if action == "list":
         # the account's triggers: the ones made here (switched off by "update"), then the control's "account": other
@@ -488,7 +490,10 @@ def trigger_answer(c, inp, direct=False):
                 return 200, json.dumps({"next_cursor": None}), body
             finally:
                 conn.close()
-        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
+        session = load_session(c, inp.get("session_id"))
+        if (ready_file := session.get("ready_file")) and not pathlib.Path(ready_file).exists():
+            return 200, json.dumps({"next_cursor": None}), ""
+        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in session.get("events", [])
                  if at <= now]
         return 200, json.dumps({"next_cursor": None}), "\n".join(lines)
     return 400, json.dumps({"error": f"unknown action {action}"}), None
@@ -645,6 +650,12 @@ def take(c, sid, text):
         text = text[:int(c["arrive_cut"])]
     append_line(pathlib.Path(c.get("dir") or ".") / f"inbox-{sid}.jsonl", json.dumps({"at": time.time(), "text": text}, ensure_ascii=False))
     if text.startswith("BOARD STOP:"):                    # the board's stop order: the turn ends now
+        if release := c.get("stop_release_file"):
+            deadline = time.monotonic() + 60
+            while not pathlib.Path(release).exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("test did not release simulated cloud stops")
+                time.sleep(0.05)
         now = time.time()
         s = load_session(c, sid)
         s["events"] = [e for e in s.get("events", []) if e[0] <= now] + [

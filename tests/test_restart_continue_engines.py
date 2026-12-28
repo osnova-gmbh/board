@@ -1,5 +1,6 @@
 """Zero-mock behavioral tests for T904: forced-restart auto-resume across engines, Windows owner_access
 fast-path/caching, PID-reuse hardening, pre-receipt --board-observe recovery, and non-blocking HTTP startup."""
+from contextlib import ExitStack
 import hashlib
 import http.client
 import json
@@ -570,30 +571,48 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
     """Server HTTP port responds immediately without waiting on slow deferred startup tasks."""
     port = _free_port()
     marker = tmp_path / "deferred-started"
-    release = tmp_path / "release-deferred"
     script = textwrap.dedent(f"""\
-        import pathlib, sys, time
+        import pathlib, sys, threading
         sys.path.insert(0, '.')
         from board import app
-        orig = app.continue_cut_off
         def slow_continue():
             pathlib.Path({str(marker)!r}).write_text("started", encoding="utf-8")
-            deadline = time.monotonic() + 30
-            while not pathlib.Path({str(release)!r}).exists():
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("HTTP check never released deferred startup")
-                time.sleep(0.05)
-            return orig()
+            threading.Event().wait(60)
+            raise TimeoutError("HTTP startup test did not stop the server")
         app.continue_cut_off = slow_continue
         app.main()
     """)
     env = dict(os.environ, BOARD_DATA=str(tmp_path), BOARD_PORT=str(port),
+               BOARD_SETTINGS=str(tmp_path / "board-settings.json"), BOARD_AUTHORITY=str(tmp_path / "authority.md"),
                BOARD_NO_BROWSER="1", BOARD_CLEANUP="0", BOARD_CANARY="0")
-    proc = subprocess.Popen([sys.executable, "-I", "-c", script], cwd=ROOT, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
+    with ExitStack() as cleanup:
+        job = None
+        if os.name == "nt":
+            from restart_runner_cleanup import RestartJob
+            job = RestartJob()
+            cleanup.callback(job.close)
+        proc = subprocess.Popen([sys.executable, "-I", "-c", script], cwd=ROOT, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                creationflags=(subprocess.CREATE_NO_WINDOW | 0x4) if job else 0)
+        assert proc.stdout is not None
+        cleanup.enter_context(proc.stdout)
+
+        def stop_server() -> None:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        cleanup.callback(stop_server)
+        if job:
+            cleanup.callback(job.drain)
+            job.start(proc)
+
         # Interpreter imports are setup, not the deferred-work responsiveness check.
-        # Holding recovery until the response also catches a synchronous call reliably.
+        # Recovery stays blocked, so the response proves it runs independently.
         setup_deadline = time.monotonic() + 30
         while not marker.exists() and time.monotonic() < setup_deadline:
             if proc.poll() is not None:
@@ -625,17 +644,6 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
         assert status_code in (200, 303), f"server did not respond in time (status={status_code}, elapsed={elapsed:.2f}s)"
         # HTTP must serve while recovery is still blocked, within the original deadline.
         assert elapsed < 3.5, f"HTTP blocked on deferred startup ({elapsed:.2f}s)"
-        assert not release.exists()
-    finally:
-        release.write_text("done", encoding="utf-8")
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-        if proc.stdout:
-            proc.stdout.close()
 
 
 def test_interrupted_cloud_launch_releases_only_its_message_after_restart(tmp_path: Path) -> None:
