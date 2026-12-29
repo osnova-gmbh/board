@@ -648,6 +648,126 @@ def test_cloud_observe_drops_history_when_a_run_starts_during_the_probe(tmp_path
     """), extra_env={"BOARD_CODEX_CLOUD": str(client)}, settings={"agents": "codex"}, timeout=40)
 
 
+@pytest.mark.parametrize("outcome", ["completed", "failed", "unmatched-session", "unmatched-turn", "inProgress", "ambiguous"])
+def test_cloud_history_keeps_uncertain_requests_and_starts_verified_followup_once(tmp_path: pathlib.Path, outcome: str) -> None:
+    """Real SQLite, native-reader subprocess, HTTP and queue: only one exact successful final allows a new launch."""
+    sys.path.insert(0, str(ROOT / "tests" / "fixtures" / "continuity"))
+    from stand_in import make_python_cli
+
+    response = tmp_path / "history.json"
+    submitted = tmp_path / "submitted.jsonl"
+    release = tmp_path / "release"
+    client_script = tmp_path / "client.py"
+    client_script.write_text(textwrap.dedent(f"""\
+        import json, pathlib, sys, time
+        if sys.argv[1:] == ["--help"]:
+            print("--cloud --json")
+        elif sys.argv[1] == "--board-observe":
+            assert sys.stdin.read() == ""
+            if len(sys.argv) == 2:
+                print("board-history-v1")
+            else:
+                assert sys.argv[2:] == ["native", "exact-turn"]
+                print(pathlib.Path({str(response)!r}).read_text())
+        elif "--cloud" in sys.argv:
+            sys.stdin.read()
+            with pathlib.Path({str(submitted)!r}).open("a") as out:
+                out.write(json.dumps(sys.argv[1:]) + "\\n")
+            print(json.dumps({{"type": "thread.started", "thread_id": "native"}}), flush=True)
+            deadline = time.monotonic() + 30
+            while not pathlib.Path({str(release)!r}).exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+        else:
+            raise SystemExit("fixture supports only observation and test cloud execution")
+    """), encoding="utf-8")
+    client = make_python_cli(tmp_path / "bin", client_script, name="codex-exec")
+    _run_isolated(tmp_path / "data", f"""
+        import http.client, json, pathlib, threading, time
+        from http.server import ThreadingHTTPServer
+        from board import cloudobserve, cloudturns, config, runs, store, web
+        from board.db import SqliteBoardStore
+
+        runs.SWEEP_AFTER = 0  # Exercise the real sweeper immediately, without a wall-clock delay.
+        tid = "T_HISTORY"
+        t = store.state["threads"][tid] = dict(id=tid, driver="board", cloud=True, cloudProvider="codex",
+            engine="codex", cloudSid="native", cloudModel="gpt-6.1-sol", cloudPick="gpt-6.1-sol",
+            cloudSessionEnv="", cwd={str(tmp_path)!r}, run="idle", runId="old-run", status="need",
+            title="history recovery", needs=cloudturns.WAIT)
+        original = dict(id="original", thread=tid, principal="user", state="failed", answer="watcher lost",
+                        text="Original task", at=store.now(), summarizing=True)
+        followup = dict(id="followup", thread=tid, principal="user", state="queued", text="Queued work", at=store.now())
+        store.state["messages"].extend([original, followup])
+        store.flush()
+        assert isinstance(store.board_store(), SqliteBoardStore)
+        path = cloudturns.claim(dict(thread=tid, message="original", run="old-run", session="native",
+                                    request_guard=str(cloudturns.guard(tid))))
+        cloudturns.receipt(path, turn="exact-turn", client_message="exact-client", watcher_pid={DEAD_PID})
+        outcome = {outcome!r}
+        turn = "other-turn" if outcome == "unmatched-turn" else "exact-turn"
+        status = outcome if outcome in ("failed", "inProgress") else "completed"
+        page = dict(turn=dict(id=turn, status=status), items=[dict(turnId=turn,
+            item=dict(type="agentMessage", phase="final_answer", text="Recovered result", id="answer-one"))])
+        if outcome == "failed":
+            page["turn"]["error"] = dict(message="test failure")
+            page["items"] = []
+        if outcome == "ambiguous":
+            page["items"].append(dict(turnId=turn,
+                item=dict(type="agentMessage", phase="final_answer", text="Different result", id="answer-two")))
+        history = dict(session="other" if outcome == "unmatched-session" else "native", history=[page])
+        pathlib.Path({str(response)!r}).write_text(json.dumps(history))
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
+            serving = threading.Thread(target=srv.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
+            serving.start()
+            try:
+                # The running queue cannot submit anything before matching history is collected.
+                assert runs.sweep_queue() == []
+                for _ in range(2):
+                    cloudobserve.observe(tid, {client!r})
+                    runs.sweep_queue()
+                if outcome == "completed":
+                    deadline = time.monotonic() + 15
+                    while not pathlib.Path({str(submitted)!r}).exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    assert pathlib.Path({str(submitted)!r}).exists(), (t, followup)
+                    for _ in range(2):
+                        cloudobserve.observe(tid, {client!r})
+                        runs.sweep_queue()
+                    assert len(pathlib.Path({str(submitted)!r}).read_text().splitlines()) == 1
+                    assert original["state"] == "answered" and original["answer"] == "Recovered result"
+                    assert followup["state"] == "running"
+                    assert cloudturns.seen(path, "original")
+                    saved = store.board_store().read_state()
+                    recovered = next(m for m in saved["messages"] if m["id"] == original["id"])
+                    assert recovered["observedRun"] == "old-run" and recovered["supersedes"] == "original"
+                    assert next(m for m in saved["messages"] if m["id"] == "original")["state"] == "failed"
+                    assert cloudturns.get_guard(tid)["message"] == "followup"
+                else:
+                    assert cloudturns.get_guard(tid)["message"] == "original"
+                    assert cloudturns.reason(tid, t, "followup")
+                    assert original["state"] == "failed" and original["answer"] == "watcher lost"
+                    assert followup["state"] == "queued"
+                    assert not pathlib.Path({str(submitted)!r}).exists()
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=10)
+                conn.request("GET", "/api/state", headers={{"Host": f"127.0.0.1:{{config.PORT}}",
+                    "Cookie": f"{{web.COOKIE}}={{config.SESSION}}"}})
+                resp = conn.getresponse()
+                assert resp.status == 200
+                body = json.loads(resp.read())
+                assert body["threads"][tid]["run"] == ("running" if outcome == "completed" else "idle")
+                conn.close()
+            finally:
+                # Finish only this fixture's process, keeping automatic follow-ups paused.
+                t["hold"] = dict(by="user", why="test cleanup", stop=True)
+                pathlib.Path({str(release)!r}).touch()
+                proc = store.procs.get(tid)
+                if proc:
+                    proc.wait(timeout=15)
+                srv.shutdown()
+                serving.join(timeout=5)
+    """, extra_env={"BOARD_CODEX_CLOUD": client, "BOARD_CODEX": client}, settings={"agents": "codex"}, timeout=60)
+
+
 def test_delivery_receipts_replays_pending_inbox_runs_backfill_and_clears_orphan_remote_wait(tmp_path: pathlib.Path) -> None:
     """Invariant 3: replays uncollected pending SQLite inbox receipts, runs runtime delivery.backfill(),
     clears orphaned remoteWait markers when no cloud guard exists, and persists to board.db."""
