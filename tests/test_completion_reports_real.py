@@ -67,10 +67,10 @@ class CompletionReports(StateCase):
             with self.subTest(left=left):
                 t, msg = self.report(left, goal)
                 t['goal'] = 'Fix the parser and verify it through HTTP.'
-                msg.update(text=t['goal'], answer=('Live localhost HTTP smoke returned 200.\n'
+                msg.update(text=t['goal'], answer=('Verified live against the local server: observed HTTP 200.\n'
                            f'DONE: parser fixed\nNEEDS YOU: nothing\nLEFT: {left}\nGOAL REACHED: {goal}'))
                 guard = self.engine_decisions.auto_accept_guard_violation('T1', t, msg['answer'])
-                self.assertEqual(bool(guard[0]), expected != 'complete')
+                self.assertEqual(bool(guard[0]), expected != 'complete', guard)
                 self.assertEqual(self.decide(t, msg), expected)
                 self.store.flush()
                 saved = self.db.SqliteBoardStore(self.data / 'board.db').read_state()
