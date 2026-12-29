@@ -21,6 +21,7 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))  # started with -I: the board's folder, above board/runners/
 from board.engines.base import json_line, kill_child_tree
+from board.engines import cloudreceipts
 # Importing delivery loads the server store and takes a SQLite write lock before submission.
 from board import cloudturns, fence
 
@@ -292,9 +293,9 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             if event.get("is_error"):
                 err_txt = str(event.get("result") or "")
                 cfg["reported_errors"].append(err_txt)
-                match = cloudturns.CHECK.search(err_txt)
-                if match:
-                    cloudturns.receipt(path, session=match[1], client_message=match[2])
+                ids = cloudreceipts.check_ids(err_txt)
+                if ids:
+                    cloudturns.receipt(path, session=ids[0], client_message=ids[1])
             emit(event)
             if event.get("cloud_identity_mismatch"):
                 return False, True
@@ -332,7 +333,7 @@ def run(cfg: dict[str, Any]) -> int:
     except FileExistsError:
         path = pathlib.Path(cfg["request_guard"])
         note = ("Cloud request already collected or retired: repeated execution of the same Board message is blocked."
-                if cloudturns.seen(path, str(cfg.get("message") or "")) else cloudturns.WAIT)
+                if cloudturns.seen(path, str(cfg.get("message") or "")) else cloudreceipts.WAIT)
         emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + note})
         return 1
     env = dict(os.environ, BOARD_NATIVE_RECEIPTS="1")
@@ -388,9 +389,9 @@ def run(cfg: dict[str, Any]) -> int:
                   "client to answer; this message was not sent and waits for that turn to end."
                   + (" Question: " + cfg["interaction_unsent"] if cfg.get("interaction_unsent") else "")})
             return 1
-        match = cloudturns.CHECK.search(reason)
-        if match:
-            cloudturns.receipt(request, session=match[1], client_message=match[2])
+        ids = cloudreceipts.check_ids(reason)
+        if ids:
+            cloudturns.receipt(request, session=ids[0], client_message=ids[1])
         if reported_error:
             return result or 1               # preserve the actual structured failure instead of replacing it with EOF
         emit({"type": "result", "is_error": True,
