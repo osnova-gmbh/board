@@ -15,35 +15,26 @@ import time
 from typing import Any, TypeGuard
 
 from . import config, db as board_db
+from .engines import cloudreceipts
+from .engines.cloudreceipts import (  # (re-exported: the pure receipt-file helpers moved to engines/cloudreceipts.py)
+    CHECK as CHECK,
+    COMPACT_BATCH as COMPACT_BATCH,
+    FULL_RECEIPT_KEEP_S as FULL_RECEIPT_KEEP_S,
+    NO_SESSION as NO_SESSION,
+    WAIT as WAIT,
+    abandoned_run as abandoned_run,
+    collected as collected,
+)
 
-CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
-NO_SESSION = "Cloud launch interrupted: no session ID received. Submission remains blocked pending verified recovery."
-WAIT = ("Cloud request unresolved: the remote turn may still be running. "
-        "Submission is blocked until a supported observer verifies a matching remote result.")
-
-FULL_RECEIPT_KEEP_S = 30 * 86400
-COMPACT_BATCH = 500
-_HEX64 = re.compile(r"[0-9a-f]{64}")
-_HASH_PAIR = re.compile(r"^([0-9a-f]{64})-([0-9a-f]{64})(?:-[0-9]+)?$")
-
-
-def _hash(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
+_HEX64 = cloudreceipts.HEX64
+_HASH_PAIR = cloudreceipts.HASH_PAIR
+_hash = cloudreceipts.digest
+_linked = cloudreceipts.linked
 
 
 def guard(tid: str) -> pathlib.Path:
     """Logical per-thread guard identity (and legacy disk path for migration only)."""
-    return config.DATA / "cloud-requests" / _hash(tid)
-
-
-def collected(path: pathlib.Path, message: str) -> pathlib.Path:
-    """Legacy disk collected-receipt path (used for migration and key derivation)."""
-    return path.parent / "collected" / (path.name + "-" + _hash(message) + ".json")
-
-
-def abandoned_run(path: pathlib.Path, run: str) -> pathlib.Path:
-    """Legacy disk abandoned-run archive path (used for migration and key derivation)."""
-    return path.parent / "abandoned" / (path.name + "-" + _hash(run))
+    return cloudreceipts.guard_path(config.DATA, tid)
 
 
 def _data_dir_for(path: pathlib.Path | None = None) -> pathlib.Path:
@@ -79,14 +70,6 @@ def _store_for(path: pathlib.Path | None = None) -> board_db.SqliteBoardStore:
 def _index_file(data_dir: pathlib.Path | None = None) -> pathlib.Path:
     base = data_dir if data_dir is not None else config.DATA
     return base / "cloud-requests" / "history.sqlite3"
-
-
-def _linked(path: pathlib.Path) -> bool:
-    try:
-        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
-            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
-    except OSError:
-        return True
 
 
 def _mtime_iso(path: pathlib.Path) -> str:

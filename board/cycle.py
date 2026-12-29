@@ -281,7 +281,7 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
             "/day",
             "delivery",
             n,
-            n * DAY / (hi - lo) if stamps else None,
+            n * DAY / (hi - lo) if stamps and hi > lo else None,
             daily={str(d * DAY): daily[d] for d in range(int(lo // DAY), int((hi - 0.001) // DAY) + 1)} if stamps else {},
         )
     return dict(metrics=metrics, seconds=dict(times))

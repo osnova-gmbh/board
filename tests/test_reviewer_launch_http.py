@@ -27,6 +27,10 @@ class ReviewerLaunch(PolicyDecisionBoard):
         env.update(BOARD_AGY=str(self.data / 'absent-agy'),
                    BOARD_PI=str(self.data / 'absent-pi'))
 
+    def running_review(self, tid):
+        """The provider logs its call before the board persists the child as running; wait for that state."""
+        return self.until(self.snapshot, lambda state: state['threads'][tid]['run'] == 'running')
+
     def prepare_seed(self, seed):
         super().prepare_seed(seed)
         self.repo = self.data / 'work'
@@ -49,7 +53,7 @@ class ReviewerLaunch(PolicyDecisionBoard):
         tid, child = next((tid, t) for tid, t in saved['threads'].items() if t.get('reviewOf') == 'T5')
         self.addCleanup(self.request, '/api/stop', {'thread': tid})
         self.until(lambda: self.records(self.calls), lambda rows: any(r['kind'] == 'run' for r in rows))
-        saved = self.snapshot()
+        saved = self.running_review(tid)
         child = saved['threads'][tid]
         self.assertEqual(child['run'], 'running')
         args = json.loads(self.argv.read_text(encoding='utf-8'))
@@ -82,9 +86,11 @@ class ReviewerLaunch(PolicyDecisionBoard):
         result = self.command(op='decide', thread='T5', message='previous-answer')
         self.assertEqual(result['decision'], 'review')
         self.until(lambda: self.records(self.calls), lambda rows: any(r['kind'] == 'run' for r in rows))
-        saved = self.snapshot()
-        tid, child = next((tid, t) for tid, t in saved['threads'].items() if t.get('reviewOf') == 'T5')
+        saved = self.until(self.snapshot, lambda state: any(t.get('reviewOf') == 'T5' for t in state['threads'].values()))
+        tid = next(tid for tid, t in saved['threads'].items() if t.get('reviewOf') == 'T5')
         self.addCleanup(self.request, '/api/stop', {'thread': tid})
+        saved = self.running_review(tid)
+        child = saved['threads'][tid]
         self.assertEqual(child['reviewLevel'], 'deep')
         self.assertEqual(child['reviewKind'], 'quality')
         self.assertTrue(child['reviewSeen']['snapshot_digest'])

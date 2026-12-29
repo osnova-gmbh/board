@@ -113,7 +113,8 @@ class Layers(unittest.TestCase):
                              f"board/engines/{name}.py must stay pure and import nothing from board outside board/engines/")
 
 
-PURE_ENGINE_MODULES = ("caps", "events", "handover", "host", "limits", "pricing", "text", "usage", "wording")
+PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
+                       "text", "usage", "wording")
 
 
 def module_imports_in_package(path: pathlib.Path) -> set[str]:

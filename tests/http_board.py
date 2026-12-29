@@ -73,6 +73,12 @@ with app.Server(("127.0.0.1", 0), web.H) as server:
                     path.unlink()
                     print(json.dumps({"ok": True, "decision": result}), file=protocol, flush=True)
                     continue
+                elif command["op"] == "reconcile":
+                    from board import decisions, settle
+                    result = settle.sweep() if command.get("settle") else decisions.undecided_answers()
+                    path.unlink()
+                    print(json.dumps({"ok": True, "picked": result}), file=protocol, flush=True)
+                    continue
                 elif command["op"] == "inspect_process":
                     from board import peers
                     path.unlink()
@@ -315,7 +321,7 @@ class HTTPBoard(unittest.TestCase):
         temporary.write_text(json.dumps(body), encoding="utf-8")
         temporary.replace(path)
         result = json.loads(self.line(self.proc))
-        if body["op"] in ("notes", "decide", "inspect_process"):
+        if body["op"] in ("notes", "decide", "inspect_process", "reconcile"):
             self.assertTrue(result["ok"])
         else:
             self.assertEqual(result, {"ok": True})
