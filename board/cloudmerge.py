@@ -28,6 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import events, mergequeue, ownbranches, policy, retries, status, store
+from .engines.caps import ANTIGRAVITY, CODEX
 
 REQUEST = re.compile(
     r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
@@ -192,7 +193,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not branch or branch in (target, default):
         return unowned, ""
     from . import cloud
-    native = cloud.provider(t) in ("codex", "antigravity")
+    native = cloud.provider(t) in (CODEX, ANTIGRAVITY)
     if native:
         owned = _native_owner(tid, t, repo, pr, info, target)
     else:
@@ -558,7 +559,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                 merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
                 merged_at = str(info.get("mergedAt") or "").strip()
                 pr_url = str(info.get("url") or "").strip()
-                if cloud.provider(thread) in ("codex", "antigravity"):
+                if cloud.provider(thread) in (CODEX, ANTIGRAVITY):
                     owned = _native_owner(tid, thread, repo, pr, info, target)
                 else:
                     owned = (info.get("isCrossRepository") is False and not PROTECTED.match(branch)

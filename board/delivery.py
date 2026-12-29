@@ -3,6 +3,7 @@ import re
 import time
 
 from . import cloudturns, holds, store, textrules
+from .engines.caps import CODEX
 
 WAIT = "Queued · waiting for remote turn"
 REFUSAL = "Error: remote thread already has an active turn"
@@ -190,7 +191,7 @@ def rejected(tid, t, msg):
     record = cloudturns.get_guard(tid)
     if (isinstance(record, dict) and record.get("status") == "refused-active"
             and record.get("thread") == tid and record.get("run") == t.get("runId")
-            and _matches_message(record, msg) and record.get("provider") == "codex"
+            and _matches_message(record, msg) and record.get("provider") == CODEX
             and record.get("session") and record["session"] == t.get("cloudSid")
             and not record.get("turn") and not record.get("client_message")):
         return record
@@ -248,7 +249,7 @@ def resolve(tid, info, record, data, ready):
     if not terminal or (msg.get("blockingTurn") and not any(r["id"] == msg["blockingTurn"] for r in turns)):
         if ready is None or time.time() - msg["remoteWait"] < OBSERVE_SECONDS:
             return
-        if not continuity.failover(tid, t, msg, {"engine": "codex", "kind": "observation"}, available_cloud=ready):
+        if not continuity.failover(tid, t, msg, {"engine": CODEX, "kind": "observation"}, available_cloud=ready):
             if not msg.get("alerted"):
                 msg["alerted"] = True
                 t["needs"] = WAIT + " · history unavailable and no eligible subscription cloud"

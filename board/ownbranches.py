@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from typing import Any
 from . import config, policy
 from .engines import events
+from .engines.caps import ANTIGRAVITY, CODEX
 
 _lock = threading.Lock()
 SAFE_ID = re.compile(r"[\w.-]{1,80}")
@@ -383,7 +384,7 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
                 for block in content if isinstance(content, list) else []:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         ok = block.get("is_error") is False
-                        if launch.get("engine") == "antigravity" or "exit_code" in block:
+                        if launch.get("engine") == ANTIGRAVITY or "exit_code" in block:
                             ok = ok and type(block.get("exit_code")) is int and block["exit_code"] == 0
                         completions.append((str(block.get("tool_use_id") or ""), ok, {}))
             for iid, success, completion in completions:
@@ -471,12 +472,12 @@ def _assigned_run(tid: str, run: str, repo: str, branch: str, provider: str, hea
                     return False
                 if started and not finished:
                     item = event.get("item")
-                    if (provider == "codex" and event.get("type") == "item.completed"
+                    if (provider == CODEX and event.get("type") == "item.completed"
                             and isinstance(item, dict) and item.get("type") == "agent_message"):
                         reported = head in str(item.get("text") or "").lower()
-                    if provider == "codex" and event.get("type") == "turn.completed":
+                    if provider == CODEX and event.get("type") == "turn.completed":
                         finished = True
-                    if provider == "antigravity" and event.get("type") == "result":
+                    if provider == ANTIGRAVITY and event.get("type") == "result":
                         reported = head in str(event.get("result") or "").lower()
                         finished = event.get("is_error") is False
                 if any(branch in policy.branches_pushed(command) for command in commands_in_event(event)):
@@ -526,7 +527,7 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
     """A native PR requires both launch evidence and the authenticated GitHub branch update."""
     from . import cloud, store
     branch = str(info.get("headRefName") or "")
-    if (not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity")
+    if (not thread.get("cloud") or cloud.provider(thread) not in (CODEX, ANTIGRAVITY)
             or info.get("isCrossRepository") is not False
             or re.match(r"^(?:main|master|staging|production|prod|release.*)$", branch, re.I)
             or not branch or not target or info.get("baseRefName") != target
