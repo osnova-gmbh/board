@@ -189,9 +189,9 @@ class WorkCopySafety(unittest.TestCase):
 
     def test_an_open_thread_keeps_its_work_copy_however_the_thread_names_it(self):
         by_path = self.r.work_copy("O1")
-        by_branch = self.r.work_copy("O2")
+        self.r.work_copy("O2")
         by_cwd_inside = self.r.work_copy("O3")
-        by_id = self.r.work_copy("O4")
+        self.r.work_copy("O4")
         by_busy = self.r.work_copy("O5")
         by_running_flag = self.r.work_copy("O6")
         (by_cwd_inside / "src").mkdir()
