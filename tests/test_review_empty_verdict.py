@@ -217,6 +217,15 @@ class EmptyVerdict(unittest.TestCase):
         self.assertFalse(reviewgate.empty_exhausted(t, "quality", "b" * 40))
         self.assertFalse(reviewgate.empty_exhausted(t, "security", "a" * 40))
 
+    def test_only_a_pass_of_the_exhausted_snapshot_resolves_its_decision(self):
+        newer = {**SEEN, "head": "b" * 40, "recoveryHead": "b" * 40}
+        t = {"reviewEmpty": {reviewgate.empty_key("quality", newer): 3}, "reviewOk": {"quality": dict(SEEN)}}
+        self.assertTrue(reviewgate.empty_pending(t, "quality", newer))
+        t["reviewOk"]["quality"] = dict(newer)
+        self.assertFalse(reviewgate.empty_pending(t, "quality", newer))
+        newer["sig"] = "changed since the pass"
+        self.assertTrue(reviewgate.empty_pending(t, "quality", newer))
+
     def test_only_a_review_that_still_runs_is_running(self):
         rid = self.review(2, done=False)
         with store.lock:
@@ -282,6 +291,78 @@ class SpawnGuards(unittest.TestCase):
         self.assertEqual(msg["state"], "answered")
         self.assertIn("ended without a verdict", msg["answer"])
         self.assertEqual([k for k, v in store.state["threads"].items() if v.get("kind") == "review"], [])
+        self.assertEqual(t["reviewLimit"]["emptyKey"], reviewgate.empty_key("quality", seen))
+        self.assertIn("/api/threads/review-limit", t["handoff"]["item"])
+        self.assertFalse(t.get("complete"))
+        self.assertFalse(t.get("gateAccepted"))
+
+    def test_exhaustion_hands_off_once_for_each_kind_and_snapshot(self):
+        t = store.state["threads"]["T1"]
+        seen = reviewgate.snapshot("T1", t)
+        t["reviewFix"] = {"security": {"must": "keep outstanding findings", "seen": seen}}
+        for kind in ("quality", "security", "architecture", "approach"):
+            key = reviewgate.empty_key(kind, seen)
+            t.setdefault("reviewEmpty", {})[key] = reviewgate.EMPTY_MAX
+            for attempt in range(2):
+                msg = dict(id=f"{kind}-{attempt}", thread="T1", state="running", review=kind, at=store.now(), text="review")
+                store.state["messages"].append(msg)
+                self.assertEqual(reviews.spawn_review("T1", msg, kind), "")
+        rows = store.recent_decisions("T1", n=100)
+        self.assertEqual(sum(r["decision"] == "handoff" for r in rows), 4)
+        self.assertEqual(len(t["reviewEmptyRouted"]), 4)
+        self.assertEqual(t["reviewFix"]["security"]["must"], "keep outstanding findings")
+
+    def test_exhaustion_keeps_holds_questions_cards_and_newer_revisions(self):
+        t = store.state["threads"]["T1"]
+        seen = reviewgate.snapshot("T1", t)
+        t["reviewEmpty"] = {reviewgate.empty_key("quality", seen): reviewgate.EMPTY_MAX}
+        msg = dict(id="request", thread="T1", state="answered", review="quality", at=store.now(), text="review")
+        store.state["messages"].append(msg)
+        for protected in ("hold", "question", "card", "card-deciding", "held-ask", "revision"):
+            with self.subTest(protected=protected):
+                t.update(needs="", options=[])
+                if protected == "hold":
+                    t["hold"] = {"by": "user", "why": "keep it held"}
+                elif protected == "question":
+                    t.update(needs="Deploy to production?", lastDecision={"kind": "ask-user", "at": store.now()})
+                elif protected in ("card", "card-deciding"):
+                    store.state["permissions"].append({"thread": "T1", "state": "deciding" if protected == "card-deciding" else "waiting"})
+                elif protected == "held-ask":
+                    t["heldAsk"] = {"text": "Deploy to production?", "classes": ["production"]}
+                else:
+                    t["decisionRevision"] = 1
+                before = json.dumps(t, sort_keys=True)
+                with store.lock:
+                    self.assertFalse(reviews.route_empty_review("T1", t, msg, "quality", seen, 0))
+                self.assertEqual(json.dumps(t, sort_keys=True), before)
+                t.pop("hold", None)
+                t.pop("lastDecision", None)
+                t.pop("heldAsk", None)
+                store.state["permissions"].clear()
+
+    def test_normal_reevaluation_uses_the_report_behind_an_exhausted_request(self):
+        t = store.state["threads"]["T1"]
+        t["driver"] = "board"
+        report = dict(id="work", thread="T1", state="answered", answer="Updated a.py; tests pass.", at=store.now())
+        store.state["messages"].append(report)
+        seen = reviewgate.snapshot("T1", t)
+        t["reviewEmpty"] = {reviewgate.empty_key("quality", seen): 3}
+        msg = dict(id="spent", thread="T1", state="answered", review="quality", answer="No review started.", at=store.now())
+        store.state["messages"].append(msg)
+        self.assertEqual(decisions.waiting_threads(["T1"]), [("T1", report)])
+        self.assertTrue(decisions.offers_again("T1", t, store.state["messages"], set()))
+        # A returned empty reviewer is recoverable too; a real finding keeps its own delivery path.
+        msg["reviewThread"] = "T2"
+        store.state["threads"]["T2"] = dict(reviewDone=True, reviewVerdict="", reviewSeen=seen)
+        self.assertEqual(decisions.waiting_threads(["T1"]), [("T1", report)])
+        store.state["threads"]["T2"]["reviewVerdict"] = "changes-needed"
+        self.assertEqual(decisions.waiting_threads(["T1"]), [])
+        msg.pop("reviewThread")
+        store.state["permissions"].append(dict(thread="T1", state="waiting"))
+        self.assertEqual(decisions.waiting_threads(["T1"]), [])
+        store.state["permissions"].clear()
+        t["hold"] = dict(by="user", why="keep held")
+        self.assertEqual(decisions.waiting_threads(["T1"]), [])
 
 
 if __name__ == "__main__":

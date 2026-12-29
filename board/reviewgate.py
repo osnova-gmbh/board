@@ -1003,6 +1003,15 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if tid == "ORCH" or t.get("kind") in ("review", "probe") or not setting_on():
         return {}
     a = assess(tid, t)
+    # Merged work may have no remaining diff. An exhausted review still needs its decision; an empty assessment
+    # must not silently complete it. Keep the revision from the raw measurement, even when judge has no code to size.
+    exhausted = list(dict.fromkeys(key.partition(":")[0] for key in t.get("reviewEmpty") or {}
+                                   if empty_count(t, key) >= EMPTY_MAX))
+    if exhausted:
+        seen = snapshot(tid, t)
+        for kind in exhausted:
+            if empty_pending(t, kind, seen):
+                return {"stop": empty_reason(kind), "kind": kind, "emptySeen": seen, "assessment": a}
     for kind in KINDS:
         d = due(t, kind, a)
         if not d or accepted(t, kind, a["work"]):
@@ -1046,6 +1055,20 @@ def refund(t: dict[str, Any], most: int = 5) -> None:
 
 
 EMPTY_MAX = 3               # reviews of one kind for one head that may end without a verdict: the first and two retries
+
+
+def empty_reason(kind: str) -> str:
+    return f"{EMPTY_MAX} {kind} reviews of this work ended without a verdict"
+
+
+def empty_pending(t: dict[str, Any], kind: str, seen: dict[str, Any]) -> bool:
+    """Exhausted on this revision and not resolved by a real pass or an explicit limit decision."""
+    ok = (t.get("reviewOk") or {}).get(kind) or {}
+    current_pass = (isinstance(ok, dict) and bool(ok) and empty_key(kind, ok) == empty_key(kind, seen)
+                    and (ok.get("sig") == seen["sig"] if seen.get("sig") else ok.get("work") == seen.get("work")))
+    return (empty_count(t, empty_key(kind, seen)) >= EMPTY_MAX
+            and not accepted(t, kind, str(seen.get("work") or ""))
+            and not current_pass)
 
 
 def empty_key(kind: str, seen: dict[str, Any] | None) -> str:
