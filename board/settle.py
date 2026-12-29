@@ -607,7 +607,7 @@ def owner_question(t: dict[str, Any], cls: str, last: dict[str, Any] | None = No
         needs = " ".join(str(t.get("needs") or "").split())
         return needs if needs.endswith("?") and needs.count("?") == 1 else \
             "A step only you may allow waits on its card: allow it, or say no?"
-    ask = " ".join(owner_ask(t, last).split())
+    ask = strip_yes_no_suffix(" ".join(owner_ask(t, last).split()))
     if not ask:
         return ""
     questions = re.findall(r"[^.?!]*\?", ask)
@@ -616,7 +616,21 @@ def owner_question(t: dict[str, Any], cls: str, last: dict[str, Any] | None = No
         return ask if ask.endswith("?") else owner_qs[0]
     if owner_qs:
         return owner_qs[0]
-    return textrules.short(ask.rstrip(" ."), 220) + ": yes, or no?"
+    return with_yes_no_suffix(ask)
+
+
+YES_NO_SUFFIX = ": yes, or no?"
+_YES_NO_TAIL = re.compile(r"(?:\s*:\s*yes, or no\?)+\s*$")
+
+
+def strip_yes_no_suffix(text: str) -> str:
+    """Drop any run of trailing ': yes, or no?' suffixes so a re-fed needs line never stacks them."""
+    return _YES_NO_TAIL.sub("", text).strip()
+
+
+def with_yes_no_suffix(ask: str) -> str:
+    """Idempotent: the text with exactly one ': yes, or no?' suffix, however many rounds it has been through."""
+    return textrules.short(strip_yes_no_suffix(ask).rstrip(" ."), 220) + YES_NO_SUFFIX
 
 
 # ---- the read-only report (scripts/needs_you_report.py) ------------------------------------------------------------
