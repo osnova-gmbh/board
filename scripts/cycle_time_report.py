@@ -125,6 +125,32 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
+def snapshot_db(live_db: Path, copy_db: Path) -> None:
+    """Copy board.db through SQLite's backup API, so a database in use is never read torn (WAL included). A reader of
+    a WAL database may create its -wal and -shm: remove the ones this run made. A folder that cannot be written has no
+    writer; with no WAL to miss it is read immutable instead."""
+    if not live_db.is_file():
+        return
+    sides = [live_db.with_name("board.db-wal"), live_db.with_name("board.db-shm")]
+    made = [side for side in sides if not side.exists()]
+    try:
+        for flags in ("mode=ro", "immutable=1"):
+            if flags == "immutable=1" and sides[0].exists() and sides[0].stat().st_size:
+                break
+            try:
+                with (contextlib.closing(sqlite3.connect(f"file:{live_db.as_posix()}?{flags}", uri=True)) as live,
+                      contextlib.closing(sqlite3.connect(copy_db)) as copy):
+                    live.backup(copy)
+                return
+            except sqlite3.Error as exc:
+                error = exc
+                copy_db.unlink(missing_ok=True)
+        raise OSError("board.db unavailable") from error
+    finally:
+        for side in made:
+            side.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="directory containing the snapshot")
@@ -156,20 +182,7 @@ def main() -> None:
 
             private = Path(scratch) / "snapshot"
             private.mkdir()
-            live_db = args.data / "board.db"
-            if live_db.is_file():
-                # A reader of a WAL database may create its -wal and -shm; remove the ones this run made.
-                made = [side for side in (live_db.with_name("board.db-wal"), live_db.with_name("board.db-shm"))
-                        if not side.exists()]
-                try:
-                    with (contextlib.closing(sqlite3.connect(f"file:{live_db.as_posix()}?mode=ro", uri=True)) as live,
-                          contextlib.closing(sqlite3.connect(private / "board.db")) as copy):
-                        live.backup(copy)
-                except sqlite3.Error as exc:
-                    raise OSError("board.db unavailable") from exc
-                finally:
-                    for side in made:
-                        side.unlink(missing_ok=True)
+            snapshot_db(args.data / "board.db", private / "board.db")
             if args.by_engine:
                 from board import engines
 
