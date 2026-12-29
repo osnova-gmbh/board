@@ -2392,15 +2392,18 @@ def _ran_on(live: LiveBoard, tid: str) -> list:
 
 def _reserve_board(tmp_path, order):
     """A real board whose supervisor is claude (a program that fails if it is ever run) with a 70 % reserve and pool
-    cycling off; the fixture agent's runs read 10 %. The board's PATH holds system folders only, so no other engine's
-    program on this machine can run. A thread's first turn runs on the fixture agent; then, with the board stopped,
-    its store gets claude at 78 % of its week (the week resets in 3 days: no burnSoon) and the board restarts."""
+    cycling off; the fixture agent's runs read 10 %. An explicit refused Antigravity program keeps any installed CLI
+    out of this board's pool, including discovery outside PATH. A thread's first turn runs on the fixture agent; then,
+    with the board stopped, its store gets claude at 78 % of its week (the week resets in 3 days: no burnSoon) and the
+    board restarts."""
     live = LiveBoard(tmp_path, continuity={
         "enabled": True, "order": {"work": order}, "yellow": 75, "red": 90, "pool_cycling": False,
         "supervisor_reserve_pct": 70, "supervisor_engine": "claude", "quota_probes": False})
     live.reports(0.10, time.time() + 3 * HOUR)
     live.halt()
-    live.env["PATH"] = os.pathsep.join(["/usr/local/bin", "/usr/bin", "/bin"])
+    unavailable = tmp_path / "unavailable.cmd"
+    unavailable.write_text("@exit /b 99\n", encoding="utf-8")
+    live.env["BOARD_AGY"] = str(unavailable)          # .cmd is refused before launch, with no installation fallback
     live.start()
     tid = live.new_thread("first part")
     live.until(lambda: [m for m in live.messages(tid) if m["state"] == "answered"], seconds=90)
@@ -2473,16 +2476,21 @@ def test_a_live_board_moves_a_turn_off_the_reserved_supervisor_before_it_starts(
         live.stop()
 
 
-def test_a_live_board_holds_a_turn_on_the_reserved_supervisor_when_no_other_engine_can_run_it(tmp_path):
+@pytest.mark.parametrize("release", ["fallback", "alternative"])
+def test_a_live_board_holds_a_turn_on_the_reserved_supervisor_when_no_other_engine_can_run_it(tmp_path, release):
     """A real board: the thread is idle on claude, past its reserve, and the only other engine of the work order
     (antigravity) cannot run here. A new message does not start: the thread waits as a reserve park, nobody is asked,
     the orchestrator gets one line, and nothing moves. With the fallback switched on, the turn goes to claude as the
-    last resort."""
+    last resort. Making another engine eligible releases the queued turn there exactly once, with the fallback off."""
     live, tid = _reserve_board(tmp_path, ["claude", "antigravity"])
     try:
+        before = _ran_on(live, tid)
         code, sent = live.post("/api/send", {"thread": tid, "text": "Now the second part."})
         assert code == 200 and sent.get("ok"), sent
         time.sleep(25)                                  # several rounds of the board's loop
+        q = live.get("/api/quota")[1]
+        assert q["buildPool"] == {"claude": "reserved for the supervisor"}, q["buildPool"]
+        assert q["supervisor"]["allowWorkFallback"] is False
         t = live.get("/api/state")[1]["threads"][tid]
         mine = [m for m in live.messages(tid) if "second part" in m.get("text", "")]
         assert [m["state"] for m in mine] == ["queued"], [(m.get("principal"), m["state"]) for m in live.messages(tid)]
@@ -2491,11 +2499,31 @@ def test_a_live_board_holds_a_turn_on_the_reserved_supervisor_when_no_other_engi
             "quota-reset", True, "quota-reset"), park
         assert "kept for supervision" not in str(t.get("needs") or "")
         assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+        assert _ran_on(live, tid) == before
         assert not [d for d in live.decisions("reserve-move") if d.get("thread") == tid]
         lines = live.until(lambda: [x for x in live.orch_lines() if "kept for supervision, no other engine free" in x])
         assert len(lines) == 1, lines
-        code, _ = live.post("/api/settings", {"key": "continuity.supervisor_allow_work_fallback", "value": True})
-        assert code == 200
-        live.until(lambda: "claude" in _ran_on(live, tid), seconds=60)
+        if release == "fallback":
+            code, _ = live.post("/api/settings", {"key": "continuity.supervisor_allow_work_fallback", "value": True})
+            assert code == 200
+            live.until(lambda: "claude" in _ran_on(live, tid), seconds=60)
+        else:
+            # The synthetic engine is configured only in the test file, outside the user's settings choices.
+            settings = json.loads(live.settings.read_text(encoding="utf-8"))
+            settings["continuity"]["order"]["work"].append("fixture-agent")
+            ready = live.tmp / "ready-settings.json"
+            ready.write_text(json.dumps(settings), encoding="utf-8")
+            ready.replace(live.settings)
+            live.until(lambda: any(m["id"] == mine[0]["id"] and m["state"] == "answered" for m in live.messages(tid)), seconds=60)
+            time.sleep(8)                              # more loop rounds must not dispatch the parked turn again
+            t = live.get("/api/state")[1]["threads"][tid]
+            assert t["engine"] == "fixture-agent" and not t.get("parked"), t
+            assert live.get("/api/quota")[1]["supervisor"]["allowWorkFallback"] is False
+            assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
+            launches = [json.loads(p.read_text(encoding="utf-8")) for p in (live.data / "runs").glob(f"{tid}-*/run.json")]
+            turns = [r for r in launches if str(r.get("text") or "").endswith("Now the second part.")]
+            assert len(turns) == 1 and turns[0]["engine"] == "fixture-agent", launches
+            wakes = [d for d in live.decisions("quota-reset-wake") if d.get("thread") == tid]
+            assert len(wakes) == 1, wakes
     finally:
         live.stop()
