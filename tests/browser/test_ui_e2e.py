@@ -3575,21 +3575,23 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         browser.close()
 
 
-def codex_cloud_client(folder, sid):
+def codex_cloud_client(folder: Path, sid: str) -> str:
     """A Codex cloud client standing in for an installed one: it says it has `exec --cloud --json`, and each turn sent
     to it (a new task or the resumed one) runs for two seconds and finishes with a short answer."""
-    client = folder / "codex-exec"
-    client.write_text(f"""#!/bin/sh
-if [ "$1" = "--help" ]; then echo '--cloud --json'; exit 0; fi
-cat >/dev/null
-echo '{{"type":"thread.started","thread_id":"{sid}"}}'
-echo '{{"type":"turn.started"}}'
-sleep 2
-echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"Done."}}}}'
-echo '{{"type":"turn.completed","usage":{{}}}}'
-""", encoding="utf-8")
-    client.chmod(0o755)
-    return str(client)
+    from continuity.stand_in import make_python_cli
+    script = folder / "cloud_client.py"
+    script.write_text(
+        "import json, sys, time\n"
+        "if '--help' in sys.argv:\n    print('--cloud --json')\n    raise SystemExit\n"
+        "sys.stdin.read()\n"
+        f"print(json.dumps(dict(type='thread.started', thread_id={sid!r})), flush=True)\n"
+        "print(json.dumps(dict(type='turn.started')), flush=True)\n"
+        "time.sleep(2)\n"
+        "print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text='Done.'))), flush=True)\n"
+        "print(json.dumps(dict(type='turn.completed', usage=dict())), flush=True)\n",
+        encoding="utf-8",
+    )
+    return make_python_cli(folder / "client-bin", script, name="codex-exec")
 
 
 @pytest.mark.parametrize("width", [1440, 390])
