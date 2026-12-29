@@ -4,7 +4,7 @@ Pass a snapshot directory containing board.db, usage.jsonl and decisions.jsonl
 (including rotated decision logs, when available). Optional inputs from the same
 directory: runs/<thread>-<run>/run.json fills a launch's requested tier when its
 usage row has none, and quality.jsonl feeds --reconcile. No inputs are modified:
-board.db (and its board.db-wal, if present) is read from a private temporary copy,
+board.db is read from a private temporary copy made with SQLite's backup API (WAL included, never torn),
 so a read-only snapshot works and no SQLite side files appear beside it. Take the
 snapshot with SQLite's backup command rather than copying a database in use.
 
@@ -18,10 +18,11 @@ report; a mismatch is printed to stderr and exits with status 3. Bad input exits
 """
 
 import argparse
+import contextlib
 import json
 import math
 import os
-import shutil
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -155,9 +156,20 @@ def main() -> None:
 
             private = Path(scratch) / "snapshot"
             private.mkdir()
-            for name in ("board.db", "board.db-wal"):
-                if (args.data / name).is_file():
-                    shutil.copyfile(args.data / name, private / name)
+            live_db = args.data / "board.db"
+            if live_db.is_file():
+                # A reader of a WAL database may create its -wal and -shm; remove the ones this run made.
+                made = [side for side in (live_db.with_name("board.db-wal"), live_db.with_name("board.db-shm"))
+                        if not side.exists()]
+                try:
+                    with (contextlib.closing(sqlite3.connect(f"file:{live_db.as_posix()}?mode=ro", uri=True)) as live,
+                          contextlib.closing(sqlite3.connect(private / "board.db")) as copy):
+                        live.backup(copy)
+                except sqlite3.Error as exc:
+                    raise OSError("board.db unavailable") from exc
+                finally:
+                    for side in made:
+                        side.unlink(missing_ok=True)
             if args.by_engine:
                 from board import engines
 

@@ -2184,7 +2184,7 @@ def tick(now: float | None = None) -> None:
             with store.lock:
                 _health[engine] = {**attempt, "lastError": type(exc).__name__,
                                    "consecutiveFailures": last.get("consecutiveFailures", 0) + 1}
-    if pool_cycling(settings):
+    if pool_cycling(settings) or reserve_pct(settings):
         wake_parked_work(now)                 # a probe that read a reset: parked work goes on within this round
 
 
@@ -2248,7 +2248,7 @@ def note() -> str:
     if quota["resetScheduleProblem"]:
         parts.append(f"part of continuity.reset_schedule is ignored ({quota['resetScheduleProblem']})")
     sup = quota.get("supervisor") or {}
-    if sup.get("reserved") and quota["enforce"]:
+    if sup.get("reserved") and quota["enforce"] and sup.get("usedPct") is not None:
         parts.append(f"{sup['engine']} is kept for supervision (at {sup['usedPct']:.0f}%, reserve "
                      f"{sup['reservePct']:.0f}%): new work and reviews go to the other engines")
     if quota.get("parkedWorkCount"):
