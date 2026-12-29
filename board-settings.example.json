@@ -130,13 +130,17 @@
   "critical_free_gb": 5,
   "warn_free_pct": 15,
   "critical_free_pct": 5,
+  "warn_pct_max_free_gb": 50,
+  "critical_pct_max_free_gb": 25,
   "temp_min_age_hours": 24,
   "worktree_min_age_hours": 24,
   "artifacts_min_age_hours": 72,
   "cache_min_age_hours": 168,
+  "agy_cli_cleanup": false,
+  "agy_cli_min_age_days": 14,
   "pressure_min_age_hours": 2,
   "max_items_per_run": 50,
   "max_delete_gb": 5
  },
- "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, and aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees."
+ "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy), and opt-in aged ~/.gemini/antigravity-cli history (conversations/ and brain/; telemetry always safe, deletion requires agy_cli_cleanup: true). Percentage pressure thresholds only fire when free space is also at or below warn_pct_max_free_gb / critical_pct_max_free_gb (0 = uncapped). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees or active/credential CLI files."
 }

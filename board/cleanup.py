@@ -636,13 +636,17 @@ def run_once(
         run_storage = (not explicit_root and not is_test_data()) if include_storage is None else include_storage
         if run_storage:
             from . import storage
-            if storage.storage_policy(policy_override)["enabled"]:
+            pol = storage.storage_policy(policy_override)
+            if pol["enabled"]:
+                storage_cats: tuple[str, ...] = ("worktrees", "artifacts", "tool_caches")
+                if pol.get("agy_cli_cleanup"):
+                    storage_cats = (*storage_cats, "agy_cli_history")
                 rep = storage.prune(
                     dry_run=False,
                     now=now,
                     state=state,
                     temp_root=root,
-                    categories=("worktrees", "artifacts", "tool_caches"),
+                    categories=storage_cats,
                     pressure_override=pressure,
                     policy_override=policy_override,
                     kept_by_boards=kept,
