@@ -106,7 +106,7 @@ class DecisionPoints(unittest.TestCase):
         self.log(keep + 50)
         points = store.state["threads"]["T9"]["decisionPoints"]
         self.assertEqual(len(points), keep)
-        self.assertEqual(list(points)[0], f"p{50:05d}")
+        self.assertEqual(next(iter(points)), f"p{50:05d}")
         self.assertEqual(list(points)[-1], f"p{keep + 49:05d}")
         self.assertLess(len(json.dumps(store.state["threads"]["T9"])), 120_000)
 
