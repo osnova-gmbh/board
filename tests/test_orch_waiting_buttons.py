@@ -22,12 +22,12 @@ STUBS = "\n".join([
     "const rowHide=t=>new Set();",
     "const waitingPerms=id=>S.permissions.filter(p=>p.thread===id);",
     "const summarizing=t=>false;",
-    "const parked=t=>!!t.parked; const canRedecide=t=>false; const againBtn=id=>'';",
+    "const parked=t=>!!t.parked; const againBtn=id=>''; const redecidable=()=>false;",
 ])
 
 
 def helpers():
-    return "\n".join([STUBS, const("onHold"), const("waitFixed"), const("DECIDING_NOTE"), const("deciding"), const("esc"), const("junkOpt"), const("closeOpt"), const("dropOpt"),
+    return "\n".join([STUBS, const("onHold"), const("waitFixed"), const("DECIDING_NOTE"), const("deciding"), const("esc"), const("junkOpt"), const("closeOpt"), const("cloudAsks"), const("recoverOpt"), const("dropOpt"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"),
                       const("optMark"), const("stopAsked"), const("stopping"), func("rowActs")])
 

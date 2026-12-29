@@ -356,6 +356,7 @@ def _after_send(tid, msg):
     def work():
         with guard:
             try:
+                from . import delivery
                 with store.lock:
                     answers = [(m, m["text"]) for m in store.state["messages"]
                                if m.get("principal") == "user" and m.get("notifyOrch") and m["thread"] == tid]
@@ -374,6 +375,11 @@ def _after_send(tid, msg):
                             tid == "ORCH" and (t.get("run") == "running" or (intake.running() and intake.eligible(msg))))):
                         return
                     if msg.get("review"):
+                        start_msg = msg
+                    elif t.get("cloudPaused") and delivery.answers_question(t, msg):
+                        # its cloud task waits for its question: the user's own written answer, just sent, goes on
+                        # (runs.start_run), past what the board, the orchestrator or a click queued before it, which
+                        # waits there; any other send leaves the queue's order as it was
                         start_msg = msg
                     else:
                         nxt = runs._next_queued(tid)
@@ -1078,20 +1084,18 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "threads must map ids to update times"})
         closed = []
         with store.lock:
-            busy = {m["thread"] for m in store.state["messages"]
-                    if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
-            busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
+            open_cards = {str(p.get("thread")) for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding")}
+            own: dict[str, list[dict[str, Any]]] = {}
+            for m in store.state["messages"]:
+                if isinstance(m.get("thread"), str) and m["thread"] in selected:
+                    own.setdefault(m["thread"], []).append(m)
             for tid, updated in selected.items():
                 t = store.state["threads"].get(tid)
-                if (not t or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
-                        or not t.get("complete") or not updated or t.get("updated") != updated
-                        or tid in busy or tid in store.procs or t.get("run") == "running" or status.deciding(t)
-                        or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                        or status.waiting_review(t) or status.asks_user(tid, t)
-                        or status.board_tab(t, store.state["messages"], store.state["permissions"]) != "need"):
+                if not t or not updated or t.get("updated") != updated:
                     continue
-                from . import delivery
-                if delivery.pending(tid):
+                # the rule the page counts by (acceptable): the number on the button is what this closes
+                ms = own.get(tid, [])
+                if not status.bulk_acceptable(tid, t, ms, open_cards, status.board_tab(t, ms, store.state["permissions"])):
                     continue
                 cycle.close(tid, t, "bulk", True)
                 store.invalidate_decision(t)
@@ -2304,6 +2308,10 @@ class H(BaseHTTPRequestHandler):
                     return (409, {"error": "this thread can't run from the board"})
                 if tid in store.procs:
                     return (409, {"error": "it's already running"})
+                if t.get("cloudPaused"):
+                    # its cloud task asked a question: only the user's own written answer goes on (runs.start_run), a
+                    # "continue" would wait in the queue for that answer
+                    return (409, {"error": "its cloud task waits for your written answer: write it to the thread"})
                 by = self._creator() if self._relayed else "user"
                 if self._relayed and (holds.hold_of(t) or {}).get("by") == "user":
                     return (409, {"error": "the user put this thread on hold: only the user lifts it"})
@@ -2434,6 +2442,13 @@ class H(BaseHTTPRequestHandler):
             compact = runs.COMPACT_RE.match(text)
             caller = None if self._page_or_supervisor() else self._agent()
             flags = self._message_flags(body, caller, tid)
+            with store.lock:
+                cloud_asks = bool(t.get("cloudPaused"))
+            if cloud_asks and text == holds.RELEASE_TEXT and flags["principal"] != "user":
+                # the hold's "continue here" on a thread whose cloud task asked a question: only the user's own
+                # written answer goes on there (runs.start_run), and it lifts the hold as well; the click would lift
+                # the hold and leave the board's words waiting behind the question
+                return (409, {"error": "its cloud task waits for your written answer: write it to the thread"})
             provenance = self._thread_request(actor=flags["principal"])
             sender = (caller or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
             if sender and sender != "ORCH":
@@ -3077,12 +3092,19 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/send-now":
             # the user's "send now" on a queued message: a run that takes input mid-run gets it steered into its live
             # turn (board/steer.py) and keeps going; any other run is stopped and this message starts right away
-            from . import quota
+            from . import delivery, quota
             with store.lock:
                 m = next((m for m in store.state["messages"] if m["id"] == body.get("id")), None)
                 if not m or m["state"] != "queued":
                     return self._json(409, {"error": "already started"})
                 tid = m["thread"]
+                waits_on = store.state["threads"].get(tid) or {}
+                side = bool(m.get("review")) and waits_on.get("kind") != "review"
+                if waits_on.get("cloudPaused") and not side and not delivery.answers_question(waits_on, m):
+                    # its cloud task asked a question: only the user's own answer written after it goes on, and
+                    # runs.start_run keeps this one queued behind it, so the click would only lift the hold
+                    return self._json(409, {"error": "its cloud task waits for your written answer: "
+                                                     "write it to the thread"})
                 self._lift_hold(tid, store.state["threads"][tid])
                 quota.lift_park(tid, store.state["threads"][tid], m)
                 steered = steer.send_now(tid, store.state["threads"][tid], m)
@@ -3288,6 +3310,11 @@ class H(BaseHTTPRequestHandler):
                     if h and holds.hard_reason(t):
                         # owner holds, stop orders, customer, production and website threads stay held
                         resume_skip(tid, "a bulk resume never lifts this kind of hold: use the thread's own Resume")
+                        continue
+                    if t.get("cloudPaused"):
+                        # its cloud task asked a question: only the user's written answer goes on (it lifts the
+                        # hold too), and a resume would send the board's words to it as that answer
+                        resume_skip(tid, "its cloud task waits for your written answer: write it to the thread")
                         continue
                     if not h:
                         # Legacy held proposal (no hold record): release it the way the Waiting tab used to.

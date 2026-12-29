@@ -13,9 +13,62 @@ def owner(m):
     return holds.user_message(m) and not (m.get("compact") or m.get("from_thread") or m.get("from_orch"))
 
 
-def pending(tid):
+def answers_question(t, m):
+    """The user's own message that answers the question its cloud task waits on (t["cloudPaused"]): one written
+    after it. What waited in the thread's queue when the question came (beforeQuestion) goes after that answer."""
+    paused = t.get("cloudPaused")
+    return owner(m) and not (paused and m.get("beforeQuestion") == paused)
+
+
+def question_waits_again(t, m):
+    """Under the lock: the user's answer to its cloud task's question (cloudAnswer: it ended the pause) failed before
+    it went, so the question waits for their written answer again, and what waited from before it stays behind it.
+    An answer that ran once (startedAt) and was queued again is past its question: nothing comes back for it."""
+    asked = m.pop("cloudAnswer", None)
+    if asked and not m.get("startedAt") and not t.get("cloudPaused"):
+        t["cloudPaused"] = asked
+
+
+def waiting(o):
+    """The message waits for its run: in the thread's queue, or held by the orchestrator's side lane (intake), which
+    takes messages only while its main run goes, so before any question that run asks (one it gives back is queued
+    again). A merged message waits with the one it went into until that is settled (answeredAt); then it is history."""
+    state = o.get("state")
+    return state in ("queued", "steering", "intake") or (state == "merged" and not o.get("answeredAt"))
+
+
+def mark_before_question(tid, question_id):
+    """Under the lock, as the thread's cloud task asks question_id: what waits for its run (waiting) was written
+    before it."""
+    for o in store.state["messages"]:
+        if o.get("thread") == tid and o.get("id") != question_id and waiting(o):
+            o["beforeQuestion"] = question_id
+
+
+def mark_before_questions_at_start():
+    """At startup, under the lock: a question asked before the board marked the queue (mark_before_question) has what
+    waited from before it marked by the time each came, strictly before the question's own; what came in that second
+    or later is taken as the user's answer. Returns the ids it marked."""
+    marked = []
+    for tid, t in store.state["threads"].items():
+        asked_id = t.get("cloudPaused")
+        asked = next((m for m in store.state["messages"] if asked_id and m.get("id") == asked_id), None)
+        cut = store.ts((asked or {}).get("answeredAt"))
+        if not cut:
+            continue
+        for o in store.state["messages"]:
+            if (o.get("thread") == tid and o is not asked and waiting(o)
+                    and "beforeQuestion" not in o and 0 < store.ts(o.get("at")) < cut):
+                o["beforeQuestion"] = asked_id
+                marked.append(o["id"])
+    return marked
+
+
+def pending(tid, messages=None):
+    """An instruction of the user's own to the thread is not delivered yet. messages: a list holding all of the
+    thread's messages, in order (the whole state's by default)."""
     answered = set()
-    for m in reversed(store.state["messages"]):
+    for m in reversed(store.state["messages"] if messages is None else messages):
         if m.get("thread") != tid or m.get("dropped"):
             continue
         key = (m.get("text"), repr(m.get("attachments")))
@@ -166,7 +219,9 @@ def wait(tid, t, msg, *, record=None, allow_cut_off=False):
 
 
 def next_message(queued):
-    return (next((m for m in queued if owner(m)), None)
+    # the user's answer to its cloud task's question (cloudAnswer: it ended the pause) goes before what waited earlier
+    return (next((m for m in queued if m.get("cloudAnswer")), None)
+            or next((m for m in queued if owner(m)), None)
             or next((m for m in queued if m.get("now")), queued[0] if queued else None))
 
 

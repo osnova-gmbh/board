@@ -36,7 +36,7 @@ KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # t
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
 # A waiting row on the lazy page: what its row and card draw, without its goal or history. Its question (needs), its
 # buttons (options), "goal reached" (complete) and a message from another board waiting for its click (federationHeld)
-# stay: a snoozed question keeps its buttons on the Waiting tab.
+# stay: a snoozed question keeps its buttons on the Waiting tab, and "decide again" its mark (redecidable).
 _WAITING_STUB_KEYS = frozenset({
     "id", "uuid", "displayId", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
     "needs", "options", "complete", "federationHeld",
@@ -44,7 +44,7 @@ _WAITING_STUB_KEYS = frozenset({
     "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
     "runModel", "runEffort", "cloudModel", "cloudEffort", "effort", "ultracode", "size",
-    "driver", "olderCount", "autoAllowed", "localWorktreePending", "cloudPaused",
+    "driver", "olderCount", "autoAllowed", "localWorktreePending", "cloudPaused", "redecidable",
 })
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
 
@@ -110,6 +110,26 @@ def _recent_from_db(state: dict[str, Any], raw_threads: dict[str, dict[str, Any]
     return repo.read_recent_messages(limits, active_states=ACTIVE)
 
 
+def _tails(messages: list[Any]) -> dict[str, list[dict[str, Any]]]:
+    """Each thread's latest message that is not a review's, then its latest message (once when they are the same), from
+    the whole history: all that decisions.offers_again reads of a thread's messages. For a page that read only each
+    thread's latest messages. Only messages filed under a thread's id as such count (not a number for its name), as
+    in decisions.waiting_threads."""
+    last: dict[str, dict[str, Any]] = {}
+    last_own: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        tid = m.get("thread") if isinstance(m, dict) else None
+        if isinstance(tid, str) and m.get("state") != "deleted":
+            last[tid] = m
+            if not m.get("review") and not m.get("reviewThread"):
+                last_own[tid] = m
+    tails: dict[str, list[dict[str, Any]]] = {}
+    for tid, m in last.items():
+        own = last_own.get(tid)
+        tails[tid] = [m] if own is None or own is m else [own, m]
+    return tails
+
+
 def _last_stamp(ms: Any) -> str:
     """The latest of the messages' at / startedAt / answeredAt stamps ("" for none). A plain loop: page_state calls it
     for every done thread over all of its messages (50k on a big board), where the nested generator cost ~50 ms."""
@@ -152,13 +172,15 @@ def _effective_dict(e: stops.Effective) -> dict[str, Any]:
 def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | None = None,
                only_tid: str | None = None, use_db: bool = False) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
-    from . import status
+    from . import decisions, status
     raw = state.get("threads")
     raw_threads = {k: t for k, t in raw.items() if isinstance(t, dict)} if isinstance(raw, dict) else {}
     messages = state.get("messages")
     messages = messages if isinstance(messages, list) else []
     single_target = only_tid if (only_tid is not None and only_tid in raw_threads) else None
     db_loaded = _recent_from_db(state, raw_threads, only_tid) if use_db and (lazy or only_tid is not None or tabs is not None) else None
+    # the database gives each thread's latest messages only: "decide again" reads the whole history, as the server does
+    tails = _tails(messages) if db_loaded is not None else None
     by: dict[str, list[dict[str, Any]]] = {}
     counts: dict[str, int] = {}
     if db_loaded is not None:
@@ -189,6 +211,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     auto: dict[str, int] = {}
     relevant_perms: list[dict[str, Any]] = []
     cards: set[str] = set()
+    open_cards: set[str] = set()         # a card waiting or being decided: "decide again" waits for it
     permissions = state.get("permissions")
     for p in permissions if isinstance(permissions, list) else ():
         if not isinstance(p, dict):
@@ -199,6 +222,8 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         if p.get("auto") and p.get("by") not in ("your no", "no answer"):
             auto[tid] = auto.get(tid, 0) + 1
         pstate = p.get("state")
+        if pstate in ("waiting", "deciding"):
+            open_cards.add(tid)
         if pstate == "waiting":
             cards.add(tid)
             relevant_perms.append(p)
@@ -251,6 +276,15 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
+        # the page offers "decide again" exactly where the server would take the thread now (decisions.offers_again)
+        if decisions.offers_again(tid, t, ms if tails is None else tails.get(tid, []), open_cards):
+            nt["redecidable"] = True
+        # the Needs-you "accept (N)" counts exactly the threads the bulk accept closes now (status.bulk_acceptable);
+        # the database gives only each thread's latest messages, the rule reads them all
+        if t.get("complete") and tab == "need" and status.bulk_acceptable(
+                tid, t, ms if db_loaded is None else [m for m in messages if isinstance(m, dict) and m.get("thread") == tid],
+                open_cards, tab):
+            nt["acceptable"] = True
         t_runnable = status.runnable_states(t)
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),

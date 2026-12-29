@@ -112,13 +112,17 @@ def fail_start(tid, msg, why):
         if _closed_to(t, msg):
             return
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
+        from .delivery import question_waits_again
+        question_waits_again(t, msg)             # an answer to its cloud task's question that never went
+        # (that question then waits for the user's written answer: no retry of the board's below)
         if tid == "ORCH":
             intake.settle_merged(msg)
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
         if msg.get("review") and t.get("kind") == "review":
             eng = cloud.provider(t) if t.get("cloud") else t.get("engine", "")
             moved = reviews.engine_fallback(tid, t, msg, continuity.classify(eng, why), eng, available_cloud=ready)
-        elif not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
+        elif not t.get("cloudPaused") and \
+                not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
     store.save_and_push()
@@ -585,12 +589,13 @@ def start_run(tid, msg):
         if msg.get("state") == "stopped" or _closed_to(store.state["threads"].get(tid) or {}, msg):
             return
         from . import delivery
-        paused_wait = (not side and bool((store.state["threads"].get(tid) or {}).get("cloudPaused"))
-                       and not delivery.owner(msg))
+        t_now = store.state["threads"].get(tid) or {}
+        paused_wait = (not side and bool(t_now.get("cloudPaused"))
+                       and not delivery.answers_question(t_now, msg))
         if paused_wait and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
     if paused_wait:
-        # the remote Codex thread waits for its question: only the user's own new message goes to it
+        # the remote Codex thread waits for its question: only the user's own message written after it goes to it
         store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
                             "message": textrules.short(msg.get("text"), 200),
                             "reason": "its Codex Cloud turn waits for the user's answer: the message waits for it"})
@@ -607,8 +612,11 @@ def start_run(tid, msg):
         if busy and msg.get("state") in (None, "failed", "pending"):
             msg["state"] = "queued"
         if not busy and not side:
-            # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again
-            (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
+            # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again, and
+            # that answer goes first in the turn it starts (delivery.next_message)
+            asked = (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
+            if asked:
+                msg["cloudAnswer"] = asked
     if busy:
         store.log_decision({"thread": tid, "decision": "start-skipped", "source": "rule",
                             "message": textrules.short(msg.get("text"), 200),
@@ -725,6 +733,8 @@ def _start_run(tid, msg):
                 return
             msg.update(state="failed", answer=why, answeredAt=store.now())
             t.update(run="idle", status="need", needs=why, updated=store.now())
+            from .delivery import question_waits_again
+            question_waits_again(t, msg)         # an answer to its cloud task's question that never went
         store.save_and_push()
         return
     if not t.get("cwd"):
@@ -2036,6 +2046,8 @@ def _read_run(
         elif paused:
             msg.update(state="failed", answer=final, cloudInput=True)
             t["cloudPaused"] = msg["id"]         # queued messages wait for a new message, not the end of this run
+            from . import delivery               # what waits in its queue goes after the user's answer to the question
+            delivery.mark_before_question(tid, msg["id"])
             t.pop("autoContinue", None)
             t.pop("limit", None)
         elif sandbox_down:
@@ -2816,6 +2828,7 @@ def _cloud_observation_wait(t) -> bool:
 
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
+    from . import delivery
     now_s = time.time() if now_s is None else now_s
     # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them,
     # and index queued messages by thread in a single pass.
@@ -2844,10 +2857,13 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
                     queued_by_tid.setdefault("ORCH", []).append(m)
     out = []
     for tid, t in store.state["threads"].items():
+        # a thread whose cloud task waits for its question goes on only with the user's written answer from after it
+        answer_waits = bool(t.get("cloudPaused")) and any(
+            delivery.answers_question(t, m) for m in queued_by_tid.get(tid, ()))
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
-                or t.get("cloudPaused") or quota.sweep_leaves(tid, t):
+                or (t.get("cloudPaused") and not answer_waits) or quota.sweep_leaves(tid, t):
             continue                         # a thread that waits to start, or on a condition, has its queue waiting on
                                              # that, not on nothing; a cloud-blocked thread goes on only by its cloud
                                              # observer or the user; work parked for a quota reset by its wake, held
@@ -2855,6 +2871,8 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
+        if answer_waits:                     # what was written before the question stays behind that answer
+            queued = [m for m in queued if delivery.answers_question(t, m)]
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
         if t.get("status") == "done":        # a closed thread is reopened by its owner or by a relayed supervisor order,
