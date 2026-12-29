@@ -23,7 +23,7 @@ from . import federation_guard
 from . import hostmem
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
-from .engines.base import RunContext
+from .engines.base import RunContext, board_host
 
 
 def _helper_cap():
@@ -793,13 +793,14 @@ def _start_run(tid, msg):
             and t.get("ccid") and not agents.claude_transcript(t["ccid"])):
         orch.reset_view()
     text = (orch.notes(run_id) if tid == "ORCH" else "") + opening(tid, msg)
+    host = board_host()                            # where the drivers put the run's folder and find their runner
     if cloud_thread is not None:
         try:
             if cloud_thread.get("cloudSkills"):
                 preflight = skills_check.cloud_skills_status(cloud_thread)
                 if not preflight["ok"]:
                     raise RuntimeError(preflight["reason"])
-            plan = engines.get(engines.CLOUD).plan_run(RunContext(tid, cloud_thread, msg, run_id, text))      # board/engines/cloud.py
+            plan = engines.get(engines.CLOUD).plan_run(RunContext(tid, cloud_thread, msg, run_id, text, host=host))      # board/engines/cloud.py
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
@@ -808,7 +809,7 @@ def _start_run(tid, msg):
         try:
             with store.lock:
                 pi_thread = dict(t)
-            plan = engines.get(engines.PI).plan_run(RunContext(tid, pi_thread, msg, run_id, text))
+            plan = engines.get(engines.PI).plan_run(RunContext(tid, pi_thread, msg, run_id, text, host=host))
             with store.lock:
                 if pi_thread.get("pi_sid"):
                     t["pi_sid"] = pi_thread["pi_sid"]
@@ -819,7 +820,7 @@ def _start_run(tid, msg):
     elif t.get("engine") == engines.ANTIGRAVITY:
         text += skills_check.link_text(engines.ANTIGRAVITY, msg["text"], agents.skill_refs(t, msg["text"]))
         try:
-            plan = engines.get(engines.ANTIGRAVITY).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))
+            plan = engines.get(engines.ANTIGRAVITY).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t), host=host))
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
@@ -828,7 +829,7 @@ def _start_run(tid, msg):
         try:
             with store.lock:
                 fx_thread = dict(t)
-            plan = engines.get(engines.FIXTURE).plan_run(RunContext(tid, fx_thread, msg, run_id, text))
+            plan = engines.get(engines.FIXTURE).plan_run(RunContext(tid, fx_thread, msg, run_id, text, host=host))
             with store.lock:
                 if fx_thread.get("fixture_sid"):
                     t["fixture_sid"] = fx_thread["fixture_sid"]
@@ -837,12 +838,12 @@ def _start_run(tid, msg):
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
     elif t.get("engine") == engines.CODEX:
-        plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
+        plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t), host=host))   # board/engines/codex.py
         args, prompt, agent_exe = plan.args, plan.prompt, plan.exe
         env.update(plan.env)
     else:
         text += skills_check.link_text(engines.CLAUDE, msg["text"], agents.skill_refs(t, msg["text"]))
-        plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text))      # board/engines/claude.py
+        plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text, host=host))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
     with store.lock:
         if _closed_to(t, msg) or retry_exhausted(msg):
@@ -856,7 +857,7 @@ def _start_run(tid, msg):
         # spawn checks args[0] (python); this checks the agent the runner starts
         engine = plan.runner_engine
         exe = agent_exe or config.CLAUDE
-        why = config.refused_exe(exe) if engine else ""
+        why = host.refused(exe) if engine else ""
         if why:
             raise RuntimeError(why)
         # Claude Code's limit for one tool call is set far out for every tool of the run. How long a permission card

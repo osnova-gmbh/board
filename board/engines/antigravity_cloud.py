@@ -6,7 +6,6 @@ import os
 import pathlib
 import re
 import subprocess
-import sys
 from typing import Any
 
 from .. import agents, config
@@ -67,7 +66,7 @@ def plan_run(ctx: RunContext) -> RunPlan:
     session = cloud.session(thread)
     read_only = agents.read_only(thread)
     text = cloud.native_text(ctx.tid, thread, ctx.text, session, read_only)
-    folder = config.DATA / "runs" / f"{ctx.tid}-{ctx.run_id}"
+    folder = ctx.run_dir()
     folder.mkdir(parents=True, exist_ok=True)
     cfg = {"agy": config.agy_command(), "cwd": thread["cwd"], "session": session, "model": model(thread),
            "environment": environment(thread), "text": text, "effort": effort(thread),
@@ -76,5 +75,5 @@ def plan_run(ctx: RunContext) -> RunPlan:
         from .. import ownbranches
         ownbranches.assign_branch(cfg, ctx.tid, ctx.run_id)
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    return RunPlan([sys.executable, "-I", str(config.RUNNERS / "antigravity_cloud_runner.py"), str(folder / "run.json")],
+    return RunPlan(ctx.runner_args("antigravity_cloud_runner.py", folder / "run.json"),
                    exe=cfg["agy"], stop_file=cfg["stop_file"])

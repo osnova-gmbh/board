@@ -57,11 +57,11 @@ class Codex:
         gate = agents.codex_gate(tid, run_id)            # every run has the board's command check, read-only or not
         pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
         if native:     # (the steerable runner's sandbox is workspace-write)
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            rdir = ctx.run_dir()
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = self._config(t, text, rdir, skills=refs, gate=gate["args"], alive=gate["alive"])
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
+            return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"),
                            exe=cfg["codex"], env=gate["env"], runner_engine="codex", codex_config=cfg,
                            steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
         # ORCH's board view can exceed Windows' command line limit. exec and exec resume both read "-" from stdin.

@@ -150,7 +150,7 @@ class FixtureAgent:
         text = ctx.text
         if not t.get("fixture_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid") or t.get("agy_sid")):
             text = self.handover(t, tid) + "\n\nThe user's message:\n" + text
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         argv = args(tid, t, run_id)
         cfg = {
@@ -163,7 +163,7 @@ class FixtureAgent:
         }
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan(
-            [sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
+            ctx.runner_args(self.caps.runner, rdir / "run.json"),
             exe=argv[0],
             runner_engine="fixture-agent",
             steer_dir=cfg["steer_dir"],

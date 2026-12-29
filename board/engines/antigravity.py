@@ -26,12 +26,12 @@ LAUNCH_GATE = launcher.AGY
 SIGNATURES = _WORDING["antigravity"]     # agy's limit wording (engines/wording.py)
 
 
-def gate(tid: str, run_id: str) -> str:
+def gate(tid: str, run_id: str, run_dir: pathlib.Path | None = None) -> str:
     """Write the run's hook file for agy and return its folder. agy loads hooks from every folder of its workspace
     (.agents/hooks.json): the board hands this folder over with --add-dir, so nothing is written into the thread's own
     project. Every tool call goes to pi_gate.py (its agy form), which reads its rules from BOARD_PI_GATE (pi_gate())."""
     folder, _ = agents.runtime()
-    gate = config.DATA / "runs" / f"{tid}-{run_id}" / GATE_DIR
+    gate = (config.DATA / "runs" / f"{tid}-{run_id}" if run_dir is None else run_dir) / GATE_DIR
     (gate / ".agents").mkdir(parents=True, exist_ok=True)
     cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{LAUNCH_GATE}" "{folder / agents.GATE}" '
            f'{agents.runtime_sha(agents.GATE)} --agy')
@@ -41,7 +41,7 @@ def gate(tid: str, run_id: str) -> str:
     return str(gate)
 
 
-def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+def args(tid: str, t: dict[str, Any], run_id: str, run_dir: pathlib.Path | None = None) -> list[str]:
     """An Antigravity agent run on the board, driven by steer_runner.py: agy in print mode with stream-json in and out
     (one user line per message, one result per turn), the thread's conversation (agy_sid) resumed, and the board's gate
     as a hook on every tool call. No --dangerously-skip-permissions: the gate approves what the user's policy allows.
@@ -55,7 +55,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     # 26-27 Dec: every Antigravity review ran with plan mode off), so a read-only run leaves it out: plan mode wins,
     # and the runner keeps a leading "/" of a message text (steer_runner.AgyAdapter)
     args = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
-            *([] if read_only else ["--disable-slash-commands"]), "--add-dir", gate(tid, run_id)]
+            *([] if read_only else ["--disable-slash-commands"]), "--add-dir", gate(tid, run_id, run_dir)]
     if t.get("agy_sid"):
         args += ["--conversation", t["agy_sid"]]
     model = config.agy_model(t)
@@ -342,9 +342,9 @@ class Antigravity:
         """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
         return agents.takeover(tid, thread, "antigravity")
 
-    def review_args(self, tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+    def review_args(self, tid: str, t: dict[str, Any], run_id: str, run_dir: pathlib.Path | None = None) -> list[str]:
         """Use the normal hooked runner with plan mode enforced for independent reviews."""
-        return args(tid, {**t, "mode": "plan"}, run_id)
+        return args(tid, {**t, "mode": "plan"}, run_id, run_dir)
 
     def plan_run(self, ctx: RunContext) -> RunPlan:
         """agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every tool call
@@ -355,16 +355,16 @@ class Antigravity:
         if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
             text += "\n\n" + self.handover(t, tid)       # a thread moved to Antigravity: where it stands
         text += MESSAGE_MARK + ctx.text
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
-        argv = self.review_args(tid, t, run_id) if t.get("kind") == "review" else args(tid, t, run_id)
+        argv = self.review_args(tid, t, run_id, rdir) if t.get("kind") == "review" else args(tid, t, run_id, rdir)
         # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
         text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
                  "the board's check of your tool calls: never read or write anything there.)")
         cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")], exe=argv[0],
+        return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"), exe=argv[0],
                        env=agents.pi_gate(tid, run_id), runner_engine="antigravity",
                        steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
 
