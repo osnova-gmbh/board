@@ -7,7 +7,6 @@ import datetime as dt
 import json
 import os
 import pathlib
-import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,7 @@ from http.client import HTTPConnection
 TEMP = tempfile.TemporaryDirectory(prefix="board-agy-vm-test-")
 TMP = pathlib.Path(TEMP.name)
 os.environ["BOARD_DATA"] = str(TMP / "data")
+os.environ["BOARD_SETTINGS"] = str(TMP / "board-settings.json")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
@@ -284,62 +284,41 @@ class RunnerHitsTheLimit(unittest.TestCase):
             antigravity_cloud.plan_run(Ctx())        # type: ignore[arg-type]
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 class QuotaApi(unittest.TestCase):
     def test_live_quota_payload_carries_the_cloud_vm_state_apart_from_token_windows(self):
-        data = TMP / "live-data"
-        data.mkdir()
-        settings = data / "board-settings.json"
-        settings.write_text(json.dumps({"default_where": "local", "self_update": {"mode": "off"}, "review_gate": False,
-                                        "agy_cloud_vm": {"overflow_policy": "park"}}), encoding="utf-8")
-        auth = data / "authority.md"
-        auth.write_text((HERE / "authority.example.md").read_text(encoding="utf-8"), encoding="utf-8")
-        vm.record_launch(path=data / "agy-vm-usage.json")
-        vm.record_launch(path=data / "agy-vm-usage.json")
-        vm.record_limit_hit("daily remote sandbox limit reached", path=data / "agy-vm-usage.json")
-        port = _free_port()
-        env = {k: v for k, v in os.environ.items() if k not in ("BOARD_SESSION", "BOARD_SESSION_FILE")}
-        env.update({"BOARD_DATA": str(data), "BOARD_PORT": str(port), "BOARD_SETTINGS": str(settings),
-                    "BOARD_AUTHORITY": str(auth), "BOARD_POLICY": "strict", "BOARD_SELF_UPDATE": "0",
-                    "BOARD_CANARY": "0", "BOARD_NO_BROWSER": "1"})
-        with open(TMP / "server.log", "w", encoding="utf-8") as log:
-            proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=env,
-                                    stdout=log, stderr=subprocess.STDOUT)
+        from http.server import ThreadingHTTPServer
+
+        from board import web
+        settings = config.SETTINGS_FILE
+        self.assertEqual(settings, TMP / "board-settings.json")
+        settings.write_text(json.dumps({"agy_cloud_vm": {"overflow_policy": "park"}}), encoding="utf-8")
+        self.addCleanup(settings.unlink)
+        usage = vm.usage_file()
+        usage.unlink(missing_ok=True)
+        self.addCleanup(usage.unlink, missing_ok=True)
+        vm.record_launch()
+        vm.record_launch()
+        vm.record_limit_hit("daily remote sandbox limit reached")
+        with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                cookie, deadline = "", time.monotonic() + 40
-                while time.monotonic() < deadline and not cookie:
-                    try:
-                        c = HTTPConnection("127.0.0.1", port, timeout=2)
-                        c.request("GET", "/login", headers={"Host": f"127.0.0.1:{port}"})
-                        r = c.getresponse()
-                        r.read()
-                        cookie = str(r.getheader("Set-Cookie") or "").split(";", 1)[0]
-                        c.close()
-                    except OSError:
-                        time.sleep(0.3)
-                self.assertTrue(cookie, (TMP / "server.log").read_text(encoding="utf-8"))
+                port = server.server_address[1]
                 c = HTTPConnection("127.0.0.1", port, timeout=20)
-                c.request("GET", "/api/quota", headers={"Host": f"127.0.0.1:{port}", "Cookie": cookie})
+                c.request("GET", "/api/quota", headers={"Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"})
                 r = c.getresponse()
                 body = json.loads(r.read())
                 c.close()
-                self.assertEqual(r.status, 200)
             finally:
-                proc.terminate()
-                proc.wait(timeout=20)
+                server.shutdown()
+        self.assertEqual(r.status, 200, body)
         agy = body["agyCloudVm"]
         self.assertEqual(agy["pacificDay"], vm.pacific_day())
         self.assertEqual((agy["launches"], agy["limitHit"], agy["limitHitCount"]), (2, True, 2))
         self.assertEqual((agy["overflowTarget"], agy["policy"]), ("park_until_reset", "park"))
         self.assertEqual(agy["resetAt"], vm.reset_info()["resetAt"])
         self.assertIsInstance(agy["history"], list)
-        self.assertNotIn("agyCloudVm", body["accounts"])
         self.assertIn("accounts", body)
+        self.assertNotIn("agyCloudVm", body["accounts"])
 
 
 if __name__ == "__main__":
