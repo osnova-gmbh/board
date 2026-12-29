@@ -13,8 +13,8 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
-from board.engines.caps import Capabilities  # noqa: E402
-from board.engines.host import (  # noqa: E402
+from board.engines.caps import Capabilities
+from board.engines.host import (
     AskResult, Completed, Host, Invocation, LocalHost, OneShotDriver, SessionSpec, ask,
 )
 
