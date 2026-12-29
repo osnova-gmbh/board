@@ -20,13 +20,10 @@ from __future__ import annotations
 import fnmatch
 import os
 import pathlib
-import shutil
-import stat
-import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import config
+from . import cleanup, config
 from .memjobs import Ctx, act, leave, norm, result
 
 DAY_S = 86400
@@ -43,25 +40,30 @@ def _git(ctx: Ctx, folder: pathlib.Path | str, *args: str) -> tuple[int, str]:
     return ctx.host.run(["git", *config.GIT_SAFE, "-C", str(folder), *args], 120)
 
 
-def _real(p: pathlib.Path) -> pathlib.Path:
+def _real(p: pathlib.Path) -> pathlib.Path | None:
+    """The resolved path, or None when it can't be resolved: an unresolved path is never handed back to be compared."""
     try:
         return p.resolve()
-    except OSError:
-        return p
+    except (OSError, RuntimeError):
+        return None
 
 
 def _child_of(path: pathlib.Path, root: pathlib.Path) -> bool:
-    """A direct child of root that is no link and that still resolves to root/<its name>."""
+    """A direct child of root that is no link or junction and that still resolves to root/<its name>. Fails closed."""
     try:
-        if path.is_symlink():
+        if cleanup._is_link(path) or cleanup._is_link(root):
             return False
-        return _real(path) == _real(root) / path.name
+        real, real_root = _real(path), _real(root)
+        if real is None or real_root is None:
+            return False
+        return real == real_root / path.name
     except OSError:
         return False
 
 
 def _walk(folder: pathlib.Path) -> tuple[float, int, int, list[pathlib.Path]] | None:
-    """(newest mtime, bytes, files, git checkouts inside) of a folder without following links; None: too big to judge."""
+    """(newest mtime, bytes, files, git checkouts inside) of a folder without following links or junctions; None: too
+    big to judge or a folder in it can't be read (it never looks stale)."""
     newest, size, files = 0.0, 0, 0
     gits: list[pathlib.Path] = []
     stack = [(folder, 0)]
@@ -83,11 +85,13 @@ def _walk(folder: pathlib.Path) -> tuple[float, int, int, list[pathlib.Path]] | 
                     if e.is_symlink():
                         continue
                     if e.is_dir(follow_symlinks=False):
+                        if cleanup._is_link(pathlib.Path(e.path)):      # a junction / reparse point
+                            continue
                         stack.append((pathlib.Path(e.path), depth + 1))
                     else:
                         size += st.st_size
         except OSError:
-            continue
+            return None
     try:
         newest = max(newest, folder.stat().st_mtime)
     except OSError:
@@ -95,19 +99,13 @@ def _walk(folder: pathlib.Path) -> tuple[float, int, int, list[pathlib.Path]] | 
     return newest, size, files, gits
 
 
-def _remove_tree(path: pathlib.Path) -> None:
-    def fix(func: Callable[..., Any], p: str, *_: Any) -> None:      # read-only files (git objects) on Windows
-        os.chmod(p, stat.S_IWRITE)
-        func(p)
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=fix)
-    else:
-        shutil.rmtree(path, onerror=fix)
-
-
-def _remove(path: pathlib.Path) -> tuple[bool, int, str]:
-    if path.is_dir() and not path.is_symlink():
-        _remove_tree(path)
+def _remove(path: pathlib.Path, root: pathlib.Path) -> tuple[bool, int, str]:
+    """Remove root/<name>, checking again right before that it is still a plain child of root (the folder may have been
+    swapped for a link since it was judged)."""
+    if not _child_of(path, root):
+        return False, 0, "a link or outside the board's folder"
+    if path.is_dir():
+        cleanup.rmtree(path)
     else:
         path.unlink()
     return (not path.exists()), 0, ""
@@ -162,8 +160,10 @@ def _registered(ctx: Ctx) -> dict[pathlib.Path, dict[str, Any]] | None:
     cur: dict[str, Any] | None = None
     for line in out.splitlines():
         if line.startswith("worktree "):
+            real = _real(pathlib.Path(line[len("worktree "):]))
             cur = {"branch": "", "locked": False}
-            got[_real(pathlib.Path(line[len("worktree "):]))] = cur
+            if real is not None:
+                got[real] = cur
         elif cur is not None and line.startswith("branch "):
             cur["branch"] = line[len("branch "):].removeprefix("refs/heads/")
         elif cur is not None and line.startswith("locked"):
@@ -194,7 +194,7 @@ def _activity(path: pathlib.Path) -> float:
 def old_work_copies(ctx: Ctx, dry: bool) -> dict[str, Any]:
     res = result("old-work-copies", dry)
     root = ctx.here / ".worktrees"
-    if not root.is_dir() or root.is_symlink():
+    if not root.is_dir() or cleanup._is_link(root):
         res["notes"].append("no .worktrees folder in the board's folder")
         return res
     if ctx.threads is None:
@@ -211,7 +211,8 @@ def old_work_copies(ctx: Ctx, dry: bool) -> dict[str, Any]:
         if not _child_of(path, root):
             leave(res, item, "a link or outside the board's folder")
             continue
-        info = known.get(_real(path))
+        real = _real(path)
+        info = known.get(real) if real is not None else None
         if info is None:
             leave(res, item, "git doesn't list it as a work copy of the board")
             continue
@@ -230,15 +231,20 @@ def old_work_copies(ctx: Ctx, dry: bool) -> dict[str, Any]:
             leave(res, item, why)
         else:
             walked = _walk(path)
-            size = walked[1] if walked else 0
+            if walked is None:
+                leave(res, item, "too big or not readable to check")
+                continue
+            size = walked[1]
             if info["branch"]:
                 item["name"] = f"branch {info['branch']} stays"
-            act(ctx, res, dry, {**item, "bytes": size}, _worktree_remove(ctx, path, size))
+            act(ctx, res, dry, {**item, "bytes": size}, _worktree_remove(ctx, path, size, root))
     return res
 
 
-def _worktree_remove(ctx: Ctx, path: pathlib.Path, size: int) -> Callable[[], tuple[bool, int, str]]:
+def _worktree_remove(ctx: Ctx, path: pathlib.Path, size: int, root: pathlib.Path | None = None) -> Callable[[], tuple[bool, int, str]]:
     def do() -> tuple[bool, int, str]:
+        if not _child_of(path, root or path.parent):       # judged a while ago: still a plain child of the folder?
+            return False, 0, "a link or outside the board's folder"
         code, out = _git(ctx, ctx.here, "worktree", "remove", str(path))       # never --force: git refuses what has changes
         gone = code == 0 and not path.exists()
         return gone, size if gone else 0, "" if gone else out.strip()[:300]
@@ -250,7 +256,7 @@ def _worktree_remove(ctx: Ctx, path: pathlib.Path, size: int) -> Callable[[], tu
 def old_scratch(ctx: Ctx, dry: bool) -> dict[str, Any]:
     res = result("old-scratch", dry)
     root = ctx.here / ".scratch"
-    if not root.is_dir() or root.is_symlink():
+    if not root.is_dir() or cleanup._is_link(root):
         res["notes"].append("no .scratch folder in the board's folder")
         return res
     if ctx.threads is None:
@@ -287,13 +293,13 @@ def old_scratch(ctx: Ctx, dry: bool) -> dict[str, Any]:
         if why:
             leave(res, item, why)
         else:
-            act(ctx, res, dry, {**item, "bytes": size}, _remover(path, size))
+            act(ctx, res, dry, {**item, "bytes": size}, _remover(path, root, size))
     return res
 
 
-def _remover(path: pathlib.Path, size: int) -> Callable[[], tuple[bool, int, str]]:
+def _remover(path: pathlib.Path, root: pathlib.Path, size: int) -> Callable[[], tuple[bool, int, str]]:
     def do() -> tuple[bool, int, str]:
-        ok, _, detail = _remove(path)
+        ok, _, detail = _remove(path, root)
         return ok, size if ok else 0, detail
     return do
 
@@ -303,7 +309,7 @@ def _remover(path: pathlib.Path, size: int) -> Callable[[], tuple[bool, int, str
 def _backups(data: pathlib.Path) -> list[pathlib.Path]:
     got: list[pathlib.Path] = []
     folder = data / "backups"
-    if folder.is_dir() and not folder.is_symlink():
+    if folder.is_dir() and not cleanup._is_link(folder):
         got.extend(folder.iterdir())
     try:
         got.extend(p for p in data.iterdir() if any(fnmatch.fnmatch(p.name, pat) for pat in BACKUP_PATTERNS))
@@ -320,11 +326,14 @@ def old_backups(ctx: Ctx, dry: bool) -> dict[str, Any]:
     seen: list[tuple[float, str, pathlib.Path]] = []
     for p in _backups(ctx.data):
         try:
-            if p.is_symlink():                            # a link is no backup: it never takes one of the kept places
+            if cleanup._is_link(p):                            # a link is no backup: it never takes one of the kept places
                 leave(res, {"do": "remove backup", "target": p.relative_to(ctx.data).as_posix()},
                       "a link or outside the board's folder")
                 continue
-            walked = _walk(p) if p.is_dir() and not p.is_symlink() else None
+            walked = _walk(p) if p.is_dir() else None
+            if p.is_dir() and walked is None:
+                leave(res, {"do": "remove backup", "target": p.relative_to(ctx.data).as_posix()}, "too big or not readable to check")
+                continue
             seen.append((walked[0] if walked else p.lstat().st_mtime, p.name, p))
         except OSError:
             continue
@@ -336,7 +345,8 @@ def old_backups(ctx: Ctx, dry: bool) -> dict[str, Any]:
         if rank < keep:                                   # the newest few always stay, old or not
             continue
         parent = p.parent
-        if not _child_of(p, parent) or _real(parent) not in (_real(ctx.data), _real(ctx.data / "backups")):
+        real_parent = _real(parent)
+        if not _child_of(p, parent) or real_parent is None or real_parent not in (_real(ctx.data), _real(ctx.data / "backups")):
             leave(res, item, "a link or outside the board's folder")
             continue
         guard = ctx.protected(str(p))
@@ -344,7 +354,7 @@ def old_backups(ctx: Ctx, dry: bool) -> dict[str, Any]:
             leave(res, item, f"protected system ({guard})")
             continue
         size = (_walk(p) or (0, 0))[1] if p.is_dir() else p.stat().st_size
-        act(ctx, res, dry, {**item, "bytes": size}, _remover(p, size))
+        act(ctx, res, dry, {**item, "bytes": size}, _remover(p, parent, size))
     return res
 
 

@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -35,17 +36,26 @@ def human(n: float) -> str:
     return f"{val:.1f} TB"
 
 
+def _is_link(path: str) -> bool:
+    """A symlink, a Windows directory junction or any other reparse point (never followed; unreadable counts as a link)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
 def folder_footprint(root: pathlib.Path) -> dict[str, Any]:
     """Bytes and file count under root without following links; zeroed when root does not exist."""
     out: dict[str, Any] = {"path": str(root), "exists": root.is_dir(), "bytes": 0, "files": 0}
     if not out["exists"]:
         return out
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
         for name in filenames:
             p = os.path.join(dirpath, name)
             try:
-                if os.path.islink(p):
+                if _is_link(p):
                     continue
                 out["bytes"] += os.stat(p).st_size
                 out["files"] += 1
