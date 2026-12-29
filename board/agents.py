@@ -178,14 +178,14 @@ def orch_engines() -> list[str]:
 
 
 def agents_setting() -> str:
-    """board-settings.json "agents": "codex" (default), "claude", "pi", "antigravity" (or "fixture-agent" when enabled)."""
+    """board-settings.json "agents": an engine name (Codex by default), or "fixture-agent" when enabled."""
     v = config.settings().get("agents")
     return v if isinstance(v, str) and v in _work_engines() else engines.CODEX
 
 
 def agents_engine() -> str:
-    """Which CLI the board's own runs use (decider, reviews, probes, the orchestrator): "codex" (default), "claude",
-    or "antigravity". Honors active continuity.order (orch first, or other own-run kinds when "agents" is unset or
+    """Which CLI the board's own runs use (decider, reviews, probes, the orchestrator): Codex by default,
+    else Claude or Antigravity. Honors active continuity.order (orch first, or other own-run kinds when "agents" is unset or
     work-only) and "agents" when it supports own runs; falls back to Claude for work-only engines (Pi)."""
     cont_orch = _continuity_own_order("orch")
     if cont_orch:
@@ -544,7 +544,7 @@ def find_codex():
     return shutil.which(CODEX_PROGRAM) or CODEX_PROGRAM
 
 
-CODEX_PROGRAM = "codex"
+CODEX_PROGRAM = engines.CODEX
 CODEX_KEEP_SECS = 600
 _CODEX_AT = 0.0
 _CODEX: str | None = None
@@ -568,7 +568,7 @@ def codex_handover(tid, t):
              f"Open question for the user: {t.get('needs', '') or 'none'}"]
     if last:
         parts.append("Last answer (summary): " + (last.get("summary") or last["answer"][:1500]))
-    for tr in history_logs(t, but="codex"):
+    for tr in history_logs(t, but=engines.CODEX):
         parts.append(f"Until now another agent worked on this thread. Its full history is in {tr} (JSONL). "
                      "Read its last part before acting, so you don't redo or undo work.")
     ledger = config.setting("ledger", "")
@@ -758,7 +758,7 @@ def claude_route(tid: str, t: dict[str, Any], default: str = "") -> str:
     A claude-... name or OPUS_PLANS."""
     if tid == "ORCH":
         return default or claude_default()
-    own = claude_spelled(config.own_model(t, "claude"))      # never another engine's model name
+    own = claude_spelled(config.own_model(t, engines.CLAUDE))      # never another engine's model name
     if own:
         return own
     if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
@@ -788,7 +788,7 @@ def claude_model(tid: str, t: dict[str, Any]) -> str:
 def plan_switch(tid: str, t: dict[str, Any]) -> str:
     """The model a Claude run of the thread goes on with from its first file edit ('' none): Sonnet while an
     "Opus plans, Sonnet executes" thread has not planned yet."""
-    if t.get("engine") not in (None, "", "claude") or t.get("cloud"):
+    if t.get("engine") not in (None, "", engines.CLAUDE) or t.get("cloud"):
         return ""
     return CLAUDE_SONNET if claude_route(tid, t) == OPUS_PLANS and not t.get("planned") else ""
 
@@ -835,8 +835,8 @@ def codex_gate(tid: str, run_id: str) -> dict[str, Any]:
 
 def history_logs(t, but: str = "") -> list[str]:
     """The full logs of the agents that worked on the thread before (every engine but `but`), the ones that exist."""
-    logs = {"claude": claude_transcript(t.get("ccid")), "codex": codex_session_file(t.get("codex_sid")),
-            "antigravity": engines.get(engines.ANTIGRAVITY).transcript(t.get("agy_sid"))}
+    logs = {engines.CLAUDE: claude_transcript(t.get("ccid")), engines.CODEX: codex_session_file(t.get("codex_sid")),
+            engines.ANTIGRAVITY: engines.get(engines.ANTIGRAVITY).transcript(t.get("agy_sid"))}
     return [v for k, v in logs.items() if v and k != but]
 
 
