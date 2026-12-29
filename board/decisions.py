@@ -1648,7 +1648,8 @@ def _verified_merged_pr_ref(t: Thread | dict[str, Any] | None) -> str:
     return ""
 
 
-def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "") -> tuple[str, str]:
+def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "",
+                       include_references: bool = False) -> tuple[str, str]:
     """Hard guard 2b: detect an unmerged, red, or unverifiable PR for tid. Never hold store.lock while calling this."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
@@ -1667,7 +1668,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     combined = f"{answer or ''}\n{note or ''}"
     refs, unresolved = _pr_refs_in_text(combined, repo)
     from . import pr_scope
-    scope = pr_scope.of(tid, t, combined)
+    scope = pr_scope.Scope() if include_references else pr_scope.of(tid, t, combined)
     refs = [ref for ref in refs if not scope.is_reference(*ref.rsplit("#", 1))]
     unresolved = [ref for ref in unresolved if not scope.is_reference("", ref.lstrip("#"))]
     bound = t.get("pr")
@@ -1762,7 +1763,10 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
     if check_pr:
-        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
+        # Actual operations revoke the report exception even when the trusted
+        # assignment was read-only and the reply still calls its PRs references.
+        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref,
+                                           include_references=measured_operations)
         if pr_code:
             return pr_code, pr_why
     # live proof is owed for operational changes; a read-only report thread that measurably changed nothing makes none

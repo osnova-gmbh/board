@@ -148,6 +148,18 @@ class ReferencePrCompletion(StateCase):
         self.assertNotEqual(saved["threads"]["T2"]["status"], "done")
         self.assertEqual(saved["messages"][0]["answer"], ANSWER)
         self.assertEqual(self.engine_decisions.auto_accept_guard_violation("T2", owner, LIVE + CLOSING)[0], "pr_red")
+        owner["waitingWinVerify"] = "isolated-helper"
+        negative = LIVE + CLOSING
+        owner_msg = self.answered(tid="T2", text="Repair and deliver the PR.", principal="user", answer=negative)
+        refused = self.engine_decisions.apply_decision("T2", owner, owner_msg, self.textrules.parse_summary(negative),
+            self.textrules.parse_decision("DECISION: complete\nREASON: delivery claimed complete"), self.store.now())
+        self.assertEqual(refused, "continue")
+        self.assertIn("pr_red", owner["lastDecision"]["reason"])
+        self.store.flush()
+        self.assertNotEqual(self.api("state")["threads"]["T2"]["status"], "done")
+        saved = self.db.SqliteBoardStore(self.data / "board.db").read_state()
+        self.assertFalse(saved["threads"]["T2"].get("complete"))
+        self.assertEqual(saved["messages"][0]["answer"], ANSWER)
 
     def test_periodic_completion_accepts_reference_report(self):
         t, _ = self.report()
@@ -291,6 +303,12 @@ class ReferencePrCompletion(StateCase):
         (self.repo / "app.py").write_text("x = 1\n", encoding="utf-8")
         self.assertEqual(self.guard(t, answer)[0], "unverified")
         self.assertIn("app.py", self.gate.work_of("T1", t)["paths"])
+
+    def test_local_code_with_live_proof_still_checks_red_pr(self):
+        answer = LIVE + "\n" + ANSWER
+        t, _ = self.report(answer=answer)
+        (self.repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(self.guard(t, answer)[0], "pr_red")
 
     def test_ci_watch_ownership_and_nonempty_left_remain_blockers(self):
         t, _ = self.report()
