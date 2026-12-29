@@ -1560,7 +1560,8 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     bound = t.get("pr")
     if isinstance(bound, dict) and bound.get("verified") is True:
         return False
-    refs, unresolved = _pr_refs_in_text(answer, policy.repo_identity(str(t.get("cwd") or "")))
+    _, context = reviewgate.thread_texts(tid)
+    refs, unresolved = _pr_refs_in_text(answer, policy.repo_identity(str(t.get("cwd") or "")), context=context)
     if (any(not scope.is_reference(*ref.rsplit("#", 1)) for ref in refs)
             or any(not scope.is_reference("", ref.lstrip("#")) for ref in unresolved)):
         return False
@@ -1571,10 +1572,14 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     return True
 
 
-def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
+def _pr_refs_in_text(text: str, repo: str = "", *, context: list[str] | None = None,
+                     verified: list[str] | None = None) -> tuple[list[str], list[str]]:
     """Return (resolved owner/repo#num refs, unresolved bare PR #num refs) mentioned in text."""
     resolved: list[str] = []
     unresolved: list[str] = []
+    current_repos = reviewgate._repo_map([text])
+    previous_repos = reviewgate._repo_map(context or [])
+    verified_repos = reviewgate._repo_map(verified or [])
     for m in thread_waits.PR_IN_TEXT.finditer(text or ""):
         prefix = (text or "")[max(0, m.start() - 24):m.start()]
         if m.group(1):
@@ -1589,11 +1594,12 @@ def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
             num = m.group(5) or m.group(6) or ""
             if not num:
                 continue
-            if repo:
-                ref = f"{repo}#{num}"
+            target = reviewgate.resolve_pr_repo(num, current_repos, previous_repos, repo, verified=verified_repos)
+            if target:
+                ref = f"{target}#{num}"
                 if ref not in resolved:
                     resolved.append(ref)
-            elif not PR_HISTORICAL_PREFIX.search(prefix):
+            elif current_repos.get(num) or previous_repos.get(num) or not PR_HISTORICAL_PREFIX.search(prefix):
                 bare = f"#{num}"
                 if bare not in unresolved:
                     unresolved.append(bare)
@@ -1666,17 +1672,25 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
             return "pr_red", f"CI watch reports red/failing checks on {label}"
     repo = policy.repo_identity(cwd) if cwd else ""
     combined = f"{answer or ''}\n{note or ''}"
-    refs, unresolved = _pr_refs_in_text(combined, repo)
+    _, context = reviewgate.thread_texts(tid)
+    verified_refs: list[str] = []
+    bound = t.get("pr")
+    bound_ref = ""
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        brepo = str(bound.get("repo") or repo)
+        bnum = bound.get("number") or bound.get("pr")
+        if brepo and isinstance(bnum, int) and bnum > 0:
+            bound_ref = f"{brepo}#{bnum}"
+            verified_refs.append(bound_ref)
+    if merged_ref:
+        verified_refs.append(merged_ref)
+    refs, unresolved = _pr_refs_in_text(combined, repo, context=context, verified=verified_refs)
     from . import pr_scope
     scope = pr_scope.Scope() if include_references else pr_scope.of(tid, t, combined)
     refs = [ref for ref in refs if not scope.is_reference(*ref.rsplit("#", 1))]
     unresolved = [ref for ref in unresolved if not scope.is_reference("", ref.lstrip("#"))]
-    bound = t.get("pr")
-    if isinstance(bound, dict) and bound.get("verified") is True:
-        brepo = str(bound.get("repo") or repo)
-        bnum = bound.get("number") or bound.get("pr")
-        if brepo and isinstance(bnum, int) and bnum > 0 and f"{brepo}#{bnum}" not in refs:
-            refs.append(f"{brepo}#{bnum}")
+    if bound_ref and bound_ref not in refs:
+        refs.append(bound_ref)
     for required in pr_replacements.required_merges(tid, repo):
         if required not in refs:
             refs.append(required)

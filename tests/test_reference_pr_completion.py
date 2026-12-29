@@ -291,6 +291,84 @@ class ReferencePrCompletion(StateCase):
         self.assertEqual(self.guard(t, answer), ("pr_red", f"PR {OTHER}#17 has failing/red checks"))
         self.assertEqual(self.gate.work_of("T1", t)["repo"], OTHER)
 
+    def test_explicit_delivery_repo_overrides_checkout_for_bare_pr_in_same_answer(self):
+        self.fixtures[f"{OTHER}#17"] = self.pr(OTHER, 17, branch="delivery", state="MERGED", green=True)
+        self.save_fixtures()
+        answer = f"Delivered {OTHER}#17. PR #17 merged; checks passed.\n" + LIVE + CLOSING
+        t, msg = self.report(task=f"Deliver {OTHER}#17.", answer=answer)
+        self.status.bind_pr(t, OTHER, 17, branch="delivery", state="MERGED", verified=True)
+        self.assertEqual(self.gate.work_of("T1", t)["repo"], OTHER)
+        self.assertEqual(self.guard(t, answer), ("", ""))
+        self.config.SETTINGS_FILE.write_text(json.dumps({"auto_accept_complete": True}))
+        result = self.engine_decisions.apply_decision("T1", t, msg, self.textrules.parse_summary(answer),
+            self.textrules.parse_decision("DECISION: complete\nREASON: verified delivery merged"), self.store.now())
+        self.assertEqual(result, "complete", t.get("lastDecision"))
+        self.store.flush()
+        self.assertEqual(self.api("state")["threads"]["T1"]["status"], "done")
+        saved = self.db.SqliteBoardStore(self.data / "board.db").read_state()
+        self.assertEqual(saved["threads"]["T1"]["pr"]["ref"], f"{OTHER}#17")
+        calls = [json.loads(line) for line in self.calls.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(any(f"repos/{OTHER}/pulls/17" in call for call in calls))
+        self.assertFalse(any(f"repos/{REPO}/pulls/17" in call for call in calls), calls)
+
+    def test_delivery_bare_followup_uses_prior_explicit_repo(self):
+        self.fixtures[f"{OTHER}#17"] = self.pr(OTHER, 17, state="MERGED", green=True)
+        self.save_fixtures()
+        t, _ = self.report(task="Deliver the change.", answer=f"Delivered {OTHER}#17.\n" + LIVE + CLOSING)
+        answer = "PR #17 merged; checks passed.\n" + LIVE + CLOSING
+        self.answered(text="Continue", principal="decision-engine", by_orch=True, answer=answer)
+        self.assertEqual(self.gate.work_of("T1", t)["repo"], OTHER)
+        self.assertEqual(self.guard(t, answer), ("", ""))
+
+    def test_delivery_bare_reply_uses_verified_repo_binding(self):
+        self.fixtures[f"{OTHER}#17"] = self.pr(OTHER, 17, state="MERGED", green=True)
+        self.save_fixtures()
+        answer = "PR #17 merged; checks passed.\n" + LIVE + CLOSING
+        t, _ = self.report(task="Deliver the change.", answer=f"Historical reference: {REPO}#17.\n" + LIVE + CLOSING)
+        self.answered(text="Continue", principal="decision-engine", by_orch=True, answer=answer)
+        self.status.bind_pr(t, OTHER, 17, state="MERGED", verified=True)
+        work = self.gate.work_of("T1", t)
+        self.assertEqual((work["repo"], work["files"], work["ci"]), (OTHER, 1, "green"))
+        self.assertEqual(self.guard(t, answer), ("", ""))
+
+    def test_failed_or_unmerged_explicit_delivery_stays_blocked_despite_green_checkout(self):
+        self.fixtures[f"{REPO}#17"] = self.pr(REPO, 17, state="MERGED", green=True)
+        answer = f"Reference: {OTHER}#17. PR #17 delivered.\n" + LIVE + CLOSING
+        t, _ = self.report(task=f"Deliver {OTHER}#17.", answer=answer)
+        for state, green, expected in (("MERGED", False, "pr_red"), ("OPEN", True, "pr_unmerged"),
+                                       ("CLOSED", True, "pr_unmerged")):
+            with self.subTest(state=state, green=green):
+                self.fixtures[f"{OTHER}#17"] = self.pr(OTHER, 17, state=state, green=green)
+                self.save_fixtures()
+                code, why = self.guard(t, answer)
+                self.assertEqual(code, expected)
+                self.assertIn(f"{OTHER}#17", why)
+
+    def test_equal_qualified_numbers_keep_both_delivery_checks_and_ambiguous_bare_ref(self):
+        answer = f"Delivered {REPO}#17 and {OTHER}#17. PR #17 delivered.\n" + LIVE + CLOSING
+        t, _ = self.report(task="Deliver both changes.", answer=answer)
+        for failed_repo in (REPO, OTHER, ""):
+            with self.subTest(failed_repo=failed_repo):
+                for repo in (REPO, OTHER):
+                    self.fixtures[f"{repo}#17"] = self.pr(repo, 17, state="MERGED", green=repo != failed_repo)
+                self.save_fixtures()
+                code, why = self.guard(t, answer)
+                self.assertEqual(code, "pr_red" if failed_repo else "pr_unknown")
+                if failed_repo:
+                    self.assertIn(f"{failed_repo}#17", why)
+                else:
+                    self.assertIn("repository could not be resolved", why)
+
+    def test_cross_repo_readonly_subject_and_bare_alias_do_not_inherit_checkout_pr(self):
+        self.fixtures[f"{OTHER}#17"] = self.pr(OTHER, 17)
+        self.save_fixtures()
+        answer = (f"`gh pr view 17 -R {OTHER}` -> head abcdef1234.\n"
+                  f"Finding: {OTHER}#17 is open and checks are red.\n"
+                  "Finding: PR #17 is open and checks are red.\n" + CLOSING)
+        t, _ = self.report(task=f"Read-only report: check {OTHER}#17 status.", answer=answer)
+        self.assertFalse(self.gate.work_of("T1", t).get("files"))
+        self.assertEqual(self.guard(t, answer), ("", ""))
+
     def test_unknown_subject_identity_fails_closed(self):
         self.fixtures[f"{REPO}#17"]["url"] = f"https://github.com/{OTHER}/pull/17"
         self.save_fixtures()

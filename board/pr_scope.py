@@ -54,10 +54,13 @@ class Scope:
     references: set[str] = field(default_factory=set)
 
     def key(self, repo: str, number: str) -> str:
-        target = repo.lower() or self.repo
+        target = repo.lower()
         if not target:
             choices = self.known.get(number, set())
-            target = next(iter(choices)) if len(choices) == 1 else ""
+            if choices:
+                target = next(iter(choices)) if len(choices) == 1 else ""
+            else:
+                target = self.repo
         return f"{target}#{number}" if target else ""
 
     def is_reference(self, repo: str, number: str) -> bool:

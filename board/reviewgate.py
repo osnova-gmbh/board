@@ -418,11 +418,21 @@ def _repo_map(texts: list[str]) -> dict[str, dict[str, str]]:
     return by_num
 
 
-def latest_pr_refs(answers: list[str]) -> list[tuple[str, str]]:
+def resolve_pr_repo(number: str, current: dict[str, dict[str, str]], previous: dict[str, dict[str, str]],
+                    fallback: str = "", *, verified: dict[str, dict[str, str]] | None = None) -> str:
+    """Explicit references and verified delivery bindings precede checkout defaults."""
+    candidates = current.get(number) or (verified or {}).get(number) or previous.get(number)
+    if candidates:
+        return next(iter(candidates)) if len(candidates) == 1 else ""
+    return fallback
+
+
+def latest_pr_refs(answers: list[str], *, verified: list[str] | None = None) -> list[tuple[str, str]]:
     """The pull requests of the thread's latest answer that names any, as (repo, number) pairs (repo is '' when bare):
     the ones its DONE line names, else every one it names, in order, at most PRS_MAX. [] when no answer names one. No
     matching of branch names: that picked the wrong pull request (12 Dec: #170 for #195, #186 for #199)."""
     all_repos: dict[str, dict[str, str]] | None = None
+    verified_repos = _repo_map(verified or [])
     for ans in reversed(answers):
         done = re.search(r"(?im)^\W*DONE\W*:(.*)$", ans or "")
         in_done = (_find_pr_refs(done.group(1)) or [("", n) for n in _BARE_HASH_REF.findall(done.group(1))]) if done else []
@@ -434,15 +444,9 @@ def latest_pr_refs(answers: list[str]) -> list[tuple[str, str]]:
         seen: set[tuple[str, str]] = set()
         for repo, num in raw_refs:
             if not repo:
-                cand = ans_repos.get(num)
-                if cand and len(cand) == 1:
-                    repo = next(iter(cand.values()))
-                elif not cand:
-                    if all_repos is None:
-                        all_repos = _repo_map(answers)
-                    thread_cand = all_repos.get(num)
-                    if thread_cand and len(thread_cand) == 1:
-                        repo = next(iter(thread_cand.values()))
+                if all_repos is None:
+                    all_repos = _repo_map(answers)
+                repo = resolve_pr_repo(num, ans_repos, all_repos, verified=verified_repos)
             key = (repo.lower(), num)
             if key not in seen:
                 seen.add(key)
@@ -675,8 +679,14 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
     from . import pr_scope
     scope = pr_scope.of(tid, t)
-    pr_refs = [ref for ref in latest_pr_refs(answers) if not scope.is_reference(*ref)]
     bound_pr = t.get("pr")
+    bound_context: list[str] = []
+    if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
+        bnum = bound_pr.get("number") or bound_pr.get("pr")
+        brepo = str(bound_pr.get("repo") or "").strip().lower()
+        if brepo and isinstance(bnum, int) and bnum > 0:
+            bound_context.append(f"{brepo}#{bnum}")
+    pr_refs = [ref for ref in latest_pr_refs(answers, verified=bound_context) if not scope.is_reference(*ref)]
     if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
         bnum = bound_pr.get("number") or bound_pr.get("pr")
         brepo = str(bound_pr.get("repo") or "").strip().lower()
