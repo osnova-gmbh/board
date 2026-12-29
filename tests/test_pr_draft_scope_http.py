@@ -69,7 +69,7 @@ elif args[:2] in (["pr","view"],["pr","diff"]):
     repo=args[args.index("-R")+1] if "-R" in args else args[args.index("--repo")+1]
     row=rows.get(repo+"#"+args[2])
     if row is None:raise SystemExit(1)
-    print(json.dumps(row) if args[1]=="view" else "")
+    print(json.dumps(row) if args[1]=="view" else row.get("diff", ""))
 else:raise SystemExit(2)
 '''.replace("RECORDS", repr(str(self.records_file))).replace("CALLS", repr(str(self.gh_calls))), encoding="utf-8")
         cli = make_python_cli(self.data / "gh-bin", cli_source, name="gh")
@@ -83,9 +83,19 @@ else:raise SystemExit(2)
         self.git(self.repo, "init", "-b", "main")
         self.git(self.repo, "remote", "add", "origin", f"https://github.com/{REPO}.git")
         (self.repo / "readme.txt").write_text("promotion scope trial\n", encoding="utf-8")
-        self.git(self.repo, "add", "readme.txt")
+        (self.repo / "runtime.py").write_text("value = 1\n", encoding="utf-8")
+        self.git(self.repo, "add", "readme.txt", "runtime.py")
         self.git(self.repo, "commit", "-m", "Seed promotion trial")
         self.git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git(self.repo, "switch", "-c", "staging")
+        (self.repo / "runtime.py").write_text("value = 2\n", encoding="utf-8")
+        self.git(self.repo, "add", "runtime.py")
+        self.git(self.repo, "commit", "-m", "Change runtime value")
+        self.github[f"{REPO}#107"].update(files=[{"path": "runtime.py", "additions": 1, "deletions": 1}],
+                                         additions=1, deletions=1,
+                                         diff=self.git(self.repo, "diff", "--no-ext-diff", "--no-textconv", "main", "HEAD"))
+        self.write_evidence()
+        self.git(self.repo, "switch", "main")
         thread = seed["threads"]["T5"]
         thread.pop("kind")
         thread.update(cwd=str(self.repo), left="nothing", pr={"repo": REPO, "number": 100, "pr": 100,
@@ -226,7 +236,7 @@ print(json.dumps({"pr":t.get("pr"),"refs":refs,"watch":ciwatch.watched()}))''', 
         self.assertEqual(self.guard()[0], "pr_unknown")
 
     def test_local_edits_retain_omitted_task_pr_obligations(self):
-        (self.repo / "runtime.py").write_text("value = 1\n", encoding="utf-8")
+        (self.repo / "runtime.py").write_text("value = 3\n", encoding="utf-8")
         report = REPORT.split("Drafts ")[0] + REPORT[REPORT.index("DONE:"):]
         result = self.guard(later="Must merge PR #108.", report=report,
                             binding={"ref": f"{REPO}#107", "number": 107, "pr": 107,
