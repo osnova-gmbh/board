@@ -34,6 +34,7 @@ def record(*, at: float | None = None, **facts: float | bool) -> None:
 def summary(days: float = 7, *, lo: float | None = None, hi: float | None = None) -> dict[str, Any]:
     """Mean of each sampled metric in [lo, hi), with totals for red time and canary outcomes."""
     end = time.time() if hi is None else hi
+    upto = (lambda at: at <= end) if hi is None else (lambda at: at < end)      # "until now" takes a row written this very tick (a coarse clock, Windows, gives it the same time)
     start = end - days * 86400 if lo is None else lo
     sums: dict[str, float] = {}
     counts: dict[str, int] = {}
@@ -44,7 +45,7 @@ def summary(days: float = 7, *, lo: float | None = None, hi: float | None = None
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(row, dict) or row.get("schema") == 2 or type(row.get("at")) not in (int, float) or not start <= row["at"] < end:
+                if not isinstance(row, dict) or row.get("schema") == 2 or type(row.get("at")) not in (int, float) or not (start <= row["at"] and upto(row["at"])):
                     continue
                 for key, value in row.items():
                     if _valid(key, value):

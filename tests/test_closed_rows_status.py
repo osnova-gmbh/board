@@ -143,7 +143,9 @@ class RelayReopenOnAClosedBoard(FullBoard):
     def prepare_seed(self, seed):
         th = seed['threads']
         th['T5'].pop('hold')
-        th['T5'].update(status='done', updated=OLD)
+        # an ask only the owner can answer: a reopened card with no ask is settled by the decision engine, which sends
+        # a verify turn a few seconds in (sooner or later by machine speed) and would make "starts nothing" a race
+        th['T5'].update(status='done', updated=OLD, needs='Owner: approve the deploy to production by hand.')
         th['T6'] = dict(th['T5'], id='T6', title='T6', hold={'by': 'user', 'why': 'owner holds it', 'stop': True})
         th['T7'] = dict(th['T5'], id='T7', title='T7')
         seed['messages'] += [

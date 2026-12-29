@@ -417,3 +417,12 @@ def test_decision_log_on_disk_feeds_the_decider_split_and_refusals():
     metrics = scorecard.window(facts, now - 3600, now + 1)["metrics"]
     assert metrics["deciderSplit"]["counts"]["engine"] >= 2 and metrics["deciderSplit"]["counts"]["supervisor"] >= 1
     assert metrics["refusalsPerStart"]["refusals"] >= 2
+
+
+def test_a_measurement_recorded_in_the_same_clock_tick_is_in_the_summary_until_now(tmp_path, monkeypatch):
+    # a coarse clock (Windows ticks every ~16 ms) gives a row and the summary read right after it the same time
+    monkeypatch.setattr(quality, "LEDGER", tmp_path / "quality.jsonl")
+    monkeypatch.setattr(quality.time, "time", lambda: 1_800_000_000.0)
+    quality.record(coldLoadMs=123)
+    assert quality.summary()["coldLoadMs"] == 123
+    assert "coldLoadMs" not in quality.summary(lo=0, hi=1_800_000_000.0)      # an explicit window still ends before its end
