@@ -48,12 +48,20 @@ def count(v: Any) -> int:
 
 
 def reported(v: Any) -> bool:
-    """Whether a counter is a real number a log reported (0 included), not text, null or a bool."""
+    """Whether a counter is a real number a log reported (0 included): exactly what count() reads as itself, so never
+    null, a bool, NaN/inf, a negative or text that is not a whole number."""
     if isinstance(v, bool):
         return False
-    if isinstance(v, (int, float)):
-        return v == v and abs(v) != float("inf")
-    return isinstance(v, str) and v.strip().isdigit()
+    if isinstance(v, int):
+        return v >= 0
+    if isinstance(v, float):
+        return v == v and 0 <= v < float("inf")
+    if isinstance(v, str):
+        try:
+            return int(v.strip()) >= 0
+        except ValueError:
+            return False
+    return False
 
 
 def estimate(model: str, n_in: int, n_cw: int, n_out: int, n_cr: int) -> float | None:

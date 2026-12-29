@@ -427,8 +427,10 @@ class TokenCount:
                         elif u["priceSource"] == "list price":
                             u["priceModel"] = model
             return out
-        if self.engine() == CODEX and self.where == "cloud":
-            return {"usageStatus": "unreported", "usageReason": "cloud zero placeholder" if self.cloud_zero else "no token counters"}
+        if self.engine() == CODEX and (self.where == "cloud" or (self.claude is None and self.use_ok)):
+            # an identified Codex run with no usable counters says so, cloud or local
+            return {"usageStatus": "unreported",
+                    "usageReason": "cloud zero placeholder" if self.cloud_zero and self.where == "cloud" else "no token counters"}
         if self.claude is not None:
             return {"tokens": self.claude, "cum": True, **self.spend()}
         return {"tokens": self.turns, "cum": bool(self.codex_cum)} if self.turns else {}

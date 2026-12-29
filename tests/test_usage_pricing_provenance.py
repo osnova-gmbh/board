@@ -58,10 +58,32 @@ def test_codex_cloud_with_real_counters_is_reported(tmp_path):
     assert got["use"]["gpt-5"]["in"] == 1000 and got["use"]["gpt-5"]["cr"] == 200 and got["use"]["gpt-5"]["out"] == 30
 
 
-def test_codex_local_zero_counters_without_a_row_is_not_invented(tmp_path):
-    got = run_log(tmp_path / "l.jsonl", [{"type": "turn.completed", "usage": {}}], resumed_codex=True)
-    assert got == {}
-    assert usage.codex_unreported({}) is False
+def test_codex_local_without_counters_is_explicitly_unreported(tmp_path):
+    empty = {"type": "turn.completed", "usage": {}}
+    for lines, kw in (([empty], {"resumed_codex": True}), ([{"type": "board.run", "engine": CODEX, "model": "gpt-5"}, empty], {})):
+        got = run_log(tmp_path / "l.jsonl", lines, **kw)
+        assert got == {"usageStatus": "unreported", "usageReason": "no token counters"}
+    # a log that never identifies itself as Codex stays silent, and an unreported row is skipped by the ledger
+    assert run_log(tmp_path / "n.jsonl", [{"type": "turn.completed", "usage": {}}]) == {}
+    assert usage.codex_unreported({"usageStatus": "unreported", "engine": CODEX})
+    assert usage.resolve_own_runs({"r": {"engine": CODEX, "usageStatus": "unreported", "at": 1.0}})["r"] == (None, None)
+
+
+@pytest.mark.parametrize("bad", [-5, -0.5, "-5", float("nan"), float("inf"), True, None, "abc", "1.5", [], {}])
+def test_reported_rejects_what_count_cannot_read(bad):
+    assert pricing.reported(bad) is False
+    assert pricing.count(bad) == 0
+
+
+def test_negative_only_counters_are_not_a_reported_zero_row():
+    for usage_block in ({"input_tokens": -5, "output_tokens": -4}, {"inputTokens": "-1", "outputTokens": -1.5}):
+        ev = {"type": "turn.completed", "usage": usage_block}
+        assert count([ev], engine=CODEX) == {"usageStatus": "unreported", "usageReason": "no token counters"}
+        assert count([ev], engine=CODEX, where="cloud")["usageStatus"] == "unreported"
+    zero = {"type": "turn.completed", "usage": {"input_tokens": 0, "output_tokens": 0}}
+    got = count([zero], engine=CODEX)
+    assert got["usageStatus"] == "reported" and got["tokens"] == 0          # a genuine zero stays reported
+    assert count([{"type": "turn.completed", "usage": {"input_tokens": "0", "output_tokens": "0"}}], engine=CODEX)["usageStatus"] == "reported"
 
 
 def test_unreported_rows_are_excluded_from_every_price_and_difference():
@@ -239,7 +261,7 @@ def _assert_clean(got: dict) -> None:
 
 def test_junk_only_counters_are_not_a_reported_zero_row():
     junk = {"type": "turn.completed", "usage": {"input_tokens": "x", "output_tokens": None}}
-    assert count([junk], engine=CODEX) == {}
+    assert count([junk], engine=CODEX) == {"usageStatus": "unreported", "usageReason": "no token counters"}
     assert count([junk], engine=CODEX, where="cloud") == {"usageStatus": "unreported", "usageReason": "cloud zero placeholder"}
     honest_zero = {"type": "turn.completed", "usage": {"input_tokens": 0, "output_tokens": 0}}
     assert count([honest_zero], engine=CODEX)["usageStatus"] == "reported"      # a local run that reported 0 says so
