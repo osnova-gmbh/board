@@ -21,7 +21,9 @@ class ReviewExhaustion(DecisionAdmission):
             "enabled": True, "order": {"review": ["claude"], "work": ["claude"]}, "quota_probes": False}}), encoding="utf-8")
         self.reply_file.write_text(json.dumps([REVIEW.replace("quality", self.review_kind)] * 20), encoding="utf-8")
         self.result = self.data / "review-result.txt"
-        self.result.write_text(EMPTY, encoding="utf-8")
+        reply = "warning: --mode plan has no effect while slash command expansion is disabled." \
+            if "plan_warnings" in self._testMethodName else EMPTY
+        self.result.write_text(reply, encoding="utf-8")
         script = self.data / "provider.py"
         source = script.read_text(encoding="utf-8")
         old = "        time.sleep(120)\n        return 'Done.'"
@@ -50,6 +52,13 @@ class ReviewExhaustion(DecisionAdmission):
         seed["messages"][0]["answer"] = (
             "Updated parser.py; pytest: 12 passed. Live HTTP returned 200.\n"
             "DONE: parser fixed\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality")
+        if "read_only" in self._testMethodName:
+            (self.repo / "parser.py").write_text("value = 1\n", encoding="utf-8")
+            seed["threads"]["T5"]["mode"] = "plan"
+            seed["messages"][0].update(
+                text="Read-only investigation: inspect parser.py and report the findings.",
+                answer="Inspected parser.py; scan returned 0 findings.\n"
+                       "DONE: investigation delivered\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality")
         if "merged" in self._testMethodName:
             self.git(self.repo, "add", "parser.py")
             self.git(self.repo, "commit", "-m", "merged parser")
@@ -83,7 +92,8 @@ class ReviewExhaustion(DecisionAdmission):
         return [t for t in state["threads"].values() if t.get("reviewOf") == "T5"]
 
     def handed_off(self):
-        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit")))
+        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit"))
+                           and not s["threads"]["T5"].get("deciding"))
         thread = state["threads"]["T5"]
         self.assertIn("/api/threads/review-limit", thread["handoff"]["item"])
         self.assertEqual(thread["reviewLimit"]["emptyKey"], f"{self.review_kind}:{self.head}")
@@ -94,10 +104,33 @@ class ReviewExhaustion(DecisionAdmission):
         # Persisting the handoff precedes the asynchronous decision worker releasing its admission slot.
         self.until(lambda: json.loads(self.request("/api/state")[1]),
                    lambda s: bool(s["threads"]["T5"].get("redecidable")))
-        return state
+        return self.snapshot()
 
     def decide(self):
         return self.command(op="decide", thread="T5", message=self.work_id)["decision"]
+
+    def test_read_only_investigation_with_plan_warnings_reaches_one_decision(self):
+        # A startup warning cannot approve an investigation or make its unchanged head eligible for another retry.
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual(self.decide(), "review")
+        state = self.handed_off()
+        children = self.reviews(state)
+        self.assertEqual(len(children), 3)
+        self.assertTrue(all(child["mode"] == "plan" and child["reviewSeen"]["head"] == self.head for child in children))
+        results = [d for d in self.decisions() if d.get("decision") == "review-result"]
+        self.assertEqual([d["no_verdict"] for d in results], [1, 2, 3])
+        self.assertTrue(all(d["failed"] and not d["passed"] for d in results))
+        before, prompts = len(state["messages"]), len(self.records(self.prompts))
+        for _ in range(2):
+            self.assertEqual(self.decide(), "handoff")
+        self.request("/api/redecide", {"threads": ["T5"]})
+        state = self.handed_off()
+        self.assertEqual(len(self.reviews(state)), 3)
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(len(self.records(self.prompts)), prompts)
+        self.assertEqual(state["threads"]["T5"]["mode"], "plan")
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
 
     def test_security_scan_completion_without_verdict_reaches_one_decision(self):
         # A completed scan and closing summary are evidence, not an independent security verdict.
