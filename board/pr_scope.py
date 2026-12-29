@@ -105,6 +105,7 @@ class Scope:
     references: set[str] = field(default_factory=set)
     excluded: set[str] = field(default_factory=set)
     required: set[str] = field(default_factory=set)
+    ambiguous: bool = False
 
     def key(self, repo: str, number: str) -> str:
         target = repo.lower()
@@ -170,6 +171,15 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
         excluded_repo, excluded_num = ref.rsplit("#", 1)
         pairs.append((excluded_repo, excluded_num))
     bound = thread.get("pr")
+    if (excluded or scope.required) and isinstance(bound, dict) and bound.get("verified") is True:
+        ref_repo, ref_num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
+        repos = {value.lower() for value in (str(bound.get("repo") or ""), ref_repo) if value}
+        numbers = {str(bound[k]) for k in ("number", "pr") if bound.get(k)}
+        if ref_num:
+            numbers.add(ref_num)
+        if len(repos) > 1 or len(numbers) > 1 or any(not n.isdigit() for n in numbers):
+            scope.ambiguous = True
+            return scope
     if isinstance(bound, dict) and bound.get("verified") is True:
         repo, num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
         repo = str(bound.get("repo") or repo)

@@ -1706,6 +1706,8 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     refs, unresolved = _pr_refs_in_text(combined, repo, context=context, verified=verified_refs)
     from . import pr_scope
     scope = pr_scope.Scope() if include_references else pr_scope.of(tid, t, combined)
+    if scope.ambiguous:
+        return "pr_unknown", "saved PR repository or number fields disagree"
     refs = [ref for ref in refs if not scope.is_reference(*ref.rsplit("#", 1))]
     unresolved = [ref for ref in unresolved if not scope.is_reference("", ref.lstrip("#"))]
     if bound_ref and bound_ref not in refs and not scope.is_reference(*bound_ref.rsplit("#", 1)):

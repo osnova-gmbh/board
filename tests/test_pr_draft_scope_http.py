@@ -153,6 +153,7 @@ print(json.dumps({"pr":t.get("pr"),"refs":refs,"watch":ciwatch.watched()}))''', 
             dict(later="Merge all drafts and verify PR #107."),
             dict(later="Merge PR #100."), dict(owned=True),
             dict(binding={"ref": f"{REPO}#108", "number": 108, "pr": 108}),
+            dict(binding={"ref": f"{REPO}#108"}), dict(binding={"repo": OTHER}), dict(binding={"pr": 108}),
             dict(task=TASK + f"\nAlso merge {OTHER}#100."),
         ):
             with self.subTest(options=options):
