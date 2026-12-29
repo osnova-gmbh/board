@@ -127,9 +127,13 @@ def catalog() -> list[dict[str, Any]]:
         _s("continuity.cost_caps_usd.antigravity.per_day", "Limits & Safety", "Antigravity per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("storage.warn_free_gb", "Limits & Safety", "Low-disk warning threshold (GB)", "number", 15, min=0, max=10000),
         _s("storage.critical_free_gb", "Limits & Safety", "Low-disk critical threshold (GB)", "number", 5, min=0, max=10000),
+        _s("storage.warn_pct_max_free_gb", "Limits & Safety", "Low-disk warning % ceiling (GB; 0 = uncapped)", "number", 50, min=0, max=10000),
+        _s("storage.critical_pct_max_free_gb", "Limits & Safety", "Low-disk critical % ceiling (GB; 0 = uncapped)", "number", 25, min=0, max=10000),
         _s("storage.worktree_min_age_hours", "Limits & Safety", "Merged worktree cleanup age (hours)", "int", 24, min=1, max=8760),
         _s("storage.artifacts_min_age_hours", "Limits & Safety", "Artifacts & scratch cleanup age (hours)", "int", 72, min=1, max=8760),
         _s("storage.cache_min_age_hours", "Limits & Safety", "Tool cache cleanup age (hours)", "int", 168, min=1, max=8760),
+        _s("storage.agy_cli_cleanup", "Limits & Safety", "Prune aged Antigravity CLI history (conversations & brain)", "bool", False),
+        _s("storage.agy_cli_min_age_days", "Limits & Safety", "Antigravity CLI history cleanup age (days)", "int", 14, min=1, max=3650),
         _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
         _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
@@ -469,6 +473,14 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
                 c_val, _ = current(raw, crit_item)
                 if float(c_val) > float(w_val):
                     return "Low-disk critical threshold (GB) must be less than or equal to warning threshold"
+        if s["key"] in ("storage.warn_pct_max_free_gb", "storage.critical_pct_max_free_gb"):
+            warn_item = by_key("storage.warn_pct_max_free_gb")
+            crit_item = by_key("storage.critical_pct_max_free_gb")
+            if warn_item and crit_item:
+                w_val, _ = current(raw, warn_item)
+                c_val, _ = current(raw, crit_item)
+                if float(w_val) > 0 and float(c_val) > float(w_val):
+                    return "Low-disk critical % ceiling (GB) must be less than or equal to warning % ceiling"
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
