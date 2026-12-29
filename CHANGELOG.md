@@ -32,6 +32,25 @@ is on `staging` since then.
 ### Added
 
 - This changelog.
+- The number of pytest workers for local checks follows the machine's RAM (one per 4 GB, between 1 and 6) unless
+  `test_workers` or `BOARD_TEST_WORKERS` is set, and no further local run starts while free memory is under
+  `local_free_mb_min` (default 2048 MB; 0 turns the floor off).
+- A subscription reset calendar (`reset_schedule`) with weekly and rolling windows, a 24/7 supervisor reserve
+  (`supervisor_reserve_pct`) that keeps work and reviews off the supervisor engine, build-pool cycling
+  (`pool_cycling`) that parks work while every build engine is out, and 5-minute probing near a reset
+  (`reset_probe_minutes`) that wakes an engine as soon as it answers.
+- Codex usage, pricing and stats are grounded in recorded evidence: each price names its source, and a model with no
+  known price is unpriced instead of $0.
+- Cycle times: `GET /api/stats/cycle-times` (also `/api/stats/cycles`) and `scripts/cycle_time_report.py`, with
+  `--by-engine` for engine x service tier x complexity.
+- `board/engines/` holds the pure text, limit, pricing and usage helpers (`text.py`, `limits.py`, `pricing.py`,
+  `usage.py`); the board's own modules re-export them under their old names.
+- Storage pressure thresholds in percent now fire only when free space is also under a GB cap
+  (`warn_pct_max_free_gb`, `critical_pct_max_free_gb`), so a large drive is not reported low at 15 % free; deleting
+  aged antigravity cli history is opt-in (`storage.agy_cli_cleanup`). `board/housekeeping.py` lists the board's
+  housekeeping jobs, their schedule and last result (`GET /api/housekeeping`, `scripts/housekeeping.py`).
+- `deploy/vps/` is provider-neutral: its scripts and docs name no provider, and the provider's calls sit in one
+  adapter file.
 
 ## Since stable-20261215
 
