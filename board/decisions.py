@@ -2020,6 +2020,19 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     with store.lock:
         if not fresh():
             return superseded()
+    # A direct review decision can bypass the completion gate. Exhausted empty reviews still need the same
+    # actionable limit decision, without appending another review request that can only answer "not started".
+    empty_seen = gate.get("emptySeen")
+    empty_kind = str(gate.get("kind") or gate.get("review") or rv)
+    if kind == "review" and any(key.startswith(rv + ":") and reviewgate.empty_count(t, key) >= reviewgate.EMPTY_MAX
+                                for key in t.get("reviewEmpty") or {}):
+        empty_seen = reviewgate.snapshot(tid, t)
+    if empty_seen is not None and reviewgate.empty_count(t, reviewgate.empty_key(empty_kind, empty_seen)) >= reviewgate.EMPTY_MAX:
+        with store.lock:
+            routed = fresh() and reviews.route_empty_review(tid, t, msg, empty_kind, empty_seen, revision)
+        store.save_and_push()
+        limits.flush_rest_events()
+        return "handoff" if routed else superseded()
     if gate.get("stop") and reviewgate.answers_limit(t, msg):
         # stopped on the review limit, the orchestrator wrote to the thread, and its next report finds the goal
         # reached with nothing left: that is the orchestrator's "accept as it is" (12 Dec: T168 was handed over again
@@ -2359,7 +2372,22 @@ def _takes_from(tid: str, t: Thread, last: Message | None, last_non_review: Mess
     if review_msg_id is not None:
         return (bool(last.get("review")) and last.get("id") == review_msg_id
                 and last.get("reviewRevision", 0) == t.get("decisionRevision", 0))
-    return status.own_answer(last)                   # a review's verdict: only its review decides the thread from it
+    return status.own_answer(last) or (exhausted_review_request(t, last) and status.own_answer(last_non_review))
+
+
+def exhausted_review_request(t: Thread, last: Message | None) -> bool:
+    """An old empty-result stop is re-evaluated from the author's report, never from an invented review verdict.
+    Called under the lock: only saved counters/child metadata, no revision measurement here."""
+    kind = str((last or {}).get("review") or "")
+    if kind not in reviews.REVIEWS:
+        return False
+    child = (last or {}).get("reviewThread")
+    if child:
+        rt = store.state["threads"].get(child) or {}
+        return (bool(rt.get("reviewDone")) and not rt.get("reviewVerdict")
+                and reviewgate.empty_count(t, reviewgate.empty_key(kind, rt.get("reviewSeen"))) >= reviewgate.EMPTY_MAX)
+    return any(key.startswith(kind + ":") and reviewgate.empty_count(t, key) >= reviewgate.EMPTY_MAX
+               for key in t.get("reviewEmpty") or {})
 
 
 def offers_again(tid: str, t: Thread, msgs: list[Message], open_cards: set[str]) -> bool:
@@ -2406,7 +2434,9 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
     for tid, t in cands:
         last = last_any.get(tid)
         if last is not None and _takes_from(tid, t, last, last_non_review.get(tid), open_cards, review_msg_id):
-            out.append((tid, last))
+            report = last_non_review.get(tid) if review_msg_id is None and exhausted_review_request(t, last) else last
+            if report is not None:
+                out.append((tid, report))
     return out
 
 

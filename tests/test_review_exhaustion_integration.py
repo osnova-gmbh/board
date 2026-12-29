@@ -1,0 +1,136 @@
+"""Empty review verdicts reach a durable decision through a real HTTP server, SQLite queue and reviewer processes.
+
+Only the external model executable is a fixture. Dispatch, delivery, re-evaluation, git measurement and persistence
+run unchanged. No live data or model service is used.
+"""
+import json
+
+from test_decision_admission_real import DecisionAdmission
+
+REVIEW = "DECISION: review\nREASON: an independent quality verdict is still missing\nREVIEW: quality"
+EMPTY = "I inspected the parser, but this reply ends before the verdict."
+
+
+class ReviewExhaustion(DecisionAdmission):
+    ratio = 0
+
+    def prepare_environment(self, env):
+        super().prepare_environment(env)
+        (self.data / "settings.json").write_text(json.dumps({"agents": "claude", "continuity": {
+            "enabled": True, "order": {"review": ["claude"], "work": ["claude"]}, "quota_probes": False}}), encoding="utf-8")
+        self.reply_file.write_text(json.dumps([REVIEW] * 20), encoding="utf-8")
+        self.result = self.data / "review-result.txt"
+        self.result.write_text(EMPTY, encoding="utf-8")
+        script = self.data / "provider.py"
+        source = script.read_text(encoding="utf-8")
+        old = "        time.sleep(120)\n        return 'Done.'"
+        new = ("        if 'INDEPENDENT reviewer' in text:\n"
+               f"            return pathlib.Path({str(self.result)!r}).read_text(encoding='utf-8')\n"
+               "        time.sleep(120)\n        return 'Done.'")
+        assert old in source
+        script.write_text(source.replace(old, new).replace("    provider.work=work", '    provider.CLOSING=""\n    provider.work=work'),
+                          encoding="utf-8")
+        env.update(BOARD_AGY=str(self.data / "absent-agy"), BOARD_PI=str(self.data / "absent-pi"),
+                   BOARD_CODEX=str(self.data / "absent-codex"))
+
+    def prepare_seed(self, seed):
+        super().prepare_seed(seed)
+        self.repo = self.data / "work"
+        self.repo.mkdir()
+        self.git(self.repo, "init", "-b", "main")
+        (self.repo / "parser.py").write_text("value = 1\n", encoding="utf-8")
+        self.git(self.repo, "add", "parser.py")
+        self.git(self.repo, "commit", "-m", "parser baseline")
+        self.head = self.git(self.repo, "rev-parse", "HEAD").strip()
+        (self.repo / "parser.py").write_text("".join(f"value_{i} = {i}\n" for i in range(300)), encoding="utf-8")
+        seed["threads"]["T5"].update(cwd=str(self.repo), size="large")
+        seed["threads"]["T5"].pop("kind")
+        seed["messages"][0]["answer"] = (
+            "Updated parser.py; pytest: 12 passed. Live HTTP returned 200.\n"
+            "DONE: parser fixed\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: quality")
+        if "merged" in self._testMethodName:
+            self.git(self.repo, "add", "parser.py")
+            self.git(self.repo, "commit", "-m", "merged parser")
+            self.head = self.git(self.repo, "rev-parse", "HEAD").strip()
+            complete = "DECISION: complete\nREASON: parser.py is merged and tests pass, nothing remains"
+            self.reply_file.write_text(json.dumps([complete] * 10), encoding="utf-8")
+        if "stalled" in self._testMethodName:
+            seed["threads"]["T5"]["reviewEmpty"] = {f"quality:{self.head}": 3}
+            seed["messages"].append({"id": "spent-request", "thread": "T5", "review": "quality", "state": "answered",
+                                     "text": "Independent quality review", "by_orch": True,
+                                     "at": seed["messages"][0]["at"], "answeredAt": seed["messages"][0]["answeredAt"],
+                                     "answer": "No quality review started: 3 reviews of this work ended without a verdict."})
+
+    def reviews(self, state):
+        return [t for t in state["threads"].values() if t.get("reviewOf") == "T5"]
+
+    def handed_off(self):
+        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit")))
+        thread = state["threads"]["T5"]
+        self.assertIn("/api/threads/review-limit", thread["handoff"]["item"])
+        self.assertEqual(thread["reviewLimit"]["emptyKey"], f"quality:{self.head}")
+        self.assertFalse(thread.get("complete"))
+        self.assertFalse(thread.get("reviewOk"))
+        self.assertFalse(thread.get("gateAccepted"))
+        self.assertFalse(thread.get("deciding"))
+        return state
+
+    def decide(self):
+        return self.command(op="decide", thread="T5", message="previous-answer")["decision"]
+
+    def test_three_empty_verdicts_one_decision_and_a_new_head(self):
+        self.assertEqual(self.decide(), "review")
+        state = self.handed_off()
+        self.assertEqual(len(self.reviews(state)), 3)
+        results = [d for d in self.decisions() if d.get("decision") == "review-result"]
+        self.assertEqual([d["no_verdict"] for d in results], [1, 2, 3])
+        self.assertTrue(all(d["failed"] and not d["passed"] for d in results))
+        before = len(state["messages"])
+        for _ in range(2):
+            self.assertEqual(self.decide(), "handoff")
+        state = self.handed_off()
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(len(self.reviews(state)), 3)
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+        self.assertEqual(sum(e["decision"] == "handoff" for e in state["orchEvents"]["pending"]), 1)
+        # A new git head has a fresh empty-verdict budget. It may launch and record a real verdict.
+        self.git(self.repo, "add", "parser.py")
+        self.git(self.repo, "commit", "-m", "update parser")
+        self.result.write_text("VERDICT: approve", encoding="utf-8")
+        self.request("/api/redecide", {"threads": ["T5"]})
+        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewOk", {}).get("quality"))
+                           and not s["threads"]["T5"].get("reviewLimit"))
+        self.assertEqual(len(self.reviews(state)), 4)
+        self.assertEqual(state["threads"]["T5"]["reviewOk"]["quality"]["verdict"], "approve")
+        self.assertNotEqual(state["threads"]["T5"]["reviewOk"]["quality"]["head"], self.head)
+
+    def test_stalled_exhaustion_is_repaired_by_normal_reevaluation(self):
+        before = len(self.snapshot()["messages"])
+        self.request("/api/redecide", {"threads": ["T5"]})
+        self.handed_off()
+        self.assertEqual(self.decide(), "handoff")
+        state = self.handed_off()
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(self.reviews(state), [])
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+
+    def test_stalled_merged_work_reaches_the_same_decision_before_completion(self):
+        self.assertEqual(self.git(self.repo, "diff", "--stat"), "")
+        self.request("/api/redecide", {"threads": ["T5"]})
+        self.handed_off()
+        self.assertEqual(self.decide(), "handoff")
+        state = self.handed_off()
+        self.assertEqual(len(state["messages"]), 2)
+        self.assertEqual(self.reviews(state), [])
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+        # A routine settle must leave the explicit decision pending, even though tests and merge are reported green.
+        settled = self.evaluate('from board import settle,store; print(json.dumps(settle.sweep()))')
+        self.assertEqual(settled, [])
+        self.assertFalse(self.snapshot()["threads"]["T5"].get("complete"))
+        # The existing recovery endpoint remains actionable; acceptance requires this explicit decision.
+        self.request("/api/threads/review-limit", {"thread": "T5", "decision": "accept", "why": "explicit test decision"})
+        thread = self.snapshot()["threads"]["T5"]
+        self.assertTrue(thread["complete"])
+        self.assertNotIn("reviewLimit", thread)
+        self.assertEqual(self.decide(), "complete")
+
