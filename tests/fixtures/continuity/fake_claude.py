@@ -530,7 +530,7 @@ class cloud_lock:
             try:
                 os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                 return self
-            except FileExistsError:
+            except (FileExistsError, PermissionError):      # Windows: a lock being deleted by its holder refuses with access denied
                 if time.time() > deadline:
                     self.path.unlink(missing_ok=True)
                 time.sleep(0.02)

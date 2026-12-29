@@ -11,6 +11,7 @@ is ever filled in.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 import os
 import pathlib
@@ -33,7 +34,7 @@ def copy_db(src: pathlib.Path, dst: pathlib.Path) -> None:
     if not db.is_file():
         raise SystemExit(f"no board.db in {src}")
     dst.mkdir(parents=True)
-    with sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True) as live, sqlite3.connect(dst / "board.db") as copy:
+    with closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)) as live, closing(sqlite3.connect(dst / "board.db")) as copy:
         live.backup(copy)
 
 
