@@ -9,8 +9,8 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-from board.engines import quota as q  # noqa: E402
-from board.engines.limits import stamp  # noqa: E402
+from board.engines import quota as q
+from board.engines.limits import stamp
 
 NOW = 1_800_000_000.0
 
