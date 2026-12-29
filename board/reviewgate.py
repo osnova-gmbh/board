@@ -673,15 +673,18 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         d = diff_of(wt[0])
         if d and d.get("files"):
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
-    pr_refs = list(latest_pr_refs(answers))
-    if not pr_refs:
-        bound_pr = t.get("pr")
-        if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
+    from . import pr_scope
+    scope = pr_scope.of(tid, t)
+    pr_refs = [ref for ref in latest_pr_refs(answers) if not scope.is_reference(*ref)]
+    bound_pr = t.get("pr")
+    if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
+        bnum = bound_pr.get("number") or bound_pr.get("pr")
+        brepo = str(bound_pr.get("repo") or "").strip().lower()
+        if isinstance(bnum, int) and bnum > 0:
             from . import policy as _policy
-            bnum = bound_pr.get("number") or bound_pr.get("pr")
-            brepo = str(bound_pr.get("repo") or "").strip().lower()
-            if isinstance(bnum, int) and bnum > 0 and (not brepo or brepo == _policy.repo_identity(cwd)):
-                pr_refs.append(("", str(bnum)))
+            default_repo = _policy.repo_identity(cwd) if any(not repo for repo, _ in pr_refs) else ""
+            if not any(n == str(bnum) and (repo.lower() or default_repo) == brepo for repo, n in pr_refs):
+                pr_refs.append((brepo, str(bnum)))
     for repo, n in pr_refs:
         d = pr_diff(cwd, n, repo=repo) if repo else pr_diff(cwd, n)
         if d.get("files"):
@@ -762,7 +765,11 @@ def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> d
     if diff is None:
         diff = work_of(tid, t)
     work = last_work(tid)
-    return {**judge(diff, (work or {}).get("answer") or "", str(t.get("size") or "")), "work": (work or {}).get("id", "")}
+    report = (work or {}).get("answer") or ""
+    if not diff.get("files"):
+        from . import pr_scope
+        report = pr_scope.of(tid, t).delivery_text(report)
+    return {**judge(diff, report, str(t.get("size") or "")), "work": (work or {}).get("id", "")}
 
 
 def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, Any]:

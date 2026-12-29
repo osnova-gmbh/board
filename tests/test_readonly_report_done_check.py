@@ -1,6 +1,7 @@
 """Guarded auto-accept for read-only repository reports (no file changed) and for a code change that still needs proof."""
 import importlib
 import subprocess
+import tempfile
 
 from test_brakes_behavior import StateCase
 
@@ -91,9 +92,7 @@ class ReadOnlyReportDoneCheck(StateCase):
         self.assertNotEqual(why, self.decisions_mod.READONLY_UNPROVEN)
 
     def tmp_repo(self):
-        import tempfile
-        d = tempfile.mkdtemp(prefix="ro-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        d = self.enterContext(tempfile.TemporaryDirectory(prefix="ro-"))
         def git(*a):
             subprocess.run(["git", "-c", "user.email=a@b.c", "-c", "user.name=t", *a], cwd=d, check=True, capture_output=True)
         git("init", "-q", "-b", "main")

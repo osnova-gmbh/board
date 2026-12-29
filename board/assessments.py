@@ -163,16 +163,22 @@ def verification_gap(tid: str, answer: str, note: str = "") -> str:
     # A thread that changes nothing owes no operational trial: that demand is for code and config changes only.
     if report_thread(tid):
         return ""
+    from . import pr_scope
+    answer, note = pr_scope.delivery_texts(tid, answer, note)
     return "" if permitted(tid, answer, note) and evidence(answer) else textrules.verification_gap(answer, note)
 
 
 def unrun_check(tid: str, answer: str, note: str = "") -> str:
+    from . import pr_scope
+    answer, note = pr_scope.delivery_texts(tid, answer, note)
     found = "" if permitted(tid, answer, note) and evidence(answer) else textrules.unrun_check(answer, note)
     # a live run a read-only report thread did not make is a scope note of its report; any other unrun check stays
     return "" if found and report_thread(tid) and textrules.LIVE_WORDS.search(found) else found
 
 
 def not_finished(tid: str, answer: str, note: str = "") -> str:
+    from . import pr_scope
+    answer, note = pr_scope.delivery_texts(tid, answer, note)
     report = report_thread(tid)
     if not permitted(tid, answer, note):
         return textrules.report_not_finished(answer, note) if report else textrules.not_finished(answer, note)
