@@ -105,6 +105,16 @@ class Layers(unittest.TestCase):
                 if imp in LAYER_OF:
                     self.assertLessEqual(RANK[LAYER_OF[imp]], RANK["engines"], f"{p.name} imports {imp}")
 
+    def test_pure_engine_modules_import_nothing_outside_engines(self):
+        for name in PURE_ENGINE_MODULES:
+            path = BOARD / "engines" / f"{name}.py"
+            self.assertTrue(path.is_file(), f"missing pure engine module {name}.py")
+            self.assertEqual(any_board_imports_in_package(path), set(),
+                             f"board/engines/{name}.py must stay pure and import nothing from board outside board/engines/")
+
+
+PURE_ENGINE_MODULES = ("caps", "events", "limits", "pricing", "text", "usage", "wording")
+
 
 def module_imports_in_package(path: pathlib.Path) -> set[str]:
     """The board modules a driver imports at module level (from .. import x, from ..x import y)."""
@@ -115,6 +125,26 @@ def module_imports_in_package(path: pathlib.Path) -> set[str]:
                 out.update(a.name for a in node.names)
             else:
                 out.add(node.module.split(".")[0])
+    return out
+
+
+def any_board_imports_in_package(path: pathlib.Path) -> set[str]:
+    """Every import of a board module outside board/engines/ anywhere in a file (module level or inside functions)."""
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom):
+            if node.level >= 2:
+                if node.module is None:
+                    out.update(a.name for a in node.names)
+                else:
+                    out.add(node.module.split(".")[0])
+            elif node.level == 0 and node.module and (node.module == "board" or node.module.startswith("board.")):
+                if not node.module.startswith("board.engines"):
+                    out.add(node.module)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.name == "board" or alias.name.startswith("board.")) and not alias.name.startswith("board.engines"):
+                    out.add(alias.name)
     return out
 
 
