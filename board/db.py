@@ -20,6 +20,7 @@ from typing import Any, Protocol
 import uuid
 
 from . import thread_ids
+from .engines.caps import CODEX
 
 REMOTE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels", "cloud"})
@@ -344,7 +345,7 @@ class SqliteBoardStore:
     """
 
     _RUNS_DDL = (
-        """CREATE TABLE IF NOT EXISTS runs (
+        f"""CREATE TABLE IF NOT EXISTS runs (
             id TEXT PRIMARY KEY,
             thread_id TEXT NOT NULL DEFAULT '',
             thread_hash TEXT NOT NULL,
@@ -352,7 +353,7 @@ class SqliteBoardStore:
             message_id TEXT NOT NULL DEFAULT '',
             kind TEXT NOT NULL,
             state TEXT NOT NULL,
-            provider TEXT NOT NULL DEFAULT 'codex',
+            provider TEXT NOT NULL DEFAULT '{CODEX}',
             rev INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
@@ -1530,7 +1531,7 @@ class SqliteBoardStore:
     ) -> None:
         stamp = utc_stamp()
         encoded = canonical(record)
-        provider = str(record.get("provider") or "codex")
+        provider = str(record.get("provider") or CODEX)
         guard_id = f"guard:{thread_hash}:{uuid.uuid4().hex}"
         with self._transaction() as con:
             if con.execute(
@@ -1621,7 +1622,7 @@ class SqliteBoardStore:
                 "rev, created_at, updated_at, released_at, payload_json) "
                 "VALUES (?, ?, ?, ?, ?, 'message', 'completed', ?, 1, ?, ?, ?, ?)",
                 (f"msg:{thread_hash}-{msg_hash}", str(record.get("thread") or ""), thread_hash,
-                 str(record.get("run") or ""), message, str(record.get("provider") or "codex"),
+                 str(record.get("run") or ""), message, str(record.get("provider") or CODEX),
                  stamp, stamp, stamp, encoded),
             )
             con.execute(
@@ -1643,7 +1644,7 @@ class SqliteBoardStore:
         damaged: bool = False,
     ) -> None:
         stamp = utc_stamp(record.get("at"))
-        provider = str(record.get("provider") or "codex")
+        provider = str(record.get("provider") or CODEX)
         with self._transaction() as con:
             row = con.execute(
                 "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
@@ -1797,20 +1798,20 @@ class SqliteBoardStore:
                 if state == "paused" and (not expected_run or not record.get("session") or record.get("thread") != thread_id):
                     return False
                 tombstone = canonical({"thread": thread_id, "message": mid, "run": run_id,
-                                       "provider": "codex", "status": state, "at": stamp})
+                                       "provider": CODEX, "status": state, "at": stamp})
                 con.execute(
                     "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                     "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, 'message', ?, 'codex', 1, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, 'message', ?, ?, 1, ?, ?, ?, ?)",
                     (f"msg:{thread_hash}-{hashlib.sha256(mid.encode()).hexdigest()}", thread_id, thread_hash,
-                     run_id, mid, state, stamp, stamp, stamp, tombstone),
+                     run_id, mid, state, CODEX, stamp, stamp, stamp, tombstone),
                 )
             effective_run = guard_run or run_id or ""
             effective_run_hash = run_hash if effective_run == run_id else hashlib.sha256(effective_run.encode()).hexdigest()
             audit = {**record, "thread": record.get("thread") or thread_id, "run": effective_run,
                      "status": state, "reason": reason, "at": stamp, **(audit_extra or {})}
             encoded_audit = canonical(audit)
-            provider = str(audit.get("provider") or "codex")
+            provider = str(audit.get("provider") or CODEX)
             con.execute(
                 "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                 "rev, created_at, updated_at, released_at, payload_json) "
@@ -1923,7 +1924,7 @@ class SqliteBoardStore:
                     "rev, created_at, updated_at, released_at, payload_json, compacted) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (row_id, str(item.get("thread_id") or ""), thread_hash, run_id,
-                     message_id, kind, state, str(item.get("provider") or "codex"),
+                     message_id, kind, state, str(item.get("provider") or CODEX),
                      created, stamp, released, payload_json, compacted),
                 )
                 if cur.rowcount == 1:

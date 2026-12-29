@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -94,7 +95,7 @@ class QuotaReportTest(unittest.TestCase):
         before = (db.read_bytes(), wal.stat().st_size if wal.exists() else 0)
         self.run_report()
         self.assertEqual((db.read_bytes(), wal.stat().st_size if wal.exists() else 0), before)
-        with sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True) as con:
+        with closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)) as con:      # `with connect` alone keeps the file open: Windows then can't delete it
             self.assertTrue(con.execute("select count(*) from sqlite_master").fetchone()[0])
 
     def test_missing_database_fails(self):

@@ -26,7 +26,7 @@ from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
 GLOBAL_LIMIT = 512
@@ -1951,7 +1951,7 @@ class H(BaseHTTPRequestHandler):
             # switch a Codex thread to the steerable runner (from its next run on), or back to `codex exec`
             with store.lock:
                 t = store.state["threads"].get(body.get("thread"))
-                if not t or t.get("engine") != "codex":
+                if not t or t.get("engine") != CODEX:
                     return self._json(404, {"error": "no such Codex thread"})
                 t["steering"] = bool(body.get("on"))
             store.save_and_push()
@@ -2776,7 +2776,7 @@ class H(BaseHTTPRequestHandler):
             # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
             # model if it takes one ("model", or "pi_model" for Pi)
             asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
-            if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):
+            if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", PI):
                 return (400, {"error": "pi_model is for engine pi"})
             # a brief names its engine; the board's own default is run as before when named (its start reports a
             # missing program), any other must be on this PC

@@ -303,7 +303,8 @@ class ScratchSafety(unittest.TestCase):
         (self.r.scratch / "filelink").symlink_to(outside / "precious.txt")
         (self.r.scratch / "dangling").symlink_to(self.r.root / "nowhere")
         entry = self.r.scratch_entry("old")
-        (entry / "inner-link").symlink_to(outside, target_is_directory=True)
+        if LINKS_AGE:       # a link made now can't be aged where utime can't touch links (Windows): it would keep its entry young
+            (entry / "inner-link").symlink_to(outside, target_is_directory=True)
         age_tree(entry, 30)
         before = snapshot(outside)
         res = diskjobs.old_scratch(self.r.ctx({}), dry=False)
