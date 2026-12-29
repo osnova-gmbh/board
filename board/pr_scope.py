@@ -260,7 +260,7 @@ def cached_exclusions(tid: str, thread: dict, extra: str = "") -> set[str]:
 def reconcile_binding(tid: str, thread: dict, scope: Scope) -> None:
     """Remove a proven mistaken draft association, without granting completion.
 
-    Called outside store.lock after measuring scope; ordinary PR, proof, review,
+    Uses only cached provenance under store.lock. Ordinary PR, proof, review,
     pending-message and acceptance checks still decide whether the work is done.
     """
     from . import reviewgate
