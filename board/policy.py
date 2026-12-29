@@ -230,6 +230,7 @@ def load() -> dict[str, Any]:
             _cache["path"] = path
         previous = _cache.get("valid")
         seen = bool(_cache.get("seen"))
+        gen = _cache.get("gen", 0)
         cached_key, cached = _cache.get("key"), _cache.get("built")
     text = ""
     source = path
@@ -256,15 +257,18 @@ def load() -> dict[str, Any]:
             with _cache_lock:
                 if _cache.get("path") == path:
                     _cache["seen"] = True
+                    _cache["gen"] = _cache.get("gen", 0) + 1     # a failed read is newer than what was read before it
         return _validated({}, [f"policy.json can't be read ({type(e).__name__})"], previous, text)
     pol = _validated(raw, [], previous)
     with _cache_lock:
-        if _cache.get("path") == path:
+        # publish only when nothing was published since this read began: a slower read of an older file, finishing
+        # after a newer one, must not put the older snapshot back (the generation says which came first)
+        if _cache.get("path") == path and _cache.get("gen", 0) == gen:
             if seen:
                 _cache["seen"] = True
             if not pol["problems"]:
                 _cache["valid"] = pol
-            _cache.update(key=key, built=pol)
+            _cache.update(key=key, built=pol, gen=gen + 1)
     return pol
 
 
@@ -2793,6 +2797,49 @@ def _http_options(words: list[str], prog: str) -> tuple[bool, bool, set[int]]:
     return send, config, values
 
 
+CURL_OUT_LONG = {"--output", "--output-dir", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr",
+                 "--etag-save"}
+WGET_OUT_LONG = {"--output-document", "--output-file", "--append-output", "--directory-prefix"}
+
+
+def _local_outputs(words: list[str], prog: str) -> set[int]:
+    """The indexes of the words that only name where the answer is written on this machine (curl -o, --output,
+    -D, -c; wget -O, -o, -P; a > redirect): a substitution there names a local file and sends nothing. A
+    substitution cut into several words ($(date +%s).html unquoted) is followed to its end."""
+    outs: set[int] = set()
+    i = 1
+    while i < len(words):
+        w = words[i]
+        lw = w.lower()
+        name, eq, _val = lw.partition("=") if lw.startswith("--") else (lw, "", "")
+        at = -1
+        if w in (">", ">>", "1>", "2>", "&>"):
+            at = i + 1
+        elif re.match(r"^[12&]?>>?[^>]", w):
+            at = i
+        elif name in (CURL_OUT_LONG if prog == "curl" else WGET_OUT_LONG if prog == "wget" else set()):
+            at = i if eq else i + 1
+        elif prog == "curl" and w.startswith("-") and not w.startswith("--") and len(w) > 1:
+            for k, ch in enumerate(w[1:]):
+                if ch in CURL_VALUED:
+                    if ch in "oDc":
+                        at = i if w[k + 2:] else i + 1
+                    break
+        elif prog == "wget" and re.fullmatch(r"-[OoaP]\S*", w):
+            at = i if len(w) > 2 else i + 1
+        if 0 < at < len(words):
+            outs.add(at)
+            depth = words[at].count("(") - words[at].count(")")
+            j = at
+            while depth > 0 and j + 1 < len(words):          # $(date +%s).html, cut at its space
+                j += 1
+                outs.add(j)
+                depth += words[j].count("(") - words[j].count(")")
+            i = max(i, j)
+        i += 1
+    return outs
+
+
 def _http(seg: str, pol: dict[str, Any], cwd: str = "", here: str = "") -> list[tuple[str, bool]]:
     """The classes of a call to an HTTP tool. A send to an AI service is external-ai only when what it uploads is the
     project's own: a file from outside the thread's folder (cwd) gives it no class (the normal check decides).
@@ -2802,7 +2849,9 @@ def _http(seg: str, pol: dict[str, Any], cwd: str = "", here: str = "") -> list[
     words = _words(seg)
     prog = _prog(words)
     send, config, values = _http_options(words, prog)
-    subst = bool(HTTP_SUBST.search(seg))
+    outs = _local_outputs(words, prog)
+    # a substitution counts only where it can go into the request: not in a local output path (-o "$(date).html")
+    subst = any(HTTP_SUBST.search(w) for n, w in enumerate(words) if n not in outs) if HTTP_SUBST.search(seg) else False
     hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
     write = bool(HTTP_WRITE.search(" " + seg + " ")) or send or config or subst
     if write:
@@ -4935,9 +4984,10 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     hit = never_hit(pol.get("never_touch") or [], path, cwd)
     if hit:
         return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
-    if pol.get("suspended"):
-        # policy.json can't be read or is invalid, and there is no last valid one: its never-touch list may be gone
-        # with it. Fail closed, as the command check does: no write is the thread's own work until it is fixed
+    if pol.get("suspended") or pol.get("problems"):
+        # policy.json can't be read or is invalid: with no last valid one its never-touch list may be gone with it, and
+        # a kept last valid one may not be what the user meant now. Fail closed: no write is the thread's own work
+        # until it is fixed (the never-touch refusal above still names a listed path)
         return Verdict("refuse", ["flagged-step"], "Fix the invalid policy before changing files.")
     # A Windows drive is absolute policy context, even on a host that cannot resolve it.
     # Do not let pathlib reinterpret it as a child of the local board data directory.
