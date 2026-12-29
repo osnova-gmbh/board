@@ -985,6 +985,10 @@ def test_retried_run_does_not_report_its_earlier_failure_after_restart(tmp_path:
         m = dict(id="m", thread="T", state="failed", text="work", at=store.now(),
                  answer="the earlier try failed", answeredAt=store.now())
         store.state["messages"].append(m)
+        store.flush()
+        # A retry has a distinct queued identity; legacy queued copies may still carry the earlier failure fields.
+        m = dict(m, id="retry", state="queued", retryOf=m["id"])
+        store.state["messages"].append(m)
         runs.start_run("T", m)
         assert t.get("run") == "running" and m["state"] == "running", (t, m)
         assert "answer" not in m and "answeredAt" not in m, m
@@ -1008,7 +1012,9 @@ def test_retried_run_does_not_report_its_earlier_failure_after_restart(tmp_path:
             break
         time.sleep(0.1)
     _run_board(tmp_path, """
-        m = next(m for m in store.state["messages"] if m["id"] == "m")
+        original = next(m for m in store.state["messages"] if m["id"] == "m")
+        assert (original["state"], original["answer"]) == ("failed", "the earlier try failed"), original
+        m = next(m for m in store.state["messages"] if m["id"] == "retry")
         assert (m["state"], m["answer"]) == ("stopped", store.CUT_OFF_ANSWER), m
-        assert store.state["threads"]["T"]["cutOff"] == "m"
+        assert store.state["threads"]["T"]["cutOff"] == "retry"
     """, extra_env={"BOARD_CLAUDE": exe})
