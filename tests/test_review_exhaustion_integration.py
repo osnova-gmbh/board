@@ -99,6 +99,32 @@ class ReviewExhaustion(DecisionAdmission):
     def decide(self):
         return self.command(op="decide", thread="T5", message=self.work_id)["decision"]
 
+    def test_security_scan_completion_without_verdict_reaches_one_decision(self):
+        # A completed scan and closing summary are evidence, not an independent security verdict.
+        self.result.write_text(
+            "Inspected parser.py; security scan returned 0 findings. Scan classification: completed.\n"
+            "DONE: security scan complete\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: security",
+            encoding="utf-8")
+        quality = self.snapshot()["threads"]["T5"]["reviewOk"]["quality"]
+        self.assertEqual(self.decide(), "review")
+        state = self.handed_off()
+        self.assertEqual(state["threads"]["T5"]["reviewLimit"]["kind"], "security")
+        self.assertEqual(len(self.reviews(state)), 3)
+        results = [d for d in self.decisions() if d.get("decision") == "review-result"]
+        self.assertEqual([d["no_verdict"] for d in results], [1, 2, 3])
+        self.assertTrue(all(d["failed"] and not d["passed"] for d in results))
+        before, prompts = len(state["messages"]), len(self.records(self.prompts))
+        for _ in range(2):
+            self.assertEqual(self.decide(), "handoff")
+        self.assertEqual(self.evaluate('from board import settle; print(json.dumps(settle.sweep()))'), [])
+        state = self.handed_off()
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(len(self.reviews(state)), 3)
+        self.assertEqual(len(self.records(self.prompts)), prompts)
+        self.assertEqual(state["threads"]["T5"]["reviewOk"]["quality"], quality)
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+        self.assertEqual(sum(e["decision"] == "handoff" for e in state["orchEvents"]["pending"]), 1)
+
     def test_stalled_merged_security_review_remains_unapproved(self):
         initial = self.snapshot()
         before = len(initial["messages"])
