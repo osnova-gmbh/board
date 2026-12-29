@@ -45,6 +45,16 @@ is on `staging` since then.
   `--by-engine` for engine x service tier x complexity.
 - `board/engines/` holds the pure text, limit, pricing and usage helpers (`text.py`, `limits.py`, `pricing.py`,
   `usage.py`); the board's own modules re-export them under their old names.
+- `board/engines/` also holds `quota.py` (usage windows and their arithmetic), `host.py` (the standalone `Host`,
+  `SessionSpec` and one-shot `ask`), `handover.py` (failover order and hand-over text) and `cloudreceipts.py` (the
+  cloud-request guard's names and wording), and `base.py` has `RunHost` and `plan_session`: the in-Board extraction
+  for `agent-engines` (Phase A) is complete. `tests/test_engines_standalone_imports.py` proves the pure modules and
+  runners import with no board runtime; `tests/test_engines_public_scrub.py` fails on personal paths, credentials,
+  e-mail addresses or owner names in `board/engines/*.py`. `docs/engines.md` ends with the Phase B extraction and
+  scrub checklist.
+- Read-only operational reports: `scripts/health_report.py` (disk, host memory, `.gemini` footprint, last
+  housekeeping run) and `scripts/quota_report.py` (per subscription level, usage and next reset), next to
+  `scripts/cycle_time_report.py`.
 - Storage pressure thresholds in percent now fire only when free space is also under a GB cap
   (`warn_pct_max_free_gb`, `critical_pct_max_free_gb`), so a large drive is not reported low at 15 % free; deleting
   aged antigravity cli history is opt-in (`storage.agy_cli_cleanup`). `board/housekeeping.py` lists the board's

@@ -88,8 +88,9 @@ conflicts with. The layout the plan ends in:
 board/
   core/           store, shapes, config, events, threads, usage, stats
   authority/      policy, permissions, grants, useronly, peers, ownbranches, gate
-  engines/        base (Capabilities, Engine, Event, RunPlan), registry,
-                  claude, codex, pi, antigravity, cloud, oneshot
+  engines/        base (Capabilities, Engine, Event, RunPlan, RunHost, plan_session), host, registry,
+                  claude, codex, pi, antigravity, cloud, oneshot,
+                  pure modules: text, limits, pricing, usage, quota, handover, cloudreceipts
   decisions/      decider, decisions, brakes, summaries, reviewgate, reviews, rounds
   orchestration/  runs, orch, intake, limits, holds, waits, startwhen, ciwatch, continuity, selfupdate
   surface/        web, payload, pagefiles, buttons, status
@@ -110,6 +111,17 @@ names). In `tests/test_layers.py` the newer top-level modules sit in `core`: `ho
 (the subscription reset calendar), `cycle` (episode clocks), `storage` and `housekeeping` (disk telemetry and the job
 registry); `quota` and `comeback` (reserve, pool cycling, probes) are in `orchestration`. `deploy/vps/` is outside the
 package: provider-neutral scripts that load one adapter file.
+
+*29 Dec 2026, Phase A complete:* the in-Board extraction of `agent-engines` is finished (eight pull requests, #1397 to
+#1500). The package now also holds `quota.py` (usage windows and their arithmetic), `host.py` (the standalone `Host`,
+`LocalHost`, `SessionSpec` and the one-shot `ask`), `handover.py` (failover order and the hand-over text) and
+`cloudreceipts.py` (the cloud-request guard's file names and wording). `base.py` adds `RunHost` (where a run's folder
+and runner programs are) and `plan_session`, which plans a run for a caller that has no board. The pure modules and the
+runner programs import with no board runtime; `tests/test_engines_standalone_imports.py` proves it in a fresh
+`python -I`. Three read-only programs in `scripts/` report on a data snapshot without writing to it: `health_report.py`
+(disk, host memory, local `.gemini` footprint, last housekeeping run), `quota_report.py` (per subscription: level,
+usage, next reset) and `cycle_time_report.py` (cycle and burn-rate times). Phase B, copying the package into its own
+public repository, is the checklist at the end of `engines.md`.
 
 Until then `board/engines/` is the one new package and everything else stays where it is. Its only imports are `core`
 modules (`config`, `store`, `shapes`) and, for the gate, `authority`.
