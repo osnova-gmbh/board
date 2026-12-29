@@ -1743,6 +1743,7 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     from . import pr_scope
     scope = pr_scope.of(tid, t, f"{answer}\n{note}")
     measured_operations = False
+    local_operations = False
     if assessment or report or scope.references:
         # This guard is called outside store.lock (like the PR check below).
         # A read-only brief or empty ownership record cannot erase actual edits.
@@ -1750,6 +1751,11 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         paths = measure.get("paths") or []
         measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
                                    or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+        local_operations = any(
+            any(src.get("kind") in ("wt", "files") for src in part.get("src") or [])
+            and (bool(part.get("files") and not part.get("paths"))
+                 or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in part.get("paths") or []))
+            for part in measure.get("parts") or [measure])
         assessment = assessment and not measured_operations
         report = report and not measured_operations
     proof_answer, proof_note = (answer, note) if measured_operations else (scope.delivery_text(answer), scope.delivery_text(note))
@@ -1763,10 +1769,10 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
     if check_pr:
-        # Actual operations revoke the report exception even when the trusted
-        # assignment was read-only and the reply still calls its PRs references.
+        # Local edits revoke the reference exception. An owned delivery PR still
+        # owes its own checks without inheriting unrelated status subjects.
         pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref,
-                                           include_references=measured_operations)
+                                           include_references=local_operations)
         if pr_code:
             return pr_code, pr_why
     # live proof is owed for operational changes; a read-only report thread that measurably changed nothing makes none
