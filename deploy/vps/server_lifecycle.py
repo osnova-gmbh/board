@@ -15,21 +15,31 @@ import pathlib
 import re
 import sys
 
-PROVIDER = os.environ.get("BOARD_VPS_PROVIDER", "")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+REQUIRED_ADAPTER_ATTRS = ("SIGN_IN_HINT", "credentials_ready", "snapshot_server", "delete_server")
 
 
-def load_provider():
+def load_provider(provider_name: str | None = None):
     """The adapter file next to this script, named by BOARD_VPS_PROVIDER (no default: python -I leaves the script's
     folder off sys.path, so it is loaded by path)."""
-    if not PROVIDER:
+    provider = (provider_name if provider_name is not None else os.environ.get("BOARD_VPS_PROVIDER", "")).strip()
+    if not provider:
         raise SystemExit("BOARD_VPS_PROVIDER is not set: name the adapter file next to this script, without .py (docs/vps.md)")
-    path = pathlib.Path(__file__).with_name(f"{PROVIDER}.py")
-    spec = importlib.util.spec_from_file_location(f"vps_{PROVIDER}", path) if re.fullmatch(r"[a-z0-9_]+", PROVIDER) else None
-    if spec is None or spec.loader is None or not path.is_file():
-        raise SystemExit(f"BOARD_VPS_PROVIDER={PROVIDER!r}: no adapter file {path.name} next to this script")
+    path = pathlib.Path(__file__).with_name(f"{provider}.py")
+    if (
+        not re.fullmatch(r"[a-z0-9_]+", provider)
+        or not path.is_file()
+        or path.resolve() == pathlib.Path(__file__).resolve()
+    ):
+        raise SystemExit(f"BOARD_VPS_PROVIDER={provider!r}: no adapter file {path.name} next to this script")
+    spec = importlib.util.spec_from_file_location(f"vps_{provider}", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"BOARD_VPS_PROVIDER={provider!r}: could not load adapter file {path.name}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    missing = [attr for attr in REQUIRED_ADAPTER_ATTRS if not hasattr(module, attr)]
+    if missing:
+        raise SystemExit(f"BOARD_VPS_PROVIDER={provider!r}: adapter {path.name} is missing {', '.join(missing)}")
     return module
 
 
