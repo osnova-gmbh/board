@@ -15,6 +15,7 @@ import time
 from typing import Any, TypeGuard
 
 from . import config, db as board_db
+from . import engines
 from .engines import cloudreceipts
 from .engines.cloudreceipts import (  # (re-exported: the pure receipt-file helpers moved to engines/cloudreceipts.py)
     CHECK as CHECK,
@@ -133,7 +134,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                         "id": f"msg:{key}", "thread_id": str(rec.get("thread") or ""), "thread_hash": th,
                         "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
                         "kind": "message", "state": str(rec.get("status") or "completed"),
-                        "provider": str(rec.get("provider") or "codex"),
+                        "provider": str(rec.get("provider") or engines.CODEX),
                         "created_at": stamp, "updated_at": stamp, "released_at": stamp,
                         "payload_json": payload, "compacted": 1,
                     })
@@ -142,7 +143,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                         "id": f"run:{key}", "thread_id": str(rec.get("thread") or ""), "thread_hash": th,
                         "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
                         "kind": "run", "state": str(rec.get("status") or "abandoned"),
-                        "provider": str(rec.get("provider") or "codex"),
+                        "provider": str(rec.get("provider") or engines.CODEX),
                         "created_at": stamp, "updated_at": stamp, "released_at": stamp,
                         "payload_json": payload, "compacted": 1,
                     })
@@ -176,7 +177,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                     damaged_col_rows.append({
                         "id": f"msg:{th}-{pair.group(2)}", "thread_id": "", "thread_hash": th,
                         "run_id": "", "message_id": "", "kind": "message", "state": "damaged",
-                        "provider": "codex", "created_at": stamp, "updated_at": stamp,
+                        "provider": engines.CODEX, "created_at": stamp, "updated_at": stamp,
                         "released_at": stamp, "payload_json": board_db.canonical({"damaged_collected": True}),
                     })
                 continue
@@ -185,7 +186,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                 "id": f"msg:{entry.stem}", "thread_id": str(col_rec.get("thread") or ""), "thread_hash": th,
                 "run_id": str(col_rec.get("run") or ""), "message_id": str(col_rec.get("message") or ""),
                 "kind": "message", "state": str(col_rec.get("status") or "completed"),
-                "provider": str(col_rec.get("provider") or "codex"),
+                "provider": str(col_rec.get("provider") or engines.CODEX),
                 "created_at": stamp, "updated_at": stamp,
                 "released_at": str(col_rec.get("at") or stamp), "payload_json": board_db.canonical(col_rec),
             })
@@ -249,7 +250,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                 safe = repository.import_legacy_cloud_runs([{
                     "id": f"run:{run_key}", "thread_id": "", "thread_hash": th,
                     "run_id": "", "message_id": "", "kind": "run", "state": "damaged",
-                    "provider": "codex", "created_at": stamp, "updated_at": stamp,
+                    "provider": engines.CODEX, "created_at": stamp, "updated_at": stamp,
                     "released_at": None,
                     "payload_json": board_db.canonical({"damaged_archive": True, "archive": archive.name}),
                 }])
@@ -279,7 +280,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
             rows_to_add: list[dict[str, Any]] = [{
                 "id": f"run:{run_key}", "thread_id": tid, "thread_hash": th,
                 "run_id": run_id, "message_id": str(merged.get("message") or ""),
-                "kind": "run", "state": state, "provider": str(merged.get("provider") or "codex"),
+                "kind": "run", "state": state, "provider": str(merged.get("provider") or engines.CODEX),
                 "created_at": stamp, "updated_at": stamp, "released_at": released_at,
                 "payload_json": board_db.canonical(merged),
             }]
@@ -288,10 +289,10 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                 rows_to_add.append({
                     "id": f"msg:{th}-{_hash(mid_s)}", "thread_id": tid, "thread_hash": th,
                     "run_id": run_id, "message_id": mid_s, "kind": "message", "state": "abandoned",
-                    "provider": str(merged.get("provider") or "codex"),
+                    "provider": str(merged.get("provider") or engines.CODEX),
                     "created_at": stamp, "updated_at": stamp, "released_at": released_at or stamp,
                     "payload_json": board_db.canonical({"thread": tid, "message": mid_s, "run": run_id,
-                                                        "provider": "codex", "status": "abandoned",
+                                                        "provider": engines.CODEX, "status": "abandoned",
                                                         "at": merged.get("at") or stamp}),
                 })
             safe = repository.import_legacy_cloud_runs(rows_to_add)
@@ -346,7 +347,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
         tid = ""
         run_id = ""
         message_id = ""
-        provider = "codex"
+        provider = engines.CODEX
         parsed_req: dict[str, Any] | None = None
         if req_file.is_file():
             try:
@@ -362,7 +363,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                 tid = str(parsed.get("thread") or "")
                 run_id = str(parsed.get("run") or "")
                 message_id = str(parsed.get("message") or "")
-                provider = str(parsed.get("provider") or "codex")
+                provider = str(parsed.get("provider") or engines.CODEX)
                 payload_json = board_db.canonical(parsed)
             else:
                 payload_json = raw
@@ -486,7 +487,7 @@ def collected_receipt(tid: str, message: str) -> dict[str, Any] | None:
 def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     """Under store.lock in Board; no subprocess or network I/O. Include pre-upgrade failures."""
     from . import cloud
-    if not thread.get("cloud") or cloud.provider(thread) != "codex":
+    if not thread.get("cloud") or cloud.provider(thread) != engines.CODEX:
         return ""
     path = guard(tid)
     if has_guard(path):
@@ -523,7 +524,7 @@ def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
         return None
     try:
         cfg = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-        if (not isinstance(cfg, dict) or not cfg.get("codex") or not isinstance(cfg.get("standalone"), bool)
+        if (not isinstance(cfg, dict) or not cfg.get(engines.CODEX) or not isinstance(cfg.get("standalone"), bool)
                 or not isinstance(cfg.get("session"), str) or not isinstance(cfg.get("environment"), str)
                 or "steer_dir" in cfg or cfg.get("thread", tid) != tid
                 or cfg.get("run", run) != run or str(cfg.get("stop_file")) != str(folder / "stop")):
@@ -531,7 +532,7 @@ def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     record = {k: cfg.get(k, "") for k in ("message", "session", "model", "environment", "request_guard")}
-    return {**record, "thread": tid, "run": run, "provider": "codex", "status": "unknown", "source": "native-launch"}
+    return {**record, "thread": tid, "run": run, "provider": engines.CODEX, "status": "unknown", "source": "native-launch"}
 
 
 def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
@@ -620,7 +621,7 @@ def request_info(tid: str) -> dict[str, Any]:
     t = store.state["threads"].get(tid) or {}
     path = guard(tid)
     out: dict[str, Any] = {"available": False, "can_abandon": False, "remote_status": "unknown"}
-    if not t.get("cloud") or cloud.provider(t) != "codex":
+    if not t.get("cloud") or cloud.provider(t) != engines.CODEX:
         return out
     damaged = False
     try:
@@ -648,7 +649,7 @@ def request_info(tid: str) -> dict[str, Any]:
             text in str(exc).lower() for text in ("database is locked", "database table is locked", "database is busy"))
         return out
     out["damaged"] = damaged
-    if not record or record.get("thread") != tid or record.get("provider") != "codex" or not record.get("run"):
+    if not record or record.get("thread") != tid or record.get("provider") != engines.CODEX or not record.get("run"):
         out["error"] = "no trusted native launch identity for this guard; it remains blocked"
         return out
     out["run"] = record["run"]
@@ -675,7 +676,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
     """
     from . import cloud, store
     t = store.state["threads"].get(tid)
-    if not t or not t.get("cloud") or cloud.provider(t) != "codex":
+    if not t or not t.get("cloud") or cloud.provider(t) != engines.CODEX:
         return "no native Codex cloud thread"
     if tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held"):
         return "the watcher must end first; held or closed work cannot be changed here"
@@ -693,7 +694,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
         return "the request changed while it was inspected"
     if info.get("damaged") and isinstance(record, dict):
         record["receipt_state"] = "damaged-reconstructed-from-native-launch"
-    if (not isinstance(record, dict) or record.get("thread") != tid or record.get("provider") != "codex"
+    if (not isinstance(record, dict) or record.get("thread") != tid or record.get("provider") != engines.CODEX
             or not expected_run or record.get("run") != expected_run):
         return "the unresolved request changed or has no matching receipt"
     if record.get("status") == "refused-active":
@@ -803,7 +804,7 @@ def resume_abandons() -> list[str]:
             continue                                     # released already, or a newer run's guard: never touched
         with store.lock:
             t = store.state["threads"].get(tid)
-            if (not t or not t.get("cloud") or cloud.provider(t) != "codex" or tid in store.procs
+            if (not t or not t.get("cloud") or cloud.provider(t) != engines.CODEX or tid in store.procs
                     or t.get("run") == "running"):
                 continue
             _hold_abandoned(tid, t, record, set(map(str, record.get("blocked_messages") or [])))
@@ -879,7 +880,7 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record: dict[str, Any] = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     watcher_started = peers.started(os.getpid())
-    record.update(provider="codex", status="unknown", watcher_pid=os.getpid())
+    record.update(provider=engines.CODEX, status="unknown", watcher_pid=os.getpid())
     if watcher_started is not None:
         record["watcher_started"] = watcher_started
     _store_for(path).claim_cloud_guard(tid, path.name, run_id, _hash(run_id), message_id, _hash(message_id), record)

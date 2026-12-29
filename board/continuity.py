@@ -21,9 +21,9 @@ The design is docs/continuity.md.
                            back) moves there and its waiting message runs once that engine is in ('next run on ...')
 
 Off until the user turns it on in board-settings.json:
-  "continuity": {"enabled": true, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
-                 "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
-                 "wait_minutes": 45, "return": "stay", "rehome_max_age_hours": 24}
+  "continuity": {"enabled": true, "order": {"work": [<engine>, ...], "orch": [...], "decider": [...], "review": [...],
+                 "probe": [...]}, "wait_minutes": 45, "return": "stay", "rehome_max_age_hours": 24}
+  (each order lists engine names, e.g. the work order Claude, Codex, Pi; the decider order starts with Codex)
   Set rehome_max_age_hours to 0 to disable the age cutoff for the background rehome scan."""
 import json
 import os
@@ -468,7 +468,7 @@ def over_cap(engine: str, tid: str = "") -> str:
     return ""
 
 
-CODEX_NAME = "codex"
+CODEX_NAME = engines.CODEX
 CODEX_MODELS = pathlib.Path.home() / ".codex" / "models_cache.json"   # the models this account may use, as Codex last fetched them
 PI_AUTH = pathlib.Path.home() / ".pi" / "agent" / "auth.json"        # the providers Pi is signed in to (names only are read)
 _checked: dict[tuple[str, str], tuple[float, str]] = {}
@@ -480,9 +480,9 @@ def model_unavailable(engine: str, model: str = "") -> str:
     model call: Codex's own list of the account's models (a model missing from it is refused, 11 Dec: gpt-6-astra),
     and for Pi whether it is signed in to the model's provider (its auth file's names, or the provider's API key in
     the environment). Kept CHECK_SECS."""
-    if engine == "codex":
+    if engine == engines.CODEX:
         model = model or model_for(CODEX_NAME, {})
-    elif engine == "pi":
+    elif engine == engines.PI:
         model = model or config.pi_model()
     else:
         return ""
@@ -495,12 +495,12 @@ def model_unavailable(engine: str, model: str = "") -> str:
         return hit[1]
     why = ""
     try:
-        if engine == "codex" and CODEX_MODELS.is_file():
+        if engine == engines.CODEX and CODEX_MODELS.is_file():
             slugs = {m.get("slug") for m in json.loads(CODEX_MODELS.read_text(encoding="utf-8")).get("models") or []
                      if isinstance(m, dict)}
             if slugs and model not in slugs:
                 why = f"codex: the account's model list has no {model} (it has {', '.join(sorted(s for s in slugs if s))})"
-        elif engine == "pi" and "/" in model:
+        elif engine == engines.PI and "/" in model:
             provider = model.split("/", 1)[0]
             names = set(json.loads(PI_AUTH.read_text(encoding="utf-8"))) if PI_AUTH.is_file() else set()
             env = re.sub(r"[^A-Z0-9]", "_", provider.upper()) + "_API_KEY"
@@ -619,7 +619,7 @@ def hold_named(t: Thread, named: str | None) -> None:
 def model_for(engine: str, t: Thread) -> str:
     if engine == engines.CLAUDE:
         return str(t.get("claudeModel") or "")
-    if engine == "codex":
+    if engine == engines.CODEX:
         m = config.codex_model(t)
         last = config.codex_model_last()
         if m != last and not config.own_model(t, CODEX_NAME) and model_unavailable(CODEX_NAME, m) \
@@ -891,10 +891,10 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
         exhaust(tid, t, msg, f"every engine in your {kind} order failed within {CHAIN_HOURS} h, the last with "
-                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or 'claude'}",
+                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or engines.CLAUDE}",
                 str(sig["kind"]))
         return False
-    old = str(t.get("engine") or "claude")
+    old = str(t.get("engine") or engines.CLAUDE)
     if wait_instead(sig):
         return False
     branch = _cloud_branch(tid, t) if from_cloud else ""
@@ -983,9 +983,9 @@ def decider_chain(failed: str) -> list[str]:
 def review_engine(reviewed: str, want: str) -> str:
     """The engine an independent review runs on: never the one whose work it reviews when another can run here.
     want is the board's choice (the "review_engine" setting, or the board's own engine); when it is the reviewed
-    engine, the next one of the user's "review" order (then claude, codex, pi) that this PC can run, that isn't out
+    engine, the next one of the user's "review" order (then Claude, Codex, Pi) that this PC can run, that isn't out
     and whose model is available."""
-    reviewed = account(reviewed or "claude")
+    reviewed = account(reviewed or engines.CLAUDE)
     if want != reviewed:
         return want
     for e in plan.review_candidates(order("review")):

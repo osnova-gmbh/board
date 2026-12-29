@@ -1178,7 +1178,7 @@ class RunActivity:
     def _limit(self, said, at):
         """The reset of the account's limit when `said` (the relay helper's own answer) is one, counted from `at`,
         the time of the failed read (a log read again after a restart keeps its old resets)."""
-        sig = continuity.classify("claude", said)
+        sig = continuity.classify(engines.CLAUDE, said)
         if sig.get("kind") not in ("limit", "quota"):
             return                               # another failure: its silence counts as usual
         at = float(at) if isinstance(at, (int, float)) else time.time()
@@ -1863,7 +1863,7 @@ def _read_run(
                 t["cloudModel"] = ev.get("model")
                 t["cloudEffort"] = ev.get("effort")
                 t["cloudSessionSkills"] = msg.get("launchSkills", [])
-                t["cloudProvider"] = ev.get("provider") or "claude"
+                t["cloudProvider"] = ev.get("provider") or engines.CLAUDE
                 if "tool_events" in ev:
                     t["cloudToolEvents"] = bool(ev["tool_events"])
                 t["cloudSessionEnv"] = ev.get("env") or (cloud.ENV_ID if cloud.provider(t) == engines.CLAUDE else "")
@@ -2412,7 +2412,7 @@ def compact_blocked(t) -> str:
     eng = t.get("engine") or engines.CLAUDE
     if eng not in COMPACT_ENGINES:
         return f"{eng} has no compaction: nothing was sent to the agent."
-    if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(eng, "ccid")):
+    if not t.get(engines.sid_fields().get(eng) or engines.caps_of(engines.CLAUDE).sid_field):
         return "there's no conversation to compact yet: nothing was sent to the agent."
     return ""
 
@@ -2514,7 +2514,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     t = store.state["threads"][tid]
     rid = usage.run_id_of(log_path)
-    if t.get("engine") in ("codex", "pi"):
+    if t.get("engine") in (engines.CODEX, engines.PI):
         ok = '"type": "board.compacted", "ok": true' in raw
         for line in raw.splitlines():
             if '"board.engine"' in line:                 # Pi's own state: the model and effort it ran with
