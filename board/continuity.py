@@ -33,7 +33,9 @@ import subprocess
 import time
 from typing import Any
 from . import agents, cloud, config, engines, ownbranches, store, usage
+from .engines import handover as plan
 from .engines import limits as recognise
+from .engines.handover import PAID_LAST as PAID_LAST, paid_last as paid_last  # (re-exported: engines/handover.py)
 from .engines.limits import (  # (re-exported: the recognition moved to engines/limits.py)
     ACCOUNT as ACCOUNT, IN_MINUTES as IN_MINUTES, MAX_TEXT as MAX_TEXT, SESSION as SESSION, SESSION_LOST as SESSION_LOST,
     SIGNATURES as SIGNATURES, TRAILING_SIGNATURES as TRAILING_SIGNATURES, account as account, log_errors as log_errors)
@@ -148,15 +150,6 @@ def kind_of(tid: str, t: Thread) -> str:
     if tid == "ORCH":
         return "orch"
     return str(t.get("kind")) if t.get("kind") in ("review", "probe") else "work"
-
-
-PAID_LAST = ("pi",)   # the user pays extra for these: every chain asks them only after every other engine of the order
-
-
-def paid_last(engines_: list[str]) -> list[str]:
-    """The same engines with the paid ones (Pi) moved to the end, the rest in their order (the user, 20 Dec: "If
-    Claude fails, in the failover order, for every situation, Pi should be the last one because I pay extra for it")."""
-    return [e for e in engines_ if e not in PAID_LAST] + [e for e in engines_ if e in PAID_LAST]
 
 
 def order(kind: str = "work") -> list[str]:
@@ -506,32 +499,22 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`.
     Work and reviews skip a supervisor engine kept for supervision (quota.reserved), unless it is the last one left
     and continuity.supervisor_allow_work_fallback lets build work onto it."""
-    o = order(kind)
-    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("until") or "") > store.now()}
-    at = o.index(failed) if failed in o else -1
-    if at < 0:
-        return ""                                    # an engine the user didn't put in the order: wait for it
+    out = plan.out_accounts(t.get("failovers") or [], store.now(), account)
     ro = agents.read_only(t)
-    spare = ""
-    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
+
+    def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
-            continue                                 # a cloud thread never fails over onto paid/metered pi
+            return False                             # a cloud thread never fails over onto paid/metered pi
         if ro and e not in READ_ONLY_ENGINES:
-            continue                                 # a read-only thread never moves where it could write
-        if e == failed or e in out or is_out(e) or over_cap(e, tid):
-            continue
+            return False                             # a read-only thread never moves where it could write
+        if e in out or is_out(e) or over_cap(e, tid):
+            return False
         if cloud_only:
-            ready = (e in available_cloud) if available_cloud is not None else cloud.available(e)
-            if not ready:
-                continue
-        else:
-            if agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
-                continue
-        if _kept_for_supervision(e, kind):
-            spare = spare or e
-            continue
-        return e
-    return spare if spare and _supervisor_fallback() else ""
+            return (e in available_cloud) if available_cloud is not None else cloud.available(e)
+        return not (agents.engine_missing(e) or model_unavailable(e, model_for(e, t)))
+
+    return plan.pick_next(order(kind), failed, usable, kept=lambda e: _kept_for_supervision(e, kind),
+                          spare_ok=_supervisor_fallback)
 
 
 def _kept_for_supervision(engine: str, kind: str) -> bool:
@@ -562,47 +545,23 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     When it is in: ''. Under the lock: callers pass pre-probed `available_cloud` for cloud threads. A supervisor engine
     kept for supervision is skipped for work and reviews as in next_engine."""
     now = now or store.now()
-    o = order(kind)
-    at = o.index(failed) if failed in o else -1
-    if at < 0:
-        return "", ""
-    gone: dict[str, str] = {}
-    for f in t.get("failovers") or []:
-        u = str(f.get("until") or "")
-        k = account(str(f.get("from") or ""))
-        if not f.get("clearedAt") and u > now and u > gone.get(k, ""):
-            gone[k] = u
+    gone = plan.gone_until(t.get("failovers") or [], now, account)
     ro = agents.read_only(t)
-    later: list[tuple[str, str]] = []
-    spare = ""
-    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
-        if e == failed or account(e) == account(failed):
-            continue
+
+    def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
-            continue
+            return False
         if ro and e not in READ_ONLY_ENGINES:
-            continue
+            return False
         if over_cap(e, tid):
-            continue
+            return False
         if cloud_only:
-            if not ((e in available_cloud) if available_cloud is not None else cloud.available(e)):
-                continue
-        elif agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
-            continue
-        back = max(back_at(e, now), gone.get(account(e), ""))
-        if _kept_for_supervision(e, kind):
-            spare = spare or ("" if back else e)
-            continue
-        if not back:
-            return e, ""
-        if back < before:
-            later.append((back, e))
-    if spare and _supervisor_fallback():
-        return spare, ""                         # the last resort that is in now beats waiting for another one
-    if later:
-        back, e = min(later)
-        return e, back
-    return "", ""
+            return (e in available_cloud) if available_cloud is not None else cloud.available(e)
+        return not (agents.engine_missing(e) or model_unavailable(e, model_for(e, t)))
+
+    return plan.pick_rehome(order(kind), failed, usable, lambda e: max(back_at(e, now), gone.get(account(e), "")),
+                            before=before, account=account, kept=lambda e: _kept_for_supervision(e, kind),
+                            spare_ok=_supervisor_fallback)
 
 
 # the engines whose runs the board keeps read-only for plan mode and probes: Claude (plan mode, no edit tools), Codex
@@ -777,50 +736,15 @@ def history(tid: str) -> str:
     turns of the transcript, whatever engine ran them."""
     mine = [m for m in store.state.get("messages") or [] if m.get("thread") == tid and m.get("principal") == "user"
             and not m.get("from_agent") and not m.get("auto") and not m.get("review") and m.get("state") != "deleted"]
-    parts = []
-    if mine:
-        parts.append("THE USER'S MESSAGES IN THIS THREAD (oldest first):\n" + "\n".join(
-            f"- {str(m.get('at') or '')[:16]}: {' '.join(str(m.get('text') or '').split())[:1500]}" for m in mine[-12:]))
-    turns = transcript(tid)
-    if turns:
-        parts.append(f"THE LAST {len(turns)} TURNS (the board's transcript, {transcript_file(tid)}):\n" + "\n".join(
-            f"- [{r.get('engine')}, {str(r.get('at') or '')[:16]}] {r.get('who')}: "
-            f"{' '.join(str(r.get('message') or '').split())[:300]}\n  answer: "
-            f"{' '.join(str(r.get('answer') or '').split())[-800:]}" for r in turns))
-    return "\n\n".join(parts)
+    return plan.history_text(mine, transcript(tid), str(transcript_file(tid)))
 
 
 def handover_note(tid: str, t: Thread, old: str, new: str, why: str, wip: str = "", branch: str = "",
                   *, from_cloud: bool = False, to_cloud: bool = False) -> str:
     """What the next engine reads before the message: why it took over, where the work stands, and the history."""
-    parts = [f"(board: {old} ended at its {why} at {time.strftime('%H:%M')}; you continue the same thread on {new}. "
-             "Don't redo or undo what is done: check the files and the history first.)",
-             f"GOAL: {t.get('goal') or t.get('title') or ''}",
-             f"WHERE: {t.get('cwd') or ''}" + (f" · done so far: {t.get('done')}" if t.get("done") else "")
-             + (f" · left: {t.get('left')}" if t.get("left") else "")]
-    h = history(tid)
-    if h:
-        parts.append(h)
-    if wip:
-        parts.append(f"(board: the work in progress was committed on the thread's branch as {wip}.)")
-    if to_cloud:
-        if branch:
-            parts.append(
-                f"(board: the thread ran in a {old} cloud session; its pushed work is on branch {branch} on origin. "
-                f"Run `git fetch origin {branch}` and inspect the pushed branch and PR state first, then continue "
-                "cleanly without redoing completed work. Any unpushed edits inside the old provider's VM cannot be read.)"
-            )
-        else:
-            parts.append(
-                f"(board: the thread ran in a {old} cloud session with no recorded pushed branch yet. "
-                "Any unpushed edits inside the old provider's VM cannot be read, so inspect the pushed branch and PR "
-                "state first and continue cleanly without redoing completed work.)"
-            )
-    elif branch:
-        parts.append(f"(board: the thread ran in a cloud session; its work is pushed to branch {branch} on origin. "
-                     f"Fetch it first (git fetch origin {branch}) and continue on it in a worktree of its own; any "
-                     "unpushed edits inside the old provider's VM cannot be read.)")
-    return "\n".join(parts)
+    return plan.note_text(old=old, new=new, why=why, clock=time.strftime("%H:%M"), goal=str(t.get("goal") or t.get("title") or ""),
+                          cwd=str(t.get("cwd") or ""), done=str(t.get("done") or ""), left=str(t.get("left") or ""),
+                          history=history(tid), wip=wip, branch=branch, to_cloud=to_cloud)
 
 
 def take_note(t: Thread) -> str:
@@ -1033,9 +957,9 @@ def decider_chain(failed: str) -> list[str]:
     without the one that failed (so its last engine is asked last, whichever one ran out), skipping engines that are
     out, over their cap or without their model; else Claude after Codex, as before."""
     if enabled() and order("decider"):
-        return paid_last([e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
-                          and not model_unavailable(e)])
-    return ["claude"] if failed == "codex" else []
+        return plan.decider_order(order("decider"), failed,
+                                  lambda e: not is_out(e) and not over_cap(e) and not model_unavailable(e))
+    return plan.decider_default(failed)
 
 
 def review_engine(reviewed: str, want: str) -> str:
@@ -1046,7 +970,7 @@ def review_engine(reviewed: str, want: str) -> str:
     reviewed = account(reviewed or "claude")
     if want != reviewed:
         return want
-    for e in paid_last([*order("review"), "claude", "codex", "pi"]):
+    for e in plan.review_candidates(order("review")):
         if e != reviewed and e in agents.ENGINES and not agents.engine_missing(e) and not is_out(e) \
                 and not model_unavailable(e):
             return e
@@ -1107,18 +1031,12 @@ def engine_of(t: Thread) -> str:
 
 
 def _local(stamp: str, fmt: str = "%H:%M") -> str:
-    s = _secs(stamp)
-    return time.strftime(fmt, time.localtime(s)) if s else ""
+    return plan.local_clock(stamp, fmt)
 
 
 def _when_text(stamp: str, now: str) -> str:
     """'11:01' for a time within the next day; '23 Dec' for a later one."""
-    s = _secs(stamp)
-    if not s:
-        return "its reset"
-    if s - _secs(now) < 20 * 3600:
-        return _local(stamp)
-    return _local(stamp, "%d %b").lstrip("0")
+    return plan.when_text(stamp, now)
 
 
 def pending_message(tid: str, t: Thread) -> Message | None:
@@ -1275,10 +1193,7 @@ def rehome_due(now: str | None = None) -> list[str]:
 
 def row_note(t: Thread) -> str:
     """What the thread's row shows after a move: 'moved from claude to codex: usage limit'."""
-    m = t.get("movedFrom") or {}
-    if m.get("note"):
-        return str(m["note"])                    # a re-home: 'next run on claude at 11:01 (antigravity out until 23 Dec)'
-    return f"moved from {m['from']} to {m['to']}: {m['why']}" if m.get("from") else ""
+    return plan.row_note(t.get("movedFrom") or {})
 
 
 def count(state: dict[str, Any]) -> dict[str, int]:
