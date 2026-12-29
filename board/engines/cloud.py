@@ -16,10 +16,8 @@ What the board can and cannot do for such a session (docs/engines.md, section 3)
 Native adapters use the same grant restriction. After-the-fact auditing requires relayed tool events;
 the verified Codex and Antigravity streams omit remote tool steps, so native permissions apply without that audit."""
 import json
-import sys
 from typing import Any
 
-from .. import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .text import short
@@ -48,7 +46,7 @@ class Cloud:
         where the thread stands, on its first cloud run) and writes its replies out as Claude's lines. Raises RuntimeError
         when the thread's folder has no GitHub repository to clone into the session."""
         from .. import cloud, store
-        tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
+        tid, t, text = ctx.tid, ctx.thread, ctx.text
         if cloud.provider(t) == "codex":
             from . import codex_cloud
             return codex_cloud.plan_run(ctx)
@@ -78,10 +76,10 @@ class Cloud:
             cfg["handover"] = start
         if not cfg["repos"]:
             raise RuntimeError("no GitHub repository for its cloud session: its folder has no GitHub remote")
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")])
+        return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"))
 
     def check_step(self, tid: str, t: dict[str, Any], msg: dict[str, Any], command: str, cwd: str = "") -> dict[str, Any] | None:
         """The board's command check, after the fact, for one shell command the session started. None when the policy

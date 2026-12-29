@@ -5,7 +5,6 @@ import time
 import subprocess
 import pathlib
 import shutil
-import sys
 import uuid
 from typing import Any
 
@@ -55,18 +54,19 @@ class Pi:
         """First Pi run of a thread a Claude, Codex or Antigravity agent worked on."""
         return agents.takeover(tid, thread, "pi")
 
-    def _runner(self, tid: str, t: dict[str, Any], run_id: str, text: str, **more: Any) -> tuple[RunPlan, pathlib.Path]:
+    def _runner(self, ctx: RunContext, text: str, **more: Any) -> tuple[RunPlan, pathlib.Path]:
         from .. import continuity
+        tid, t, run_id = ctx.tid, ctx.thread, ctx.run_id
         why = continuity.over_cap("pi", str(t.get("reviewOf") or tid))
         if why:
             raise RuntimeError(why)
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         argv = args(tid, t, run_id)
         cfg = {"engine": "pi", "argv": argv, "cwd": t["cwd"], "text": text, **more,
                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        plan = RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
+        plan = RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"),
                        exe=argv[0], env=agents.pi_gate(tid, run_id), runner_engine="pi",
                        steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
         return plan, rdir
@@ -79,11 +79,11 @@ class Pi:
             if t.get("ccid") or t.get("codex_sid") or t.get("agy_sid"):   # a thread moved to Pi: where it stands, its history
                 text = self.handover(t, ctx.tid) + "\n\nThe user's message:\n" + text
             t["pi_sid"] = str(uuid.uuid4())
-        return self._runner(ctx.tid, t, ctx.run_id, text)[0]
+        return self._runner(ctx, text)[0]
 
     def plan_compact(self, tid: str, t: dict[str, Any], run_id: str, prompt: str) -> RunPlan:
         """Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt."""
-        return self._runner(tid, t, run_id, "", compact=True, compact_prompt=prompt)[0]
+        return self._runner(RunContext(tid, t, {}, run_id, ""), "", compact=True, compact_prompt=prompt)[0]
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
             summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:

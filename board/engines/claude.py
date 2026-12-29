@@ -81,7 +81,7 @@ class Claude:
             return RunPlan(argv, prompt=text)
         # steerable: steer_runner.py keeps Claude's stdin open (stream-json input), so a message sent while it
         # works goes into the same conversation instead of stopping the run (board/steer.py)
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         cfg: dict[str, Any] = {"engine": "claude", "argv": argv, "cwd": t["cwd"], "text": text,
                                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
@@ -91,7 +91,7 @@ class Claude:
                                    "shell": list(agents.CLAUDE_SHELL_TOOLS), "writes": agents.SHELL_WRITES,
                                    "writes_raw": agents.SHELL_WRITES_RAW}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
+        return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"),
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
