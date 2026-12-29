@@ -190,12 +190,12 @@ def storage_policy(override: Mapping[str, Any] | None = None) -> dict[str, Any]:
 
     warn_gb = _float_opt(raw, "warn_free_gb", DEFAULT_WARN_FREE_GB, lo=0.0, hi=100000.0)
     crit_gb = _float_opt(raw, "critical_free_gb", DEFAULT_CRITICAL_FREE_GB, lo=0.0, hi=100000.0)
-    if crit_gb > warn_gb:
+    if warn_gb > 0 and crit_gb > warn_gb:
         crit_gb = warn_gb
 
     warn_pct = _float_opt(raw, "warn_free_pct", DEFAULT_WARN_FREE_PCT, lo=0.0, hi=100.0)
     crit_pct = _float_opt(raw, "critical_free_pct", DEFAULT_CRITICAL_FREE_PCT, lo=0.0, hi=100.0)
-    if crit_pct > warn_pct:
+    if warn_pct > 0 and crit_pct > warn_pct:
         crit_pct = warn_pct
 
     warn_pct_max_gb = _float_opt(raw, "warn_pct_max_free_gb", DEFAULT_WARN_PCT_MAX_FREE_GB, lo=0.0, hi=100000.0)
@@ -1435,6 +1435,7 @@ def _inventory_agy_cli_history(
                         "name": entry.name,
                         "bytes": size,
                         "human": human(size),
+                        "newestMtime": newest,
                         "ageHours": round(age_s / 3600.0, 2),
                         "minAgeHours": round(min_age_s / 3600.0, 2),
                         "eligible": eligible,
@@ -1755,14 +1756,22 @@ def _remove_agy_cli_item(item: Mapping[str, Any], pol: Mapping[str, Any]) -> tup
         return 0, "hidden or dotfile"
     if _is_credential_or_auth_name(p.name):
         return 0, "credential or auth file"
+    scanned_mtime = item.get("newestMtime")
     if p.is_dir():
-        _, _, _, trunc, has_nested_cred = _scan_bounded_budget(
+        newest_now, _, _, trunc, has_nested_cred = _scan_bounded_budget(
             p, max_entries=int(pol["scan_entry_cap"]), detect_credentials=True
         )
         if has_nested_cred:
             return 0, "credential or auth file"
         if trunc:
             return 0, "scan truncated"
+    else:
+        try:
+            newest_now = p.lstat().st_mtime
+        except OSError:
+            return 0, "missing"
+    if isinstance(scanned_mtime, (int, float)) and newest_now > float(scanned_mtime) + 1e-6:
+        return 0, "modified since scan"
 
     with store.lock:
         _, live_paths, live_used = _active_thread_refs(store.state)
