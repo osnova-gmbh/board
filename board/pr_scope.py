@@ -18,6 +18,55 @@ READ_ERROR = re.compile(r"(?i)\b(?:HTTP\s*[45]\d\d|fatal:|permission denied|not 
 _lock = threading.Lock()
 _repos: dict[str, str] = {}
 _evidence: dict[tuple[str, str], tuple[float, dict]] = {}
+_exclusion_threads: set[str] = set()
+EXCLUDED_DRAFTS = re.compile(
+    r"(?im)(?:^|(?<=[.!?])\s+)\s*(?:\d+[.)]\s*)?leave\s+(?:the\s+)?draft\s+PRs?\s+"
+    r"(?P<refs>(?:(?:https://github\.com/[\w.-]+/[\w.-]+/pull/\d+|[\w.-]+/[\w.-]+#\d+|#\d+)"
+    r"(?:\s*(?:,\s*(?:and\s+)?|and\s+)|\s+)?)+)\s+untouched\b"
+)
+
+
+def excluded_assignment(tid: str) -> set[str]:
+    """Explicit draft exclusions in the recorded task, never claims in a report.
+
+    Other mentions in trusted instructions veto an exclusion: contradictory or
+    ambiguous scope must retain the ordinary completion checks.
+    """
+    from . import reviewgate
+    messages = assessments._assignment_messages(tid)
+    if not messages or not assessments._assignment_author(messages[0]):
+        return set()
+    tasks = [textrules._strip_quoted_blocks(str(m.get("text") or "")) for m in messages
+             if assessments._assignment_author(m)]
+    # A later blanket instruction can require the excluded work without naming
+    # its number. Treat that scope as ambiguous rather than guessing an exception.
+    if any(re.search(r"(?i)\b(?:all|every|any|remaining)\s+(?:draft\s+)?(?:PRs?|pull\s+requests?|drafts)\b", text)
+           for text in tasks[1:]):
+        return set()
+    if any(not re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", text)
+           and not reviewgate._find_pr_refs(text) and not BARE_REF.search(text) for text in tasks[1:]):
+        return set()
+    repos = {repo.lower() for text in tasks for repo, _ in reviewgate._find_pr_refs(text) if repo}
+    for text in tasks:
+        repos.update(r.lower() for r in re.findall(r"`([\w.-]+/[\w.-]+)`", text))
+        repos.update(r.lower() for r in re.findall(r"(?im)^\s*Repository\s+([\w.-]+/[\w.-]+)\b", text))
+    default = next(iter(repos)) if len(repos) == 1 else ""
+
+    def refs(text: str) -> set[str]:
+        pairs = reviewgate._find_pr_refs(text)
+        pairs += [("", n) for n in BARE_REF.findall(text)]
+        return {f"{repo.lower() or default}#{num}" for repo, num in pairs if repo or default}
+
+    excluded: set[str] = set()
+    other: set[str] = set()
+    for text in tasks:
+        # Inline quotations cannot grant an exclusion. Keep them in the veto
+        # text, so an explicit conflicting requirement never disappears.
+        plain = textrules._unquoted_text(text)
+        for match in EXCLUDED_DRAFTS.finditer(plain):
+            excluded.update(refs(match["refs"]))
+        other.update(refs(EXCLUDED_DRAFTS.sub("", text)))
+    return excluded - other
 
 
 def report_assignment(tid: str) -> list[str]:
@@ -52,6 +101,7 @@ class Scope:
     repo: str = ""
     known: dict[str, set[str]] = field(default_factory=dict)
     references: set[str] = field(default_factory=set)
+    excluded: set[str] = field(default_factory=set)
 
     def key(self, repo: str, number: str) -> str:
         target = repo.lower()
@@ -99,7 +149,8 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     from . import reviewgate
     scope = Scope()
     tasks = report_assignment(tid)
-    if not tasks:
+    excluded = excluded_assignment(tid)
+    if not tasks and not excluded:
         return scope
     cwd = str(thread.get("cwd") or "")
     if cached:
@@ -112,6 +163,9 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     _, answers = reviewgate.thread_texts(tid)
     texts = [*tasks, *answers, extra]
     pairs = [pair for text in texts for pair in reviewgate._find_pr_refs(text)]
+    for ref in excluded:
+        excluded_repo, excluded_num = ref.rsplit("#", 1)
+        pairs.append((excluded_repo, excluded_num))
     bound = thread.get("pr")
     if isinstance(bound, dict) and bound.get("verified") is True:
         repo, num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
@@ -124,7 +178,7 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
             scope.known.setdefault(num, set()).add(repo.lower())
     reported = {scope.key(repo, num) for text in [*answers, extra] for repo, num in reviewgate._find_pr_refs(text)}
     reported.update(scope.key("", num) for text in [*answers, extra] for num in BARE_REF.findall(text))
-    subjects: set[str] = set()
+    subjects: set[str] = set(excluded)
     for text in tasks:
         subjects.update(scope.key(repo, num) for repo, num in reviewgate._find_pr_refs(text))
         subjects.update(scope.key("", num) for num in BARE_REF.findall(text))
@@ -135,18 +189,26 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     subjects.discard("")
     owned_refs = set()
     if isinstance(bound, dict) and bound.get("verified") is True:
-        owned_refs.add(scope.key(str(bound.get("repo") or ""), str(bound.get("number") or bound.get("pr") or "")))
+        bound_repo, bound_num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
+        bound_key = scope.key(str(bound.get("repo") or bound_repo), str(bound.get("number") or bound.get("pr") or bound_num))
+        # Verified PR metadata alone proves identity, not task ownership. An
+        # excluded draft must still pass the live identity and branch checks.
+        if bound_key not in excluded:
+            owned_refs.add(bound_key)
+    adopted_repo, adopted_num = reviewgate.parse_pr_ref(str(thread.get("adoptedPr") or ""))
+    if adopted_repo and adopted_num:
+        owned_refs.add(scope.key(adopted_repo, adopted_num))
     with store.lock:
         for other_tid, other in store.state["threads"].items():
             foreign = other.get("pr")
-            if other_tid != tid and isinstance(foreign, dict) and foreign.get("verified") is True:
+            if tasks and other_tid != tid and isinstance(foreign, dict) and foreign.get("verified") is True:
                 subjects.add(scope.key(str(foreign.get("repo") or ""), str(foreign.get("number") or foreign.get("pr") or "")))
         watched = (store.state.get("ciWatch") or {}).get("open") or {}
         if isinstance(watched, dict):
             owned_refs.update(str(ref).lower() for ref, entry in watched.items() if isinstance(entry, dict)
                               and (entry.get("thread") == tid or entry.get("owner") == tid))
     owned_branches = ownbranches.of(tid)
-    for ref in sorted((subjects & reported) - owned_refs - {""}):
+    for ref in sorted((subjects & (reported | excluded)) - owned_refs - {""}):
         repo, num = ref.rsplit("#", 1)
         if cached:
             with _lock:
@@ -154,12 +216,13 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
             info = saved if until > time.monotonic() else None
         else:
             info = ghcalls.json_call("pr-scope", ["pr", "view", num, "-R", repo, "--json",
-                                    "number,url,headRefName,headRepository,isCrossRepository"],
+                                    "number,url,headRefName,headRepository,isCrossRepository,isDraft,state"],
                                     cwd=cwd or None, timeout=30, ttl=30)
             with _lock:
                 if len(_evidence) > 500:
                     _evidence.clear()
                     _repos.clear()
+                    _exclusion_threads.clear()
                 _evidence[(cwd, ref)] = (time.monotonic() + 30, info if isinstance(info, dict) else {})
         if not isinstance(info, dict):
             continue
@@ -171,8 +234,46 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
             continue
         if branch in owned_branches or (repo == scope.repo and branch == str(thread.get("branch") or "").removeprefix("refs/heads/")):
             continue
+        if ref in excluded:
+            if info.get("isDraft") is not True or info.get("state") != "OPEN":
+                continue
+            scope.excluded.add(ref)
         scope.references.add(ref)
+    if scope.excluded and not cached:
+        with _lock:
+            _exclusion_threads.add(tid)
     return scope
+
+
+def cached_exclusions(tid: str, thread: dict, extra: str = "") -> set[str]:
+    # Most threads have no measured exclusions. Keep locked binding/round paths
+    # constant-time for them instead of scanning the whole message history.
+    with _lock:
+        if tid not in _exclusion_threads:
+            return set()
+    return of(tid, thread, extra, cached=True).excluded
+
+
+def reconcile_binding(tid: str, thread: dict, scope: Scope) -> None:
+    """Remove a proven mistaken draft association, without granting completion.
+
+    Called outside store.lock after measuring scope; ordinary PR, proof, review,
+    pending-message and acceptance checks still decide whether the work is done.
+    """
+    from . import reviewgate
+    bound = thread.get("pr")
+    if not isinstance(bound, dict):
+        return
+    repo, num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
+    key = scope.key(str(bound.get("repo") or repo), str(bound.get("number") or bound.get("pr") or num))
+    if key not in scope.excluded:
+        return
+    with store.lock:
+        live = store.state["threads"].get(tid)
+        if live is thread and live.get("pr") == bound and key in of(tid, live, cached=True).excluded:
+            live.pop("pr", None)
+            store.log_decision({"thread": tid, "decision": "pr-association-cleared", "source": "rule", "pr": key,
+                                "reason": "recorded task excludes this verified draft on an unowned branch"})
 
 
 def delivery_texts(tid: str, answer: str, note: str = "") -> tuple[str, str]:

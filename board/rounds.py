@@ -291,7 +291,9 @@ def prs_of(tid: str, t: dict[str, Any]) -> list[str]:
     """The pull requests the thread's latest answer and closing lines name ("owner/repo#12"). Under the lock."""
     last = next((m for m in reversed(_thread_msgs(tid)) if m.get("answer") and not m.get("review")), None)
     text = " ".join([str((last or {}).get("answer") or ""), str(t.get("done") or ""), str(t.get("left") or "")])
-    return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text)))
+    from . import pr_scope
+    excluded = pr_scope.cached_exclusions(tid, t, text)
+    return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text) if f"{r.lower()}#{n}" not in excluded))
 
 
 def pr_problem(pr: str) -> str | None:

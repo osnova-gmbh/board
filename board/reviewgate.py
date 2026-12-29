@@ -690,7 +690,7 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
         bnum = bound_pr.get("number") or bound_pr.get("pr")
         brepo = str(bound_pr.get("repo") or "").strip().lower()
-        if isinstance(bnum, int) and bnum > 0:
+        if isinstance(bnum, int) and bnum > 0 and not scope.is_reference(brepo, str(bnum)):
             from . import policy as _policy
             default_repo = _policy.repo_identity(cwd) if any(not repo for repo, _ in pr_refs) else ""
             if not any(n == str(bnum) and (repo.lower() or default_repo) == brepo for repo, n in pr_refs):
