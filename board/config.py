@@ -16,6 +16,7 @@ from typing import Any
 
 from . import hostmem
 from .engines import git as _engine_git
+from .engines.caps import ANTIGRAVITY as _ANTIGRAVITY, CLAUDE as _CLAUDE, CODEX as _CODEX, PI as _PI
 
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
 # a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
@@ -51,7 +52,7 @@ PROBES_PER_PARENT = 1         # open probes per parent thread
 PROBES_AT_ONCE = 2            # open probes across the board
 PROBES_PER_DAY = 5            # probes created in the last 24 hours
 # probes run on Claude, not Codex: Codex reports no dollar cost, so only Claude's --max-budget-usd can hold the cap
-PROBE_ENGINE: dict[str, Any] = {"engine": "claude", "steering": False}
+PROBE_ENGINE: dict[str, Any] = {"engine": _CLAUDE, "steering": False}
 # Events to ORCH: how fast ORCH hears about an ask-user / pause / complete decision depends on its importance.
 # The levels and the rules (derived from authority.md) live in board-settings.json, read fresh each time;
 # these defaults only apply when that file is missing or broken.
@@ -356,7 +357,7 @@ def codex_pick(t: dict[str, Any] | None = None) -> tuple[str, str]:
     and hierarchical threads) on codex_model_large at codex_effort_large; the rest on codex_model_small. A mapped model
     a run found refused gives way to codex_model (then CODEX_MODEL): Codex itself
     stays in. No thread: the small one."""
-    own = own_model(t, "codex")
+    own = own_model(t, _CODEX)
     if isinstance(own, str) and own:
         return own, ""
     last = codex_model_last()
@@ -383,7 +384,7 @@ PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the s
 
 def pi_model(t: dict[str, Any] | None = None) -> str:
     """The Pi model for a thread ("provider/id"): its own, else the setting, else DeepSeek V4.1 Flash (PI_MODEL)."""
-    m = own_model(t, "pi") or setting("pi_model", "")
+    m = own_model(t, _PI) or setting("pi_model", "")
     return m if isinstance(m, str) and m else PI_MODEL
 
 
@@ -513,7 +514,7 @@ def clean_env(base: Mapping[str, str] | None = None, *, strip_session: bool = Fa
 
 SESSION = _INHERITED or secrets.token_urlsafe(32)
 RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
-CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which("claude") or "claude"
+CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which(_CLAUDE) or _CLAUDE
 # the shim npm and pnpm write for a node program on Windows (pi.CMD): its script, from the shim's own folder
 _SHIM_JS = re.compile(r'"%~dp0\\?([^"%]+\.(?:c|m)?js)"', re.I)
 
@@ -522,7 +523,7 @@ def pi_command() -> list[str]:
     """How the board starts Pi: BOARD_PI (a program, or Pi's cli.js), else `pi` on PATH. On Windows `pi` is a .cmd
     shim, which the board never runs (cmd.exe reads its own meaning into the arguments): the shim's node script is
     started with node instead. [] when Pi can't be found."""
-    raw = os.environ.get("BOARD_PI") or shutil.which("pi") or ""
+    raw = os.environ.get("BOARD_PI") or shutil.which(_PI) or ""
     if not raw:
         return []
     p = pathlib.Path(raw)
@@ -557,7 +558,7 @@ def agy_command() -> str:
 def agy_model(t: dict[str, Any] | None = None) -> str:
     """The Antigravity model for a thread (a slug `agy models` lists): its own, else the setting, else '' (agy's own)."""
     big = (t or {}).get("size") in ("large", "hierarchical", "complex")
-    m = own_model(t, "antigravity") or (setting("antigravity_model_large", "") if big else "") or setting("antigravity_model", "") or "gemini-4-neon"
+    m = own_model(t, _ANTIGRAVITY) or (setting("antigravity_model_large", "") if big else "") or setting("antigravity_model", "") or "gemini-4-neon"
     return m if isinstance(m, str) else ""
 # a thread's permission mode: only these (state.json is checked at load, and every run checks again)
 SETTING_MODES = ("default", "plan", "acceptEdits", "auto")

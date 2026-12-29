@@ -109,7 +109,7 @@ def fail_start(tid, msg, why):
     moved = False
     with store.lock:
         t = store.state["threads"][tid]
-        if _closed_to(t, msg):
+        if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
             return
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
         from .delivery import question_waits_again
@@ -142,7 +142,10 @@ def _stopped_while_starting(p):
 
 def launch(tid, msg, args, cwd, prompt=None):
     run_id = uuid.uuid4().hex[:8]
-    t = store.state["threads"][tid]
+    with store.lock:
+        t = store.state["threads"][tid]
+        if msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg) or _closed_to(t, msg):
+            return
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
         env = agent_env()
@@ -157,7 +160,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
     with store.lock:
-        late = msg.get("state") == "stopped" or retry_exhausted(msg)   # stopped while it started (stop_run), or failed meanwhile
+        late = msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg)
         if not late:
             store.procs[tid] = p
             refresh_local_running()
@@ -386,7 +389,7 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
 
 def retry_exhausted(msg) -> bool:
     """The queue sweep gave up on this message (its retries ran out): it is finished and nothing starts or rewrites it."""
-    return bool(msg.get("queueExhausted")) and msg.get("state") == "failed"
+    return bool(msg.get("queueExhausted"))
 
 
 def waits_for_slot(tid, msg) -> bool:
@@ -398,8 +401,8 @@ def waits_for_slot(tid, msg) -> bool:
     with store.lock:
         if _closed_to(t, msg):
             return True
-        if retry_exhausted(msg):
-            return True                        # failed by retry exhaustion: never queued again, never waits for a slot
+        if store.message_finished(msg) or retry_exhausted(msg):
+            return True                        # explicit retries use a fresh message; history never waits for a slot
         pool, cap, n = capacity(tid, t)
         if cap <= 0 or n < cap:
             if tid in _starting:
@@ -588,7 +591,9 @@ def start_run(tid, msg):
     me = threading.get_ident()
     side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
     with store.lock:
-        if msg.get("state") == "stopped" or _closed_to(store.state["threads"].get(tid) or {}, msg):
+        # A stale start must not requeue history before the deeper launch checks see it.
+        if (msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg)
+                or _closed_to(store.state["threads"].get(tid) or {}, msg)):
             return
         from . import delivery
         t_now = store.state["threads"].get(tid) or {}
@@ -660,7 +665,7 @@ def _start_run(tid, msg):
     from . import cloudturns
     with store.lock:
         t = store.state["threads"][tid]
-        if retry_exhausted(msg) or _cloud_observation_wait(t):
+        if store.message_finished(msg) or retry_exhausted(msg) or _cloud_observation_wait(t):
             return
         stale = stale_continue(tid, msg)
         if stale:
@@ -846,7 +851,7 @@ def _start_run(tid, msg):
         plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text, host=host))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
     with store.lock:
-        if _closed_to(t, msg) or retry_exhausted(msg):
+        if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
             return
         if cloud_thread is not None and plan.stop_file:
             t["cloudStopFile"] = plan.stop_file
@@ -870,7 +875,7 @@ def _start_run(tid, msg):
         return fail_start(tid, msg, str(e)[:300])
     pid_started = peers.started(p.pid)        # read process start time outside store.lock
     with store.lock:
-        late = msg.get("state") == "stopped" or _closed_to(t, msg) or retry_exhausted(msg)
+        late = msg.get("state") == "stopped" or _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg)
         if not late:
             store.procs[tid] = p
             refresh_local_running()
@@ -2870,7 +2875,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         # a thread whose cloud task waits for its question goes on only with the user's written answer from after it
         answer_waits = bool(t.get("cloudPaused")) and any(
             delivery.answers_question(t, m) for m in queued_by_tid.get(tid, ()))
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
+        if tid in store.procs or tid in _starting or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
                 or t.get("startWhen") or t.get("waitFor") or _cloud_observation_wait(t) \
                 or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t) \
                 or (t.get("cloudPaused") and not answer_waits) or quota.sweep_leaves(tid, t):
@@ -2927,7 +2932,7 @@ def _sweep_waits(tid: str) -> bool:
         _pool, cap, n = capacity(tid, t)
         if cap > 0 and n >= cap:
             return True                      # every local slot is busy: it waits for one (free_slots starts it), not refused
-    return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
+    return bool(tid in _starting or t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
                 or _cloud_observation_wait(t) or status.cloud_blocked(t) or t.get("cloudPaused") or stop_held(t)
                 or t.get("status") == "done" or quota.sweep_leaves(tid, t))
 
@@ -2946,11 +2951,14 @@ def sweep_queue() -> list[str]:
         todo = stranded()
     for tid, m in todo:
         with store.lock:                     # still so (a run may have started meanwhile)
-            if tid in store.procs or m.get("state") != "queued":
+            if tid in store.procs or tid in _starting or m.get("state") != "queued":
                 continue
         start_run(tid, m)
         with store.lock:
             t = store.state["threads"].get(tid) or {}
+            if store.message_finished(m):
+                retries.reset(t, "queue")
+                continue                     # a completion won the race: even its retry metadata is now history
             ran = tid in store.procs or t.get("run") == "running" or m.get("state") == "running"
             went = ran or m.get("state") != "queued" or _sweep_waits(tid)
             tries = retries.count(t, "queue", int(m.get("sweepTries") or 0)) + (0 if went else 1)

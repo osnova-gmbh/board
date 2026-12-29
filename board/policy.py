@@ -215,45 +215,123 @@ def policy_file() -> pathlib.Path:
 
 
 def load() -> dict[str, Any]:
-    """Publish only validated file changes. A fresh command hook may have no previous snapshot."""
+    """Publish only validated file changes. A fresh command hook may have no previous snapshot. The file is read and
+    parsed outside _cache_lock (a slow disk or a FIFO in its place must not stall every other lookup), only a regular
+    file is read, and the cached snapshot is swapped under the lock."""
     if FORCED is not None:
         return _validated(FORCED, [])
     preset = os.environ.get("BOARD_POLICY")
     if preset in PRESETS:
         return _build({"preset": preset}, [])
+    path = policy_file().absolute()
     with _cache_lock:
-        path = policy_file().absolute()
         if _cache.get("path") != path:
             _cache.clear()
             _cache["path"] = path
         previous = _cache.get("valid")
+        seen = bool(_cache.get("seen"))
+        cached_key, cached = _cache.get("key"), _cache.get("built")
+    text = ""
+    source = path
+    try:
         try:
+            st = path.stat()
+        except FileNotFoundError:
+            if seen or path.is_symlink():
+                raise
+            source = EXAMPLE_FILE
             try:
-                st = path.stat()
+                st = source.stat()
             except FileNotFoundError:
-                if _cache.get("seen") or path.is_symlink():
-                    raise
-                path = EXAMPLE_FILE
-                try:
-                    st = path.stat()
-                except FileNotFoundError:
-                    return _build({}, [])
-            else:
+                return _build({}, [])
+        else:
+            seen = True
+        key = (source, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        if cached_key == key and cached is not None:
+            return cached
+        text = _read_regular(source)
+        raw = json.loads(text)
+    except (OSError, ValueError, RecursionError) as e:
+        if seen:
+            with _cache_lock:
+                if _cache.get("path") == path:
+                    _cache["seen"] = True
+        return _validated({}, [f"policy.json can't be read ({type(e).__name__})"], previous, text)
+    pol = _validated(raw, [], previous)
+    with _cache_lock:
+        if _cache.get("path") == path:
+            if seen:
                 _cache["seen"] = True
-            key = (path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-            if _cache.get("key") == key:
-                return _cache["built"]
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError) as e:
-            return _validated({}, [f"policy.json can't be read ({type(e).__name__})"], previous)
-        pol = _validated(raw, [], previous)
-        if not pol["problems"]:
-            _cache["valid"] = pol
-        _cache.update(key=key, built=pol)
-        return pol
+            if not pol["problems"]:
+                _cache["valid"] = pol
+            _cache.update(key=key, built=pol)
+    return pol
 
 
-def _validated(raw: Any, problems: list[str], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+POLICY_READ_LIMIT = 4 << 20       # a policy file is a few kilobytes: more than this is not one
+
+
+def _read_regular(path: pathlib.Path) -> str:
+    """The text of a regular file. A FIFO, a device or a folder is refused without blocking: the file is opened
+    non-blocking and checked by its open handle, so a swap after a stat can't slip a FIFO in."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_BINARY", 0)
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError(f"{path.name} is not a regular file")
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := os.read(fd, 65536):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > POLICY_READ_LIMIT:
+                raise OSError(f"{path.name} is too large to be a policy file")
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
+
+
+_NT_KEY = re.compile(r'"never_touch"\s*:\s*\[')
+_NT_GLOB = re.compile(r'"glob"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
+def never_salvage(text: str) -> list[dict[str, Any]]:
+    """The never-touch rules still legible in a policy file that does not parse as a whole (cut off, a stray comma
+    elsewhere): the board fails closed, and the user's own paths stay protected. Each rule kept is written out in
+    full, or at least its glob; the rest of the file is not trusted."""
+    m = _NT_KEY.search(text or "")
+    if not m:
+        return []
+    dec = json.JSONDecoder()
+    items: list[Any] = []
+    i = m.end()
+    while i < len(text):
+        while i < len(text) and text[i] in " \t\r\n,":
+            i += 1
+        if i >= len(text) or text[i] == "]":
+            break
+        try:
+            item, i = dec.raw_decode(text, i)
+        except (ValueError, RecursionError):
+            # cut off inside a rule: its glob, and any glob after it, if they can still be read
+            for g in _NT_GLOB.finditer(text, i):
+                try:
+                    items.append(json.loads(g.group(1)))
+                except ValueError:
+                    pass
+            break
+        items.append(item)
+    rules: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, dict):
+            item = {k: item[k] for k in ("glob", "read") if k in item}     # examples are not checked here
+        rules.extend(never_parse([item])[0])
+    return rules
+
+
+def _validated(raw: Any, problems: list[str], previous: dict[str, Any] | None = None, text: str = "") -> dict[str, Any]:
     if not isinstance(raw, dict):
         problems.append("policy.json is not a JSON object")
         raw = {}
@@ -268,7 +346,9 @@ def _validated(raw: Any, problems: list[str], previous: dict[str, Any] | None = 
     closed["tiers"] = {c.id: U if not c.fixed else c.tiers[-1] for c in CLASSES}
     closed["moved"] = {c.id: U for c in CLASSES if not c.fixed and c.tiers[-1] != U}
     closed["suspended"] = True
-    closed["never_touch"] = pol["never_touch"]
+    # the user's never-touch rules hold while the policy is broken: those of the parsed file, or, when it does not
+    # parse, the ones still legible in its text (file_verdict refuses every write meanwhile)
+    closed["never_touch"] = pol["never_touch"] or never_salvage(text)
     closed["repo_rules"] = pol["repo_rules"]  # still visible for repair
     return closed
 
@@ -2653,19 +2733,90 @@ def _uploads_outside(seg: str, cwd: str, here: str) -> bool:
     return False
 
 
+# curl's long options that put data into the request (a file's content with @f), and those that read a config file
+CURL_SEND_LONG = {"--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json", "--form",
+                  "--form-string", "--upload-file", "--url-query", "--variable", "--post-data", "--post-file",
+                  "--body-data", "--body-file"}
+# a value made up when the command runs: what it prints (the content of a file) goes into the request
+HTTP_SUBST = re.compile(r"\$\(|`|(?i:\(\s*(?:get-content|gc|cat|type)\b)")
+USERINFO = re.compile(r"^([\"']?)[^\s@/\"'=]+@(?=[\w\[])")
+
+
+def _http_options(words: list[str], prog: str) -> tuple[bool, bool, set[int]]:
+    """How an HTTP tool's own options send: (whether they put data or a file into the request, whether a config file
+    of its own is read, which can add any data and address; the indexes of the words that are option values). Short
+    curl options come bundled (-sSd @f, -d@f, -Ff=@f, -Tf, -Kcfg): read letter by letter, as curl does."""
+    send = config = False
+    values: set[int] = set()
+    i = 1
+    while i < len(words):
+        w = words[i]
+        lw = w.lower()
+        name, eq, _val = lw.partition("=") if lw.startswith("--") else (lw, "", "")
+        if prog == "curl":
+            if name.startswith("--"):
+                if name in CURL_SEND_LONG:
+                    send = True
+                elif name == "--config":
+                    config = True
+                elif name in ("--header", "--proxy-header") and (w[len(name) + 1:] if eq else
+                                                                  (words[i + 1] if i + 1 < len(words) else "")).startswith("@"):
+                    send = True                          # headers read from a file
+                if not eq and name not in ("--", ) and i + 1 < len(words) and not words[i + 1].startswith("-") and (
+                        name in CURL_SEND_LONG or name in ("--config", "--header", "--proxy-header", "--output", "--user",
+                                                           "--request", "--user-agent", "--referer", "--cookie")):
+                    values.add(i + 1)
+            elif w.startswith("-") and len(w) > 1:
+                for k, ch in enumerate(w[1:]):
+                    if ch in CURL_VALUED:
+                        inline = w[k + 2:]
+                        if not inline:
+                            values.add(i + 1)
+                        if ch in "dFT":
+                            send = True
+                        elif ch == "K":
+                            config = True
+                        elif ch == "H" and (inline or (words[i + 1] if i + 1 < len(words) else "")).startswith("@"):
+                            send = True
+                        break
+        elif prog == "wget":
+            if name in ("--post-data", "--post-file", "--body-data", "--body-file"):
+                send = True
+                if not eq:
+                    values.add(i + 1)
+            elif name in ("--config", "--execute") or w == "-e" or (w.startswith("-e") and not w.startswith("--")
+                                                                     and len(w) > 2):
+                config = True
+                if not eq and w in ("-e", "--execute", "--config"):
+                    values.add(i + 1)
+        i += 1
+    return send, config, values
+
+
 def _http(seg: str, pol: dict[str, Any], cwd: str = "", here: str = "") -> list[tuple[str, bool]]:
     """The classes of a call to an HTTP tool. A send to an AI service is external-ai only when what it uploads is the
-    project's own: a file from outside the thread's folder (cwd) gives it no class (the normal check decides)."""
+    project's own: a file from outside the thread's folder (cwd) gives it no class (the normal check decides).
+    A send is any form that puts data into the request: the data and upload options, bundled or not (-sSd @f, -d@f,
+    -F, -T), a config file of the tool's own (-K cfg, --config: it can name any data and address), and a value made
+    up when the command runs ("$(cat f)", backticks), which carries what it prints."""
+    words = _words(seg)
+    prog = _prog(words)
+    send, config, values = _http_options(words, prog)
+    subst = bool(HTTP_SUBST.search(seg))
     hosts = [h.group(2).strip("[]").lower() for h in URL.finditer(seg)]
-    write = bool(HTTP_WRITE.search(" " + seg + " "))
+    write = bool(HTTP_WRITE.search(" " + seg + " ")) or send or config or subst
     if write:
-        # A send may mix URLs and bare destinations. File and payload arguments can look like host names too.
-        for prev, word in pairwise(_words(seg)):
-            if not HTTP_PAYLOAD.fullmatch(prev) and (host := BARE_HTTP_HOST.match(word)):
+        # A send may mix URLs and bare destinations (user@host too). File and payload arguments can look like host
+        # names: an option's own value is not a destination.
+        for n, (prev, word) in enumerate(pairwise(words), start=1):
+            if n in values or HTTP_PAYLOAD.fullmatch(prev) or (word.startswith("-") and not word.startswith("--url=")):
+                continue
+            if host := BARE_HTTP_HOST.match(USERINFO.sub(r"\1", word)):
                 hosts.append(host.group(1).strip("[]").lower())
-    if not hosts:
-        return []
     out: list[tuple[str, bool]] = []
+    if config or (not hosts and (subst or (write and "$" in seg))):
+        # where the data goes is not written out: a config file, or a destination made up when the command runs
+        out.append(("external-send", True))
     for h in hosts:
         if LOCAL_HOST.match(h):
             continue
@@ -3121,6 +3272,14 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
                     for cls, explicit in _remote(r.group("tool"), r.group("rest"), seg, pol):
                         if cls != "remote-server":
                             add(cls, explicit, seg)
+    # an HTTP call that carries a value made up when it runs ("$(cat f)", backticks): the parts above read it without
+    # the substitution, which is what it sends; read with it
+    for shell in ("sh", "ps"):
+        for piece in pieces(command, shell):
+            for seg in dict.fromkeys(t for t in (WRAPPER.sub("", piece).strip(), _bare(piece), _bare(piece, wide=True)) if t):
+                if re.match(r"(?i)^" + HTTP_TOOL + r"\s", seg) and HTTP_SUBST.search(seg):
+                    for cls, explicit in _http(seg, pol, cwd, here):
+                        add(cls, explicit, seg)
     # a here-document is what the command on its line reads: on another machine it runs there, in a shell it runs here
     for line, body in _heredocs(command):
         for piece in pieces(line):
@@ -4776,6 +4935,10 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     hit = never_hit(pol.get("never_touch") or [], path, cwd)
     if hit:
         return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
+    if pol.get("suspended"):
+        # policy.json can't be read or is invalid, and there is no last valid one: its never-touch list may be gone
+        # with it. Fail closed, as the command check does: no write is the thread's own work until it is fixed
+        return Verdict("refuse", ["flagged-step"], "Fix the invalid policy before changing files.")
     # A Windows drive is absolute policy context, even on a host that cannot resolve it.
     # Do not let pathlib reinterpret it as a child of the local board data directory.
     if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
