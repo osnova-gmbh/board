@@ -4,6 +4,7 @@ Only the external model executable is a fixture. Dispatch, delivery, re-evaluati
 run unchanged. No live data or model service is used.
 """
 import json
+import time
 
 from test_decision_admission_real import DecisionAdmission
 
@@ -71,6 +72,16 @@ class ReviewExhaustion(DecisionAdmission):
                                      "text": f"Independent {self.review_kind} review", "by_orch": True,
                                      "at": seed["messages"][0]["at"], "answeredAt": seed["messages"][0]["answeredAt"],
                                      "answer": f"No {self.review_kind} review started: 3 reviews of this work ended without a verdict."})
+        if "reconciliation" in self._testMethodName:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))
+            seed["threads"]["T5"]["gateStarts"] = 2
+            for msg in seed["messages"]:
+                msg.update(at=stamp, answeredAt=stamp)
+        if "completed_verdict" in self._testMethodName:
+            seed["messages"][-1]["reviewThread"] = "T7"
+            seed["threads"]["T7"] = dict(kind="review", reviewOf="T5", reviewKind="quality", reviewDone=True,
+                                         status="done", reviewVerdict="changes-needed", reviewSeen={"head": self.head})
+            seed["threads"]["T5"]["reviewFix"] = {"quality": {"must": "Reject invalid parser input"}}
         if self.review_kind == "security":
             # A prior quality pass must never substitute for the missing security verdict.
             seed["threads"]["T5"]["reviewOk"] = {"quality": {
@@ -225,6 +236,43 @@ class ReviewExhaustion(DecisionAdmission):
         self.assertEqual(len(state["messages"]), before)
         self.assertEqual(self.reviews(state), [])
         self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+
+    def test_stalled_exhaustion_is_repaired_by_periodic_reconciliation(self):
+        before = len(self.snapshot()["messages"])
+        self.assertEqual(self.command(op="reconcile")["picked"], ["T5"])
+        state = self.handed_off()
+        for _ in range(2):
+            self.assertEqual(self.command(op="reconcile")["picked"], [])
+        state = self.snapshot()
+        self.assertEqual(state["threads"]["T5"]["gateStarts"], 2)
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(self.reviews(state), [])
+        self.assertEqual(self.records(self.prompts), [])
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+
+    def test_stalled_exhaustion_settle_reconciliation_never_repeats_work(self):
+        before = len(self.snapshot()["messages"])
+        self.assertEqual(self.command(op="reconcile", settle=True)["picked"], ["T5: review decision"])
+        state = self.handed_off()
+        for _ in range(2):
+            self.assertEqual(self.command(op="reconcile", settle=True)["picked"], [])
+        state = self.snapshot()
+        self.assertEqual(state["threads"]["T5"]["gateStarts"], 2)
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(self.reviews(state), [])
+        self.assertEqual(self.records(self.prompts), [])
+        self.assertFalse(self.records(self.calls))
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
+
+    def test_stalled_completed_verdict_reconciliation_keeps_findings(self):
+        before = self.snapshot()
+        self.assertEqual(self.command(op="reconcile")["picked"], [])
+        after = self.snapshot()
+        self.assertEqual(after["threads"]["T5"], before["threads"]["T5"])
+        self.assertEqual(after["messages"], before["messages"])
+        self.assertEqual(after["threads"]["T5"]["reviewFix"]["quality"]["must"], "Reject invalid parser input")
+        self.assertFalse(after["threads"]["T5"].get("complete"))
+        self.assertFalse(self.records(self.prompts))
 
     def test_stalled_merged_work_reaches_the_same_decision_before_completion(self):
         self.assertEqual(self.git(self.repo, "diff", "--stat"), "")
