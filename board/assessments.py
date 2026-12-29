@@ -179,6 +179,8 @@ def unrun_check(tid: str, answer: str, note: str = "") -> str:
 def not_finished(tid: str, answer: str, note: str = "") -> str:
     from . import pr_scope
     answer, note = pr_scope.delivery_texts(tid, answer, note)
+    if pr_scope.report_assignment(tid) and MISSING.search(_raw(answer + "\n" + note)):
+        return "report still names missing deliverables or unsupported evidence"
     report = report_thread(tid)
     if not permitted(tid, answer, note):
         return textrules.report_not_finished(answer, note) if report else textrules.not_finished(answer, note)
