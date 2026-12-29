@@ -396,6 +396,9 @@ _LEFT_SCOPE_NOTE = (
 NOTHING_LEFT = re.compile(
     _NOTHING + r"\W*$|(?i:^\W*(?:nothing|none)\b\s*"
     rf"(?:\(\s*{_LEFT_SCOPE_NOTE}[.!]?\s*\)|[;,:—–]\s*{_LEFT_SCOPE_NOTE})[.!\s*]*$)"
+    # A second, fully bounded empty-work statement may confirm the first.
+    r"|(?i:^\W*(?:nothing|none)[.!]\s+no\s+(?:remaining|outstanding|further|open)\s+"
+    r"work(?:\s+or\s+cleanup\s+items?)?[.!\s*]*$)"
 )
 # the same after a label in a sentence, where "Needs you: nothing right now." is nothing too. "Unproven: nothing was
 # built or run" is not: it names what is unproven.
