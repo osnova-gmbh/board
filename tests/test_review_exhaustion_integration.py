@@ -16,9 +16,10 @@ class ReviewExhaustion(DecisionAdmission):
 
     def prepare_environment(self, env):
         super().prepare_environment(env)
+        self.review_kind = "security" if "security" in self._testMethodName else "quality"
         (self.data / "settings.json").write_text(json.dumps({"agents": "claude", "continuity": {
             "enabled": True, "order": {"review": ["claude"], "work": ["claude"]}, "quota_probes": False}}), encoding="utf-8")
-        self.reply_file.write_text(json.dumps([REVIEW] * 20), encoding="utf-8")
+        self.reply_file.write_text(json.dumps([REVIEW.replace("quality", self.review_kind)] * 20), encoding="utf-8")
         self.result = self.data / "review-result.txt"
         self.result.write_text(EMPTY, encoding="utf-8")
         script = self.data / "provider.py"
@@ -56,11 +57,15 @@ class ReviewExhaustion(DecisionAdmission):
             complete = "DECISION: complete\nREASON: parser.py is merged and tests pass, nothing remains"
             self.reply_file.write_text(json.dumps([complete] * 10), encoding="utf-8")
         if "stalled" in self._testMethodName:
-            seed["threads"]["T5"]["reviewEmpty"] = {f"quality:{self.head}": 3}
-            seed["messages"].append({"id": "spent-request", "thread": "T5", "review": "quality", "state": "answered",
-                                     "text": "Independent quality review", "by_orch": True,
+            seed["threads"]["T5"]["reviewEmpty"] = {f"{self.review_kind}:{self.head}": 3}
+            seed["messages"].append({"id": "spent-request", "thread": "T5", "review": self.review_kind, "state": "answered",
+                                     "text": f"Independent {self.review_kind} review", "by_orch": True,
                                      "at": seed["messages"][0]["at"], "answeredAt": seed["messages"][0]["answeredAt"],
-                                     "answer": "No quality review started: 3 reviews of this work ended without a verdict."})
+                                     "answer": f"No {self.review_kind} review started: 3 reviews of this work ended without a verdict."})
+        if self.review_kind == "security":
+            # A prior quality pass must never substitute for the missing security verdict.
+            seed["threads"]["T5"]["reviewOk"] = {"quality": {
+                "work": self.work_id, "head": self.head, "verdict": "approve", "at": seed["messages"][0]["at"]}}
         if "no_progress" in self._testMethodName:
             for n in (1, 2):
                 self.work_id = f"evidence-{n}"
@@ -81,10 +86,10 @@ class ReviewExhaustion(DecisionAdmission):
         state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit")))
         thread = state["threads"]["T5"]
         self.assertIn("/api/threads/review-limit", thread["handoff"]["item"])
-        self.assertEqual(thread["reviewLimit"]["emptyKey"], f"quality:{self.head}")
+        self.assertEqual(thread["reviewLimit"]["emptyKey"], f"{self.review_kind}:{self.head}")
         self.assertFalse(thread.get("complete"))
-        self.assertFalse(thread.get("reviewOk"))
-        self.assertFalse(thread.get("gateAccepted"))
+        self.assertNotIn(self.review_kind, thread.get("reviewOk") or {})
+        self.assertNotIn(self.review_kind, thread.get("gateAccepted") or {})
         self.assertFalse(thread.get("deciding"))
         # Persisting the handoff precedes the asynchronous decision worker releasing its admission slot.
         self.until(lambda: json.loads(self.request("/api/state")[1]),
@@ -93,6 +98,24 @@ class ReviewExhaustion(DecisionAdmission):
 
     def decide(self):
         return self.command(op="decide", thread="T5", message=self.work_id)["decision"]
+
+    def test_stalled_merged_security_review_remains_unapproved(self):
+        initial = self.snapshot()
+        before = len(initial["messages"])
+        quality = initial["threads"]["T5"]["reviewOk"]["quality"]
+        self.assertEqual(self.git(self.repo, "diff", "--stat"), "")
+        self.request("/api/redecide", {"threads": ["T5"]})
+        state = self.handed_off()
+        self.assertEqual(state["threads"]["T5"]["reviewLimit"]["kind"], "security")
+        self.assertEqual(self.decide(), "handoff")
+        settled = self.evaluate('from board import settle; print(json.dumps(settle.sweep()))')
+        self.assertEqual(settled, [])
+        state = self.handed_off()
+        self.assertEqual(len(state["messages"]), before)
+        self.assertEqual(self.reviews(state), [])
+        self.assertEqual(self.records(self.prompts), [])
+        self.assertEqual(state["threads"]["T5"]["reviewOk"]["quality"], quality)
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
 
     def test_stalled_merged_work_routes_exhaustion_before_no_progress_pause(self):
         before = len(self.snapshot()["messages"])
