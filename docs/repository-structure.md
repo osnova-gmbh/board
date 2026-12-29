@@ -103,6 +103,14 @@ gates/            policy_hook, pi_gate.py, pi_gate.ts, perm_mcp
 The root keeps a one-line launcher for each program a board starts by path, for runs started before an update
 (`tests/test_root_launchers.py`).
 
+*29 Dec 2026:* `board/engines/` now also holds four pure modules that import no board state: `text.py`, `limits.py`,
+`pricing.py` and `usage.py` (steps 8 and 9 in part: the text, limit, price and usage parsing moved there; the ledger,
+waiting and failover stay in `board/usage.py`, `board/limits.py` and `board/continuity.py`, which re-export the old
+names). In `tests/test_layers.py` the newer top-level modules sit in `core`: `hostmem` (host RAM), `reset_schedule`
+(the subscription reset calendar), `cycle` (episode clocks), `storage` and `housekeeping` (disk telemetry and the job
+registry); `quota` and `comeback` (reserve, pool cycling, probes) are in `orchestration`. `deploy/vps/` is outside the
+package: provider-neutral scripts that load one adapter file.
+
 Until then `board/engines/` is the one new package and everything else stays where it is. Its only imports are `core`
 modules (`config`, `store`, `shapes`) and, for the gate, `authority`.
 
