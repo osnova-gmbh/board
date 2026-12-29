@@ -3,6 +3,7 @@ starts, reads and ends it. A driver never starts a process, never writes the thr
 says, and never decides whether a step is allowed: its gate asks the board's one command check."""
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -10,6 +11,10 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .caps import Capabilities
+from .host import AskResult, Completed, Host, Invocation, LocalHost, OneShotDriver, SessionSpec, ask
+
+__all__ = ["AskResult", "Completed", "Engine", "Host", "Invocation", "LocalHost", "OneShotDriver", "RunContext", "RunPlan",
+           "SessionSpec", "ask", "board_host", "json_line", "kill_child_tree"]
 
 
 @dataclass
@@ -55,6 +60,31 @@ class Engine(Protocol):
 
     def handover(self, thread: dict[str, Any], tid: str = "") -> str:
         """Where the work stands, for a thread another engine worked on until now."""
+
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+        """The read-only one-shot call (the decision engine, reviews, summaries): (reply, info). A driver that keeps to
+        host.OneShotDriver gets this from host.ask(driver, SessionSpec(...), board_host()).pair()."""
+
+
+class BoardHost(LocalHost):
+    """The board's host for standalone drivers: its refused programs and its clean environment (board/config.py), read
+    when a call is made, so importing base.py never loads the board's settings."""
+
+    def which(self, program: str) -> str:
+        return shutil.which(program) or ""
+
+    def refused(self, exe: str) -> str:
+        from .. import config      # (here: config reads the board's settings when imported)
+        return config.refused_exe(exe)
+
+    def environment(self) -> dict[str, str]:
+        from .. import config
+        return config.clean_env(strip_session=True)
+
+
+def board_host() -> Host:
+    """The host a board module passes to host.ask(): a driver called through it runs exactly as the board starts CLIs."""
+    return BoardHost()
 
 
 def json_line(value: Any) -> str:
