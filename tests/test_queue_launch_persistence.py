@@ -133,6 +133,65 @@ def test_explicit_retry_starts_once_after_exhausted_callback(tmp_path: Path) -> 
     """)
 
 
+def test_fourth_refusal_with_old_failure_text_keeps_finished_history(tmp_path: Path) -> None:
+    run_isolated(tmp_path, """
+        from board import web
+        sys.path.insert(0, 'tests')
+        import real_post
+        post = real_post.poster(web)
+        # A distinct legacy queue copy still carries the third failure's text and retry count.
+        fourth = dict(original, id="fourth", state="queued", retryOf=original["id"], sweepNext=0)
+        fourth.pop("queueExhausted")
+        store.state["messages"].append(fourth)
+        thread["updated"] = old
+        store.flush()
+        assert store.board_store().read_state()["messages"][1]["answer"] == original["answer"]
+        runs.sweep_queue()
+        assert fourth["state"] == "failed" and fourth["sweepTries"] == 4, fourth
+        assert "after 4 tries" in fourth["answer"] and fourth["queueExhausted"], fourth
+        finished = copy.deepcopy(fourth)
+        holder = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(45)"])
+        try:
+            store.procs[tid] = holder
+            runs.start_run(tid, fourth)
+            runs.fail_start(tid, fourth, "late fourth launch failure")
+            code, reply = post("/api/retry", {"id": fourth["id"]})
+            assert code == 200, reply
+            assert post("/api/retry", {"id": fourth["id"]})[0] == 409
+            retry = next(m for m in store.state["messages"] if m["id"] == reply["id"])
+            assert retry["retryOf"] == fourth["id"] and retry["state"] == "queued"
+            store.procs.pop(tid)
+            store.procs["T_OTHER"] = holder
+            assert runs.waits_for_slot(tid, fourth)
+            runs.start_run(tid, retry)
+            assert thread["slotWait"]["msg"] == retry["id"]
+            store.procs.pop("T_OTHER")
+            holder.terminate()
+            holder.wait(timeout=10)
+            runs.sweep_queue()
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline and tid in store.procs:
+                time.sleep(0.05)
+            assert retry["state"] == "answered", retry
+            other["done"] = "saved after fourth refusal"
+            store.flush()
+            saved = store.board_store().read_state()
+            assert message_content(saved["messages"][0]) == message_content(original)
+            assert message_content(saved["messages"][1]) == message_content(finished)
+            assert saved["threads"]["T_OTHER"]["done"] == other["done"]
+            starts = [json.loads(line) for line in (config.DATA / "usage.jsonl").read_text().splitlines()]
+            assert sum(row.get("ev") == "start" and row.get("thread") == tid for row in starts) == 1, starts
+            assert len(saved["messages"]) == 3 and not store.save_fault_view()
+        finally:
+            for process in list(store.procs.values()):
+                runs.kill_tree(process)
+            store.procs.clear()
+            if holder.poll() is None:
+                holder.terminate()
+            holder.wait(timeout=10)
+    """)
+
+
 def test_sweep_leaves_an_inflight_launch_reserved(tmp_path: Path) -> None:
     run_isolated(tmp_path, """
         # A trace barrier selects a real interleaving without replacing any launch or I/O.
