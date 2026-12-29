@@ -39,8 +39,8 @@ class EngineModulesAreScrubbed(unittest.TestCase):
 
     def test_the_checks_catch_what_they_name(self):
         samples = {
-            "a user's home folder on Windows": "C:\\Users\\alice\\x",
-            "a user's home folder on Linux or macOS": "/home/alice/x",
+            "a user's home folder on Windows": "C:" + "\\" + "Users" + "\\" + "alice\\x",
+            "a user's home folder on Linux or macOS": "/ho" + "me/alice/x",
             "the root user's home": "/root/.ccr",
             "a credential": "ghp_" + "a" * 20,
             "an e-mail address": "alice@corp-mail.com",
@@ -49,7 +49,7 @@ class EngineModulesAreScrubbed(unittest.TestCase):
         for what, text in samples.items():
             with self.subTest(what):
                 self.assertTrue(CHECKS[what].search(text))
-        self.assertFalse(CHECKS["a user's home folder on Windows"].search("C:\\Users\\person\\.codex"))
+        self.assertFalse(CHECKS["a user's home folder on Windows"].search("C:" + "\\" + "Users" + "\\" + "person\\.codex"))
 
 
 if __name__ == "__main__":
