@@ -83,20 +83,33 @@ def _read_linux_environ(pid: int) -> dict[str, str]:
     return env
 
 
+def _windows_listener_pids(port: int) -> list[str]:
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess"],
+            capture_output=True, text=True, timeout=30,   # a loaded runner starts PowerShell slowly
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted({line.strip() for line in res.stdout.splitlines() if line.strip().isdigit() and int(line) > 0})
+
+
 def _cleanup_board_server(port: int, data: pathlib.Path) -> None:
     if os.name == "nt":
-        try:
-            res = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 f"(Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess"],
-                capture_output=True, text=True, timeout=5,
-            )
-            for line in res.stdout.splitlines():
-                pid = line.strip()
-                if pid.isdigit() and int(pid) > 0:
-                    subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        # Kill every listener's process tree, then look again until the port is free: a replacement board started by
+        # a restart can come up after the first pass, and a leaked one keeps the temp folder locked.
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            pids = _windows_listener_pids(port)
+            if not pids:
+                return
+            for pid in pids:
+                try:
+                    subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, timeout=15)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            time.sleep(0.25)
         return
     pids = _find_linux_board_pids(data)
     for pid in pids:
@@ -587,8 +600,11 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
                               f"\nsurvivor done: {marker.exists()}"
                               f"\nrun log: {run_log}\nboard log: {said}")
     finally:
-        if proc.poll() is None:
-            proc.kill()
-        if survivor.poll() is None:
-            survivor.kill()
+        for child in (proc, survivor):
+            if child.poll() is None:
+                child.kill()
+            try:
+                child.wait(timeout=10)       # reaped, so no handle or child process outlives the test
+            except subprocess.TimeoutExpired:
+                pass
         _cleanup_board_server(port, data)
