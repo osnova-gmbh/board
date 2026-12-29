@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from board import policy  # noqa: E402
+from board import policy
 
 
 @pytest.fixture
