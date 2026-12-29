@@ -225,6 +225,15 @@ print(json.dumps({"pr":t.get("pr"),"refs":refs,"watch":ciwatch.watched()}))''', 
         self.write_evidence()
         self.assertEqual(self.guard()[0], "pr_unknown")
 
+    def test_local_edits_retain_omitted_task_pr_obligations(self):
+        (self.repo / "runtime.py").write_text("value = 1\n", encoding="utf-8")
+        report = REPORT.split("Drafts ")[0] + REPORT[REPORT.index("DONE:"):]
+        result = self.guard(later="Must merge PR #108.", report=report,
+                            binding={"ref": f"{REPO}#107", "number": 107, "pr": 107,
+                                     "state": "MERGED", "branch": "staging"})
+        self.assertEqual(result[0], "pr_unmerged")
+        self.assertIn(f"{REPO}#108", result[1])
+
     def test_equal_numbers_in_multiple_repositories_remain_distinct(self):
         self.github[f"{OTHER}#100"] = {**self.github[f"{REPO}#100"], "url": f"https://github.com/{OTHER}/pull/100",
                                         "headRepository": {"nameWithOwner": OTHER}}
