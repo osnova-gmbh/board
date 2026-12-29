@@ -60,6 +60,48 @@ class CompletionReports(StateCase):
                 self.assertEqual(self.textrules.lines_say_open(msg['answer']), '')
                 self.assertEqual(self.decide(t, msg), 'complete')
 
+    def test_completion_explicit_empty_report_and_blocker_survive_http_and_sqlite(self):
+        cases = [('Nothing. No remaining work or cleanup items.', 'Yes', 'complete'),
+                 ('Nothing except pending verification', 'Yes', 'park')]
+        for left, goal, expected in cases:
+            with self.subTest(left=left):
+                t, msg = self.report(left, goal)
+                t['goal'] = 'Fix the parser and verify it through HTTP.'
+                msg.update(text=t['goal'], answer=('Live localhost HTTP smoke returned 200.\n'
+                           f'DONE: parser fixed\nNEEDS YOU: nothing\nLEFT: {left}\nGOAL REACHED: {goal}'))
+                guard = self.engine_decisions.auto_accept_guard_violation('T1', t, msg['answer'])
+                self.assertEqual(bool(guard[0]), expected != 'complete')
+                self.assertEqual(self.decide(t, msg), expected)
+                self.store.flush()
+                saved = self.db.SqliteBoardStore(self.data / 'board.db').read_state()
+                live = self.api('state')['threads']['T1']
+                self.assertEqual(bool(live.get('complete')), expected == 'complete')
+                self.assertEqual(bool(saved['threads']['T1'].get('complete')), expected == 'complete')
+                self.assertIn(left, saved['messages'][-1]['answer'])
+                self.assertNotEqual(live['status'], 'done')
+                print(f'isolated completion flow: LEFT={left!r}; decision={expected}; '
+                      f'HTTP complete={bool(live.get("complete"))}; SQLite agrees; manual acceptance retained')
+
+    def test_completion_explicit_empty_report_cannot_hide_blockers(self):
+        empty = 'Nothing. No remaining work or cleanup items.'
+        for left in ('Nothing except pending verification', empty + ' But verification is pending.',
+                     empty + ' Cleanup remains.', 'Nothing. No remaining work; cleanup items remain.',
+                     'Nothing. No remaining work or cleanup items except temporary files.',
+                     'Nothing. No remaining work or cleanup items until tests pass.'):
+            with self.subTest(left=left):
+                t, msg = self.report(left)
+                self.assertTrue(self.textrules.lines_say_open(msg['answer']))
+                self.assertTrue(self.engine_decisions.has_non_empty_left(t, msg['answer']))
+                self.assertTrue(self.engine_decisions.auto_accept_guard_violation('T1', t, msg['answer'])[0])
+        for prose in ('Live queue trial was not run.', 'Cleanup is still pending.'):
+            with self.subTest(prose=prose):
+                t, msg = self.report(empty)
+                answer = prose + '\n' + msg['answer']
+                self.assertTrue(self.textrules.not_finished(answer))
+                t['goal'] = 'Fix the queue and verify it with a live trial.'
+                msg.update(text=t['goal'], answer=answer)
+                self.assertTrue(self.engine_decisions.auto_accept_guard_violation('T1', t, answer)[0])
+
     def test_completion_guard_uses_work_report_instead_of_review_summary(self):
         t, msg = self.report('nothing')
         t['left'] = 'nothing'
