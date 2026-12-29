@@ -1592,12 +1592,15 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
 
 
 def _pr_refs_in_text(text: str, repo: str = "", *, context: list[str] | None = None,
-                     verified: list[str] | None = None) -> tuple[list[str], list[str]]:
-    """Return (resolved owner/repo#num refs, unresolved bare PR #num refs) mentioned in text."""
+                     verified: list[str] | None = None, task_repo: str | None = None) -> tuple[list[str], list[str]]:
+    """Return resolved PR refs and unresolved bare numbers.
+
+    A supplied task_repo replaces answer history; an empty one keeps ambiguous task scope unresolved.
+    """
     resolved: list[str] = []
     unresolved: list[str] = []
     current_repos = reviewgate._repo_map([text])
-    previous_repos = reviewgate._repo_map(context or [])
+    previous_repos = reviewgate._repo_map(context or []) if task_repo is None else {}
     verified_repos = reviewgate._repo_map(verified or [])
     for m in thread_waits.PR_IN_TEXT.finditer(text or ""):
         prefix = (text or "")[max(0, m.start() - 24):m.start()]
@@ -1613,7 +1616,8 @@ def _pr_refs_in_text(text: str, repo: str = "", *, context: list[str] | None = N
             num = m.group(5) or m.group(6) or ""
             if not num:
                 continue
-            target = reviewgate.resolve_pr_repo(num, current_repos, previous_repos, repo, verified=verified_repos)
+            target = reviewgate.resolve_pr_repo(num, current_repos, previous_repos,
+                                               repo if task_repo is None else task_repo, verified=verified_repos)
             if target:
                 ref = f"{target}#{num}"
                 if ref not in resolved:
@@ -1703,8 +1707,12 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
             verified_refs.append(bound_ref)
     if merged_ref:
         verified_refs.append(merged_ref)
-    refs, unresolved = _pr_refs_in_text(combined, repo, context=context, verified=verified_refs)
     from . import pr_scope
+    promotion_repos = pr_scope.promotion_repositories(tid)
+    if promotion_repos:
+        repo = next(iter(promotion_repos)) if len(promotion_repos) == 1 else ""
+    refs, unresolved = _pr_refs_in_text(combined, repo, context=context, verified=verified_refs,
+                                      task_repo=repo if promotion_repos else None)
     scope = pr_scope.of(tid, t, combined)
     if include_references:
         scope.references.clear()
@@ -1717,17 +1725,19 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     for required in sorted(scope.required | set(pr_replacements.required_merges(tid, repo))):
         if required not in refs:
             refs.append(required)
+    if promotion_repos - {ref.rsplit("#", 1)[0].lower() for ref in refs}:
+        return "pr_unknown", "no delivery PR was identified for every repository in the promotion task"
     if scope.excluded and not refs:
         return "pr_unknown", "excluded drafts do not prove delivery; no delivery PR could be verified"
     for ref in refs:
         pr_now = startwhen.pr_info(ref, caller="auto-accept")
         if not pr_now:
-            if merged_ref and ref.strip().lower() == merged_ref and not scope.excluded:
+            if merged_ref and ref.strip().lower() == merged_ref and not (scope.excluded or promotion_repos):
                 continue
             return "pr_unknown", f"could not verify PR {ref} state and checks via GitHub"
         if pr_now.get("checks") == "failed":
             return "pr_red", f"PR {ref} has failing/red checks"
-        if scope.excluded and pr_now.get("checks") != "green":
+        if (scope.excluded or promotion_repos) and pr_now.get("checks") != "green":
             return "pr_unknown", f"PR {ref} checks are not verified green"
         state = str(pr_now.get("state") or "").upper()
         if state == "OPEN":

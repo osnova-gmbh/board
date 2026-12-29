@@ -427,10 +427,13 @@ def resolve_pr_repo(number: str, current: dict[str, dict[str, str]], previous: d
     return fallback
 
 
-def latest_pr_refs(answers: list[str], *, verified: list[str] | None = None) -> list[tuple[str, str]]:
-    """The pull requests of the thread's latest answer that names any, as (repo, number) pairs (repo is '' when bare):
+def latest_pr_refs(answers: list[str], *, verified: list[str] | None = None,
+                   task_repo: str | None = None) -> list[tuple[str, str]]:
+    """The pull requests of the latest answer as (repo, number) pairs (repo is '' when unresolved):
     the ones its DONE line names, else every one it names, in order, at most PRS_MAX. [] when no answer names one. No
-    matching of branch names: that picked the wrong pull request (12 Dec: #170 for #195, #186 for #199)."""
+    matching of branch names: that picked the wrong pull request (12 Dec: #170 for #195, #186 for #199).
+    An explicit task_repo replaces historical guesses; None preserves legacy history resolution.
+    """
     all_repos: dict[str, dict[str, str]] | None = None
     verified_repos = _repo_map(verified or [])
     for ans in reversed(answers):
@@ -446,7 +449,8 @@ def latest_pr_refs(answers: list[str], *, verified: list[str] | None = None) -> 
             if not repo:
                 if all_repos is None:
                     all_repos = _repo_map(answers)
-                repo = resolve_pr_repo(num, ans_repos, all_repos, verified=verified_repos)
+                repo = resolve_pr_repo(num, ans_repos, all_repos if task_repo is None else {},
+                                       task_repo or "", verified=verified_repos)
             key = (repo.lower(), num)
             if key not in seen:
                 seen.add(key)
@@ -679,6 +683,8 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
     from . import pr_scope
     scope = pr_scope.of(tid, t)
+    promotion_repos = pr_scope.promotion_repositories(tid)
+    promotion_repo = next(iter(promotion_repos)) if len(promotion_repos) == 1 else "" if promotion_repos else None
     bound_pr = t.get("pr")
     bound_context: list[str] = []
     if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
@@ -686,7 +692,8 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         brepo = str(bound_pr.get("repo") or "").strip().lower()
         if brepo and isinstance(bnum, int) and bnum > 0:
             bound_context.append(f"{brepo}#{bnum}")
-    pr_refs = [ref for ref in latest_pr_refs(answers, verified=bound_context) if not scope.is_reference(*ref)]
+    pr_refs = [ref for ref in latest_pr_refs(answers, verified=bound_context, task_repo=promotion_repo)
+               if not scope.is_reference(*ref)]
     if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
         bnum = bound_pr.get("number") or bound_pr.get("pr")
         brepo = str(bound_pr.get("repo") or "").strip().lower()
@@ -696,6 +703,8 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
             if not any(n == str(bnum) and (repo.lower() or default_repo) == brepo for repo, n in pr_refs):
                 pr_refs.append((brepo, str(bnum)))
     for repo, n in pr_refs:
+        if not repo and promotion_repos:
+            continue
         d = pr_diff(cwd, n, repo=repo) if repo else pr_diff(cwd, n)
         if d.get("files"):
             parts.append(d)

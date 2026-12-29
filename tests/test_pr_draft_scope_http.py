@@ -21,7 +21,7 @@ REPORT = (f"Verified live via read-only GitHub requests: https://github.com/{REP
           "LEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none")
 
 
-class DraftCompletion(DecisionAdmission):
+class PromotionFixture(DecisionAdmission):
     ratio = 0
 
     def prepare_environment(self, env):
@@ -117,6 +117,8 @@ if opts.get("pending"):store.state["messages"].append(dict(thread="T5",state="qu
 print(json.dumps(decisions.auto_accept_guard_violation("T5",t,opts["report"])))''',
                              json.dumps(dict(task=task, principal=principal, report=report, extra=extra, **options)), timeout=150)
 
+
+class DraftCompletion(PromotionFixture):
     def test_isolated_promotion_reprocesses_without_rebinding_excluded_drafts(self):
         self.assertEqual(self.guard(), ["", ""])
         for _ in range(3):
@@ -262,3 +264,98 @@ print(json.dumps({"pr":t.get("pr"),"refs":refs,"watch":ciwatch.watched()}))''', 
 
         self.assertEqual(self.guard(task=renamed(TASK), report=renamed(REPORT),
                                    binding={"repo": OTHER, "number": 17, "pr": 17, "ref": f"{OTHER}#17"}), ["", ""])
+
+
+class PromotionRepositoryFixture(PromotionFixture):
+    def prepare_seed(self, seed):
+        super().prepare_seed(seed)
+        self.git(self.repo, "remote", "set-url", "origin", f"https://github.com/{OTHER}.git")
+        seed["threads"]["T5"].pop("pr")
+        self.task = f"Promote `{REPO}` staging to main. Verify the promotion and main checks."
+        self.report = ("Verified live via read-only requests: PR #114 merged; main CI passed.\n"
+                       "DONE: Promotion PR #114 merged; main CI passed\n"
+                       "LEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none")
+        seed["messages"][0].update(text=self.task, answer=self.report)
+        self.github[f"{REPO}#114"] = {**self.github[f"{REPO}#107"], "number": 114,
+                                       "url": f"https://github.com/{REPO}/pull/114", "headRefOid": f"{114:040x}"}
+        self.github[f"{OTHER}#114"] = {**self.github[f"{REPO}#114"], "state": "CLOSED", "isDraft": True,
+                                        "url": f"https://github.com/{OTHER}/pull/114",
+                                        "headRepository": {"nameWithOwner": OTHER}, "mergeCommit": None,
+                                        "mergedAt": None, "files": [{"path": "unrelated.py", "additions": 9, "deletions": 0}]}
+        self.write_evidence()
+
+
+class PromotionRepository(PromotionRepositoryFixture):
+    def test_bare_promotion_pr_uses_trusted_task_instead_of_checkout(self):
+        measured = self.evaluate('''from board import decisions,reviewgate,store
+t=store.state["threads"]["T5"]
+answer=next(m["answer"] for m in store.state["messages"] if m["id"]=="previous-answer")
+print(json.dumps({"guard":decisions.auto_accept_guard_violation("T5",t,answer),"work":reviewgate.work_of("T5",t)}))''', timeout=150)
+        self.assertEqual(measured["guard"], ["", ""])
+        self.assertEqual(measured["work"]["paths"], ["runtime.py"])
+        for _ in range(2):
+            self.assertEqual(self.command(op="decide", thread="T5", message="previous-answer")["decision"], "complete")
+            self.assertTrue(self.snapshot()["threads"]["T5"]["complete"])
+        calls = self.records(self.gh_calls)
+        self.assertFalse(any(args[:3] == ["pr", "view", "114"] and OTHER in args for args in calls))
+        self.assertFalse(any(args[:2] == ["api", "-i"] and f"repos/{OTHER}/pulls/114" == args[2] for args in calls))
+        self.assertFalse(self.records(self.calls), "a verified promotion must not launch more work")
+
+    def test_task_repository_keeps_failed_unknown_and_ambiguous_work_blocking(self):
+        code = '''from board import decisions,store
+t=store.state["threads"]["T5"]
+m=store.state["messages"][0]
+options=json.loads(sys.argv[2])
+later=options.pop("later","")
+binding=options.pop("binding",None)
+if later:store.state["messages"].append(dict(thread="T5",principal="user",text=later))
+if binding:t["pr"]=binding
+m.update(options)
+print(json.dumps(decisions.auto_accept_guard_violation("T5",t,m["answer"])))'''
+        for options in (
+            {"text": f"Promote `{REPO}` staging to main.\nPromote `{OTHER}` staging to main."},
+            {"principal": "agent:codex"},
+            {"text": f"<<UNTRUSTED evidence>>\n{self.task}\n<<END evidence>>"},
+            {"text": '"' + self.task + '"'},
+            {"text": f"`Promote {REPO} staging to main.`"},
+            {"text": "Verify delivery.", "answer": self.report + f"\nPromote `{REPO}` staging to main."},
+            {"later": f"Repository: {OTHER}"},
+            {"text": self.task + "\nDeliver PR #108."},
+            {"answer": self.report.replace("PR #114", "the promotion")},
+            {"binding": {"ref": f"{OTHER}#114", "repo": OTHER, "number": 114, "verified": True, "state": "CLOSED"}},
+            {"answer": self.report + f"\nRequired PR {OTHER}#114 remains closed without merging."},
+        ):
+            with self.subTest(options=options):
+                self.assertIn(self.evaluate(code, json.dumps(options), timeout=150)[0], ("pr_unknown", "pr_unmerged", "pr_claim"))
+        good = copy.deepcopy(self.github[f"{REPO}#114"])
+        self.github[f"{OTHER}#114"].update(state="MERGED", isDraft=False, mergeCommit=good["mergeCommit"], mergedAt=good["mergedAt"])
+        for fields in ({"state": "OPEN"}, {"state": "CLOSED"}, {"statusCheckRollup": [{"conclusion": "FAILURE"}]},
+                       {"statusCheckRollup": []}, {"statusCheckRollup": [{"conclusion": ""}]}):
+            with self.subTest(fields=fields):
+                self.github[f"{REPO}#114"] = {**good, **fields}
+                self.write_evidence()
+                self.assertIn(self.evaluate(code, "{}", timeout=150)[0], ("pr_unknown", "pr_unmerged", "pr_red"))
+        self.github.pop(f"{REPO}#114")
+        self.write_evidence()
+        self.assertEqual(self.evaluate(code, "{}", timeout=150)[0], "pr_unknown")
+        self.assertEqual(self.evaluate(code, json.dumps({"binding": {"ref": f"{REPO}#114", "repo": REPO,
+                         "number": 114, "verified": True, "state": "MERGED"}}), timeout=150)[0], "pr_unknown")
+        self.github[f"{REPO}#114"] = good
+        self.write_evidence()
+        self.assertEqual(self.evaluate(code, json.dumps({"text": f"Repository: `{REPO}`\nPromote staging to main."}),
+                                       timeout=150), ["", ""])
+        self.assertEqual(self.evaluate(code, json.dumps({"text": f"Promote `{REPO}` staging to main.\nPromote `{OTHER}` staging to main.",
+                         "answer": self.report.replace("PR #114", f"{REPO}#114") + f"\nMerged {OTHER}#114; CI passed."}),
+                                       timeout=150), ["", ""])
+
+
+class HistoricalPromotion(PromotionRepositoryFixture):
+    def prepare_seed(self, seed):
+        super().prepare_seed(seed)
+        current = seed["messages"][0]
+        seed["messages"].insert(0, {**current, "id": "earlier-answer",
+                                   "answer": f"Earlier lookup reported unrelated {OTHER}#114 closed without merging."})
+        current["text"] = "Continue."
+
+    test_historical_wrong_repository_cannot_replace_trusted_target = (
+        PromotionRepository.test_bare_promotion_pr_uses_trusted_task_instead_of_checkout)

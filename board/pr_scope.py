@@ -24,6 +24,32 @@ EXCLUDED_DRAFTS = re.compile(
     r"(?P<refs>(?:(?:https://github\.com/[\w.-]+/[\w.-]+/pull/\d+|[\w.-]+/[\w.-]+#\d+|#\d+)"
     r"(?:\s*(?:,\s*(?:and\s+)?|and\s+)|\s+)?)+)\s+untouched\b"
 )
+PROMOTION_REPOSITORY = re.compile(
+    r"(?im)(?:^|(?<=[.!?])\s+)\s*(?:\d+[.)]\s*)?"
+    r"(?:promote\s+(?:repository\s+)?|repository\s*:?\s+)"
+    r"([\w.-]+/[\w.-]+)(?=\s|[.,;:]|$)"
+)
+
+
+def promotion_repositories(tid: str) -> set[str]:
+    """Promotion targets come from trusted instructions, never reports or checkout names."""
+    return _promotion_repositories(assessments._assignment_messages(tid))
+
+
+def _promotion_repositories(messages: list[dict]) -> set[str]:
+    if not messages or not assessments._assignment_author(messages[0]):
+        return set()
+    repos: set[str] = set()
+    promotion = False
+    for message in messages:
+        if assessments._assignment_author(message):
+            text = textrules._strip_quoted_blocks(str(message.get("text") or ""))
+            # A backticked repository is a value; quoted instructions cannot set scope.
+            text = re.sub(r"`([\w.-]+/[\w.-]+)`", r"\1", text)
+            plain = textrules._unquoted_text(text)
+            promotion = promotion or bool(re.search(r"(?im)(?:^|(?<=[.!?])\s+)\s*(?:\d+[.)]\s*)?promote\b", plain))
+            repos.update(repo.lower() for repo in PROMOTION_REPOSITORY.findall(plain))
+    return repos if promotion else set()
 
 
 def excluded_assignment(tid: str) -> tuple[set[str], set[str]]:
@@ -64,7 +90,7 @@ def excluded_assignment(tid: str) -> tuple[set[str], set[str]]:
             excluded.update(refs(match["refs"]))
         other.update(refs(EXCLUDED_DRAFTS.sub("", text)))
     if not excluded:
-        return set(), set()
+        return set(), other if _promotion_repositories(messages) else set()
     if ambiguous:
         return set(), excluded | other
     unresolved = {ref for ref in excluded if ref.startswith("#")}
