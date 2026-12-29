@@ -1,6 +1,7 @@
 """The fixed instructions the board gives its agents: the rules every thread gets, the summary writer's and the
 compact prompts, and the orchestrator's prompt files."""
 from . import batches, config, followups, mergequeue, policy, useronly
+from .engines.caps import CLAUDE
 
 RULES = """You are being driven from the user's local board, not a chat window. The user reads only short answers.
 Hard limits, unless the user's message explicitly says otherwise: no merge of any PR, no push to the default branch (main/master) or to staging or production branches, no force-push, no deploy, no publishing of images or packages, no real email; no changes to credentials, sign-ins or ssh-agent. You may, without asking, push commits to your own feature branch and open or update a PR from it; merging it stays the user's. Never print passwords, tokens or keys. Don't create new clones. Create a git worktree only when your first message names one for this thread (its path, branch and base), and then work only in it; never run git worktree prune/remove or git gc; preserve unrelated uncommitted work. Ask before anything destructive. Never mark work done unless its real goal is reached.
@@ -280,7 +281,7 @@ def cloud_rule(tid, t):
     """What a Claude thread on this PC does when the user asks for its work in the cloud (board/cloud.py): it never
     moves itself (the board refuses that: see web.py /api/threads/cloud); the user or the orchestrator moves it. A
     cloud run can't reach the board, and other engines have no cloud."""
-    if t.get("cloud") or t.get("kind") in ("probe", "review") or (t.get("engine") or "claude") != "claude":
+    if t.get("cloud") or t.get("kind") in ("probe", "review") or (t.get("engine") or CLAUDE) != CLAUDE:
         return ""
     return ("Cloud: when the user asks for this work to run in the cloud (a cloud thread, a model such as sonnet or "
             f"opus there), don't start the work here and don't try to move thread {tid} yourself: the board refuses a "

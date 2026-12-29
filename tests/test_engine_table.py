@@ -24,7 +24,7 @@ from board.engines.base import RunContext
 LITERALS = re.compile(r"""["'](claude|codex|pi|antigravity|agy)["']""")
 OUTSIDE = (*(f"board/runners/{n}.py" for n in ("steer_runner", "codex_runner", "cloud_runner", "codex_cloud_runner", "antigravity_cloud_runner")),
            *(f"board/gates/{n}.py" for n in ("pi_gate", "policy_hook", "perm_mcp")))
-MAX_LITERALS = 153
+MAX_LITERALS = 122
 
 
 class Table(unittest.TestCase):
