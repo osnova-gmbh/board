@@ -2809,7 +2809,7 @@ def _http(seg: str, pol: dict[str, Any], cwd: str = "", here: str = "") -> list[
         # A send may mix URLs and bare destinations (user@host too). File and payload arguments can look like host
         # names: an option's own value is not a destination.
         for n, (prev, word) in enumerate(pairwise(words), start=1):
-            if n in values or HTTP_PAYLOAD.fullmatch(prev) or word.startswith("-"):
+            if n in values or HTTP_PAYLOAD.fullmatch(prev) or (word.startswith("-") and not word.startswith("--url=")):
                 continue
             if host := BARE_HTTP_HOST.match(USERINFO.sub(r"\1", word)):
                 hosts.append(host.group(1).strip("[]").lower())
