@@ -567,10 +567,12 @@ def _remove(p: pathlib.Path, size: int) -> int:
 
 def _writable_again(func: Any, path: str, _exc: Any) -> None:
     """A read-only file (git marks its objects so; Windows then refuses to delete them) is made writable and removed;
-    anything else that can't go is left."""
+    anything else that can't go is left. shutil also reports failed opens, scans and stats here (their callables take
+    more than a path), so only removals are retried; an unreadable folder is made accessible and left for the caller."""
     try:
         os.chmod(path, 0o700)
-        func(path)
+        if func in (os.unlink, os.remove, os.rmdir):
+            func(path)
     except OSError:
         pass
 
