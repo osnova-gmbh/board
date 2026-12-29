@@ -92,7 +92,8 @@ class ReviewExhaustion(DecisionAdmission):
         return [t for t in state["threads"].values() if t.get("reviewOf") == "T5"]
 
     def handed_off(self):
-        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit")))
+        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit"))
+                           and not s["threads"]["T5"].get("deciding"))
         thread = state["threads"]["T5"]
         self.assertIn("/api/threads/review-limit", thread["handoff"]["item"])
         self.assertEqual(thread["reviewLimit"]["emptyKey"], f"{self.review_kind}:{self.head}")
@@ -103,7 +104,7 @@ class ReviewExhaustion(DecisionAdmission):
         # Persisting the handoff precedes the asynchronous decision worker releasing its admission slot.
         self.until(lambda: json.loads(self.request("/api/state")[1]),
                    lambda s: bool(s["threads"]["T5"].get("redecidable")))
-        return state
+        return self.snapshot()
 
     def decide(self):
         return self.command(op="decide", thread="T5", message=self.work_id)["decision"]
