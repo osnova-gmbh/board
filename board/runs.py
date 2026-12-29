@@ -164,6 +164,8 @@ def launch(tid, msg, args, cwd, prompt=None):
                 t.pop("parked", None)            # it runs again: no longer waiting (a woken thread's push turn
                                                  # keeps it: its parked message waits for that push)
             msg.pop("providerAt", None)
+            for key in ("answer", "answeredAt"):
+                msg.pop(key, None)               # a failed or retried try's text is no answer of this run (store's restart check)
             msg.update(state="running", startedAt=store.now(), live="",
                        answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
             if not msg.get("review"):
@@ -879,6 +881,8 @@ def _start_run(tid, msg):
                 # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
                 t["planned"] = True
             grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
+            for key in ("answer", "answeredAt"):
+                msg.pop(key, None)               # a failed or retried try's text is no answer of this run (store's restart check)
             msg.update(state="running", startedAt=store.now(), live="",
                        answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
             if not msg.get("review"):

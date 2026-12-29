@@ -829,9 +829,10 @@ else:
     """)
 
 
-def _restart_with_receipt(data: Path, *, completed: bool) -> None:
+def _restart_with_receipt(data: Path, *, completed: bool, expired: bool = True) -> None:
     _run_board(data, """
         completed = os.environ["TEST_COMPLETED"] == "1"
+        expired = os.environ["TEST_EXPIRED"] == "1"
         tid = "T27"
         store.state["threads"][tid] = dict(id=tid, title=tid, cloud=True, engine="codex", cloudProvider="codex",
             runId="run", run="running", pid=os.getpid(), status="working", driver="board", cwd=str(config.DATA))
@@ -841,12 +842,12 @@ def _restart_with_receipt(data: Path, *, completed: bool) -> None:
         if completed:
             cloudturns.receipt(path, turn="turn")
             cloudturns.completed(path)
-        else:
+        elif expired:
             import sqlite3
             with sqlite3.connect(config.DATA / "board.db") as db:
                 db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
         store.flush()
-    """, extra_env={"TEST_COMPLETED": str(int(completed))})
+    """, extra_env={"TEST_COMPLETED": str(int(completed)), "TEST_EXPIRED": str(int(expired))})
 
 
 def test_expired_launch_without_session_needs_no_reader(tmp_path: Path) -> None:
@@ -857,6 +858,20 @@ def test_expired_launch_without_session_needs_no_reader(tmp_path: Path) -> None:
         assert not cloudturns.has_guard("T27")
         assert cloudturns.seen(cloudturns.guard("T27"), "original")
         assert not store.state["threads"]["T27"].get("cutOff")
+    """)
+
+
+def test_unexpired_launch_without_session_stays_guarded(tmp_path: Path) -> None:
+    # A launch still within its window can yet get its session: the watchdog keeps its guard and its message.
+    _restart_with_receipt(tmp_path, completed=False, expired=False)
+    _run_board(tmp_path, """
+        from board import watchdog
+        for _ in range(2):
+            watchdog.check_cloud_observe(exe="")
+            assert cloudturns.has_guard("T27")
+            assert not cloudturns.seen(cloudturns.guard("T27"), "original")
+        msg = next(m for m in store.state["messages"] if m["thread"] == "T27")
+        assert msg["answer"] == store.CUT_OFF_ANSWER and store.state["threads"]["T27"]["cutOff"] == "original"
     """)
 
 
@@ -928,3 +943,81 @@ print(json.dumps({"session": "remote", "history": [
             assert threads.change_engine("T27", "claude", "")
         assert t["cloudProvider"] == "codex"
     """)
+
+
+def test_refused_move_off_the_cloud_leaves_thread_and_messages_unchanged(tmp_path: Path) -> None:
+    _run_board(tmp_path, """
+        import copy
+        from board import threads
+        for tid, provider, target in (("C", "codex", "claude"), ("A", "claude", "codex")):
+            store.state["threads"][tid] = dict(id=tid, title=tid, engine=provider, cloud=True, cloudProvider=provider,
+                cloudSid="previous", cloudPick="claude-opus-5-5", cloudNamed=True, run="idle", status="need",
+                driver="board", cwd=str(config.DATA))
+            store.state["messages"] += [
+                dict(id=tid + "-next", thread=tid, state="queued", text="next", at=store.now(),
+                     remoteWait=1.0, blockingTurn="old", alerted=True),
+                # an earlier request still waits for its remote turn: the move off the cloud is refused
+                dict(id=tid + "-earlier", thread=tid, state="stopped", text="earlier", at=store.now(), remoteWait=1.0)]
+            view = lambda: copy.deepcopy((store.state["threads"][tid],
+                                          [m for m in store.state["messages"] if m["thread"] == tid]))
+            before = view()
+            with store.lock:
+                why = threads.change_engine(tid, target, "")
+            assert why == "waiting for remote turn", why
+            assert view() == before, (view(), before)
+    """)
+
+
+def test_local_choice_naming_another_engine_starts_a_fresh_conversation(tmp_path: Path) -> None:
+    # The cloud session runs on Claude while the stored local choice still names Codex: choosing Claude keeps the
+    # cloud session and never resumes the older local Claude conversation.
+    _run_board(tmp_path, """
+        from board import threads
+        store.state["threads"]["T"] = t = dict(id="T", title="T", engine="codex", cloud=True, cloudProvider="claude",
+            cloudSid="remote", ccid="older-local", run="idle", status="need", driver="board", cwd=str(config.DATA))
+        with store.lock:
+            assert threads.change_engine("T", "claude", "") == ""
+        assert (t["engine"], t["cloudSid"]) == ("claude", "remote"), t
+        assert "ccid" not in t, t
+        t["ccid"] = "current"
+        with store.lock:
+            assert threads.change_engine("T", "claude", "") == ""      # nothing moves: the conversation stays
+        assert t["ccid"] == "current"
+    """)
+
+
+def test_retried_run_does_not_report_its_earlier_failure_after_restart(tmp_path: Path) -> None:
+    script = tmp_path / "slow.py"
+    script.write_text("import sys, time\n"
+                      "if '--version' in sys.argv:\n    print('2.1.999 (Claude Code)')\n    raise SystemExit\n"
+                      "time.sleep(120)\n", encoding="utf-8")
+    exe = make_python_cli(tmp_path / "bin", script, name="claude")
+    pid_file = tmp_path / "run.pid"
+    _run_board(tmp_path, f"""
+        store.state["threads"]["T"] = t = dict(id="T", title="T", engine="claude", run="idle", status="need",
+                                               driver="board", cwd=str(config.DATA))
+        m = dict(id="m", thread="T", state="failed", text="work", at=store.now(),
+                 answer="the earlier try failed", answeredAt=store.now())
+        store.state["messages"].append(m)
+        runs.start_run("T", m)
+        assert t.get("run") == "running" and m["state"] == "running", (t, m)
+        assert "answer" not in m and "answeredAt" not in m, m
+        with store.lock:
+            store.flush()
+        open({str(pid_file)!r}, "w").write(str(t["pid"]))
+        os._exit(0)                                # the board goes away while the run works
+    """, extra_env={"BOARD_CLAUDE": exe})
+    import signal
+    pid = int(pid_file.read_text())
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    _run_board(tmp_path, """
+        m = next(m for m in store.state["messages"] if m["id"] == "m")
+        assert (m["state"], m["answer"]) == ("stopped", store.CUT_OFF_ANSWER), m
+        assert store.state["threads"]["T"]["cutOff"] == "m"
+    """, extra_env={"BOARD_CLAUDE": exe})

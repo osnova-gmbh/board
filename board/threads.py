@@ -71,7 +71,10 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
     from . import cloud, continuity
     was_cloud, old_engine = bool(t.get("cloud")), continuity.engine_of(t)
     switching = old_engine != engine
-    if not switching and t.get("engine") == engine and (t.get("model") or "") == model:
+    # The stored local choice can name another engine than the one the thread runs on (a cloud thread's provider):
+    # the decision is engine_of's, and a local choice that moves still never resumes that engine's older conversation.
+    local_moved = str(t.get("engine") or engines.CLAUDE) != engine
+    if not switching and not local_moved and (t.get("model") or "") == model:
         return ""
     if switching:
         queued = [m for m in store.state["messages"] if m.get("thread") == tid
@@ -80,15 +83,20 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
             why = _cloud_switch_blocked(tid, t, queued)
             if why:
                 return why
-        continuity.keep_named(t)
-        model = model or (continuity.model_for(engine, t) if engine == engines.CLAUDE else "")
+        named = continuity.named_claude(t)           # read while the cloud keys still hold the pick; kept below
+        if not model and engine == engines.CLAUDE:
+            model = named if named is not None else continuity.model_for(engine, t)
         if was_cloud:
-            for m in queued:
-                for key in ("remoteWait", "blockingTurn", "alerted"):
-                    m.pop(key, None)
+            # a stale wait would make set_cloud refuse: lifted for it, and put back when it refuses anyway, so a
+            # refusal leaves the thread and its messages as they were
+            waits = [(m, {k: m.pop(k) for k in ("remoteWait", "blockingTurn", "alerted") if k in m}) for m in queued]
             why = cloud.set_cloud(tid, False)
             if why:
+                for m, kept in waits:
+                    m.update(kept)
                 return why
+        continuity.hold_named(t, named)
+    if switching or local_moved:
         sid_field = ENGINE_SID.get(engine) or engines.caps_of(engine).sid_field
         if sid_field:
             t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
