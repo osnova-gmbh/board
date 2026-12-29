@@ -2982,7 +2982,7 @@ ${statsHtml(d.metrics)}
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
 ${note}${d.scorecard?"</details>":""}
-<div id="dash-cy" class="cy-wrap" aria-live="polite">${cycleHtml(cyData,q.cycStage||"endToEnd")+quotaHtml(qtData)}</div>`; }
+<div id="dash-cy" class="cy-wrap" aria-live="polite"></div>`; }
   // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
   // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
   const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],
@@ -3056,7 +3056,7 @@ ${note}${d.scorecard?"</details>":""}
         setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
       }
       const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
-      box.innerHTML=dashHtml(j,dashQ);
+      box.innerHTML=dashHtml(j,dashQ); cyRender();
       if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
       if(dashQ.open.runs||!j.scorecard) cmpLoad();
       cyLoad(); }
