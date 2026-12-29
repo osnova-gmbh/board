@@ -60,7 +60,9 @@ def by_engine(measurements, engine_names: tuple[str, ...], folder: Path, query: 
     seen = {s["engine"] for g in whole["groups"] for s in g["strata"]}
     names = list(dict.fromkeys([*(wanted or engine_names), *sorted(seen if not wanted else seen & set(wanted)),
                                *([] if wanted else ["unreported"])]))
-    engines_out, sums, threads = [], {}, 0
+    engines_out: list[dict] = []
+    sums: dict[tuple, list[float]] = {}
+    threads = 0
     for name in names:
         part = measurements.cycle_times(folder, {**query, "engine": [name]}, database=database)
         cells = [_cell(g) for g in part["groups"] if g["burn"]["starts"] or g["episodes"]]
