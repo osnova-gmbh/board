@@ -12,15 +12,31 @@ GB_PER_WORKER = 4          # one pytest worker for every 4 GB of RAM
 MAX_DEFAULT_WORKERS = 6    # the old fixed default stays the upper end on a large machine
 
 
-def _linux() -> tuple[int, int] | None:
-    try:
-        with open("/proc/meminfo", encoding="ascii") as f:
-            info = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in f if line.split()[1:2]}
-    except (OSError, ValueError, IndexError):
-        return None
+def parse_meminfo(text: str) -> tuple[int, int] | None:
+    """(total, available) bytes from the text of /proc/meminfo. MemAvailable, else MemFree. A line that isn't
+    "Name: number [kB]" is skipped; it must not throw away the lines that are fine."""
+    info: dict[str, int] = {}
+    for line in text.splitlines():
+        name, sep, rest = line.partition(":")
+        parts = rest.split()
+        if not sep or not parts:
+            continue
+        try:
+            value = int(parts[0])
+        except ValueError:
+            continue
+        info[name.strip()] = value * 1024 if parts[1:2] == ["kB"] else value
     total = info.get("MemTotal")
     free = info.get("MemAvailable", info.get("MemFree"))
     return (total, free) if total and free is not None else None
+
+
+def _linux() -> tuple[int, int] | None:
+    try:
+        with open("/proc/meminfo", encoding="ascii", errors="replace") as f:
+            return parse_meminfo(f.read())
+    except OSError:
+        return None
 
 
 def _windows() -> tuple[int, int] | None:
