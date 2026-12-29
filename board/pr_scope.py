@@ -1,0 +1,184 @@
+"""Separate PR status subjects from delivery using the assignment and PR provenance."""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+
+from . import assessments, ghcalls, ownbranches, policy, store, textrules
+
+READ_ONLY = re.compile(r"(?i)\bread[ -]only\b")
+REPORT_TASK = re.compile(r"(?i)\b(?:prep|report|check|status|audit|assessment|review|verify|inspect|compare)\b")
+SHORT_REF = re.compile(r"(?<![\w/.-])([\w.-]+)#(\d+)\b")
+BARE_REF = re.compile(r"(?<![\w/])#(\d+)\b")
+CLOSING = re.compile(r"(?i)^\s*(?:DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|OPTION)\s*:")
+EXECUTION = re.compile(r"(?i)\b(?:pytest|unittest|playwright|ran|run|executed|tested|skipped|live|e2e|end-to-end|server|browser|integration|queue)\b")
+READ_ERROR = re.compile(r"(?i)\b(?:HTTP\s*[45]\d\d|fatal:|permission denied|not found|could not|command failed|failed with|exit\s+[1-9])\b")
+_lock = threading.Lock()
+_repos: dict[str, str] = {}
+_evidence: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def report_assignment(tid: str) -> list[str]:
+    """Only a trusted read-only assignment can make its named PRs report subjects.
+
+    Mode, title, labels and the reply cannot confer scope. Later operational or
+    ambiguous instructions revoke it; automatic retries cannot change the task.
+    """
+    messages = assessments._assignment_messages(tid)
+    if not messages or not assessments._assignment_author(messages[0]):
+        return []
+    tasks: list[str] = []
+    for msg in messages:
+        if not assessments._assignment_author(msg):
+            continue
+        raw = textrules._strip_quoted_blocks(str(msg.get("text") or ""))
+        text = assessments._assignment_text(raw)
+        if tasks and re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", text):
+            continue
+        positive = assessments._positive_clauses(raw)
+        if (assessments.ACTION.search(positive) or assessments.REQUIRED_TRIAL.search(positive)
+                or not REPORT_TASK.search(text) or (not tasks and not READ_ONLY.search(text))):
+            return []
+        # Inline PR identifiers are values, while inline instructions can still
+        # veto read-only scope. Quoted scope labels cannot establish the contract.
+        tasks.append(raw)
+    return tasks
+
+
+@dataclass
+class Scope:
+    repo: str = ""
+    known: dict[str, set[str]] = field(default_factory=dict)
+    references: set[str] = field(default_factory=set)
+
+    def key(self, repo: str, number: str) -> str:
+        target = repo.lower()
+        if not target:
+            choices = self.known.get(number, set())
+            if choices:
+                target = next(iter(choices)) if len(choices) == 1 else ""
+            else:
+                target = self.repo
+        return f"{target}#{number}" if target else ""
+
+    def is_reference(self, repo: str, number: str) -> bool:
+        return self.key(repo, number) in self.references
+
+    def delivery_text(self, text: str) -> str:
+        """Omit only status clauses about proven subjects from check inputs.
+
+        The stored answer stays intact. Closing fields, execution admissions and
+        change claims stay visible even when they share a clause with a subject.
+        """
+        from . import reviewgate
+        if not self.references:
+            return text
+        kept = []
+        for clause in re.split(r"(?<=[.!?])\s+|\n", text or ""):
+            refs = reviewgate._find_pr_refs(clause)
+            refs += [("", n) for n in BARE_REF.findall(clause)]
+            if (refs and all(self.is_reference(repo, num) for repo, num in refs)
+                    and not CLOSING.search(clause) and not EXECUTION.search(clause)
+                    and not READ_ERROR.search(clause) and not assessments.CHANGED.search(clause)
+                    and not assessments.ACTION.search(clause) and not assessments.DELIVERY_WORDS.search(clause)
+                    and not assessments.MISSING.search(clause) and not assessments.MISSING_EVIDENCE.search(clause)):
+                continue
+            kept.append(clause)
+        return "\n".join(kept)
+
+
+def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scope:
+    """Read PR identity outside store.lock; unknown or owned PRs remain delivery.
+
+    A verified binding and owned branch override a read-only task. A PR mention
+    saved without verification is not ownership evidence. Repository-qualified
+    identities remain distinct, including equal PR numbers in different repos.
+    """
+    from . import reviewgate
+    scope = Scope()
+    tasks = report_assignment(tid)
+    if not tasks:
+        return scope
+    cwd = str(thread.get("cwd") or "")
+    if cached:
+        with _lock:
+            scope.repo = _repos.get(cwd, "")
+    else:
+        scope.repo = policy.repo_identity(cwd)
+        with _lock:
+            _repos[cwd] = scope.repo
+    _, answers = reviewgate.thread_texts(tid)
+    texts = [*tasks, *answers, extra]
+    pairs = [pair for text in texts for pair in reviewgate._find_pr_refs(text)]
+    bound = thread.get("pr")
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        repo, num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
+        repo = str(bound.get("repo") or repo)
+        num = str(bound.get("number") or bound.get("pr") or num)
+        if repo and num.isdigit():
+            pairs.append((repo, num))
+    for repo, num in pairs:
+        if repo:
+            scope.known.setdefault(num, set()).add(repo.lower())
+    reported = {scope.key(repo, num) for text in [*answers, extra] for repo, num in reviewgate._find_pr_refs(text)}
+    reported.update(scope.key("", num) for text in [*answers, extra] for num in BARE_REF.findall(text))
+    subjects: set[str] = set()
+    for text in tasks:
+        subjects.update(scope.key(repo, num) for repo, num in reviewgate._find_pr_refs(text))
+        subjects.update(scope.key("", num) for num in BARE_REF.findall(text))
+        for short, num in SHORT_REF.findall(text):
+            choices = {repo for repo in scope.known.get(num, set()) if repo.rsplit("/", 1)[-1] == short.lower()}
+            if len(choices) == 1:
+                subjects.add(f"{next(iter(choices))}#{num}")
+    subjects.discard("")
+    owned_refs = set()
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        owned_refs.add(scope.key(str(bound.get("repo") or ""), str(bound.get("number") or bound.get("pr") or "")))
+    with store.lock:
+        for other_tid, other in store.state["threads"].items():
+            foreign = other.get("pr")
+            if other_tid != tid and isinstance(foreign, dict) and foreign.get("verified") is True:
+                subjects.add(scope.key(str(foreign.get("repo") or ""), str(foreign.get("number") or foreign.get("pr") or "")))
+        watched = (store.state.get("ciWatch") or {}).get("open") or {}
+        if isinstance(watched, dict):
+            owned_refs.update(str(ref).lower() for ref, entry in watched.items() if isinstance(entry, dict)
+                              and (entry.get("thread") == tid or entry.get("owner") == tid))
+    owned_branches = ownbranches.of(tid)
+    for ref in sorted((subjects & reported) - owned_refs - {""}):
+        repo, num = ref.rsplit("#", 1)
+        if cached:
+            with _lock:
+                until, saved = _evidence.get((cwd, ref), (0, {}))
+            info = saved if until > time.monotonic() else None
+        else:
+            info = ghcalls.json_call("pr-scope", ["pr", "view", num, "-R", repo, "--json",
+                                    "number,url,headRefName,headRepository,isCrossRepository"],
+                                    cwd=cwd or None, timeout=30, ttl=30)
+            with _lock:
+                if len(_evidence) > 500:
+                    _evidence.clear()
+                    _repos.clear()
+                _evidence[(cwd, ref)] = (time.monotonic() + 30, info if isinstance(info, dict) else {})
+        if not isinstance(info, dict):
+            continue
+        head_repo = info.get("headRepository")
+        branch = str(info.get("headRefName") or "")
+        if (info.get("number") != int(num) or str(info.get("url") or "").lower() != f"https://github.com/{repo}/pull/{num}"
+                or info.get("isCrossRepository") is not False or not isinstance(head_repo, dict)
+                or str(head_repo.get("nameWithOwner") or "").lower() != repo or not branch):
+            continue
+        if branch in owned_branches or (repo == scope.repo and branch == str(thread.get("branch") or "").removeprefix("refs/heads/")):
+            continue
+        scope.references.add(ref)
+    return scope
+
+
+def delivery_texts(tid: str, answer: str, note: str = "") -> tuple[str, str]:
+    # Text predicates also run under store.lock (notably late summaries). They
+    # may use recent measured evidence but must never spawn git or contact GitHub.
+    with store.lock:
+        thread = dict(store.state["threads"].get(tid) or {})
+    scope = of(tid, thread, answer + "\n" + note, cached=True)
+    return scope.delivery_text(answer), scope.delivery_text(note)

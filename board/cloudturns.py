@@ -17,7 +17,7 @@ from typing import Any, TypeGuard
 from . import config, db as board_db
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
-NO_SESSION = "Cloud launch interrupted: no session ID received. Waiting for the observation window to expire."
+NO_SESSION = "Cloud launch interrupted: no session ID received. Submission remains blocked pending verified recovery."
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
         "Submission is blocked until a supported observer verifies a matching remote result.")
 
@@ -659,8 +659,10 @@ def request_info(tid: str) -> dict[str, Any]:
             record = legacy_receipt(tid, t)
             if record:
                 out.update(available=True, version=version)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
         out.update(available=True, error="guard contents cannot be safely inspected")
+        out["retryable"] = isinstance(exc, OSError) and any(
+            text in str(exc).lower() for text in ("database is locked", "database table is locked", "database is busy"))
         return out
     out["damaged"] = damaged
     if not record or record.get("thread") != tid or record.get("provider") != "codex" or not record.get("run"):
