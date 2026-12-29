@@ -88,10 +88,18 @@ class FindingAgy(unittest.TestCase):
             self.assertIn("isn't available", why)
             with self.assertRaises(RuntimeError):
                 antigravity.args("T1", thread(), "r1")
+        absent = str(TMP / "no-such-agy.exe")
+        with mock.patch.dict(os.environ, {"BOARD_AGY": absent}):
+            self.assertIn("not found", agents.engine_missing("antigravity"))
+            eng, _, why = agents.pick_engine("antigravity")
+            self.assertEqual(eng, "")
+            self.assertIn("isn't available", why)
 
     def test_it_is_a_fourth_engine_with_its_own_model(self):
         self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
-        with mock.patch.object(config, "agy_command", return_value=str(TMP / "agy.exe")):
+        fake_agy = TMP / "agy.exe"
+        fake_agy.write_bytes(b"")
+        with mock.patch.object(config, "agy_command", return_value=str(fake_agy)):
             self.assertEqual(agents.pick_engine("Antigravity", "gemini-4-hydrogen-high"),
                              ("antigravity", "gemini-4-hydrogen-high", ""))
             self.assertEqual(agents.pick_engine("antigravity"), ("antigravity", "", ""))     # agy's own default

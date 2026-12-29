@@ -61,10 +61,13 @@ class ReviewDelivery(PolicyDecisionBoard):
         self.addCleanup(self.stop_and_verify, "T5")
         self.until(lambda: self.records(self.calls), lambda rows: any(row["kind"] == "run" for row in rows))
         # The verdict block must close the reply: closing fields come first, then the final VERDICT block.
-        self.release.write_text(
+        # Publish atomically so the polling fake provider never reads an empty file mid-write on Windows.
+        tmp = self.release.with_suffix(".tmp")
+        tmp.write_text(
             f"DONE: independent review finished\nLEFT: nothing\nNEEDS YOU: {needs}\nGOAL REACHED: yes\nCHECKPOINT: none\n" + verdict,
             encoding="utf-8",
         )
+        tmp.replace(self.release)
         state = self.until(self.snapshot, lambda s: bool(s["threads"][tid].get("reviewDone")))
         return tid, state
 
@@ -103,6 +106,8 @@ class ReviewDelivery(PolicyDecisionBoard):
         calls = self.until(lambda: self.records(self.calls), lambda rows: sum(r["kind"] == "run" for r in rows) == 2)
         self.assertEqual(sum(r["kind"] == "run" for r in calls), 2)
         self.assertEqual(state["threads"][tid]["status"], "done")
+        self.assertEqual(state["threads"][tid]["engine"], "claude")
+        self.assertNotIn("engineTries", state["threads"][tid])
 
     def test_actual_review_splits_production_from_the_local_fix(self):
         tid, _ = self.finish_review(

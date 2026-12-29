@@ -4,6 +4,7 @@ flag, the board's rules go with each message."""
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -220,6 +221,8 @@ class Antigravity:
         agy = config.agy_command()
         if not agy:
             return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
+        if not (pathlib.Path(agy).is_file() or shutil.which(agy)):
+            return f"agy (the Antigravity CLI) was not found on this PC ({agy})"
         return config.refused_exe(agy)
 
     def _run_ask(

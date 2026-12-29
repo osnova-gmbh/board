@@ -587,6 +587,10 @@ def mcp_serve():
             record(c, "mcp-call", json.dumps(inp)[:2000], action=inp.get("action"), pid=os.getpid())
             if c.get("mcp_hang") == inp.get("action"):
                 continue                                   # the call is kept and never answered
+            if wait_file := c.get("mcp_wait_file"):
+                deadline = time.monotonic() + 60
+                while not pathlib.Path(wait_file).exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
             time.sleep(float(c.get("mcp_slow") or 0))
             status, answer, lines = trigger_answer(c, inp, direct=True)
             result = {"content": [{"type": "text", "text": json.dumps(

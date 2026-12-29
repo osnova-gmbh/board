@@ -231,21 +231,54 @@ def test_a_new_session_whose_answer_was_lost_is_not_made_a_second_time(stage):
 
 
 def test_a_call_under_way_is_still_answered_when_the_board_goes(stage):
-    stage.control(mcp_slow=3)
+    release = stage.dir / "release-create"
+    stage.control(mcp_wait_file=str(release))
     helper = stage.helper()
     got: list[str] = []
-    caller = threading.Thread(target=lambda: got.append(
-        cloud_helper.call(stage.file, {"action": "create", "body": {"name": "n"}}, 60, stage.claude)))
+    errors: list[BaseException] = []
+
+    def run_create():
+        try:
+            got.append(cloud_helper.call(stage.file, {"action": "create", "body": {"name": "n"}}, 60, stage.claude))
+        except BaseException as exc:
+            errors.append(exc)
+
+    caller = threading.Thread(target=run_create)
     caller.start()
     wait_for(lambda: stage.records("mcp-call"), 20, "the create is with the server")
     helper.stdin.close()                                     # the board is gone
-    time.sleep(0.5)
+    wait_for(lambda: (cloud_helper.ping(stage.file) or {}).get("closing"), 20, "the helper stopped taking new calls")
     with pytest.raises(cloud_helper.Unavailable):            # nothing new is taken, so a run makes it the old way
         cloud_helper.call(stage.file, {"action": "list_runs", "trigger_id": "trig_abc"}, 10, stage.claude)
+    release.write_text("go", encoding="utf-8")
     caller.join(30)
+    assert not caller.is_alive(), "in-flight create call did not finish"
+    assert not errors, errors
     assert len(got) == 1 and json.loads(got[0].split("\n", 1)[1])["trigger"]["id"].startswith("trig_")
     assert helper.wait(timeout=20) == 0
     assert [r["action"] for r in stage.records("mcp-call")] == ["create"]   # made once, answered once
+
+
+def test_a_draining_helper_waits_for_the_caller_to_read_its_answer_before_exiting(stage):
+    release = stage.dir / "release-drain"
+    stage.control(mcp_wait_file=str(release))
+    helper = stage.helper()
+    info = json.loads(pathlib.Path(stage.file).read_text(encoding="utf-8"))
+    with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=5) as sock:
+        cloud_helper.write_frame(sock, {"key": info["key"], "op": "call",
+                                        "input": {"action": "create", "body": {"name": "n"}}})
+        wait_for(lambda: stage.records("mcp-call"), 20, "the create reached mcp-serve")
+        helper.stdin.close()
+        wait_for(lambda: (cloud_helper.ping(stage.file) or {}).get("closing"), 20, "the helper entered drain")
+        release.write_text("go", encoding="utf-8")
+        wait_for(lambda: (stage.dir / "fake" / "triggers.txt").exists(), 20, "mcp-serve finished creating the trigger")
+        # Pause briefly before reading so a helper that exits immediately after write_frame would reset the socket.
+        time.sleep(0.3)
+        assert helper.poll() is None, "helper exited before the caller read its answer and closed the socket"
+        sock.settimeout(20)
+        answer = cloud_helper.read_frame(sock)
+    assert answer.get("ok") and json.loads(answer["body"].split("\n", 1)[1])["trigger"]["id"].startswith("trig_")
+    assert helper.wait(timeout=20) == 0
 
 
 def test_a_read_the_helper_lost_is_made_the_old_way_and_the_run_goes_on(stage):

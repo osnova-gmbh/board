@@ -439,11 +439,18 @@ def handle(sock, key, tool, acct, gate):
             answer = {"ok": True, **acct.state()}
         elif request.get("op") == "ping":
             answer = {"ok": True, "pid": os.getpid(), "server": tool.pid(), "calls": tool.calls, "starts": tool.starts,
-                      "tool": tool.has_tool}
+                      "tool": tool.has_tool, "closing": gate.closing}
         else:
             answer = {"ok": False, "sent": False, "why": "a request this helper does not know"}
         sock.settimeout(CONNECT_TIMEOUT)
         write_frame(sock, answer)
+        try:
+            sock.shutdown(socket.SHUT_WR)
+            sock.settimeout(CONNECT_TIMEOUT)
+            while sock.recv(1024):
+                pass
+        except OSError:
+            pass
     except (OSError, ValueError):
         pass
     finally:
@@ -485,6 +492,10 @@ def main():
         except (OSError, ValueError, AttributeError):
             pass
         gate.close(DRAIN)
+        try:
+            server.close()
+        except OSError:
+            pass
         tool.end()
         try:
             with open(path, encoding="utf-8") as f:
