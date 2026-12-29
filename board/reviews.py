@@ -684,8 +684,11 @@ def route_empty_review(tid: str, t: Thread, msg: Message, kind: str, seen: dict[
     if t.get("run") == "running" or any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
                                         for m in store.state["messages"]):
         return False
-    if any(p.get("thread") == tid and p.get("state") == "waiting" for p in store.state.get("permissions", [])):
+    if t.get("heldAsk") or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
+                               for p in store.state.get("permissions", [])):
         return False
+    if isinstance(t.get("limit"), dict) and t["limit"].get("rest") == "stuck":
+        t.pop("limit", None)       # the review decision supersedes this automatic no-progress wake-up
     routed = t.setdefault("reviewEmptyRouted", {})
     if key not in routed:
         from . import limits

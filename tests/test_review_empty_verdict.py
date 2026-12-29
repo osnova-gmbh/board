@@ -318,15 +318,17 @@ class SpawnGuards(unittest.TestCase):
         t["reviewEmpty"] = {reviewgate.empty_key("quality", seen): reviewgate.EMPTY_MAX}
         msg = dict(id="request", thread="T1", state="answered", review="quality", at=store.now(), text="review")
         store.state["messages"].append(msg)
-        for protected in ("hold", "question", "card", "revision"):
+        for protected in ("hold", "question", "card", "card-deciding", "held-ask", "revision"):
             with self.subTest(protected=protected):
                 t.update(needs="", options=[])
                 if protected == "hold":
                     t["hold"] = {"by": "user", "why": "keep it held"}
                 elif protected == "question":
                     t.update(needs="Deploy to production?", lastDecision={"kind": "ask-user", "at": store.now()})
-                elif protected == "card":
-                    store.state["permissions"].append({"thread": "T1", "state": "waiting"})
+                elif protected in ("card", "card-deciding"):
+                    store.state["permissions"].append({"thread": "T1", "state": "deciding" if protected == "card-deciding" else "waiting"})
+                elif protected == "held-ask":
+                    t["heldAsk"] = {"text": "Deploy to production?", "classes": ["production"]}
                 else:
                     t["decisionRevision"] = 1
                 before = json.dumps(t, sort_keys=True)
@@ -335,6 +337,7 @@ class SpawnGuards(unittest.TestCase):
                 self.assertEqual(json.dumps(t, sort_keys=True), before)
                 t.pop("hold", None)
                 t.pop("lastDecision", None)
+                t.pop("heldAsk", None)
                 store.state["permissions"].clear()
 
     def test_normal_reevaluation_uses_the_report_behind_an_exhausted_request(self):

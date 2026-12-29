@@ -587,6 +587,22 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         info: dict[str, Any] = {}
         d: Decision
         source, fix = "engine", False
+        # Exhausted reviews need a decision, not another no-progress review or pause. This handoff starts no work
+        # and spends nothing on the decision engine. Current-head and user-intervention checks still apply.
+        with store.lock:
+            exhausted = list(dict.fromkeys(key.partition(":")[0] for key in t.get("reviewEmpty") or {}
+                                           if reviewgate.empty_count(t, key) >= reviewgate.EMPTY_MAX))
+        if exhausted and not must:
+            seen = reviewgate.snapshot(tid, t)
+            routed = False
+            with store.lock:
+                if current_turn(tid, t, msg, revision):
+                    for kind in exhausted:
+                        routed = reviews.route_empty_review(tid, t, msg, kind, seen, revision) or routed
+            if routed:
+                store.save_and_push()
+                limits.flush_rest_events()
+                return "handoff"
         if hit:
             # a brake is nobody's question: the thread rests, the orchestrator's row hears about it, and the board
             # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"

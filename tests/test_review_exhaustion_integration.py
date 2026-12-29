@@ -35,6 +35,7 @@ class ReviewExhaustion(DecisionAdmission):
 
     def prepare_seed(self, seed):
         super().prepare_seed(seed)
+        self.work_id = "previous-answer"
         self.repo = self.data / "work"
         self.repo.mkdir()
         self.git(self.repo, "init", "-b", "main")
@@ -60,6 +61,18 @@ class ReviewExhaustion(DecisionAdmission):
                                      "text": "Independent quality review", "by_orch": True,
                                      "at": seed["messages"][0]["at"], "answeredAt": seed["messages"][0]["answeredAt"],
                                      "answer": "No quality review started: 3 reviews of this work ended without a verdict."})
+        if "no_progress" in self._testMethodName:
+            for n in (1, 2):
+                self.work_id = f"evidence-{n}"
+                seed["messages"].append({**seed["messages"][0], "id": self.work_id, "by_orch": True,
+                                         "principal": "decision-engine", "text": "Confirm the completed evidence."})
+            stamp = seed["messages"][0]["at"]
+            reason = "no progress: the same DONE twice in a row"
+            seed["threads"]["T5"].update(
+                limit={"rest": "stuck", "what": "decision", "msg": self.work_id, "until": stamp,
+                       "decisionRevision": 0, "why": reason},
+                parked={"on": "board", "why": reason, "at": stamp},
+                lastDecision={"kind": "park", "words": "rests", "rest": "stuck", "source": "rule", "at": stamp})
 
     def reviews(self, state):
         return [t for t in state["threads"].values() if t.get("reviewOf") == "T5"]
@@ -73,10 +86,27 @@ class ReviewExhaustion(DecisionAdmission):
         self.assertFalse(thread.get("reviewOk"))
         self.assertFalse(thread.get("gateAccepted"))
         self.assertFalse(thread.get("deciding"))
+        # Persisting the handoff precedes the asynchronous decision worker releasing its admission slot.
+        self.until(lambda: json.loads(self.request("/api/state")[1]),
+                   lambda s: bool(s["threads"]["T5"].get("redecidable")))
         return state
 
     def decide(self):
-        return self.command(op="decide", thread="T5", message="previous-answer")["decision"]
+        return self.command(op="decide", thread="T5", message=self.work_id)["decision"]
+
+    def test_stalled_merged_work_routes_exhaustion_before_no_progress_pause(self):
+        before = len(self.snapshot()["messages"])
+        self.request("/api/redecide", {"threads": ["T5"]})
+        state = self.until(self.snapshot, lambda s: bool(s["threads"]["T5"].get("reviewLimit")) or bool(self.reviews(s)))
+        self.assertIn("reviewLimit", state["threads"]["T5"])
+        self.handed_off()
+        self.assertEqual(self.decide(), "handoff")
+        state = self.handed_off()
+        self.assertEqual(self.reviews(state), [])
+        self.assertEqual(len(state["messages"]), before)
+        self.assertNotIn("limit", state["threads"]["T5"])
+        self.assertEqual(self.records(self.prompts), [])
+        self.assertEqual(sum(d.get("decision") == "handoff" for d in self.decisions()), 1)
 
     def test_three_empty_verdicts_one_decision_and_a_new_head(self):
         self.assertEqual(self.decide(), "review")
