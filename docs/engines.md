@@ -234,6 +234,11 @@ The steps are in `repository-structure.md`. What each one left behind:
 | cloud | done, as detection and a guard, not prevention | `board/engines/cloud.py` plans a cloud run (the session config and the hand-over for a new session; no GitHub remote means no start), checks availability and gives the hand-over. **The command check cannot stand in front of a cloud session:** it runs on Anthropic's machines and cannot reach the board (which listens on this PC only), and a hook in its repository would be a file the board writes into the user's project. What the board does instead: (1) `check_step` reads every shell command the runner relays from the session with the same command check as a local one (`policy.command_verdict`, with the go-aheads in force), and a step the policy keeps for the orchestrator or the user is recorded as a `cloud-step` decision, kept on the message (`cloudSteps`), said in its live text and handed to the orchestrator as an open item; that is after the step ran. (2) `cloud.set_cloud` refuses to move a thread that holds the user's yes to the cloud, because the session would use it with nothing in front of it. Prevention needs the session to ask the board first, which needs a path from the cloud to the board (a relay), and that is a design of its own |
 | failover selection and the hand-over note | done | `board/engines/handover.py` (pure: no board state, no lock, no settings) holds the rotation after a failed engine with Pi last (`paid_last`, `rotation`), the accounts a thread's open failovers mark out (`out_accounts`, `gone_until`), the pick of the next engine and of a re-home target from a `usable` check, a `back` time and a kept supervisor engine (`pick_next`, `pick_rehome`), the decision engine's and the review's order (`decider_order`, `decider_default`, `review_candidates`) and the text the next engine and the thread's row read (`history_text`, `note_text`, `row_note`, `when_text`). `board/continuity.py` stays the board's adapter: it reads the user's order, the accounts, the cost caps, the models and the thread, passes them in, and keeps every old name (`next_engine`, `rehome_target`, `handover_note`, `history`, `row_note`, `paid_last`, `PAID_LAST`). `tests/test_engines_handover.py` tests the helpers without a store; `tests/test_layers.py` keeps the module pure |
 | `fixture-agent` replay & chaos CLI | done (opt-in synthetic) | `board/runners/fixture_agent.py` + `board/engines/fixture_agent.py` + `FixtureAdapter` in `board/runners/steer_runner.py`: opt-in (`BOARD_FIXTURE_AGENT=1` or `fixture_agent.enabled=true`), marked `synthetic=True` in `board/engines/caps.py` so production engine lists, reviews, and UI dropdowns stay unchanged. Replays anonymized multi-turn corpora (small/medium/large/mixed or `--corpus`), supports chaos modes (`mid_turn_exit`, `malformed_jsonl`, `slow_chunks`, `reconnect`, `mix`), and provides zero-cost deterministic `ask()` (subprocess or fast in-process `stub`) for decider and summary loops in `scripts/benchmark_scale.py` |
+| the pure modules (Phase A) | done | `text.py` (short lines, a tool call in words, Codex's "try again at"), `limits.py` (what a run's end says about a limit, auth, model or session; when to try again), `pricing.py` (API list prices, provenance; an unknown model is unpriced, never $0), `usage.py` (stream, log, session and command-line usage parsing), `quota.py` (usage windows and their arithmetic: level, burn rate, spare allowance), `handover.py` and `cloudreceipts.py` (above and below). `board/usage.py`, `limits.py`, `quota.py`, `textrules.py` and `continuity.py` keep the board's state and re-export the old names |
+| the standalone contract | done | `board/engines/host.py`: `Host` and `LocalHost` (PATH, `os.environ`, `subprocess`), `SessionSpec`, `Invocation`, `AskResult` and the one-shot `ask`. `board/engines/base.py`: `RunHost` (the run's folder, the runner programs, the interpreter), `BoardHost` (the board's refused programs and clean environment, read when a call is made) and `plan_session(driver, spec, host, ...)`, which plans a run for a caller with no board. `tests/test_engines_host.py`, `tests/test_engines_plan_session.py` |
+| cloud-request guard, pure part | done | `board/engines/cloudreceipts.py`: the wording a relay recognises or writes, the hashed names of a guard, a collected receipt and an abandoned-run archive, and the link check every legacy receipt path passes. Standard library only, so a runner started with `python -I` loads no settings or store. `board/cloudturns.py` keeps the claims in `board.db` |
+| standalone-import proof | done | `tests/test_engines_standalone_imports.py` starts a fresh `python -I` per module with an import hook that refuses `board.config`, `board.store`, `board.db` and `board.threads`, for the pure modules and the runner programs |
+| operational reports | done | read-only programs that never write to the board: `scripts/health_report.py [--json] [--data DIR] [--gemini-dir DIR]` (disk pressure, `.gemini` footprint, host memory, last housekeeping run), `scripts/quota_report.py [DATA] [--settings FILE] [--json]` (per subscription: live level, usage, next reset; a reading nobody took is `unreported`) and `scripts/cycle_time_report.py` (cycle and burn-rate times of a snapshot; `--by-engine`, `--json`). The first two read a copy of the data, the third a private temporary copy of `board.db` |
 
 What is left of the steps that are not done:
 
@@ -245,3 +250,33 @@ What is left of the steps that are not done:
 One note on the checks: the Windows run on the merge of step 6 failed on the leftover-folder check (a test run's temp
 folder held read-only git files that Windows will not delete). That is not an engine failure; it was fixed on main by
 making the test run and the board's cleanup remove read-only files.
+
+## 9. Phase B: extraction and scrub checklist (`osnova-gmbh/agent-engines`, `v0.1.0`, MIT)
+
+Phase A is finished: every step above is merged. Phase B copies the package into its own public repository. It changes
+no behaviour; it removes what must not leave this repository. Do the list in order and stop at the first failure.
+
+1. **Take only what stands alone.** The modules that load no board code at import: `base`, `caps`, `cloud`,
+   `cloudreceipts`, `codex_paths`, `events`, `gate`, `git`, `handover`, `host`, `limits`, `oneshot`, `pricing`, `quota`,
+   `text`, `usage`, `wording` (the list in `tests/test_engines_standalone_imports.py`). The drivers (`claude.py`,
+   `codex.py`, `pi.py`, `antigravity.py`, `antigravity_cloud.py`, `codex_cloud.py`, `fixture_agent.py`) still call
+   `board.config` and `board.agents`; they stay here until that coupling is cut, or go with a thin adapter.
+2. **Cut the lazy board imports.** `base.BoardHost` and a few functions reach `board.config` inside a call. In the new
+   repository `LocalHost` is the default and the board's host stays here.
+3. **Scrub, then test.** `tests/test_engines_public_scrub.py` fails on a personal home folder (Windows, Linux, macOS,
+   `/root`), a credential pattern, an e-mail address, the owner's account or repository name and an internal host name
+   in any `board/engines/*.py`. Run it, and read the diff by eye as well: it catches obvious leaks, not every private
+   idea. As of this audit the modules are clean; the only home-relative paths are the engines' own, documented ones
+   (`~/.gemini/antigravity-cli/...`, the Codex and Claude session folders).
+4. **Fixtures.** Copy `tests/fixtures/continuity/` only after reading each file. Audit result: no token, e-mail or
+   account id. `fake_claude.py` names this repository in its `MERGE_LINE` (`MERGE REQUEST: <owner>/board#42 ...`), and
+   `tests/test_cloud_full_answers.py` asserts that name, so it is left here; replace it in both when copying (it is the
+   only repository name in the fixtures). `codex-review-limit-run.jsonl` holds the placeholder `C:\Users\person\.codex`, which is fine. Keep the user name
+   `person` and the all-zero conversation ids; replace anything else before copying.
+5. **Wording.** No hosting provider, server, host or location name anywhere in the new repository
+   (`tests/test_vps_provider_neutrality.py` is the check here); no attribution lines in its commits.
+6. **History.** Start the new repository from a clean tree, not from this history: old commits hold paths and names.
+7. **Licence and release.** `LICENSE` (MIT), a README that says what the package is, `pyproject.toml` with no
+   dependency (the pure modules use the standard library), tag `v0.1.0`.
+8. **Run it there.** `python -I tests/test_engines_standalone_imports.py` and the pure modules' tests pass in the new
+   repository before this one switches to importing it.
