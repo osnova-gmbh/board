@@ -373,10 +373,13 @@ class AgyCliOptInCleanup(unittest.TestCase):
         _age(ok, self.OLD)
         os.chmod(locked / "inner", 0)
         self.addCleanup(os.chmod, locked / "inner", 0o700)
+        items = {i["name"]: i for i in self.inv(agy_cli_cleanup=True)["items"]}
+        self.assertEqual(items[self.SID_OLD]["reason"], "scan truncated")
         out = self.prune(agy_cli_cleanup=True)
+        self.assertEqual([r["name"] for r in out["removed"]], [ok.name])
         self.assertFalse(ok.exists())
         self.assertTrue(locked.exists())
-        self.assertIsInstance(out["failed"], list)
+        self.assertEqual(out["failed"], [])
 
     def test_default_root_comes_from_home_not_a_hardcoded_path(self) -> None:
         saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "BOARD_AGY_CLI_DIR")}

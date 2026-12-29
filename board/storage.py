@@ -418,6 +418,7 @@ def _scan_bounded_budget(
     total = 0
     seen = 0
     has_cred = False
+    unreadable = False
     stack = [path]
     while stack:
         cur = stack.pop()
@@ -446,8 +447,9 @@ def _scan_bounded_budget(
                         if not _is_link(ep):
                             stack.append(ep)
         except OSError:
+            unreadable = True       # contents unknown (could hold newer or credential files): fail closed
             continue
-    return newest, total, seen, False, has_cred
+    return newest, total, seen, unreadable, has_cred
 
 
 def _scan_bounded(path: pathlib.Path, max_entries: int = DEFAULT_SCAN_ENTRY_CAP) -> tuple[float, int, bool]:
