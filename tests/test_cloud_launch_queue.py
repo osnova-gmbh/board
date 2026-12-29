@@ -203,7 +203,8 @@ class BurstRefusal(Queue):
         # a live trial on 22 Dec: five launches refused in one burst counted as five refusals in a row, and the first
         # probe waited 16 times the first wait (with the real 60 s: the 600 s maximum after every burst)
         self.control(busy_creates=3)                       # the three launches below are refused together
-        first = 8                                          # long next to what a loaded runner adds (9.4 s were seen for 3)
+        first = 16                                         # long next to what a loaded runner adds, which does not grow with the wait
+        #                                                    (9.4 s were seen for 3, 17.6 s in the full Windows suite); a miscount is 4 x as long
         procs = [self.runner(k, {"BOARD_CLOUD_BUSY_WAIT_S": str(first)}) for k in ("A", "B", "C")]
         for p, _ in procs:
             p.wait(timeout=240)

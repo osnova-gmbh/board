@@ -117,7 +117,7 @@ def page_run(body):
     });
     """
     result = subprocess.run([NODE, "-"], input=dom+script+"(async()=>{"+setup+body+"})();})();",
-                            capture_output=True, encoding="utf-8", timeout=10)
+                            capture_output=True, encoding="utf-8", timeout=90)   # a hang guard: node starts late when the whole suite loads the runner
     if result.returncode:
         raise AssertionError(result.stderr)
     return json.loads(result.stdout)
