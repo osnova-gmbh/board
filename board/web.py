@@ -944,8 +944,14 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
         elif url.path == "/api/quota":
             # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
-            from . import quota
-            self._json(200, quota.view())
+            from . import agy_vm_limit, quota
+            qview = quota.view()
+            # Antigravity's daily cloud VM allowance, apart from the gemini-5h / gemini-weekly token windows
+            try:
+                qview["agyCloudVm"] = agy_vm_limit.view(accounts=qview.get("accounts"))
+            except (OSError, TimeoutError, ValueError) as e:
+                qview["agyCloudVm"] = {"error": str(e)[:200]}
+            self._json(200, qview)
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls
