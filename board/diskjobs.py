@@ -270,7 +270,7 @@ def old_scratch(ctx: Ctx, dry: bool) -> dict[str, Any]:
         newest, size, gits = (walked[0], walked[1], walked[3]) if walked else (path.stat().st_mtime, path.stat().st_size, [])
         if not _stale(now, newest, days):
             continue
-        owners = _owners(ctx, path, "", "")
+        owners = _owners(ctx, path, path.name, "")   # also a folder named after its thread
         item["owner"] = next(iter(sorted(owners)), "")
         guard = ctx.protected(str(path))
         why = ""
@@ -320,6 +320,10 @@ def old_backups(ctx: Ctx, dry: bool) -> dict[str, Any]:
     seen: list[tuple[float, str, pathlib.Path]] = []
     for p in _backups(ctx.data):
         try:
+            if p.is_symlink():                            # a link is no backup: it never takes one of the kept places
+                leave(res, {"do": "remove backup", "target": p.relative_to(ctx.data).as_posix()},
+                      "a link or outside the board's folder")
+                continue
             walked = _walk(p) if p.is_dir() and not p.is_symlink() else None
             seen.append((walked[0] if walked else p.lstat().st_mtime, p.name, p))
         except OSError:
