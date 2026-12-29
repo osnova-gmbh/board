@@ -401,6 +401,29 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual((h["running"], h["folder"], h["github"]), (first[:7], newest[:7], github[:7]))
         self.assertEqual(h["branch"], "main")
 
+    def test_cached_health_reuses_path_identities_without_resolving_on_every_probe(self):
+        selfupdate._health_disk = None
+        seen: list[pathlib.Path] = []
+        real_identity = selfupdate.path_identity
+
+        def counting_identity(path: pathlib.Path) -> str:
+            seen.append(path)
+            return real_identity(path)
+
+        with mock.patch.object(selfupdate, "path_identity", side_effect=counting_identity):
+            first = selfupdate.health_info(max_age=5.0)
+            second = selfupdate.health_info(max_age=5.0)
+        self.assertEqual(first["checkout"], real_identity(selfupdate.config.HERE))
+        self.assertEqual(first["dataIdentity"], real_identity(selfupdate.config.DATA))
+        self.assertEqual((second["checkout"], second["dataIdentity"]), (first["checkout"], first["dataIdentity"]))
+        self.assertEqual(len(seen), 2)
+        other_data = self.root / "other-data"
+        other_data.mkdir()
+        with mock.patch.object(selfupdate.config, "DATA", other_data):
+            moved = selfupdate.health_info(max_age=5.0)
+        self.assertEqual(moved["dataIdentity"], real_identity(other_data))
+        self.assertNotEqual(moved["dataIdentity"], first["dataIdentity"])
+
 
 @unittest.skipUnless(shutil.which("git") and (HERE / ".git").exists(), "needs the board's own git folder")
 class WrongFolderStart(unittest.TestCase):

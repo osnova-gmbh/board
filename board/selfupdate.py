@@ -1116,7 +1116,7 @@ def _health_git_status(*, max_age: float = 0.0) -> tuple[tuple[str, str, bool], 
 
 
 # Coalesce filesystem reads during bursts of probes. Save faults stay live.
-_health_disk: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
+_health_disk: tuple[float, tuple[str, str], dict[str, Any], dict[str, Any], str, str] | None = None
 
 
 def load_info(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -1148,13 +1148,14 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
     global _health_disk
     cached = _health_disk
     now = time.monotonic()
-    key = str(config.DATA)
+    key = (str(config.HERE), str(config.DATA))
     if cached and cached[1] == key and now - cached[0] < min(max_age, 1.0):
-        cfg, pressure = cached[2:]
+        cfg, pressure, checkout_id, data_id = cached[2:]
     else:
         cfg, pressure = config.settings(), storage.health_summary()
+        checkout_id, data_id = path_identity(config.HERE), path_identity(config.DATA)
         if max_age > 0:
-            _health_disk = (now, key, cfg, pressure)
+            _health_disk = (now, key, cfg, pressure, checkout_id, data_id)
     effective_mode = mode(cfg)
     tracked = target_branch(upstream, cfg)
     wrong = bool(folder) and (mode(cfg) == "auto" or bool(_explicit_branch(cfg))) and branch != tracked
@@ -1167,8 +1168,8 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "dataDir": config.DATA.name,
         "pid": os.getpid(),
         "instance": _INSTANCE,
-        "checkout": path_identity(config.HERE),
-        "dataIdentity": path_identity(config.DATA),
+        "checkout": checkout_id,
+        "dataIdentity": data_id,
         "running": START[:7],
         "folder": folder[:7],
         "github": remote[:7],
