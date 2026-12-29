@@ -2895,6 +2895,74 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       ${section("method","How the numbers are counted",`<p>UTC windows include the start and exclude the end. Rates use counts. Changes in rates are percentage points. Missing observations are shown as —. Duration rows report p50, with p90 in the evidence. Runtime generations can change with policy or prompts.</p><p>Replies · ${now.via.button||0} button · ${now.via.typed||0} typed. Older messages without provenance are excluded.</p>`)}
       ${section("filters","Filter work",`<div class="dash-filters">${filt}</div>`)}</div>`; }
 
+  // ---- under the stats: cycle times & 1M-token burn rate (GET /api/stats/cycle-times) and subscription quota & reset
+  // horizon (GET /api/quota). read-only. a cohort or stage without a measurement says "not measured", never a number
+  const CY_TIERS=["ultrafast","priority","normal"], CY_SIZES=["tiny","small","medium","large","hierarchical"];
+  const CY_STAGES={requestToReceived:"Request → received",receivedToStart:"Received → start",requestToStart:"Request → start",queueWait:"Queue wait",
+    startToFirstPr:"Start → first PR",startToLastPr:"Start → last PR",firstToLastPr:"First → last PR",lastPrToOutcome:"Last PR → outcome",endToEnd:"End to end",
+    requestToFirstMerge:"Request → first merge",requestToFinalMerge:"Request → final merge",requestToPrClose:"Request → PR closed",
+    requestToAcceptance:"Request → acceptance",mergeToAcceptance:"Merge → acceptance"};
+  let cyData=null, cyErr="", qtData=null, qtErr="", cySeq=0;
+  const cyNum=v=>Number(v).toLocaleString("en",{maximumFractionDigits:1});
+  const cyUtc=s=>{ const t=Date.parse(s); return Number.isFinite(t)?new Date(t).toISOString().slice(0,16).replace("T"," ")+" UTC":esc(s); };
+  const cyCounts=x=>`<small class="cy-n">n ${cyNum(x?.n||0)} · unreported ${cyNum(x?.unreported||0)}</small>`;
+  const cyMeasured=x=>!!(x&&x.n>0&&x.median!=null);
+  function cyDist(x,label,unit){
+    return `<span class="cy-dist"><span class="cy-k">${label}</span> `+(cyMeasured(x)
+      ?`<b>${cyNum(x.median)}</b> ${unit} <small>median · p90 ${x.p90==null?"not measured":cyNum(x.p90)+" "+unit}</small>`
+      :`<span class="cy-none">not measured</span>`)+cyCounts(x)+`</span>`; }
+  function cycleHtml(r,stage){
+    const head=`<div class="sc-engines-h"><h3>Cycle times & 1M-token burn rate</h3><span>GET /api/stats/cycle-times</span></div>`;
+    if(!r) return `<section class="sc-engines cy" data-cy="cycles">${head}<p>${cyErr?"couldn't load the cycle times: "+esc(cyErr):"counting the cycle times…"}</p></section>`;
+    const groups=r.groups||[], key=(t,s,re)=>t+"|"+s+"|"+(re?1:0), by=new Map(groups.map(g=>[key(g.serviceTier,g.complexity,g.reopened),g]));
+    const tiers=[...CY_TIERS,...["mixed","unreported"].filter(t=>groups.some(g=>g.serviceTier===t)),
+      ...[...new Set(groups.map(g=>g.serviceTier))].filter(t=>!CY_TIERS.includes(t)&&t!=="mixed"&&t!=="unreported").sort()];
+    const sizes=[...CY_SIZES,...[...new Set(groups.map(g=>g.complexity))].filter(s=>!CY_SIZES.includes(s)).sort()];
+    const rows=tiers.flatMap(t=>[[t,false],...(groups.some(g=>g.serviceTier===t&&g.reopened)?[[t,true]]:[])]);
+    const label=CY_STAGES[stage]||stage;
+    const cell=(t,s,re)=>{ const g=by.get(key(t,s,re));
+      if(!g) return `<td class="cy-cell cy-empty" data-cy-cell="${esc(t)}|${esc(s)}" title="no runs or threads in this cohort"><span class="cy-none">not measured</span></td>`;
+      const b=g.burn||{};
+      return `<td class="cy-cell" data-cy-cell="${esc(t)}|${esc(s)}">${cyDist(b.minutesPerMillionTokens,"per 1M tokens","min")}${cyDist((g.stages||{})[stage],esc(label),"min")}`
+        +`<small class="cy-n">${cyNum(g.threads||0)} thread${g.threads===1?"":"s"} · ${cyNum(b.measuredRuns||0)} of ${cyNum(b.starts||0)} runs measured</small></td>`; };
+    const grid=`<div class="sc-scroll"><table class="cy-grid"><thead><tr><th>Service tier</th>${sizes.map(s=>`<th>${esc(s)}</th>`).join("")}</tr></thead><tbody>`
+      +rows.map(([t,re])=>`<tr data-cy-tier="${esc(t)}${re?"|reopened":""}"><td>${esc(t)}${re?" <small>reopened</small>":""}</td>${sizes.map(s=>cell(t,s,re)).join("")}</tr>`).join("")+`</tbody></table></div>`;
+    const stages=Object.keys(CY_STAGES).filter(k=>(r.stages||{})[k]);
+    const opts=Object.keys(CY_STAGES).map(k=>`<option value="${k}"${k===stage?" selected":""}>${esc(CY_STAGES[k])}</option>`).join("");
+    const stageRows=stages.map(k=>{ const x=r.stages[k], m=cyMeasured(x);
+      return `<tr data-cy-stage-row="${k}"><td>${esc(CY_STAGES[k])}</td><td>${m?cyNum(x.median)+" min":`<span class="cy-none">not measured</span>`}</td><td>${m&&x.p90!=null?cyNum(x.p90)+" min":`<span class="cy-none">not measured</span>`}</td><td>${cyNum(x.n||0)}</td><td>${cyNum(x.unreported||0)}</td></tr>`; }).join("");
+    return `<section class="sc-engines cy" data-cy="cycles">${head}
+<p class="cy-sum">${cyNum(r.threads||0)} threads · ${cyNum(r.episodes||0)} episodes · durations in ${esc(r.durationUnit||"minutes")} · tier as ${esc(r.tierSource||"requested")} · tokens: ${esc(r.tokenBasis||"")}</p>
+<h4>All work · stage by stage</h4>
+<div class="sc-scroll"><table class="cy-stages"><thead><tr><th>Stage</th><th>Median</th><th>p90</th><th>n</th><th>Unreported</th></tr></thead><tbody>${stageRows}</tbody></table></div>
+<div class="cy-gh"><h4>By service tier × complexity</h4><label>Stage <select data-cy-stage>${opts}</select></label></div>
+${grid}
+<p>Minutes per 1M tokens: each measured run's minutes per million run-owned tokens, median and p90 across runs. n counts the measured runs or threads; unreported counts those without the facts to measure. "estimated-" sizes were not triaged by the orchestrator.</p></section>`; }
+  function quotaHtml(q){
+    const head=`<div class="sc-engines-h"><h3>Subscription quota & reset horizon</h3><span>GET /api/quota</span></div>`;
+    if(!q) return `<section class="sc-engines cy" data-cy="quota">${head}<p>${qtErr?"couldn't load the quota: "+esc(qtErr):"reading the quota…"}</p></section>`;
+    const accs=Object.entries(q.accounts||{});
+    const used=a=>{ const ws=Object.entries(a.windows||{}).filter(([,w])=>w&&w.used!=null&&Number.isFinite(Number(w.used)));
+      if(!ws.length) return `<span class="cy-none">not measured</span>`;
+      const [name,w]=ws.reduce((m,x)=>Number(x[1].used)>Number(m[1].used)?x:m);
+      return `<b>${cyNum(w.used)}%</b> <small>${esc(name)}${w.stale?" · stale":""}</small>`; };
+    const reset=a=>a.nextExpectedReset?`${cyUtc(a.nextExpectedReset)} <small class="cy-src cy-src-${esc(a.resetSource)}">${esc(a.resetSource)}${a.hoursToReset!=null?" · in "+cyNum(a.hoursToReset)+" h":""}</small>`
+      :`<span class="cy-none">no reset known</span>`;
+    const rows=accs.map(([name,a])=>`<tr data-cy-account="${esc(name)}"><td>${esc(name)}${a.burnSoon?` <span class="cy-burn" title="spare allowance resets unused soon: the board prefers this account">burn soon</span>`:""}</td>`
+      +`<td><span class="cy-lv cy-lv-${esc(a.level)}">${esc(a.level)}</span></td><td>${used(a)}</td><td>${reset(a)}</td></tr>`).join("");
+    const n=Number(q.parkedWorkCount)||0, nxt=q.nextBuildReset;
+    const parked=n>0?`<p class="cy-parked" data-cy-parked="${n}">${n} work thread${n===1?"":"s"} parked until a build subscription resets${nxt?` · next: ${esc(nxt.engine)} at ${cyUtc(nxt.at)} (${esc(nxt.source)})`:""}. The board wakes them by itself.</p>`:"";
+    return `<section class="sc-engines cy" data-cy="quota">${head}${parked}
+${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Account</th><th>Level</th><th>Used</th><th>Next expected reset</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p><span class="cy-none">no subscription accounts measured yet</span></p>`}
+<p>Used is the fullest window that still counts. The reset source is live when a run or probe reported it, schedule when it comes from the reset calendar.${q.enforce===false?" Continuity routing is off.":""}</p></section>`; }
+  function cyRender(){ const box=$("dash-cy"); if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData); }
+  async function cyLoad(){ const seq=++cySeq;
+    const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
+    const [c,q]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota")]);
+    if(seq!==cySeq) return;
+    if(c.status==="fulfilled"){ cyData=c.value; cyErr=""; } else { cyErr=c.reason?.message||String(c.reason); if(!cyData) cyData=null; }
+    if(q.status==="fulfilled"){ qtData=q.value; qtErr=""; } else { qtErr=q.reason?.message||String(q.reason); }
+    cyRender(); }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
@@ -2913,7 +2981,8 @@ ${statsHtml(d.metrics)}
 <div id="cmp-body" class="cmp"></div>
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
-${note}${d.scorecard?"</details>":""}`; }
+${note}${d.scorecard?"</details>":""}
+<div id="dash-cy" class="cy-wrap" aria-live="polite"></div>`; }
   // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
   // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
   const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],
@@ -2987,9 +3056,10 @@ ${note}${d.scorecard?"</details>":""}`; }
         setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
       }
       const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
-      box.innerHTML=dashHtml(j,dashQ);
+      box.innerHTML=dashHtml(j,dashQ); cyRender();
       if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
-      if(dashQ.open.runs||!j.scorecard) cmpLoad(); }
+      if(dashQ.open.runs||!j.scorecard) cmpLoad();
+      cyLoad(); }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
@@ -3002,7 +3072,7 @@ ${note}${d.scorecard?"</details>":""}`; }
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
-      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
+      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; if(typeof q.cycStage==="string"&&q.cycStage in CY_STAGES) dashQ.cycStage=q.cycStage; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
@@ -3017,6 +3087,7 @@ ${note}${d.scorecard?"</details>":""}`; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
       s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
         if(e.target.matches("[data-sc-baseline]")){ dashQ.baseline=e.target.value; dashLoad(); return; }
+        if(e.target.matches("[data-cy-stage]")){ dashQ.cycStage=e.target.value in CY_STAGES?e.target.value:"endToEnd"; dashKeep(); cyRender(); return; }
         const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
