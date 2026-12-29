@@ -585,7 +585,7 @@ def check_cloud_observe(
             ):
                 continue
             needs = str(t.get("needs") or "")
-            if tid in queued_tids:
+            if tid in queued_tids or t.get("cutOff"):
                 queued_candidates.append(tid)
             if t.get("cloudObservedPending") or t.get("observingCloud") or needs.startswith(_CLOUD_STALE_PREFIXES):
                 banner_candidates.append((tid, dict(t)))
@@ -599,14 +599,7 @@ def check_cloud_observe(
                 if cloudobserve._finish_observed(tid):
                     continue
                 if cloudturns.has_guard(tid):
-                    if not obs_exe:
-                        with store.lock:
-                            has_refused_wait = any(
-                                m.get("thread") == tid and m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)
-                                for m in store.state["messages"]
-                            )
-                        if not has_refused_wait:
-                            continue
+                    # Sessionless guards can expire without a history reader.
                     try:
                         cloudobserve.observe(tid, obs_exe)
                         report["observed"] += 1

@@ -256,10 +256,23 @@ def unknown_until(now: float | None = None) -> str:
 session_lost = recognise.session_lost
 
 
+def reset_chain(t: Thread) -> None:
+    """An explicit move starts a new pass for this thread. Keep branch history and shared account marks."""
+    from . import retries
+    now = store.now()
+    for move in t.get("failovers") or []:
+        if not move.get("clearedAt"):
+            move["clearedAt"] = now
+    for field in ("movedFrom", "chainExhausted", "outageResumes", "failStreak", "handoverNote"):
+        t.pop(field, None)
+    for scope in ("failover", "outage", "queue"):
+        retries.reset(t, scope)
+
+
 def chain_spent(t: Thread, kind: str) -> bool:
     """The thread already went once along the user's order for its kind within CHAIN_HOURS: no engine is left to try."""
     cut = _stamp(time.time() - CHAIN_HOURS * 3600)
-    recent = [f for f in t.get("failovers") or [] if str(f.get("at") or "") >= cut]
+    recent = [f for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("at") or "") >= cut]
     return len(recent) >= max(1, len(order(kind)) - 1)
 
 
@@ -598,13 +611,25 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
 READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 
+def named_claude(t: Thread) -> str | None:
+    """The Claude model somebody named for a thread about to leave Claude ('' none), or None when it isn't on Claude.
+    Read only: change_engine reads it while the cloud keys still say what was picked, and keeps it once the move holds."""
+    if account(engine_of(t)) != engines.CLAUDE:
+        return None
+    return (cloud.spelled(t.get("cloudPick")) if t.get("cloudNamed") else "") \
+        or agents.claude_spelled(config.own_model(t, engines.CLAUDE))
+
+
 def keep_named(t: Thread) -> None:
     """A thread is about to leave Claude: the model somebody named for it (the thread's own, or the one picked for its
     cloud session) waits for its way back (model_for). Under the lock."""
-    if account(engine_of(t)) != engines.CLAUDE:
+    hold_named(t, named_claude(t))
+
+
+def hold_named(t: Thread, named: str | None) -> None:
+    """Keep named_claude's result (None: the thread wasn't on Claude, nothing changes). Under the lock."""
+    if named is None:
         return
-    named = (cloud.spelled(t.get("cloudPick")) if t.get("cloudNamed") else "") \
-        or agents.claude_spelled(config.own_model(t, engines.CLAUDE))
     if named:
         t["claudeModel"] = named
     else:

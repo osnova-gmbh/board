@@ -420,7 +420,11 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
             REATTACH.append((tid, m, _pid, t["log"]))
         else:
             t["run"] = "idle"
-            if m:                                # its process ended while no board was there to read it: the board
+            if m and m.get("answer"):
+                m.update(state="answered", live="", answeredAt=m.get("answeredAt") or now())
+                if t.get("cutOff") == m["id"]:
+                    t.pop("cutOff")
+            elif m:                              # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
                          answer=CUT_OFF_ANSWER)
                 t["cutOff"] = m["id"]

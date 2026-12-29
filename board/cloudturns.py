@@ -516,6 +516,15 @@ def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     return WAIT if legacy_receipt(tid, thread) else ""
 
 
+def restart_reason(tid: str, thread: dict[str, Any], cut: str) -> str:
+    """A verified empty turn permits a new message, never replay of the original."""
+    if cut and thread.get("runId") and thread.get("observedRun") == thread["runId"]:
+        record = collected_receipt(tid, cut)
+        if record and record.get("run") == thread["runId"] and record.get("status") == "completed":
+            return reason(tid, thread)
+    return reason(tid, thread, cut)
+
+
 def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
     """Only a native launch configuration and its own Board log establish a pre-guard run.
 
