@@ -366,8 +366,13 @@ class ReferencePrCompletion(StateCase):
                   f"Finding: {OTHER}#17 is open and checks are red.\n"
                   "Finding: PR #17 is open and checks are red.\n" + CLOSING)
         t, _ = self.report(task=f"Read-only report: check {OTHER}#17 status.", answer=answer)
+        self.status.bind_pr(t, REPO, 17, verified=False)
         self.assertFalse(self.gate.work_of("T1", t).get("files"))
         self.assertEqual(self.guard(t, answer), ("", ""))
+        self.status.bind_pr(t, REPO, 17, verified=True)
+        code, why = self.guard(t, answer)
+        self.assertEqual(code, "pr_red")
+        self.assertIn(f"{REPO}#17", why)
 
     def test_unknown_subject_identity_fails_closed(self):
         self.fixtures[f"{REPO}#17"]["url"] = f"https://github.com/{OTHER}/pull/17"
