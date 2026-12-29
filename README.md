@@ -263,4 +263,4 @@ MIT – see [LICENSE](LICENSE).
 ---
 
 👉 >> start me, tell the orchestrator your first task, or pick an action below:
-[open an issue](../../issues) · [read authority.example.md](authority.example.md) · [tweak board-settings.example.json](board-settings.example.json)
+[read authority.example.md](authority.example.md) · [tweak board-settings.example.json](board-settings.example.json)
