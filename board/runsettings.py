@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -67,6 +67,24 @@ DECISION_PRESET_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in DECISION
 
 def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) -> dict[str, Any]:
     return {"key": key, "group": group, "title": title, "type": kind, "default": default, **extra}
+
+
+def _housekeeping_entries() -> list[dict[str, Any]]:
+    """The Housekeeping section: each opt-in job of board/housekeeping.py (off until switched on) and its thresholds."""
+    from . import housekeeping
+    out = [_s(f"housekeeping.jobs.{j.name}", "Housekeeping", f"{j.title}: run on its schedule", "bool", False)
+           for j in housekeeping.JOBS if j.kind in ("memory", "files")]
+    out += [
+        _s("housekeeping.worktreeDays", "Housekeeping", "Old work copies: older than (days)", "number",
+           diskjobs.WORKTREE_DAYS, min=1, max=365),
+        _s("housekeeping.scratchDays", "Housekeeping", "Old scratch: older than (days)", "number",
+           diskjobs.SCRATCH_DAYS, min=1, max=365),
+        _s("housekeeping.backupDays", "Housekeeping", "Old data backups: older than (days)", "number",
+           diskjobs.BACKUP_DAYS, min=1, max=3650),
+        _s("housekeeping.backupsKeep", "Housekeeping", "Old data backups: newest to always keep", "int",
+           diskjobs.BACKUPS_KEEP, min=1, max=1000),
+    ]
+    return out
 
 
 def catalog() -> list[dict[str, Any]]:
@@ -133,6 +151,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
         _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
+    out += _housekeeping_entries()
     for level in ("now", "soon", "digest"):
         out.append(_s(f"events.levels.{level}.delay_s", "Decisions", f"{level} notification delay (seconds)", "int", {"now": 0, "soon": 600, "digest": 3600}[level], min=0, max=86400))
     return out
