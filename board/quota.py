@@ -44,35 +44,13 @@ from collections.abc import Iterator
 from typing import Any
 
 from . import agents, cloud, config, continuity, engines, ownbranches, reset_schedule, store
+from .engines import quota as reading
 from .shapes import Thread
 
 YELLOW, RED = 80.0, 95.0
-MARGIN_SECS = 90                      # a window counts this long past its reset, then it is gone
-HOLD_SECS = 81 * 60                   # a stale reading without a reported reset keeps its level this long: the longest
-                                      # calm probe interval plus the waits of three failed refreshes
-LEVELS = ("green", "yellow", "red")
-
-
-def _num(v: Any) -> float | None:
-    try:
-        n = float(v) if v is not None and v != "" else None
-        return n if n is not None and math.isfinite(n) else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _epoch(v: Any) -> float:
-    """A reset as Unix seconds: epoch seconds (or milliseconds), or an ISO stamp; 0 when none."""
-    n = _num(v)
-    if n is not None:
-        return n / 1000 if n > 1e12 else n
-    if isinstance(v, str):
-        try:
-            dt = datetime.datetime.fromisoformat(v)
-            return dt.timestamp() if dt.tzinfo else 0.0
-        except (ValueError, OverflowError, OSError):
-            pass
-    return 0.0
+# The parsing of usage windows and the arithmetic on them live in board/engines/quota.py (pure, no board state).
+MARGIN_SECS, HOLD_SECS, LEVELS = reading.MARGIN_SECS, reading.HOLD_SECS, reading.LEVELS
+_num, _epoch = reading.num, reading.epoch
 
 
 def thresholds() -> tuple[float, float]:
@@ -90,63 +68,16 @@ def on() -> bool:
 
 # ---- reading ---------------------------------------------------------------------------------------------------------
 
-def _claude(ev: dict[str, Any]) -> list[dict[str, Any]]:
-    info = ev.get("rate_limit_info") or ev.get("rateLimitInfo") or {}
-    if not isinstance(info, dict):
-        return []
-    out: list[dict[str, Any]] = []
-    status = str(info.get("status") or "")
-    wins = info.get("unifiedWindows") or info.get("unified_windows") or {}
-    if isinstance(wins, dict):
-        for name, w in wins.items():
-            if isinstance(w, dict) and _num(w.get("utilization")) is not None:
-                out.append({"window": str(name), "used": _num(w.get("utilization")) * 100,  # type: ignore[operator]
-                            "resets": _epoch(w.get("resetsAt") or w.get("resets_at"))})
-    name = str(info.get("rateLimitType") or info.get("rate_limit_type") or "")
-    util = _num(info.get("utilization"))
-    resets = _epoch(info.get("resetsAt") or info.get("resets_at"))
-    if util is not None or status in ("allowed_warning", "rejected"):
-        win = name or "unified"
-        out = [w for w in out if w["window"] != win]
-        out.append({"window": win, "used": (util * 100) if util is not None else None, "resets": resets, "status": status})
-    return out
+_claude = reading.claude_samples
 
 
 def _codex_windows(rl: Any, camel: bool) -> list[dict[str, Any]]:
-    if not isinstance(rl, dict):
-        return []
-    out: list[dict[str, Any]] = []
-    for slot in ("primary", "secondary"):
-        w = rl.get(slot)
-        if not isinstance(w, dict):
-            continue
-        used = _num(w.get("usedPercent" if camel else "used_percent"))
-        if used is None:
-            continue
-        mins = _num(w.get("windowDurationMins" if camel else "window_minutes"))
-        resets = _epoch(w.get("resetsAt" if camel else "resets_at"))
-        if not resets and _num(w.get("resets_in_seconds")) is not None:
-            resets = time.time() + float(w["resets_in_seconds"])
-        out.append({"window": f"{int(mins)}m" if mins else slot, "used": used, "resets": resets})
-    return out
+    return reading.codex_windows(rl, camel, now=time.time())
 
 
 def samples(ev: Any) -> list[dict[str, Any]]:
     """The usage windows a stream line names: [{"window", "used" (percent or None), "resets" (epoch), "status"?}]."""
-    if not isinstance(ev, dict):
-        return []
-    if ev.get("type") == "rate_limit_event":
-        return _claude(ev)
-    p = ev.get("payload") if ev.get("type") == "event_msg" else ev
-    if isinstance(p, dict) and p.get("type") == "token_count":
-        return _codex_windows(p.get("rate_limits"), camel=False)
-    res = ev.get("result")
-    if ev.get("method") == "account/rateLimits/updated" or (isinstance(res, dict) and ("rateLimits" in res or "rateLimitsByLimitId" in res)):
-        body = ev.get("params") if ev.get("method") else res
-        by_id = body.get("rateLimitsByLimitId") if isinstance(body, dict) else None
-        rl = (by_id or {}).get(engines.CODEX) if isinstance(by_id, dict) else None
-        return _codex_windows(rl or (body.get("rateLimits") if isinstance(body, dict) else None), camel=True)
-    return []
+    return reading.samples(ev, now=time.time())
 
 
 def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
@@ -172,10 +103,7 @@ def record(engine: str, got: list[dict[str, Any]], source: str = "") -> None:
         old = _num(prev.get("used"))
         if (resets and resets == prev.get("resets") and used is not None and old is not None
                 and used >= old and 0 < age <= freshness(acc)):
-            rate = (used - old) * 3600 / age
-            row["pctPerHour"] = round(rate, 3)
-            if rate > 0:
-                row["estMinutesToRed"] = round(max(0, thresholds()[1] - used) * 60 / rate, 1)
+            row.update(reading.burn_rate(used, old, age, thresholds()[1]))
         box[key] = row
 
 
@@ -228,46 +156,17 @@ def windows(engine: str, now: float | None = None) -> dict[str, dict[str, Any]]:
     now = time.time() if now is None else now
     acc = continuity.account(engine)
     box = _readings(acc)
-    max_age = freshness(acc) if box else 0
-    live: dict[str, dict[str, Any]] = {}
-    for name, w in box.items():
-        if not isinstance(w, dict):
-            continue
-        r = continuity._secs(str(w.get("resets") or ""))
-        if r and now >= r + MARGIN_SECS:
-            continue                               # the window reset: what it said is over
-        age = now - continuity._secs(str(w.get("at", "")))
-        stale = age > max_age
-        item = dict(w, stale=stale, confidence="stale" if stale else "measured")
-        if stale:
-            item.pop("pctPerHour", None)
-            item.pop("estMinutesToRed", None)
-            # Usage cannot fall before a reset: the reading still bounds it until then, or between refreshes.
-            item["held"] = bool(r) or age <= HOLD_SECS
-        live[str(name)] = item
-    return live
-
+    return reading.live(box, now, freshness(acc) if box else 0)
 
 def _readings(account: str) -> dict[str, dict[str, Any]]:
     return (store.state.get("quota") or {}).get(account) or {}
 
 
-def _window_rank(w: dict[str, Any], yellow: float, red: float) -> int:
-    used = _num(w.get("used"))
-    status = w.get("status")
-    if status == "rejected" or (used is not None and used >= red):
-        return 2
-    return int(status == "allowed_warning" or (used is not None and used >= yellow))
+_window_rank = reading.window_rank
 
 
 def _level(account: str, current: dict[str, dict[str, Any]], y: float, r: float, *, hold: bool = False) -> str:
-    worst = 0
-    for w in current.values():
-        lv = _window_rank(w, y, r)
-        if w.get("stale") and not (hold and w.get("held")):
-            lv = min(lv, 1) if account == engines.CLAUDE and w.get("resets") else 0
-        worst = max(worst, lv)
-    return LEVELS[worst]
+    return reading.level_of(account, current, y, r, hold=hold)
 
 
 def level(engine: str, now: float | None = None, *, hold: bool = False) -> str:
@@ -293,26 +192,9 @@ def _reset_facts(account: str, now: float, settings: dict[str, Any], current: di
     live = reset_schedule.reported_resets(_readings(account))
     reset = reset_schedule.next_expected_reset(account, now, settings=settings, live=live)
     calendar = reset_schedule.last_scheduled(account, now, settings=settings, live=live)
-    used: float | None = None
-    last, estimated, measured = 0.0, False, True
-    for row in current.values():
-        value = _num(row.get("used"))
-        stamp = _epoch(row.get("resets"))
-        if stamp and stamp <= now:
-            last, measured = math.inf, False   # resetting right now: its next period is not known yet
-            continue
-        if row.get("stale") or value is None:
-            measured = False
-        else:
-            used = value if used is None else max(used, value)
-        until = stamp or calendar or math.inf
-        if until > last:
-            last, estimated = until, not stamp
-    if calendar is not None and calendar > last:
-        last, estimated = calendar, True       # a calendar entry resets after every window read so far
-    unused = 100 - used if used is not None and measured else None
-    full = (last - now) / 3600 if current and math.isfinite(last) else None
-    burn = (account not in continuity.PAID_LAST and level_ == "green" and measured and unused is not None
+    left = reading.spare(current, now, calendar)
+    unused, full, estimated = left["unusedPct"], left["fullResetHours"], left["estimated"]
+    burn = (account not in continuity.PAID_LAST and level_ == "green" and left["measured"] and unused is not None
             and unused >= 25 and full is not None and 0 < full <= reset_schedule.burn_hours(settings))
     return {"nextExpectedReset": reset.stamp, "resetSource": reset.source, "hoursToReset": reset.hours,
             "unusedPct": unused, "fullResetHours": full,
@@ -2119,44 +2001,7 @@ def probe_agy() -> list[dict[str, Any]]:
     return agy_samples(json.loads(result.stdout))
 
 
-def agy_samples(data: Any) -> list[dict[str, Any]]:
-    """Read usage command buckets, keeping groups with the same window distinct."""
-    if isinstance(data, dict):
-        if data.get("status", "SUCCESS") != "SUCCESS":
-            return []
-        command = data.get("command", {})
-        if isinstance(command, dict):
-            data = command.get("data", data)
-    if isinstance(data, dict) and isinstance(data.get("groups"), list):
-        buckets = []
-        for group in data["groups"]:
-            if not isinstance(group, dict) or group.get("disabled") or not isinstance(group.get("buckets"), list):
-                continue
-            for bucket in group["buckets"]:
-                if isinstance(bucket, dict) and not bucket.get("disabled"):
-                    key = bucket.get("id")
-                    if not key and group.get("name") and bucket.get("window"):
-                        key = f"{group['name']}:{bucket['window']}"
-                    if key:
-                        buckets.append(dict(bucket, name=key))
-        data = buckets
-    rows = data.get("quotas", data.get("limits", [])) if isinstance(data, dict) else data
-    if isinstance(rows, dict):
-        rows = [dict(v, name=k) for k, v in rows.items() if isinstance(v, dict)]
-    got = []
-    if not isinstance(rows, list):
-        return []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        fraction = _num(row.get("remaining_fraction", row.get("remainingFraction")))
-        name = row.get("name") or row.get("model_group") or row.get("modelGroup")
-        if fraction is None and _num(row.get("remaining_percent")) is not None:
-            fraction = float(row["remaining_percent"]) / 100
-        if fraction is not None and 0 <= fraction <= 1 and name:
-            got.append({"window": str(name)[:100], "used": round(100 * (1 - fraction), 5),
-                        "resets": _epoch(row.get("reset_time") or row.get("resetTime"))})
-    return got
+agy_samples = reading.agy_samples
 
 
 def probe_openrouter() -> list[dict[str, Any]]:
