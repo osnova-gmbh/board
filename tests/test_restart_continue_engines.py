@@ -319,8 +319,7 @@ def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
 
 
 def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
-    """Pre-receipt Codex Cloud sessions with a dead watcher stay blocked while any remote turn is inProgress,
-    and collect or reconcile cleanly without forcing hold once --board-observe confirms every turn is completed."""
+    """Unidentified history stays blocked; a saved turn receipt permits exact completed result collection."""
     observe_payload = tmp_path / "observe-response.json"
     fake_exe = tmp_path / "codex-exec"
     if sys.platform != "win32":
@@ -348,7 +347,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
 
     step = run_observe_expr()
 
-    # Case 1 & 2: inProgress stays blocked, then completed pre-receipt collects result without forcing hold.
+    # Case 1 & 2: inProgress stays blocked, then a matching receipt permits collection.
     _run_board(tmp_path, f"""
         import json, pathlib
         payload_file = pathlib.Path({str(observe_payload)!r})
@@ -381,7 +380,8 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
         assert t.get("observingCloud") is True
         assert cloudturns.reason(tid, t)
 
-        # Once --board-observe confirms EVERY remote turn is completed, collect result without forcing hold.
+        # A trusted saved turn identifier is required even if every turn has finished.
+        cloudturns.receipt(guard, turn="turn-2")
         payload_file.write_text(json.dumps({{
             "session": "sess-pre1",
             "history": [
@@ -405,8 +405,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
                    for m in saved["messages"])
     """)
 
-    # Case 3: Pre-receipt where watcher died before creating a new turn (latest completed turn already in history)
-    # reconciles cleanly without duplicating the old answer and without forcing hold.
+    # Case 3: an older completed answer does not identify the interrupted request.
     data2 = tmp_path / "case3"
     data2.mkdir()
     _run_board(data2, f"""
@@ -437,11 +436,11 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not cloudturns.has_guard(tid)
+        assert cloudturns.has_guard(tid)
         assert not t.get("hold")
-        assert cloudturns.reason(tid, t) == ""
-        assert t.get("needs") == ""
-        # Old answer was NOT duplicated onto m2; m2 remains cutOff so continue_cut_off can now safely resume it.
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
+        assert t.get("needs") == cloudturns.WAIT
+        # Old answer was not duplicated; automatic continuation stays blocked.
         answered = [m for m in store.load()["messages"] if m.get("state") == "answered"]
         assert len(answered) == 1 and answered[0]["id"] == "m1"
         assert t.get("cutOff") == "m2"
@@ -510,16 +509,15 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not cloudturns.has_guard(tid)
+        assert cloudturns.has_guard(tid)
         assert not t.get("hold")
-        assert cloudturns.reason(tid, t) == ""
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
         answered = [m for m in store.load()["messages"] if m.get("state") == "answered"]
         assert len(answered) == 1 and answered[0]["id"] == "m1"
         assert t.get("cutOff") == "m2"
     """)
 
-    # Case 6 & 7: Pre-receipt when msg is already answered (without observedRun) reconciles and retires the guard
-    # without overwriting the answer, and cloudturns.compact() compacts the aged observer-reconciled row in board.db.
+    # Case 6 & 7: an already-saved answer cannot identify an unrelated remote result or permit compaction.
     data5 = tmp_path / "case6"
     data5.mkdir()
     _run_board(data5, f"""
@@ -546,25 +544,18 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not cloudturns.has_guard(tid)
+        assert cloudturns.has_guard(tid)
         assert not t.get("hold")
-        assert cloudturns.reason(tid, t) == ""
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
         assert m1["answer"] == "Original answer already recorded"
-        assert cloudturns.retired(guard, "r5") is True
+        assert cloudturns.retired(guard, "r5") is False
 
-        # Compact aged observer-reconciled run rows in board.db and verify replay identity + turn are retained.
-        assert cloudturns.compact(now=time.time() + cloudturns.FULL_RECEIPT_KEEP_S + 60) >= 1
-        assert cloudturns.retired(guard, "r5") is True
+        assert cloudturns.compact(now=time.time() + cloudturns.FULL_RECEIPT_KEEP_S + 60) == 0
+        assert cloudturns.has_guard(tid)
     """)
     with sqlite3.connect(data5 / "board.db") as conn:
         rows = conn.execute("SELECT state, payload_json FROM runs WHERE kind='run' AND run_id='r5'").fetchall()
-    assert len(rows) == 1
-    assert rows[0][0] == "reconciled"
-    saved_meta = json.loads(rows[0][1])
-    assert saved_meta["_compact"] is True
-    assert saved_meta["by"] == "observer"
-    assert saved_meta["status"] == "reconciled"
-    assert saved_meta["turn"] == "turn-9"
+    assert rows == []
 
 
 def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: Path) -> None:
@@ -646,7 +637,7 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
         assert elapsed < 3.5, f"HTTP blocked on deferred startup ({elapsed:.2f}s)"
 
 
-def test_interrupted_cloud_launch_releases_only_its_message_after_restart(tmp_path: Path) -> None:
+def test_cloud_observe_interrupted_launch_never_releases_on_timeout_after_restart(tmp_path: Path) -> None:
     # First Board process exits after claiming the request, before recording a session.
     _run_board(tmp_path, """
         tid = "T1403"
@@ -685,20 +676,14 @@ echo '{"type":"turn.completed","usage":{}}'
             db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
         cloudobserve.observe(tid, "")
         cloudobserve.observe(tid, "")
-        assert not cloudturns.has_guard(tid) and not t.get("hold"), t
-        assert cloudturns.seen(cloudturns.guard(tid), "first") and cloudturns.retired(cloudturns.guard(tid), "cut")
-        assert not cloudturns.reason(tid, t, "next")
-        assert [m["id"] for _, m in runs.stranded()] == ["next"]
+        assert cloudturns.has_guard(tid) and not t.get("hold"), t
+        assert not cloudturns.retired(cloudturns.guard(tid), "cut")
+        assert cloudturns.reason(tid, t, "next")
+        assert not runs.stranded()
         assert t["engine"] == t["cloudProvider"] == "codex" and not t.get("cloudSid")
         decisions = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
-        assert len([d for d in decisions if d["decision"] == "cloud-request-abandoned"]) == 1
-        if os.name == "posix":
-            assert tid in runs.sweep_queue(), (t, store.state["messages"])
-            deadline = time.monotonic() + 15
-            while tid in store.procs and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert t.get("cloudSid") == "fresh" and t["cloudProvider"] == "codex", (t, store.state["messages"])
-            assert cloudturns.collected_receipt(tid, "next")["session"] == "fresh"
+        assert not [d for d in decisions if d["decision"] == "cloud-request-abandoned"]
+        assert tid not in runs.sweep_queue()
     """, extra_env={"BOARD_CODEX_CLOUD": str(client)})
 
 
@@ -850,14 +835,14 @@ def _restart_with_receipt(data: Path, *, completed: bool, expired: bool = True) 
     """, extra_env={"TEST_COMPLETED": str(int(completed)), "TEST_EXPIRED": str(int(expired))})
 
 
-def test_expired_launch_without_session_needs_no_reader(tmp_path: Path) -> None:
+def test_cloud_observe_expired_launch_without_session_stays_blocked_without_reader(tmp_path: Path) -> None:
     _restart_with_receipt(tmp_path, completed=False)
     _run_board(tmp_path, """
         from board import watchdog
         watchdog.check_cloud_observe(exe="")
-        assert not cloudturns.has_guard("T27")
-        assert cloudturns.seen(cloudturns.guard("T27"), "original")
-        assert not store.state["threads"]["T27"].get("cutOff")
+        assert cloudturns.has_guard("T27")
+        assert not cloudturns.retired(cloudturns.guard("T27"), "run")
+        assert store.state["threads"]["T27"].get("cutOff")
     """)
 
 
@@ -875,15 +860,16 @@ def test_unexpired_launch_without_session_stays_guarded(tmp_path: Path) -> None:
     """)
 
 
-def test_switch_after_observer_retires_launch(tmp_path: Path) -> None:
+def test_cloud_observe_timeout_cannot_authorize_engine_switch(tmp_path: Path) -> None:
     _restart_with_receipt(tmp_path, completed=False)
     _run_board(tmp_path, """
         from board import threads
         cloudobserve.observe("T27", "")
         with store.lock:
-            assert not threads.change_engine("T27", "claude", "")
-        assert store.state["threads"]["T27"]["engine"] == "claude"
-        assert not store.state["threads"]["T27"].get("cutOff")
+            assert threads.change_engine("T27", "claude", "")
+        assert store.state["threads"]["T27"]["engine"] == "codex"
+        assert cloudturns.has_guard("T27")
+        assert store.state["threads"]["T27"].get("cutOff")
     """)
 
 
@@ -1009,7 +995,12 @@ def test_retried_run_does_not_report_its_earlier_failure_after_restart(tmp_path:
     """, extra_env={"BOARD_CLAUDE": exe})
     import signal
     pid = int(pid_file.read_text())
-    os.kill(pid, signal.SIGTERM)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as exc:
+        # A Windows runner job may already have ended with its interrupted parent.
+        if os.name != "nt" or getattr(exc, "winerror", None) != 87:
+            raise
     for _ in range(100):
         try:
             os.kill(pid, 0)

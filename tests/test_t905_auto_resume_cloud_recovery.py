@@ -115,8 +115,8 @@ def test_broke_off_and_auto_continue_respect_non_stop_hold_and_held(tmp_path: pa
     """)
 
 
-def test_pre_receipt_dedup_normalizes_inline_closing_lines(tmp_path: pathlib.Path) -> None:
-    """Pre-receipt dedup recognizes an earlier turn's answer even when stored answer had closing lines split."""
+def test_cloud_recovery_keeps_an_earlier_answer_without_matching_receipt_blocked(tmp_path: pathlib.Path) -> None:
+    """An earlier answer, even with normalized closing lines, cannot identify the interrupted request."""
     data = tmp_path / "data"
     data.mkdir()
     _run_in_board(data, f"""
@@ -160,8 +160,9 @@ def test_pre_receipt_dedup_normalizes_inline_closing_lines(tmp_path: pathlib.Pat
         assert not t.get("hold"), "must not force hold"
         assert t.get("cutOff") == "m2"
         assert m2["state"] == "stopped" and m2["answer"] == store.CUT_OFF_ANSWER, "must not duplicate m1's answer"
-        assert cloudturns.reason(tid, t) == ""
-        assert app._resume_ready(tid, t, "m2") is True
+        assert cloudturns.has_guard(tid)
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
+        assert app._resume_ready(tid, t, "m2") is False
     """)
 
 
