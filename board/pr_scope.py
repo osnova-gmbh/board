@@ -26,7 +26,7 @@ EXCLUDED_DRAFTS = re.compile(
 )
 
 
-def excluded_assignment(tid: str) -> set[str]:
+def excluded_assignment(tid: str) -> tuple[set[str], set[str]]:
     """Explicit draft exclusions in the recorded task, never claims in a report.
 
     Other mentions in trusted instructions veto an exclusion: contradictory or
@@ -35,17 +35,14 @@ def excluded_assignment(tid: str) -> set[str]:
     from . import reviewgate
     messages = assessments._assignment_messages(tid)
     if not messages or not assessments._assignment_author(messages[0]):
-        return set()
+        return set(), set()
     tasks = [textrules._strip_quoted_blocks(str(m.get("text") or "")) for m in messages
              if assessments._assignment_author(m)]
     # A later blanket instruction can require the excluded work without naming
     # its number. Treat that scope as ambiguous rather than guessing an exception.
-    if any(re.search(r"(?i)\b(?:all|every|any|remaining)\s+(?:draft\s+)?(?:PRs?|pull\s+requests?|drafts)\b", text)
-           for text in tasks[1:]):
-        return set()
-    if any(not re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", text)
-           and not reviewgate._find_pr_refs(text) and not BARE_REF.search(text) for text in tasks[1:]):
-        return set()
+    ambiguous = any(re.search(r"(?i)\b(?:all|every|any|remaining)\s+(?:draft\s+)?(?:PRs?|pull\s+requests?|drafts)\b", text)
+                    or (not re.fullmatch(r"(?i)\s*(?:continue|go on|status\??)[.!\s]*", text)
+                        and not reviewgate._find_pr_refs(text) and not BARE_REF.search(text)) for text in tasks[1:])
     repos = {repo.lower() for text in tasks for repo, _ in reviewgate._find_pr_refs(text) if repo}
     for text in tasks:
         repos.update(r.lower() for r in re.findall(r"`([\w.-]+/[\w.-]+)`", text))
@@ -55,7 +52,7 @@ def excluded_assignment(tid: str) -> set[str]:
     def refs(text: str) -> set[str]:
         pairs = reviewgate._find_pr_refs(text)
         pairs += [("", n) for n in BARE_REF.findall(text)]
-        return {f"{repo.lower() or default}#{num}" for repo, num in pairs if repo or default}
+        return {f"{repo.lower() or default}#{num}" for repo, num in pairs}
 
     excluded: set[str] = set()
     other: set[str] = set()
@@ -66,7 +63,12 @@ def excluded_assignment(tid: str) -> set[str]:
         for match in EXCLUDED_DRAFTS.finditer(plain):
             excluded.update(refs(match["refs"]))
         other.update(refs(EXCLUDED_DRAFTS.sub("", text)))
-    return excluded - other
+    if not excluded:
+        return set(), set()
+    if ambiguous:
+        return set(), excluded | other
+    unresolved = {ref for ref in excluded if ref.startswith("#")}
+    return excluded - other - unresolved, other | unresolved
 
 
 def report_assignment(tid: str) -> list[str]:
@@ -102,6 +104,7 @@ class Scope:
     known: dict[str, set[str]] = field(default_factory=dict)
     references: set[str] = field(default_factory=set)
     excluded: set[str] = field(default_factory=set)
+    required: set[str] = field(default_factory=set)
 
     def key(self, repo: str, number: str) -> str:
         target = repo.lower()
@@ -149,8 +152,8 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     from . import reviewgate
     scope = Scope()
     tasks = report_assignment(tid)
-    excluded = excluded_assignment(tid)
-    if not tasks and not excluded:
+    excluded, scope.required = excluded_assignment(tid) if not tasks else (set(), set())
+    if not tasks and not excluded and not scope.required:
         return scope
     cwd = str(thread.get("cwd") or "")
     if cached:
@@ -163,7 +166,7 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     _, answers = reviewgate.thread_texts(tid)
     texts = [*tasks, *answers, extra]
     pairs = [pair for text in texts for pair in reviewgate._find_pr_refs(text)]
-    for ref in excluded:
+    for ref in excluded | scope.required:
         excluded_repo, excluded_num = ref.rsplit("#", 1)
         pairs.append((excluded_repo, excluded_num))
     bound = thread.get("pr")

@@ -174,7 +174,18 @@ print(json.dumps({"pr":t.get("pr"),"refs":refs,"watch":ciwatch.watched()}))''', 
         self.assertEqual(json.loads(self.records_file.read_text(encoding="utf-8")), self.github)
 
     def test_required_omitted_unmerged_failed_and_unverified_prs_stay_blocking(self):
+        self.github[f"{REPO}#106"] = {**self.github[f"{REPO}#107"], "number": 106,
+                                       "url": f"https://github.com/{REPO}/pull/106", "headRefOid": f"{106:040x}"}
+        self.write_evidence()
+        self.assertEqual(self.guard(task=TASK + "\nAlready carries PR #106."), ["", ""])
         self.assertEqual(self.guard(later="Merge PR #108.")[0], "pr_unmerged")
+        for directive in ("Must merge PR #108.", "Deliver PR #108.", f"Finish {REPO}#108."):
+            with self.subTest(directive=directive):
+                self.assertEqual(self.guard(later=directive)[0], "pr_unmerged")
+        omitted = REPORT.split("Drafts ")[0] + REPORT[REPORT.index("DONE:"):]
+        self.assertIn(self.guard(later="Merge all drafts and verify PR #107.", report=omitted,
+                                 binding={"ref": f"{REPO}#107", "number": 107, "pr": 107, "state": "MERGED"})[0],
+                      ("pr_unmerged", "pr_unknown"))
         self.assertEqual(self.guard(later="Merge PR #109.")[0], "pr_unknown")
         self.assertEqual(self.guard(ci=f"{REPO}#107")[0], "pr_red")
         self.assertEqual(self.guard(ci=f"{REPO}#100")[0], "pr_red")

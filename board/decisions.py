@@ -1710,7 +1710,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     unresolved = [ref for ref in unresolved if not scope.is_reference("", ref.lstrip("#"))]
     if bound_ref and bound_ref not in refs and not scope.is_reference(*bound_ref.rsplit("#", 1)):
         refs.append(bound_ref)
-    for required in pr_replacements.required_merges(tid, repo):
+    for required in sorted(scope.required | set(pr_replacements.required_merges(tid, repo))):
         if required not in refs:
             refs.append(required)
     if scope.excluded and not refs:
