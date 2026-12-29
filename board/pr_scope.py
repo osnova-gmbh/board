@@ -113,7 +113,7 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     texts = [*tasks, *answers, extra]
     pairs = [pair for text in texts for pair in reviewgate._find_pr_refs(text)]
     bound = thread.get("pr")
-    if isinstance(bound, dict):
+    if isinstance(bound, dict) and bound.get("verified") is True:
         repo, num = reviewgate.parse_pr_ref(str(bound.get("ref") or ""))
         repo = str(bound.get("repo") or repo)
         num = str(bound.get("number") or bound.get("pr") or num)
