@@ -247,8 +247,6 @@ def repair_hold(repo, p, now, *, owned=False, state_verified=False):
         state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
         if state in ("MERGED", "CLOSED"):
             return f"it is already {state.lower()}"
-        if state != "OPEN":
-            return "its state could not be read from GitHub: the repair waits for the next look"
     return ""
 
 

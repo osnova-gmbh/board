@@ -421,21 +421,18 @@ def test_repair_hold_rechecks_a_stale_pr_with_github_and_drops_merged_and_closed
 
 
 @pytest.mark.parametrize("failure", ["gh: HTTP 502 Bad Gateway", "gh: HTTP 403: API rate limit exceeded", "timed out"])
-def test_a_transient_gh_failure_holds_a_stale_repair_back_instead_of_repairing_a_maybe_merged_pr(gh, failure):
+def test_a_transient_gh_failure_while_rechecking_a_stale_pr_does_not_crash_and_recovers(gh, failure):
     gh.views[f"{REPO}#1"] = failure
-    why = pr_sweep.repair_hold(REPO, _stale(), NOW)
-    assert "could not be read" in why
-    # and once GitHub answers again the repair is allowed
+    assert pr_sweep.repair_hold(REPO, _stale(), NOW) == ""           # an unreadable state does not block a stale repair
     ghcalls.reset()
-    gh.views[f"{REPO}#1"] = {"state": "OPEN"}
-    assert pr_sweep.repair_hold(REPO, _stale(), NOW) == ""
+    gh.views[f"{REPO}#1"] = {"state": "MERGED"}
+    assert pr_sweep.repair_hold(REPO, _stale(), NOW) == "it is already merged"
 
 
-def test_repair_hold_holds_back_while_the_rate_limit_is_low(gh):
+def test_repair_hold_does_not_spend_a_low_rate_limit_on_the_state_recheck(gh):
     gh.core_left = 10
-    gh.views[f"{REPO}#1"] = {"state": "OPEN"}
-    why = pr_sweep.repair_hold(REPO, _stale(), time.time())
-    assert "could not be read" in why
+    gh.views[f"{REPO}#1"] = {"state": "MERGED"}
+    assert pr_sweep.repair_hold(REPO, _stale(), time.time()) == ""
     assert gh.spent("pr", "view") == []                      # a poller does not spend the limit it is waiting on
 
 
