@@ -20,7 +20,7 @@ def excluded(repo):
         values = settings.get(key, [])
         names.update(values if isinstance(values, list) else str(values).split(","))
     repo = repo.lower()
-    return bool({repo, *repo.split("/")} & {str(n).strip().lower() for n in names})
+    return bool({repo, *repo.split("/")} & {str(n).strip().lower() for n in names} - {""})
 
 
 def own(repo):
@@ -146,9 +146,8 @@ def conflicts(repo, cwd, p):
             except (OSError, subprocess.SubprocessError):
                 pass
     files = ghcalls.rest("ciwatch", path + "/files?per_page=100")
-    if isinstance(files, list):
-        return "Changed files to check for conflicts: " + ", ".join(str(f.get("filename")) for f in files)
-    return ""
+    names = [str(f["filename"]) for f in files if isinstance(f, dict) and f.get("filename")] if isinstance(files, list) else []
+    return "Changed files to check for conflicts: " + ", ".join(names) if names else ""
 
 
 def evidence(repo, cwd, p, reason):
@@ -240,7 +239,7 @@ def repair_hold(repo, p, now, *, owned=False, state_verified=False):
     if not touched:
         return "when it was last pushed is unknown"
     if now - touched < 3600 * limit:
-        return (f"no thread of this board has it and it changed {int((now - touched) / 3600)} h ago, "
+        return (f"no thread of this board has it and it changed {max(0, int((now - touched) / 3600))} h ago, "
                 f"within the {int(limit)} h stale limit: a thread on another board may own it")
     if not state_verified:
         info = ghcalls.json_call("ciwatch", ["pr", "view", str(p["number"]), "-R", repo, "--json", "state"],
@@ -248,6 +247,8 @@ def repair_hold(repo, p, now, *, owned=False, state_verified=False):
         state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
         if state in ("MERGED", "CLOSED"):
             return f"it is already {state.lower()}"
+        if state != "OPEN":
+            return "its state could not be read from GitHub: the repair waits for the next look"
     return ""
 
 
@@ -622,6 +623,14 @@ def _target_branch(repo, cwd, default_branch, prs):
 REFRESH_PER_SWEEP = 5                # bound: threads' pull requests re-read from GitHub in one sweep of a repository
 
 
+def _number(value):
+    """A pull request number from saved state, 0 when it is not a plain positive integer (never an exception)."""
+    if type(value) is int:
+        return max(value, 0)
+    text = str(value or "").strip().lstrip("#")
+    return int(text) if text.isascii() and text.isdigit() else 0
+
+
 def refresh_bindings(repo, open_numbers):
     """A thread's saved pull request still says OPEN, but GitHub's list of open pull requests no longer holds it: read
     it and save what it is now (merged or closed), so the board never shows a closed pull request as open. Reads at
@@ -633,7 +642,7 @@ def refresh_bindings(repo, open_numbers):
             if not (isinstance(t, dict) and isinstance(t.get("pr"), dict)):
                 continue
             pr_rec = t["pr"]
-            num = int(pr_rec.get("number") or 0)
+            num = _number(pr_rec.get("number"))
             if (str(pr_rec.get("repo") or "").lower() == want
                     and str(pr_rec.get("state") or "").upper() == "OPEN"
                     and num > 0 and num not in open_numbers):
@@ -754,7 +763,7 @@ def sweep(repo, w, prs, now):
         _note_rest(repo, w, prs, {}, now, "not a repository the board acts in: its pull requests are left to their authors")
         return
     with ghcalls.memo():
-        refresh_bindings(repo, {int(pr.get("number") or 0) for pr in prs})
+        refresh_bindings(repo, {_number(pr.get("number")) for pr in prs})
         meta = _rest_cached(f"repos/{repo}") if prs else None
         if prs and (not isinstance(meta, dict) or not meta.get("default_branch")):
             _note_rest(repo, w, prs, {}, now, "GitHub's data for the repository could not be read: the sweep looks again at the next look")
