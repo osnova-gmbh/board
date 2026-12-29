@@ -2508,20 +2508,22 @@ def test_a_live_board_holds_a_turn_on_the_reserved_supervisor_when_no_other_engi
             assert code == 200
             live.until(lambda: "claude" in _ran_on(live, tid), seconds=60)
         else:
-            # The synthetic engine is configured only in the test file, outside the user's settings choices.
+            # The synthetic engine is configured only in the test settings file, outside the user's settings choices.
             settings = json.loads(live.settings.read_text(encoding="utf-8"))
             settings["continuity"]["order"]["work"].append("fixture-agent")
             ready = live.tmp / "ready-settings.json"
             ready.write_text(json.dumps(settings), encoding="utf-8")
             ready.replace(live.settings)
-            live.until(lambda: any(m["id"] == mine[0]["id"] and m["state"] == "answered" for m in live.messages(tid)), seconds=60)
+            answered = live.until(lambda: next((m for m in live.messages(tid)
+                                               if m["id"] == mine[0]["id"] and m["state"] == "answered"), None), seconds=60)
             time.sleep(8)                              # more loop rounds must not dispatch the parked turn again
             t = live.get("/api/state")[1]["threads"][tid]
             assert t["engine"] == "fixture-agent" and not t.get("parked"), t
             assert live.get("/api/quota")[1]["supervisor"]["allowWorkFallback"] is False
             assert "claude" not in _ran_on(live, tid), _ran_on(live, tid)
             launches = [json.loads(p.read_text(encoding="utf-8")) for p in (live.data / "runs").glob(f"{tid}-*/run.json")]
-            turns = [r for r in launches if str(r.get("text") or "").endswith("Now the second part.")]
+            marker = f"(message {answered['ref']}:"
+            turns = [r for r in launches if marker in str(r.get("text") or "")]
             assert len(turns) == 1 and turns[0]["engine"] == "fixture-agent", launches
             wakes = [d for d in live.decisions("quota-reset-wake") if d.get("thread") == tid]
             assert len(wakes) == 1, wakes
