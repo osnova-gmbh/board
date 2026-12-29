@@ -2643,13 +2643,16 @@ def undecided_answers() -> list[str]:
             if m.get("state") in ("queued", "running", "steering"):
                 going.add(m["thread"])       # a message waits or runs: its run (or the queue sweep) moves the thread
         cands: list[tuple[str, Message]] = []
+        exhausted: set[str] = set()
         for tid, t in store.state["threads"].items():
             m = last.get(tid)
             if (tid == "ORCH" or not m or t.get("driver") != "board" or t.get("status") != "need" or t.get("complete")
                     or t.get("deciding") or tid in _engine_busy or tid in _again or tid in store.procs or tid in going
                     or t.get("run") == "running" or t.get("kind") in ("review", "probe")):
                 continue
-            if m.get("state") != "answered" or not m.get("answer") or m.get("review") or m.get("reviewThread"):
+            stranded = (not (t.get("reviewLimit") or t.get("handoff")) and exhausted_review_request(t, m))
+            if (m.get("state") != "answered" or not m.get("answer")
+                    or ((m.get("review") or m.get("reviewThread")) and not stranded)):
                 continue
             age = now - store.ts(m.get("answeredAt"))
             if age < UNDECIDED_GRACE or age > UNDECIDED_MAX_AGE:
@@ -2659,7 +2662,12 @@ def undecided_answers() -> list[str]:
                                                    or now - store.ts(tried.get("at")) < UNDECIDED_GAP):
                 continue
             cands.append((tid, m))
-    lost = [(tid, m, why) for tid, m in cands if (why := lost_decision(tid, m))]
+            if stranded:
+                exhausted.add(tid)
+    # Review-result bookkeeping is not a decision on exhausted attempts. Recover these from the author's report
+    # through waiting_threads, keeping the same admission checks and bounded reconciliation retries.
+    lost = [(tid, m, why) for tid, m in cands
+            if (why := "exhausted review has no limit decision" if tid in exhausted else lost_decision(tid, m))]
     if not lost:
         return []
     with store.lock:

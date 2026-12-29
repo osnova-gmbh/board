@@ -518,6 +518,15 @@ def settle(tid: str, cls: str) -> str:
         if not t:
             return ""
         why = _why(t, "it stopped" if cls == "continue-stopped" else "nothing is asked")
+        from . import decisions
+        last = next((m for m in reversed(store.state["messages"])
+                     if m.get("thread") == tid and m.get("state") != "deleted"), None)
+        exhausted = decisions.exhausted_review_request(t, last)
+    if exhausted:
+        # A stranded review needs its decision, not a fresh work/verification turn. The normal decision admission
+        # keeps holds, questions, newer messages and active work; snapshot checks happen outside the lock there.
+        picked = decisions.redecide_waiting("exhausted review needs its limit decision", only=[tid])
+        return "review decision" if picked else ""
     text = (VERIFY_TEXT if cls.startswith("verify") or cls == "continue-brake" else CONTINUE_TEXT).format(why=why)
     did = "verify" if text.startswith("Verify") else "continue"
     drop = ("limit",) if cls in ("continue-outage", "continue-brake") else ()
