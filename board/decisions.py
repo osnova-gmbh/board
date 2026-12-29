@@ -592,6 +592,10 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
             # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"
             # was put to the user as a question)
             return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()), revision)
+        # Resolve report subjects before the pure text predicates and engine
+        # prompt run. Later summary callbacks may read this evidence under lock.
+        from . import pr_scope
+        pr_scope.of(tid, t, str(msg.get("answer") or ""))
         # a run that ended only to wait for something it started: nothing wakes an ended run, so the board sends it back
         # once to wait in the foreground (13 Dec: "Waiting for the suite result." went to the engine, back to the agent,
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
@@ -1525,7 +1529,7 @@ READONLY_FAILURE = re.compile(
 READONLY_UNPROVEN = "read-only report does not cite the read commands it ran with their outputs"
 
 
-def has_readonly_proof(answer: str, note: str = "") -> bool:
+def has_readonly_proof(answer: str, note: str = "", *, evidence_text: str = "") -> bool:
     """True for a report of a task that changed no file: it cites at least one concrete read-only command with its output
     and has no failure. "I did not run tests/server/browser" counts only when the same clause says it does not apply."""
     if textrules.verification_gap(answer, note):
@@ -1541,7 +1545,7 @@ def has_readonly_proof(answer: str, note: str = "") -> bool:
             return False
         if READONLY_FAILURE.search(clause):
             return False
-    for line in combined.splitlines():
+    for line in (evidence_text or combined).splitlines():
         if READONLY_COMMAND.search(line) and READONLY_OUTPUT.search(line) and READONLY_OUTPUT_VALUE.search(line):
             return True
     return False
@@ -1551,8 +1555,16 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     """The thread's measured work holds no file, no non-doc path and no red CI. Not under the lock: it runs git and gh."""
     if not t.get("cwd"):
         return False                      # nothing can be measured: the generic proof rule applies
-    if t.get("pr") or thread_waits.PR_IN_TEXT.search(answer or ""):
-        return False                      # a thread with a pull request is no read-only report: never measured here
+    from . import pr_scope
+    scope = pr_scope.of(tid, t, answer)
+    bound = t.get("pr")
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        return False
+    _, context = reviewgate.thread_texts(tid)
+    refs, unresolved = _pr_refs_in_text(answer, policy.repo_identity(str(t.get("cwd") or "")), context=context)
+    if (any(not scope.is_reference(*ref.rsplit("#", 1)) for ref in refs)
+            or any(not scope.is_reference("", ref.lstrip("#")) for ref in unresolved)):
+        return False
     measure = reviewgate.work_of(tid, t) or {}
     paths = measure.get("paths") or []
     if measure.get("files") or paths or (measure.get("ci") and measure.get("ci") != "green"):
@@ -1560,10 +1572,14 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     return True
 
 
-def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
+def _pr_refs_in_text(text: str, repo: str = "", *, context: list[str] | None = None,
+                     verified: list[str] | None = None) -> tuple[list[str], list[str]]:
     """Return (resolved owner/repo#num refs, unresolved bare PR #num refs) mentioned in text."""
     resolved: list[str] = []
     unresolved: list[str] = []
+    current_repos = reviewgate._repo_map([text])
+    previous_repos = reviewgate._repo_map(context or [])
+    verified_repos = reviewgate._repo_map(verified or [])
     for m in thread_waits.PR_IN_TEXT.finditer(text or ""):
         prefix = (text or "")[max(0, m.start() - 24):m.start()]
         if m.group(1):
@@ -1578,11 +1594,12 @@ def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
             num = m.group(5) or m.group(6) or ""
             if not num:
                 continue
-            if repo:
-                ref = f"{repo}#{num}"
+            target = reviewgate.resolve_pr_repo(num, current_repos, previous_repos, repo, verified=verified_repos)
+            if target:
+                ref = f"{target}#{num}"
                 if ref not in resolved:
                     resolved.append(ref)
-            elif not PR_HISTORICAL_PREFIX.search(prefix):
+            elif current_repos.get(num) or previous_repos.get(num) or not PR_HISTORICAL_PREFIX.search(prefix):
                 bare = f"#{num}"
                 if bare not in unresolved:
                     unresolved.append(bare)
@@ -1637,7 +1654,8 @@ def _verified_merged_pr_ref(t: Thread | dict[str, Any] | None) -> str:
     return ""
 
 
-def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "") -> tuple[str, str]:
+def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "",
+                       include_references: bool = False) -> tuple[str, str]:
     """Hard guard 2b: detect an unmerged, red, or unverifiable PR for tid. Never hold store.lock while calling this."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
@@ -1654,7 +1672,28 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
             return "pr_red", f"CI watch reports red/failing checks on {label}"
     repo = policy.repo_identity(cwd) if cwd else ""
     combined = f"{answer or ''}\n{note or ''}"
-    refs, unresolved = _pr_refs_in_text(combined, repo)
+    _, context = reviewgate.thread_texts(tid)
+    verified_refs: list[str] = []
+    bound = t.get("pr")
+    bound_ref = ""
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        brepo = str(bound.get("repo") or repo)
+        bnum = bound.get("number") or bound.get("pr")
+        if brepo and isinstance(bnum, int) and bnum > 0:
+            bound_ref = f"{brepo}#{bnum}"
+            verified_refs.append(bound_ref)
+    if merged_ref:
+        verified_refs.append(merged_ref)
+    refs, unresolved = _pr_refs_in_text(combined, repo, context=context, verified=verified_refs)
+    from . import pr_scope
+    scope = pr_scope.Scope() if include_references else pr_scope.of(tid, t, combined)
+    refs = [ref for ref in refs if not scope.is_reference(*ref.rsplit("#", 1))]
+    unresolved = [ref for ref in unresolved if not scope.is_reference("", ref.lstrip("#"))]
+    if bound_ref and bound_ref not in refs:
+        refs.append(bound_ref)
+    for required in pr_replacements.required_merges(tid, repo):
+        if required not in refs:
+            refs.append(required)
     for ref in refs:
         pr_now = startwhen.pr_info(ref, caller="auto-accept")
         if not pr_now:
@@ -1678,7 +1717,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     if unresolved:
         if not (merged_ref and all(u.lstrip("#") == merged_ref.rsplit("#", 1)[-1] for u in unresolved)):
             return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", scope.delivery_text(combined)):
         s = sentence.strip()
         if not s or UNMERGED_PR_NEGATED.search(s):
             continue
@@ -1715,33 +1754,45 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     assessment = assessments.delivered(tid, answer, note)
     report = assessments.report_only(t)
+    from . import pr_scope
+    scope = pr_scope.of(tid, t, f"{answer}\n{note}")
     measured_operations = False
-    if assessment or report:
+    local_operations = False
+    if assessment or report or scope.references:
         # This guard is called outside store.lock (like the PR check below).
         # A read-only brief or empty ownership record cannot erase actual edits.
         measure = reviewgate.work_of(tid, t)
         paths = measure.get("paths") or []
         measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
                                    or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+        local_operations = any(
+            any(src.get("kind") in ("wt", "files") for src in part.get("src") or [])
+            and (bool(part.get("files") and not part.get("paths"))
+                 or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in part.get("paths") or []))
+            for part in measure.get("parts") or [measure])
         assessment = assessment and not measured_operations
         report = report and not measured_operations
-    gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
+    proof_answer, proof_note = (answer, note) if measured_operations else (scope.delivery_text(answer), scope.delivery_text(note))
+    gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, proof_answer, proof_note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
-    unrun = textrules.unrun_check(answer, note) if measured_operations else assessments.unrun_check(tid, answer, note)
+    unrun = textrules.unrun_check(answer, note) if measured_operations else assessments.unrun_check(tid, proof_answer, proof_note)
     if unrun:
         return "unverified", f"unrun check: {unrun}"
-    unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, answer, note)
+    unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, proof_answer, proof_note)
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
     if check_pr:
-        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
+        # Local edits revoke the reference exception. An owned delivery PR still
+        # owes its own checks without inheriting unrelated status subjects.
+        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref,
+                                           include_references=local_operations)
         if pr_code:
             return pr_code, pr_why
     # live proof is owed for operational changes; a read-only report thread that measurably changed nothing makes none
-    if not assessment and not report and not has_live_verification_proof(answer, note):
+    if not assessment and not report and not has_live_verification_proof(proof_answer, proof_note):
         if not measured_operations and changed_no_files(tid, t, answer):
-            if has_readonly_proof(answer, note):
+            if has_readonly_proof(proof_answer, proof_note, evidence_text=f"{answer}\n{note}"):
                 return "", ""
             if READONLY_COMMAND.search(answer or "") or READONLY_NOT_APPLICABLE.search(answer or ""):
                 return "unverified", READONLY_UNPROVEN
@@ -1928,6 +1979,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     answer, note = msg.get("answer") or "", textrules.note_of(msg)
     if kind == "complete":
         answer, note = own_report(tid, msg)
+        from . import pr_scope
+        pr_scope.of(tid, t, answer + "\n" + note)
     auto_delay = auto_accept_delay_seconds() if t.get("kind") not in ("probe", "review") else None
     unfinished = assessments.not_finished(tid, answer, note) if kind == "complete" else ""
     if kind == "complete" and textrules.only_restart_left(answer, note):
