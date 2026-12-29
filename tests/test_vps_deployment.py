@@ -298,17 +298,25 @@ def test_pinned_checkout_fragment_lands_on_exactly_the_commit(tmp_path):
 def test_provider_calls_live_in_one_adapter_file():
     folder = ROOT / "deploy/vps"
     name = ADAPTER_PATH.stem
+    locations = [loc.strip().lower() for loc in ADAPTER.DEFAULT_LOCATIONS.split(",") if loc.strip()]
     assert not (ROOT / "deploy" / name).exists()
     for path in folder.iterdir():
         if path != ADAPTER_PATH and path.is_file():
-            text = path.read_text().lower()
-            assert ADAPTER.CLI not in text.replace(ADAPTER.CLI + "-use-token", ""), path.name
-            assert name not in text.replace(ADAPTER_PATH.name, "").replace(f'"{name}"', ""), path.name
+            text = path.read_text(encoding="utf-8").lower()
+            assert ADAPTER.CLI.lower() not in text, path.name
+            assert ADAPTER.TOKEN_ENV.lower() not in text, path.name
+            assert name.lower() not in text, path.name
+            for token in (ADAPTER.CLI_PATH_ENV, ADAPTER.DEFAULT_SIZE, *locations):
+                assert not re.search(rf"\b{re.escape(token.lower())}\b", text), (path.name, token)
 
 
 def test_docs_and_runner_scripts_do_not_name_the_provider_cli():
-    for path in [ROOT / "docs/vps.md", *(ROOT / "docs/research").rglob("*")]:
+    locations = [loc.strip().lower() for loc in ADAPTER.DEFAULT_LOCATIONS.split(",") if loc.strip()]
+    for path in [ROOT / "docs/vps.md", ROOT / "docs/fleet.md", *(ROOT / "docs/research").rglob("*")]:
         if path.is_file() and path.suffix in {".md", ".sh", ".yaml"}:
-            text = path.read_text()
-            assert ADAPTER.CLI not in text and ADAPTER.TOKEN_ENV not in text, path
-            assert ADAPTER_PATH.stem not in text.lower(), path
+            text = path.read_text(encoding="utf-8")
+            low = text.lower()
+            assert ADAPTER.CLI.lower() not in low and ADAPTER.TOKEN_ENV.lower() not in low, path
+            assert ADAPTER_PATH.stem.lower() not in low, path
+            for token in (ADAPTER.CLI_PATH_ENV, ADAPTER.DEFAULT_SIZE, *locations):
+                assert not re.search(rf"\b{re.escape(token.lower())}\b", low), (path, token)

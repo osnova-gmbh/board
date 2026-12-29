@@ -22,20 +22,39 @@ import re
 import sys
 import time
 
-PROVIDER = os.environ.get("BOARD_VPS_PROVIDER", "")
+REQUIRED_ADAPTER_ATTRS = (
+    "SIGN_IN_HINT",
+    "credentials_ready",
+    "server_exists",
+    "ensure_ssh_key",
+    "ensure_firewall",
+    "create_server",
+    "firewall_applied",
+    "server_ip",
+)
 
 
-def load_provider():
+def load_provider(provider_name: str | None = None):
     """The adapter file next to this script, named by BOARD_VPS_PROVIDER (no default: python -I leaves the script's
     folder off sys.path, so it is loaded by path)."""
-    if not PROVIDER:
+    provider = (provider_name if provider_name is not None else os.environ.get("BOARD_VPS_PROVIDER", "")).strip()
+    if not provider:
         raise SystemExit("BOARD_VPS_PROVIDER is not set: name the adapter file next to this script, without .py (docs/vps.md)")
-    path = pathlib.Path(__file__).with_name(f"{PROVIDER}.py")
-    spec = importlib.util.spec_from_file_location(f"vps_{PROVIDER}", path) if re.fullmatch(r"[a-z0-9_]+", PROVIDER) else None
-    if spec is None or spec.loader is None or not path.is_file():
-        raise SystemExit(f"BOARD_VPS_PROVIDER={PROVIDER!r}: no adapter file {path.name} next to this script")
+    path = pathlib.Path(__file__).with_name(f"{provider}.py")
+    if (
+        not re.fullmatch(r"[a-z0-9_]+", provider)
+        or not path.is_file()
+        or path.resolve() == pathlib.Path(__file__).resolve()
+    ):
+        raise SystemExit(f"BOARD_VPS_PROVIDER={provider!r}: no adapter file {path.name} next to this script")
+    spec = importlib.util.spec_from_file_location(f"vps_{provider}", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"BOARD_VPS_PROVIDER={provider!r}: could not load adapter file {path.name}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    missing = [attr for attr in REQUIRED_ADAPTER_ATTRS if not hasattr(module, attr)]
+    if missing:
+        raise SystemExit(f"BOARD_VPS_PROVIDER={provider!r}: adapter {path.name} is missing {', '.join(missing)}")
     return module
 
 
@@ -52,11 +71,12 @@ def rules(admin_ip: str | None) -> list[dict]:
 
 
 def main(argv: list[str]) -> int:
-    vps = load_provider()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default="board-1")
-    ap.add_argument("--type", default=vps.DEFAULT_SIZE, help="the machine size; the default is the smallest that runs a board and an agent")
-    ap.add_argument("--location", default=vps.DEFAULT_LOCATIONS, help="locations to try, in order (comma separated)")
+    ap.add_argument("--type", default=None,
+                    help="the machine size (default: BOARD_VPS_SIZE or the provider adapter's DEFAULT_SIZE)")
+    ap.add_argument("--location", default=None,
+                    help="locations to try, in order, comma separated (default: BOARD_VPS_LOCATIONS or the provider adapter's DEFAULT_LOCATIONS)")
     ap.add_argument("--ssh-key", required=True, help="the owner's public key file")
     ap.add_argument("--admin-ip", help="the IPv4 address SSH may come from (not with --no-public-ssh)")
     ap.add_argument("--no-public-ssh", action="store_true",
@@ -64,9 +84,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--force-close-ssh", action="store_true",
                     help="with --no-public-ssh on a VPS that already exists: remove its SSH rule anyway (only when it is "
                          "already in the tailnet: its user-data does not run again)")
-    ap.add_argument("--image", help="a snapshot id taken by server_lifecycle.py (default: the stock Ubuntu image)")
+    ap.add_argument("--image", default=None,
+                    help="a snapshot id taken by server_lifecycle.py (default: BOARD_VPS_IMAGE or the adapter's default Ubuntu image)")
     ap.add_argument("--user-data", help="a filled cloud-init file (deploy/vps/render_cloud_init.py) run on first boot")
     a = ap.parse_args(argv)
+    vps = load_provider()
     if not vps.credentials_ready():
         print(vps.SIGN_IN_HINT, file=sys.stderr)
         return 2
@@ -104,6 +126,11 @@ def main(argv: list[str]) -> int:
             return 2
         user_data = str(ud)
 
+    size = (a.type or os.environ.get("BOARD_VPS_SIZE", "") or getattr(vps, "DEFAULT_SIZE", "")).strip()
+    locations_raw = (a.location or os.environ.get("BOARD_VPS_LOCATIONS", "") or getattr(vps, "DEFAULT_LOCATIONS", "")).strip()
+    locations = [x.strip() for x in locations_raw.split(",") if x.strip()]
+    image = (a.image or os.environ.get("BOARD_VPS_IMAGE", "")).strip() or None
+
     existed = vps.server_exists(a.name)
     if existed and a.no_public_ssh and not a.force_close_ssh:
         # its firewall would lose the SSH rule, and user-data runs on a new machine's first boot only: nothing would
@@ -111,21 +138,29 @@ def main(argv: list[str]) -> int:
         print(f"{a.name} already exists: --no-public-ssh would remove its SSH rule, and --user-data does not run on it "
               f"again. Check that {a.name} shows in `tailscale status`, then add --force-close-ssh.", file=sys.stderr)
         return 2
+    if not existed:
+        if not size:
+            print("--type (or BOARD_VPS_SIZE) is required: the provider adapter defines no DEFAULT_SIZE", file=sys.stderr)
+            return 2
+        if not locations:
+            print("--location (or BOARD_VPS_LOCATIONS) is required: the provider adapter defines no DEFAULT_LOCATIONS",
+                  file=sys.stderr)
+            return 2
     key = vps.ensure_ssh_key(pub, f"owner-{time.strftime('%Y%m%d')}")
     print(f"ssh key: {key}")
     fw = f"{a.name}-fw"
     firewall_id = vps.ensure_firewall(fw, rules(None if a.no_public_ssh else a.admin_ip))
 
     if not existed:
-        for loc in [x.strip() for x in a.location.split(",") if x.strip()]:
-            print(f"creating {a.name} ({a.type} in {loc}) ...")
+        for loc in locations:
+            print(f"creating {a.name} ({size} in {loc}) ...")
             try:
-                vps.create_server(a.name, a.type, loc, key, fw, user_data, *([a.image] if a.image else []))
+                vps.create_server(a.name, size, loc, key, fw, user_data, *([image] if image else []))
                 break
             except RuntimeError as e:
                 print(f"  not in {loc}: {e}", file=sys.stderr)
         else:
-            print(f"could not create {a.name} as {a.type} in {a.location}", file=sys.stderr)
+            print(f"could not create {a.name} as {size} in {','.join(locations)}", file=sys.stderr)
             return 1
     if not vps.firewall_applied(a.name, firewall_id):
         print(f"{a.name}: expected firewall {fw} (ID {firewall_id}) is not applied. Check the attachment at the provider.",

@@ -53,7 +53,7 @@ The VPS provider bills by the hour, at most the monthly price. The prices below 
 | Medium | 4 (shared) | 8 GB | 80 GB | 8.49 | |
 | Large | 8 (dedicated) | 32 GB | 240 GB | 138.49 | many agent runs at once |
 
-Resizing a VPS takes a few minutes and keeps its disk (stop it first; with the provider's change-type command). Move to a
+Resizing a VPS takes a few minutes and keeps its disk (stop it first; with the provider's resize operation). Move to a
 bigger type only when the small one is shown to be too small. The provider's own list shows today's types.
 
 ## Create a server
@@ -74,14 +74,15 @@ On the owner's PC. The VPS provider's API token stays on this PC, in the environ
 3. Create the VPS with no public SSH:
 
    ```sh
-   export <TOKEN_VARIABLE>=...        # the provider adapter's token variable (named in the adapter file); from the owner's secret store, never on a command line or in a file
+   export BOARD_VPS_PROVIDER=<adapter> # adapter file name in deploy/vps/ without .py
+   export <TOKEN_VARIABLE>=...         # the provider adapter's token variable (named in the adapter file); from the owner's secret store, never on a command line or in a file
    python -I deploy/vps/create_board_server.py --name board-1 \
        --ssh-key ~/.ssh/id_board.pub --no-public-ssh --user-data /dev/shm/board-1.yaml
    shred -u /dev/shm/board-1.yaml
    ```
 
 `deploy/vps/` holds the create script, the cloud-init template and its renderer. The calls to the VPS provider are
-all in one adapter file there, chosen by `BOARD_VPS_PROVIDER` (no default: set it to the adapter's file name without `.py`; its default size and locations are in that file); another
+all in one adapter file there, chosen by `BOARD_VPS_PROVIDER` (no default: set it to the adapter's file name without `.py`; its default size and locations are in that file, and can be overridden with `--type`/`BOARD_VPS_SIZE`, `--location`/`BOARD_VPS_LOCATIONS` and `--image`/`BOARD_VPS_IMAGE`); another
 provider is another file with the same functions.
 
 This creates the SSH key at the provider (by fingerprint, once), the firewall `board-1-fw` (UDP 41641 and ping, **no
@@ -130,9 +131,8 @@ BOARD_COMMIT='$revision' bash /root/board-deploy/setup-server.sh"
 The script installs git, gh, Node 22, Tailscale, uv, Claude Code and Codex. It creates the `board` user (no sudo)
 with the owner's SSH key, checks out exactly `BOARD_COMMIT` (a detached checkout that is compared with the hash
 afterwards), installs `board.service` and `board-relay`, and starts the board. It also turns on security updates, which
-reboot the server at 04:00 when one needs it. It installs no tool for the VPS provider and removes one left by an
-older setup: the machine never holds the provider's token. Running it again with a new reviewed commit updates
-everything.
+reboot the server at 04:00 when one needs it. It installs no tool for the VPS provider: the machine never holds the
+provider's token. Running it again with a new reviewed commit updates everything.
 
 ## Sign-ins (the owner, over SSH)
 
@@ -141,7 +141,7 @@ The server runs agents unattended: sign it in with accounts that hold only what 
 | Sign-in | Account |
 |---|---|
 | GitHub | a machine account (the owner's: `factory-agent`), member of the organisation, not an owner |
-| Azure | a separate user (`factory@...`) with Contributor on the subscription; the resource groups that matter get a Delete lock, which Contributor cannot remove. A new subscription would be cleaner, but region access (Postgres in Germany West Central) and Azure OpenAI quotas are per subscription |
+| Azure | a separate user (`factory@...`) with Contributor on the subscription; the resource groups that matter get a Delete lock, which Contributor cannot remove. A new subscription would be cleaner, but regional Postgres access and Azure OpenAI quotas are per subscription |
 | Claude, Codex, Antigravity | the owner's subscriptions (the server shares their usage limits) |
 
 Nobody else sees these codes or tokens. Each one prints a link and a code to open on the laptop, in a private window
@@ -242,7 +242,7 @@ The board restarts itself from its menu or a self-update: it starts a fresh proc
 service's main process before it ends (`board/systemd.py`, `NotifyAccess=main`). Agent runs outlive a restart of the
 board (`KillMode=process`), and the fresh board takes them up again.
 
-Delete a VPS from the owner's PC (where the provider token is) with the provider CLI's `server delete <name>`. Billing stops at the hour.
+Delete a VPS from the owner's PC (where the provider token is) with `python -I deploy/vps/server_lifecycle.py delete --name <name>` (or the provider CLI's delete command). Billing stops at the hour.
 
 ## Data
 
