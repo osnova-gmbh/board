@@ -37,7 +37,6 @@ HIGH_IMPACT_CLASSES: frozenset[str] = frozenset({
 MAX_SOURCES = 10
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_SHELL_SPLIT = re.compile(r"(?:&&|\|\||[;|\n])")
 _URL_RE = re.compile(r"(?i)\bhttps?://[^\s'\"<>`]+")
 _GH_PR_VIEW_RE = re.compile(
     r"(?i)\bgh(?:\.exe)?\s+(?:pr\s+(?:view|diff|checks|comment|list)|issue\s+(?:view|list)|release\s+view)\b"
@@ -66,6 +65,30 @@ _FILE_READ_CMDS = frozenset({
 })
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _ENV_VAL_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir"})
+_ENV_SHORT_VAL_CHARS = frozenset({"u", "C"})
+_EXEC_VAL_FLAGS = frozenset({"-a"})
+_EXEC_SHORT_VAL_CHARS = frozenset({"a"})
+_TIME_VAL_FLAGS = frozenset({"-f", "--format", "-o", "--output"})
+_TIME_SHORT_VAL_CHARS = frozenset({"f", "o"})
+_NICE_VAL_FLAGS = frozenset({"-n", "--adjustment"})
+_NICE_SHORT_VAL_CHARS = frozenset({"n"})
+_TIMEOUT_VAL_FLAGS = frozenset({"-k", "--kill-after", "-s", "--signal"})
+_TIMEOUT_SHORT_VAL_CHARS = frozenset({"k", "s"})
+_SUDO_VAL_FLAGS = frozenset({
+    "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+    "-r", "--role", "-t", "--type", "-T", "--command-timeout",
+    "-U", "--other-user", "-C", "--close-from", "-D", "--chdir", "-R", "--chroot",
+})
+_SUDO_SHORT_VAL_CHARS = frozenset({"u", "g", "h", "p", "r", "t", "T", "U", "C", "D", "R"})
+_XARGS_VAL_FLAGS = frozenset({
+    "-I", "--replace", "-L", "--max-lines", "-n", "--max-args",
+    "-P", "--max-procs", "-s", "--max-chars", "-d", "--delimiter",
+    "-E", "-a", "--arg-file", "-J", "--process-slot-var",
+})
+_XARGS_SHORT_VAL_CHARS = frozenset({"I", "L", "n", "P", "s", "d", "E", "a", "J"})
+_SHELL_CMDS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "mksh"})
+_POWERSHELL_CMDS = frozenset({"pwsh", "powershell"})
+_MAX_CMD_DEPTH = 6
 _READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead", "read_file", "view_file"})
 _WEB_TOOLS = frozenset({"WebFetch", "WebSearch", "web_search"})
 _EXTERNAL_MCP_RE = re.compile(
@@ -87,7 +110,7 @@ _ENGINE_SID_FIELD: dict[str, str] = {
     caps.CODEX: "codex_sid",
     caps.PI: "pi_sid",
     caps.ANTIGRAVITY: "agy_sid",
-    caps.FIXTURE: "fixture_sid",
+    "fixture": "fixture_sid",
 }
 
 
@@ -103,28 +126,57 @@ def _split_tokens(seg: str) -> list[str]:
     tokens: list[str] = []
     buf: list[str] = []
     quote = ""
-    for ch in seg:
+    had_token = False
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
         if quote:
+            if quote == '"' and ch == "\\" and i + 1 < n and seg[i + 1] == '"':
+                buf.append('"')
+                i += 2
+                continue
             if ch == quote:
                 quote = ""
             else:
                 buf.append(ch)
         elif ch in ("'", '"'):
             quote = ch
+            had_token = True
         elif ch.isspace():
-            if buf:
+            if had_token:
                 tokens.append("".join(buf))
                 buf.clear()
+                had_token = False
         else:
             buf.append(ch)
-    if buf:
+            had_token = True
+        i += 1
+    if had_token:
         tokens.append("".join(buf))
     return tokens
 
 
-def _unwrap_tokens(tokens: list[str]) -> list[str]:
-    """Strip leading VAR=val assignments, `env` (including flags), and `command`/`exec` wrappers."""
+def _flag_takes_next_arg(
+    arg: str,
+    val_flags: frozenset[str],
+    short_val_chars: frozenset[str] = frozenset(),
+) -> bool:
+    if arg in val_flags:
+        return True
+    if short_val_chars and arg.startswith("-") and not arg.startswith("--") and len(arg) > 2:
+        for ch in arg[1:-1]:
+            if ch in short_val_chars:
+                return False
+        return arg[-1] in short_val_chars
+    return False
+
+
+def _unwrap_tokens_with_meta(tokens: list[str]) -> tuple[list[str], bool]:
+    """Strip leading VAR=val assignments and execution wrappers (`env`, `command`, `exec`,
+    `nohup`, `time`, `nice`, `timeout`, `sudo`, `xargs`), returning ``(unwrapped, via_xargs)``."""
     work = list(tokens)
+    via_xargs = False
     i = 0
     while i < len(work):
         raw = work[i].strip("\"'")
@@ -139,14 +191,14 @@ def _unwrap_tokens(tokens: list[str]) -> list[str]:
                 if arg == "--":
                     i += 1
                     break
-                if arg in _ENV_VAL_FLAGS:
-                    i += 2
-                    continue
                 if arg in ("-S", "--split-string"):
                     i += 1
                     if i < len(work):
                         split_arg = _split_tokens(work[i].strip("\"'"))
                         work = work[:i] + split_arg + work[i + 1:]
+                    continue
+                if _flag_takes_next_arg(arg, _ENV_VAL_FLAGS, _ENV_SHORT_VAL_CHARS):
+                    i += 2
                     continue
                 if arg.startswith("-") and arg != "-":
                     i += 1
@@ -156,20 +208,346 @@ def _unwrap_tokens(tokens: list[str]) -> list[str]:
                     continue
                 break
             continue
-        if prog in ("command", "exec"):
+        if prog in ("command", "exec", "nohup"):
+            val_flags = _EXEC_VAL_FLAGS if prog == "exec" else frozenset()
+            short_vals = _EXEC_SHORT_VAL_CHARS if prog == "exec" else frozenset()
             i += 1
             while i < len(work):
                 arg = work[i].strip("\"'")
                 if arg == "--":
                     i += 1
                     break
+                if val_flags and _flag_takes_next_arg(arg, val_flags, short_vals):
+                    i += 2
+                    continue
+                if arg.startswith("-") and arg != "-":
+                    i += 1
+                    continue
+                break
+            continue
+        if prog == "time":
+            i += 1
+            while i < len(work):
+                arg = work[i].strip("\"'")
+                if arg == "--":
+                    i += 1
+                    break
+                if _flag_takes_next_arg(arg, _TIME_VAL_FLAGS, _TIME_SHORT_VAL_CHARS):
+                    i += 2
+                    continue
+                if arg.startswith("-") and arg != "-":
+                    i += 1
+                    continue
+                break
+            continue
+        if prog == "nice":
+            i += 1
+            while i < len(work):
+                arg = work[i].strip("\"'")
+                if arg == "--":
+                    i += 1
+                    break
+                if _flag_takes_next_arg(arg, _NICE_VAL_FLAGS, _NICE_SHORT_VAL_CHARS):
+                    i += 2
+                    continue
+                if arg.startswith("-") and arg != "-":
+                    i += 1
+                    continue
+                break
+            continue
+        if prog == "timeout":
+            i += 1
+            while i < len(work):
+                arg = work[i].strip("\"'")
+                if arg == "--":
+                    i += 1
+                    break
+                if _flag_takes_next_arg(arg, _TIMEOUT_VAL_FLAGS, _TIMEOUT_SHORT_VAL_CHARS):
+                    i += 2
+                    continue
+                if arg.startswith("-") and arg != "-":
+                    i += 1
+                    continue
+                break
+            # First positional argument after timeout flags is DURATION (e.g. 5, 10s, 1.5m).
+            if i < len(work):
+                i += 1
+            continue
+        if prog == "sudo":
+            i += 1
+            while i < len(work):
+                arg = work[i].strip("\"'")
+                if arg == "--":
+                    i += 1
+                    break
+                if _flag_takes_next_arg(arg, _SUDO_VAL_FLAGS, _SUDO_SHORT_VAL_CHARS):
+                    i += 2
+                    continue
+                if arg.startswith("-") and arg != "-":
+                    i += 1
+                    continue
+                if _ENV_ASSIGN_RE.match(arg):
+                    i += 1
+                    continue
+                break
+            continue
+        if prog == "xargs":
+            via_xargs = True
+            i += 1
+            while i < len(work):
+                arg = work[i].strip("\"'")
+                if arg == "--":
+                    i += 1
+                    break
+                if _flag_takes_next_arg(arg, _XARGS_VAL_FLAGS, _XARGS_SHORT_VAL_CHARS):
+                    i += 2
+                    continue
                 if arg.startswith("-") and arg != "-":
                     i += 1
                     continue
                 break
             continue
         break
-    return work[i:]
+    return work[i:], via_xargs
+
+
+def _unwrap_tokens(tokens: list[str]) -> list[str]:
+    """Strip leading VAR=val assignments and execution wrappers (`env`, `command`, `exec`,
+    `nohup`, `time`, `nice`, `timeout`, `sudo`, `xargs`)."""
+    unwrapped, _ = _unwrap_tokens_with_meta(tokens)
+    return unwrapped
+
+
+def _extract_shell_c_command(tokens: list[str]) -> str | None:
+    """If ``tokens`` invokes a shell with ``-c`` / ``-lc`` (or PowerShell ``-Command``),
+    return the embedded command string."""
+    if len(tokens) < 3:
+        return None
+    prog = _prog_name(tokens[0])
+    if prog in _SHELL_CMDS:
+        idx = 1
+        while idx < len(tokens):
+            arg = tokens[idx].strip("\"'")
+            if arg == "--":
+                break
+            if arg in ("-o", "+o", "--rcfile", "--init-file"):
+                idx += 2
+                continue
+            if arg.startswith("--"):
+                idx += 1
+                continue
+            if arg.startswith("-") and len(arg) >= 2:
+                flags = arg[1:]
+                if flags.endswith("o") and "c" not in flags[:-1]:
+                    idx += 2
+                    continue
+                if "c" in flags:
+                    o_pos = flags.find("o")
+                    c_pos = flags.find("c")
+                    if o_pos == -1 or c_pos < o_pos:
+                        return tokens[idx + 1] if idx + 1 < len(tokens) else None
+                idx += 1
+                continue
+            if arg.startswith("+") and len(arg) >= 2:
+                idx += 2 if arg.endswith("o") else 1
+                continue
+            break
+        return None
+    if prog in _POWERSHELL_CMDS:
+        idx = 1
+        while idx < len(tokens):
+            low = tokens[idx].strip("\"'").lower()
+            if low in ("-c", "-command", "--command"):
+                return " ".join(tokens[idx + 1:]) if idx + 1 < len(tokens) else None
+            if low in ("-executionpolicy", "-ep", "-windowstyle", "-w", "-inputformat", "-outputformat"):
+                idx += 2
+                continue
+            if low.startswith("-"):
+                idx += 1
+                continue
+            break
+    return None
+
+
+def _extract_dollar_paren(text: str, start: int, *, _depth: int = 0) -> tuple[str, int]:
+    """Given ``text[start:start+2] == '$('``, return ``(inner_cmd, next_index)``."""
+    j = start + 2
+    n = len(text)
+    depth = 1
+    sq = False
+    dq = False
+    bt = False
+    while j < n and depth > 0:
+        ch = text[j]
+        if sq:
+            if ch == "'":
+                sq = False
+            j += 1
+        elif bt:
+            if ch == "\\" and j + 1 < n and text[j + 1] in ("$", "`", "\\"):
+                j += 2
+                continue
+            if ch == "`":
+                bt = False
+            j += 1
+        elif dq:
+            if ch == "\\" and j + 1 < n and text[j + 1] in ('"', "\\", "$", "`"):
+                j += 2
+                continue
+            if ch == '"':
+                dq = False
+                j += 1
+            elif text[j:j + 2] == "$(":
+                if _depth < 16:
+                    _, j = _extract_dollar_paren(text, j, _depth=_depth + 1)
+                else:
+                    j += 2
+            else:
+                j += 1
+        else:
+            if ch == "\\" and j + 1 < n and text[j + 1] in ("'", '"', "(", ")", "$", "`", "\\"):
+                j += 2
+                continue
+            if ch == "'":
+                sq = True
+            elif ch == '"':
+                dq = True
+            elif ch == "`":
+                bt = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            j += 1
+    inner = text[start + 2 : j - 1] if depth == 0 else text[start + 2 : j]
+    return inner, j
+
+
+def _extract_backtick(text: str, start: int) -> tuple[str, int]:
+    """Given ``text[start] == '`'``, return ``(inner_cmd, next_index)``."""
+    j = start + 1
+    n = len(text)
+    buf: list[str] = []
+    while j < n:
+        ch = text[j]
+        if ch == "\\" and j + 1 < n and text[j + 1] in ("$", "`", "\\"):
+            buf.append(text[j + 1])
+            j += 2
+            continue
+        if ch == "`":
+            return "".join(buf), j + 1
+        buf.append(ch)
+        j += 1
+    return "".join(buf), j
+
+
+def _extract_substitutions(text: str) -> list[str]:
+    """Extract shell command substitutions (``$(...)`` and backticks) outside single quotes."""
+    subs: list[str] = []
+    i = 0
+    n = len(text)
+    sq = False
+    dq = False
+    while i < n:
+        ch = text[i]
+        if sq:
+            if ch == "'":
+                sq = False
+            i += 1
+        elif dq:
+            if ch == "\\" and i + 1 < n and text[i + 1] in ('"', "\\", "$", "`"):
+                i += 2
+                continue
+            if ch == '"':
+                dq = False
+                i += 1
+            elif text[i:i + 2] == "$(":
+                inner, i = _extract_dollar_paren(text, i)
+                if inner.strip():
+                    subs.append(inner)
+            elif ch == "`":
+                inner, i = _extract_backtick(text, i)
+                if inner.strip():
+                    subs.append(inner)
+            else:
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n and text[i + 1] in ("'", '"', "$", "`", "\\"):
+                i += 2
+                continue
+            if ch == "'":
+                sq = True
+                i += 1
+            elif ch == '"':
+                dq = True
+                i += 1
+            elif text[i:i + 2] == "$(":
+                inner, i = _extract_dollar_paren(text, i)
+                if inner.strip():
+                    subs.append(inner)
+            elif ch == "`":
+                inner, i = _extract_backtick(text, i)
+                if inner.strip():
+                    subs.append(inner)
+            else:
+                i += 1
+    return subs
+
+
+def _split_shell_segments(command: str) -> list[str]:
+    """Split a shell command on unquoted control/pipe separators (&&, ||, ;, |, newline),
+    keeping quoted strings and command substitutions intact."""
+    segs: list[str] = []
+    start = 0
+    i = 0
+    n = len(command)
+    sq = False
+    dq = False
+    while i < n:
+        ch = command[i]
+        if sq:
+            if ch == "'":
+                sq = False
+            i += 1
+        elif dq:
+            if ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`"):
+                i += 2
+                continue
+            if ch == '"':
+                dq = False
+                i += 1
+            elif command[i:i + 2] == "$(":
+                _, i = _extract_dollar_paren(command, i)
+            elif ch == "`":
+                _, i = _extract_backtick(command, i)
+            else:
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n and command[i + 1] in ("'", '"', "$", "`", "\\", ";", "|", "&"):
+                i += 2
+                continue
+            if ch == "'":
+                sq = True
+                i += 1
+            elif ch == '"':
+                dq = True
+                i += 1
+            elif command[i:i + 2] == "$(":
+                _, i = _extract_dollar_paren(command, i)
+            elif ch == "`":
+                _, i = _extract_backtick(command, i)
+            elif command[i:i + 2] in ("&&", "||"):
+                segs.append(command[start:i])
+                i += 2
+                start = i
+            elif ch in (";", "|", "\n"):
+                segs.append(command[start:i])
+                i += 1
+                start = i
+            else:
+                i += 1
+    segs.append(command[start:])
+    return segs
 
 
 def _is_local_url(raw_url: str) -> bool:
@@ -279,20 +657,35 @@ def _is_gh_api_write(args: list[str]) -> bool:
     return False
 
 
-def classify_command(command: str, cwd: str = "") -> list[dict[str, str]]:
-    """Return taint sources triggered by a shell command, or [] when clean."""
-    if not isinstance(command, str) or not command.strip():
-        return []
-    out: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    root = _repo_root(cwd)
-
-    for segment in _SHELL_SPLIT.split(command):
+def _classify_command_into(
+    command: str,
+    cwd: str,
+    root: str,
+    out: list[dict[str, str]],
+    seen: set[tuple[str, str]],
+    *,
+    depth: int = 0,
+    via_xargs: bool = False,
+) -> None:
+    if depth > _MAX_CMD_DEPTH or not command.strip():
+        return
+    for segment in _split_shell_segments(command):
         seg = segment.strip()
         if not seg:
             continue
-        tokens = _unwrap_tokens(_split_tokens(seg))
+
+        # Recurse into command substitutions (`$(...)` and backticks) outside single quotes.
+        for sub_cmd in _extract_substitutions(seg):
+            _classify_command_into(sub_cmd, cwd, root, out, seen, depth=depth + 1)
+
+        tokens, seg_via_xargs = _unwrap_tokens_with_meta(_split_tokens(seg))
+        is_xargs = via_xargs or seg_via_xargs
         prog = _prog_name(tokens[0]) if tokens else ""
+
+        # Recurse into shell `-c` / `-lc` (and PowerShell `-Command`) strings.
+        shell_cmd = _extract_shell_c_command(tokens)
+        if shell_cmd:
+            _classify_command_into(shell_cmd, cwd, root, out, seen, depth=depth + 1, via_xargs=is_xargs)
 
         if _GH_PR_VIEW_RE.search(seg):
             _add_source(out, seen, "gh-pr-view", seg)
@@ -320,6 +713,8 @@ def classify_command(command: str, cwd: str = "") -> list[dict[str, str]]:
             _add_source(out, seen, "web-fetch", seg)
         elif prog in _WEB_CMDS:
             skip_next = False
+            saw_explicit_target = False
+            tainted_web = False
             for tok in tokens[1:]:
                 unquoted = tok.strip("\"'")
                 if skip_next:
@@ -331,13 +726,19 @@ def classify_command(command: str, cwd: str = "") -> list[dict[str, str]]:
                 if unquoted.startswith("-"):
                     continue
                 if unquoted.lower().startswith(("http://", "https://")):
+                    saw_explicit_target = True
                     if not _is_local_url(unquoted):
                         _add_source(out, seen, "web-fetch", seg)
+                        tainted_web = True
                         break
                 elif ("." in unquoted or "@" in unquoted) and not unquoted.startswith(("/", ".", "~", "\\")) and not _WINDOWS_ABS_RE.match(unquoted):
+                    saw_explicit_target = True
                     if not _is_local_url("http://" + unquoted):
                         _add_source(out, seen, "web-fetch", seg)
+                        tainted_web = True
                         break
+            if is_xargs and not tainted_web and not saw_explicit_target:
+                _add_source(out, seen, "web-fetch", seg)
 
         if root and prog in _FILE_READ_CMDS:
             for tok in tokens[1:]:
@@ -345,6 +746,16 @@ def classify_command(command: str, cwd: str = "") -> list[dict[str, str]]:
                 if _looks_like_path(unquoted) and _is_outside_repo(unquoted, cwd, root):
                     _add_source(out, seen, "outside-file-read", f"{prog} {unquoted}")
                     break
+
+
+def classify_command(command: str, cwd: str = "") -> list[dict[str, str]]:
+    """Return taint sources triggered by a shell command, or [] when clean."""
+    if not isinstance(command, str) or not command.strip():
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    root = _repo_root(cwd)
+    _classify_command_into(command, cwd, root, out, seen)
     return out
 
 
