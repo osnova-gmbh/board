@@ -463,6 +463,7 @@ def read_messages():
             tu = p.get("tokenUsage") or {}
             last, total = tu.get("last") or {}, tu.get("total") or {}
             now = {k: int(total.get(k) or 0) for k in ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens")}
+            last_step = {k: int(last.get(k) or 0) for k in now}
             tid_key = str(p.get("threadId") or state.get("thread") or "")
             by_thread = state.setdefault("usage_by_thread", {})
             prev = by_thread.get(tid_key)
@@ -470,11 +471,14 @@ def read_messages():
             if not state.get("turn"):
                 continue                                              # replayed baseline during thread/resume before turn/started
             if prev is None or any(now[k] < prev[k] for k in now):
-                step = {k: int(last.get(k) or 0) for k in now}       # the first update, or the total began again
+                step = last_step                                  # the first update, or the total began again
             else:
                 step = {k: now[k] - prev[k] for k in now}
             if any(step.values()):
-                emit({"type": "board.usage", "model": state.get("model") or cfg.get("model") or "", "thread_id": tid_key, "scope": "delta",
+                state["usage_sequence"] = state.get("usage_sequence", 0) + 1
+                emit({"type": "board.usage", "engine": "codex", "model": state.get("model") or cfg.get("model") or "",
+                      "thread_id": tid_key, "turn_id": p.get("turnId"), "scope": "delta", "serviceTier": cfg.get("tier") or "normal",
+                      "singleCall": step == last_step, "usageEventId": str(state["usage_sequence"]),
                       "in": max(0, step["inputTokens"] - step["cachedInputTokens"]), "cw": step["cacheWriteInputTokens"],
                       "out": step["outputTokens"], "cr": step["cachedInputTokens"], "re": step["reasoningOutputTokens"]})
         elif m == "turn/started":

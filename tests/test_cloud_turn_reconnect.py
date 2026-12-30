@@ -68,7 +68,10 @@ class Reconnect(unittest.TestCase):
         script = self.folder / "provider.py"
         script.write_text("import json, sys\nsys.stdin.read()\n" + body, encoding="utf-8")
         events = []
-        with mock.patch.object(relay, "arguments", return_value=[sys.executable, "-I", str(script)]), \
+        # The Windows venv launcher is a separate process. The stdlib-only
+        # provider can run directly so the watcher's wait covers its stderr.
+        python = sys._base_executable if os.name == "nt" else sys.executable
+        with mock.patch.object(relay, "arguments", return_value=[python, "-I", str(script)]), \
                 mock.patch.object(relay, "emit", events.append):
             code = relay.run(self.cfg)
         return code, events
@@ -160,6 +163,9 @@ class Reconnect(unittest.TestCase):
             self.assertEqual(before["messages"][0]["answer"], "local watcher ended")
             self.assertEqual(before["messages"][1]["answer"], "finished")
             cloudobserve.observe(self.tid, "client")
+        # Summary scheduling begins only after the guard retires.
+        self.assertNotIn("summarizing", before["messages"][1])
+        before["messages"][1]["summarizing"] = True
         self.assertEqual(store.load()["messages"], before["messages"])
         self.assertFalse(cloudturns.has_guard(self.tid))
 
@@ -770,7 +776,7 @@ class Reconnect(unittest.TestCase):
         self.assertTrue(cloudobserve._reconcile_collected(self.tid, "client"))
         self.assertEqual(self.thread["needs"], "")
 
-    def test_fuzzy_prompt_match_collects_when_client_id_is_missing_from_history(self):
+    def test_cloud_observe_prompt_similarity_cannot_replace_missing_client_id(self):
         self.dead_claim()
         path = cloudturns.guard(self.tid)
         cloudturns.receipt(path, client_message="cli-missing")
@@ -798,9 +804,9 @@ class Reconnect(unittest.TestCase):
             shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n', encoding="utf-8")
             shim.chmod(0o755)
         cloudobserve.observe(self.tid, str(shim))
-        self.assertEqual(self.msg["state"], "answered")
-        self.assertIn("DONE: fixed mobile nav", self.msg["answer"])
-        self.assertFalse(cloudturns.has_guard(path))
+        self.assertEqual(self.msg["state"], "queued")
+        self.assertNotIn("answer", self.msg)
+        self.assertTrue(cloudturns.has_guard(path))
 
     def test_collected_answer_triggers_summary(self):
         self.dead_claim()
@@ -810,7 +816,7 @@ class Reconnect(unittest.TestCase):
         self.thread["runId"] = "r1"
         result = {"session": "remote", "history": [
             {"turn": {"id": "turn-sum", "status": "completed"}, "items": [
-                {"turnId": "turn-sum", "item": {"type": "userMessage", "text": "Check status\n\n(message sum12345: begin your reply)"}},
+                {"turnId": "turn-sum", "item": {"type": "userMessage", "clientId": "cli-sum-1", "text": "Check status\n\n(message sum12345: begin your reply)"}},
                 {"turnId": "turn-sum", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: checked\nLEFT: none\nNEEDS YOU: none\nGOAL REACHED: yes"}}]},
         ]}
         script = self.folder / "observe_sum_cli.py"

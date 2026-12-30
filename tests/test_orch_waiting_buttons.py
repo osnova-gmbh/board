@@ -22,12 +22,12 @@ STUBS = "\n".join([
     "const rowHide=t=>new Set();",
     "const waitingPerms=id=>S.permissions.filter(p=>p.thread===id);",
     "const summarizing=t=>false;",
-    "const parked=t=>!!t.parked; const canRedecide=t=>false; const againBtn=id=>'';",
+    "const parked=t=>!!t.parked; const againBtn=id=>''; const redecidable=()=>false;",
 ])
 
 
 def helpers():
-    return "\n".join([STUBS, const("DECIDING_NOTE"), const("deciding"), const("esc"), const("junkOpt"), const("closeOpt"), const("dropOpt"),
+    return "\n".join([STUBS, const("onHold"), const("waitFixed"), const("DECIDING_NOTE"), const("deciding"), const("esc"), const("junkOpt"), const("closeOpt"), const("cloudAsks"), const("recoverOpt"), const("dropOpt"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"),
                       const("optMark"), const("stopAsked"), const("stopping"), func("rowActs")])
 
@@ -71,6 +71,33 @@ class RowButtons(unittest.TestCase):
         h = self.render(thread("T7"), [{"id": "p1", "thread": "T7"}])
         self.assertIn('data-act-perm="p1" data-allow="1"', h)
         self.assertIn('data-act-perm="p1" data-allow="0"', h)
+
+    def test_waiting_rows_keep_their_question_buttons_and_continue(self):
+        # a snoozed thread that asks something keeps its question's buttons on the Waiting tab
+        h = self.render(thread("T2", [("Deploy it", "Deploy to prod now"), ("Not now", "Leave the release for later")],
+                               tab="waiting", snoozeUntil="2099-01-01T00:00:00Z"))
+        for label, i in (("Deploy it", 0), ("Not now", 1)):
+            self.assertRegex(h, rf'data-act-opt="{i}" data-thread="T2"[^>]*>{re.escape(label)}<')
+        self.assertNotIn("data-act-cont", h)
+        # a thread that waits for a time, a free slot or the orchestrator's review can still be continued now
+        for wait in ({"waitFor": {"text": "scheduled"}}, {"slotWait": {"text": "waits for a free local slot"}},
+                     {"handoff": {"at": "2026-12-27T10:00:00Z"}}):
+            h = self.render(thread("T3", tab="waiting", needs="", **wait))
+            self.assertIn('data-act-cont="T3"', h, wait)
+        # a held or finished waiting thread is neither continued nor accepted from its row
+        for rest in ({"hold": {"by": "user", "why": "later"}, "snoozeUntil": "2099-01-01T00:00:00Z"},
+                     {"complete": True, "waitFor": {"text": "scheduled"}}):
+            h = self.render(thread("T4", tab="waiting", needs="", **rest))
+            self.assertNotIn("data-act-cont", h, rest)
+            self.assertNotIn('data-act-status="done"', h, rest)
+        # a wait the board never skips (its review, Windows verification, the merge queue) offers nothing to press,
+        # neither "continue" nor its question's buttons, and says what it waits for
+        for wait, says in (({"waitingReview": "T9"}, "waiting for its review"),
+                           ({"waitingWinVerify": {"branch": "feature"}}, "waiting for Windows verification"),
+                           ({"trunkQueue": {"state": "queued"}}, "in the merge queue")):
+            h = self.render(thread("T5", [("Ship it", "Ship it now")], tab="waiting", **wait))
+            self.assertIn(f'<span class="number">{says}</span>', h, wait)
+            self.assertNotIn("<button", h, wait)
 
     def test_the_orchestrators_chat_lists_no_other_threads(self):
         self.assertNotIn("waitingFor", PAGE)

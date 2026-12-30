@@ -15,7 +15,10 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from http.client import HTTPConnection
+
+import pytest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-comeback-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -154,6 +157,29 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+@pytest.mark.parametrize("source", ["live_window", "limit_notice", "schedule"])
+def test_comeback_is_due_after_five_minutes_near_a_reset_and_forty_five_elsewhere(tmp_path, monkeypatch, source):
+    reset = datetime.fromisoformat("2026-12-26T08:00:00Z").timestamp()
+    path = tmp_path / "settings.json"
+    settings = {"probe_minutes": 45}
+    engine = "codex"   # a calendar names a subscription account
+    if source == "schedule":
+        settings["reset_schedule"] = {"accounts": {engine: [{"weekday": "sat", "time": "08:00"}]}}
+    path.write_text(json.dumps({"continuity": settings}), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.setattr(comeback, "STARTED", reset - 7200)
+    quota_rows = {engine: {"weekly": {"resets": continuity._stamp(reset)}}} if source == "live_window" else {}
+    monkeypatch.setitem(store.state, "quota", quota_rows)
+    mark = {"at": continuity._stamp(reset - 3600), "probedAt": continuity._stamp(reset - 600)}
+    if source == "limit_notice":
+        mark.update(kind="limit", when="08:00", until=continuity._stamp(reset))
+    assert not comeback.due(engine, mark, reset - 301)
+    assert comeback.due(engine, mark, reset - 300)
+    mark["probedAt"] = continuity._stamp(reset + 90 * 60)
+    assert not comeback.due(engine, mark, reset + 134 * 60)
+    assert comeback.due(engine, mark, reset + 135 * 60)
 
 
 class LiveBoard(unittest.TestCase):

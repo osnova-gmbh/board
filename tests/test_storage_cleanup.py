@@ -677,6 +677,540 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
         self.assertIn("less than or equal", err_body["error"])
         self.assertEqual(runsettings.save("storage.critical_free_gb", 8), "")
 
+        # 5. Percentage ceiling and opt-in agy_cli_history settings validate and persist
+        st_ceil, desc_ceil = req("POST", "/api/run-settings", {"key": "storage.warn_pct_max_free_gb", "value": 40}, authed=True)
+        self.assertEqual(st_ceil, 200)
+        limits_ceil = {
+            i["key"]: i["value"]
+            for g in desc_ceil["groups"] if g["name"] == "Limits & Safety"
+            for i in g["items"]
+        }
+        self.assertEqual(limits_ceil["storage.warn_pct_max_free_gb"], 40)
+        st_bad_ceil, err_ceil = req("POST", "/api/run-settings", {"key": "storage.critical_pct_max_free_gb", "value": 45}, authed=True)
+        self.assertEqual(st_bad_ceil, 400)
+        self.assertIn("less than or equal", err_ceil["error"])
+        self.assertEqual(runsettings.save("storage.critical_pct_max_free_gb", 20), "")
+        self.assertEqual(runsettings.save("storage.agy_cli_cleanup", True), "")
+        self.assertEqual(runsettings.save("storage.agy_cli_min_age_days", 21), "")
+        st_agy_get, agy_inv = req("GET", "/api/storage?categories=agy_cli_history", authed=True)
+        self.assertEqual(st_agy_get, 200)
+        self.assertIn("agy_cli_history", agy_inv["categories"])
+        self.assertTrue(agy_inv["policy"]["agyCliCleanup"])
+        self.assertEqual(agy_inv["policy"]["agyCliMinAgeDays"], 21.0)
+        self.assertEqual(agy_inv["policy"]["warnPctMaxFreeGb"], 40.0)
+        self.assertEqual(agy_inv["policy"]["criticalPctMaxFreeGb"], 20.0)
+
+
+class LargeDrivePressureMath(unittest.TestCase):
+    """Prove large drives (e.g. 2 TB SSD) avoid percentage false alarms while small VPS disks still warn/critical."""
+
+    GIB = 1024 ** 3
+
+    def test_large_drive_vs_small_vps_pressure_levels(self) -> None:
+        pol = storage.storage_policy({})
+        self.assertEqual(pol["warn_free_gb"], 15.0)
+        self.assertEqual(pol["critical_free_gb"], 5.0)
+        self.assertEqual(pol["warn_free_pct"], 15.0)
+        self.assertEqual(pol["critical_free_pct"], 5.0)
+        self.assertEqual(pol["warn_pct_max_free_gb"], 50.0)
+        self.assertEqual(pol["critical_pct_max_free_gb"], 25.0)
+
+        two_tb = 2048 * self.GIB
+        small_vps = 150 * self.GIB
+        tiny_disk = 40 * self.GIB
+
+        # 2 TB drive: 300 GB (~14.6%) and 100 GB (~4.9%) are healthy (above percentage ceilings)
+        self.assertEqual(storage._pressure_level(300 * self.GIB, two_tb, pol), "ok")
+        self.assertEqual(storage._pressure_level(100 * self.GIB, two_tb, pol), "ok")
+        self.assertEqual(storage._pressure_level(51 * self.GIB, two_tb, pol), "ok")
+        # 2 TB drive: 40 GB (~1.95%) is below warn ceiling (50 GB) but above critical ceiling (25 GB) -> warn
+        self.assertEqual(storage._pressure_level(40 * self.GIB, two_tb, pol), "warn")
+        # 2 TB drive: 20 GB (~0.98%) is <= critical pct (5%) AND <= critical ceiling (25 GB) -> critical
+        self.assertEqual(storage._pressure_level(20 * self.GIB, two_tb, pol), "critical")
+        self.assertEqual(storage._pressure_level(4 * self.GIB, two_tb, pol), "critical")
+
+        # Small 150 GB VPS: 30 GB (20%) ok, 18 GB (12%) warn, 6 GB (4%) critical, 4 GB critical
+        self.assertEqual(storage._pressure_level(30 * self.GIB, small_vps, pol), "ok")
+        self.assertEqual(storage._pressure_level(18 * self.GIB, small_vps, pol), "warn")
+        self.assertEqual(storage._pressure_level(6 * self.GIB, small_vps, pol), "critical")
+        self.assertEqual(storage._pressure_level(4 * self.GIB, small_vps, pol), "critical")
+
+        # Small 40 GB disk: absolute GB thresholds still trigger warn <= 15 GB and critical <= 5 GB
+        self.assertEqual(storage._pressure_level(20 * self.GIB, tiny_disk, pol), "ok")
+        self.assertEqual(storage._pressure_level(14 * self.GIB, tiny_disk, pol), "warn")
+        self.assertEqual(storage._pressure_level(4 * self.GIB, tiny_disk, pol), "critical")
+
+    def test_explicit_policy_overrides_and_legacy_dict_compatibility(self) -> None:
+        two_tb = 2048 * self.GIB
+
+        # Setting ceilings to 0 restores uncapped percentage behavior
+        uncapped = storage.storage_policy({"warn_pct_max_free_gb": 0, "critical_pct_max_free_gb": 0})
+        self.assertEqual(storage._pressure_level(300 * self.GIB, two_tb, uncapped), "warn")
+        self.assertEqual(storage._pressure_level(100 * self.GIB, two_tb, uncapped), "critical")
+
+        # Legacy policy dicts that omit the new ceiling keys still work without KeyError
+        legacy = {
+            "warn_free_gb": 15.0,
+            "critical_free_gb": 5.0,
+            "warn_free_pct": 15.0,
+            "critical_free_pct": 5.0,
+        }
+        self.assertEqual(storage._pressure_level(300 * self.GIB, two_tb, legacy), "ok")
+        self.assertEqual(storage._pressure_level(40 * self.GIB, two_tb, legacy), "warn")
+        snap = storage.disk_pressure([TMP], policy=legacy)
+        self.assertEqual(snap["thresholds"]["warnPctMaxFreeGb"], storage.DEFAULT_WARN_PCT_MAX_FREE_GB)
+        self.assertEqual(snap["thresholds"]["criticalPctMaxFreeGb"], storage.DEFAULT_CRITICAL_PCT_MAX_FREE_GB)
+
+        # Clamping in storage_policy ensures critical_pct_max_free_gb <= warn_pct_max_free_gb
+        clamped = storage.storage_policy({"warn_pct_max_free_gb": 30, "critical_pct_max_free_gb": 60})
+        self.assertEqual(clamped["warn_pct_max_free_gb"], 30.0)
+        self.assertEqual(clamped["critical_pct_max_free_gb"], 30.0)
+
+        # Explicit absolute GB overrides still fire even above percentage ceiling
+        abs_override = storage.storage_policy({"warn_free_gb": 200, "critical_free_gb": 100})
+        self.assertEqual(storage._pressure_level(150 * self.GIB, two_tb, abs_override), "warn")
+        self.assertEqual(storage._pressure_level(90 * self.GIB, two_tb, abs_override), "critical")
+
+
+class AgyCliHistoryCleanup(unittest.TestCase):
+    """Real filesystem tests for opt-in ~/.gemini/antigravity-cli telemetry and safe aged pruning."""
+
+    def setUp(self) -> None:
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix="storage-agy-"))
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.saved_threads = json.loads(json.dumps(store.state.get("threads") or {}))
+        self.saved_log = cleanup.LOG
+        cleanup.LOG = TMP / f"cleanup-{self.id().rsplit('.', 1)[-1]}.jsonl"
+        store.state["threads"] = {}
+        store.procs.clear()
+        self.addCleanup(self._restore)
+
+    def _restore(self) -> None:
+        store.state["threads"] = self.saved_threads
+        cleanup.LOG = self.saved_log
+        store.procs.clear()
+
+    def test_opt_in_telemetry_and_safe_aged_pruning_protects_active_threads_creds_and_symlinks(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        conv_dir = agy_root / "conversations"
+        brain_dir = agy_root / "brain"
+        cache_dir = agy_root / "cache"
+        conv_dir.mkdir(parents=True)
+        brain_dir.mkdir(parents=True)
+        cache_dir.mkdir(parents=True)
+
+        # Top-level OAuth/credential/onboarding files outside conversations/ and brain/ (never scanned or deleted)
+        top_oauth = agy_root / "oauth_creds.json"
+        top_accounts = agy_root / "google_accounts.json"
+        top_onboarding = cache_dir / "onboarding.json"
+        for f in (top_oauth, top_accounts, top_onboarding):
+            f.write_text('{"secret": true}\n', encoding="utf-8")
+            _age_tree(f, 60 * DAY)
+
+        # External symlink targets (must never be followed or deleted)
+        ext_file = self.work / "external-keep.txt"
+        ext_file.write_text("keep me\n", encoding="utf-8")
+        _age_tree(ext_file, 60 * DAY)
+        ext_dir = self.work / "external-dir-keep"
+        ext_dir.mkdir()
+        (ext_dir / "precious.txt").write_text("keep dir\n", encoding="utf-8")
+        _age_tree(ext_dir, 60 * DAY)
+
+        # 1. Aged unreferenced conversation + brain -> eligible ONLY when opted in
+        old_conv = conv_dir / "a1111111-2222-3333-4444-555555555555.pb"
+        old_conv.write_bytes(b"c" * 4096)
+        _age_tree(old_conv, 20 * DAY)
+
+        old_brain = brain_dir / "a1111111-2222-3333-4444-555555555555"
+        (old_brain / ".system_generated" / "logs").mkdir(parents=True)
+        (old_brain / ".system_generated" / "logs" / "transcript.jsonl").write_bytes(b"b" * 3072)
+        _age_tree(old_brain, 20 * DAY)
+
+        # 2. Aged session referenced ONLY by a done thread -> eligible when opted in
+        done_sid = "d0000000-1111-2222-3333-444444444444"
+        done_conv = conv_dir / f"{done_sid}.pb"
+        done_conv.write_bytes(b"d" * 2048)
+        _age_tree(done_conv, 25 * DAY)
+        done_brain = brain_dir / done_sid
+        done_brain.mkdir()
+        (done_brain / "notes.md").write_bytes(b"n" * 1024)
+        _age_tree(done_brain, 25 * DAY)
+
+        # 3. Aged sessions referenced by non-done threads (working, waiting via cloudSid, paused) -> NEVER pruned
+        work_sid = "w1111111-aaaa-bbbb-cccc-dddddddddddd"
+        wait_sid = "w2222222-aaaa-bbbb-cccc-dddddddddddd"
+        paused_sid = "p3333333-aaaa-bbbb-cccc-dddddddddddd"
+        protected_sessions: list[pathlib.Path] = []
+        for sid in (work_sid, wait_sid, paused_sid):
+            cf = conv_dir / f"{sid}.pb"
+            cf.write_bytes(b"a" * 1500)
+            _age_tree(cf, 30 * DAY)
+            bd = brain_dir / sid
+            bd.mkdir()
+            (bd / "plan.md").write_bytes(b"p" * 1500)
+            _age_tree(bd, 30 * DAY)
+            protected_sessions.extend([cf, bd])
+
+        store.state["threads"] = {
+            "T_DONE": {"status": "done", "run": "idle", "agy_sid": done_sid},
+            "T_WORK": {"status": "working", "run": "running", "agy_sid": work_sid},
+            "T_WAIT": {"status": "waiting", "run": "idle", "cloudSid": f"v1/default/dev/{wait_sid}"},
+            "T_PAUSED": {"status": "paused", "run": "idle", "agy_sid": paused_sid},
+        }
+
+        # 4. Fresh session (< 14 days) -> NEVER pruned even under critical disk pressure
+        fresh_conv = conv_dir / "f9999999-1111-2222-3333-444444444444.pb"
+        fresh_conv.write_bytes(b"f" * 1000)
+        _age_tree(fresh_conv, 3 * DAY)
+        fresh_brain = brain_dir / "f9999999-1111-2222-3333-444444444444"
+        fresh_brain.mkdir()
+        (fresh_brain / "state.json").write_bytes(b"f" * 1000)
+        _age_tree(fresh_brain, 3 * DAY)
+
+        # 5. OAuth/credential/secret/dotfile files inside conversations/ and brain/ -> NEVER pruned
+        inner_oauth = conv_dir / "oauth_creds.json"
+        inner_token = conv_dir / "refresh_token.json"
+        inner_env = conv_dir / ".env"
+        for f in (inner_oauth, inner_token, inner_env):
+            f.write_text('{"token": "keep"}\n', encoding="utf-8")
+            _age_tree(f, 60 * DAY)
+        brain_with_cred = brain_dir / "c7777777-1111-2222-3333-444444444444"
+        brain_with_cred.mkdir()
+        (brain_with_cred / "oauth_creds.json").write_text('{"nested": true}\n', encoding="utf-8")
+        _age_tree(brain_with_cred, 60 * DAY)
+
+        # 6. Symlinks inside conversations/ and brain/ -> NEVER followed or pruned
+        link_conv = conv_dir / "symlink-conv.pb"
+        link_brain = brain_dir / "symlink-brain"
+        can_symlink = True
+        try:
+            os.symlink(ext_file, link_conv)
+            os.symlink(ext_dir, link_brain, target_is_directory=True)
+        except OSError:
+            can_symlink = False
+
+        # Phase A: Default policy (agy_cli_cleanup=False) gives read-only telemetry and deletes NOTHING
+        default_inv = storage.inventory(
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=agy_root,
+            categories=("agy_cli_history",),
+            pressure_override="critical",
+        )
+        agy_cat = default_inv["categories"]["agy_cli_history"]
+        self.assertFalse(agy_cat["optInEnabled"])
+        self.assertGreater(agy_cat["totalBytes"], 0)
+        self.assertEqual(agy_cat["eligibleCount"], 0)
+        by_key = {(i["section"], i["name"]): i for i in agy_cat["items"]}
+        self.assertEqual(by_key[("conversations", old_conv.name)]["reason"], "opt-in disabled")
+        self.assertEqual(by_key[("brain", old_brain.name)]["reason"], "opt-in disabled")
+        self.assertEqual(by_key[("conversations", f"{work_sid}.pb")]["reason"], "active thread")
+        self.assertEqual(by_key[("brain", wait_sid)]["reason"], "active thread")
+        self.assertEqual(by_key[("conversations", f"{paused_sid}.pb")]["reason"], "active thread")
+        self.assertEqual(by_key[("conversations", inner_oauth.name)]["reason"], "credential or auth file")
+        self.assertEqual(by_key[("conversations", inner_token.name)]["reason"], "credential or auth file")
+        self.assertEqual(by_key[("conversations", inner_env.name)]["reason"], "hidden or dotfile")
+        self.assertEqual(by_key[("brain", brain_with_cred.name)]["reason"], "credential or auth file")
+        self.assertEqual(by_key[("conversations", fresh_conv.name)]["reason"], "below min age")
+        if can_symlink:
+            self.assertEqual(by_key[("conversations", link_conv.name)]["reason"], "symlink or junction")
+            self.assertEqual(by_key[("brain", link_brain.name)]["reason"], "symlink or junction")
+
+        # Prune without opt-in removes nothing
+        default_prune = storage.prune(
+            dry_run=False,
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=agy_root,
+            categories=("agy_cli_history",),
+            pressure_override="critical",
+        )
+        self.assertEqual(default_prune["removed"], [])
+        self.assertEqual(default_prune["freedBytes"], 0)
+        self.assertTrue(old_conv.exists() and old_brain.exists())
+
+        # Phase B: Opt-in (agy_cli_cleanup=True) prunes ONLY aged safe items, even under critical pressure
+        opt_in_dry = storage.inventory(
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=agy_root,
+            categories=("agy_cli_history",),
+            pressure_override="critical",
+            policy_override={"agy_cli_cleanup": True},
+        )
+        self.assertTrue(opt_in_dry["categories"]["agy_cli_history"]["optInEnabled"])
+        expected_eligible = {old_conv.name, old_brain.name, done_conv.name, done_brain.name}
+        actual_eligible = {
+            i["name"] for i in opt_in_dry["categories"]["agy_cli_history"]["items"] if i["eligible"]
+        }
+        self.assertEqual(actual_eligible, expected_eligible)
+        expected_bytes = 4096 + 3072 + 2048 + 1024
+        self.assertEqual(opt_in_dry["summary"]["wouldFreeBytes"], expected_bytes)
+
+        opt_in_prune = storage.prune(
+            dry_run=False,
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=agy_root,
+            categories=("agy_cli_history",),
+            pressure_override="critical",
+            policy_override={"agy_cli_cleanup": True},
+        )
+        self.assertEqual({r["name"] for r in opt_in_prune["removed"]}, expected_eligible)
+        self.assertEqual(opt_in_prune["freedBytes"], expected_bytes)
+
+        # Pruned items are gone
+        for gone in (old_conv, old_brain, done_conv, done_brain):
+            self.assertFalse(gone.exists(), f"expected {gone} to be pruned")
+
+        # Every protected item survived untouched
+        survivors = [
+            top_oauth, top_accounts, top_onboarding,
+            ext_file, ext_dir, ext_dir / "precious.txt",
+            fresh_conv, fresh_brain,
+            inner_oauth, inner_token, inner_env, brain_with_cred,
+            *protected_sessions,
+        ]
+        if can_symlink:
+            survivors.extend([link_conv, link_brain])
+        for keep in survivors:
+            self.assertTrue(keep.exists() or keep.is_symlink(), f"must preserve {keep}")
+
+    def test_agy_cli_nested_credentials_preserved_at_every_depth(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        brain_dir = agy_root / "brain"
+        cache_dir = agy_root / "cache"
+        brain_dir.mkdir(parents=True)
+        cache_dir.mkdir(parents=True)
+        cases = {
+            "refresh_token.json": brain_dir / "a1111111-1111-2222-3333-444444444444" / "sub" / "deep",
+            "id_ed25519": brain_dir / "b2222222-1111-2222-3333-444444444444" / "ssh",
+            "oauth_creds.json": cache_dir / "session-old" / "x" / "y" / "z",
+            "id_rsa": cache_dir / "session-rsa" / "keys",
+            "client.pem": cache_dir / "session-pem" / "tls",
+        }
+        keep: list[pathlib.Path] = []
+        tops: list[pathlib.Path] = []
+        for fname, folder in cases.items():
+            folder.mkdir(parents=True)
+            f = folder / fname
+            f.write_text("secret-material\n", encoding="utf-8")
+            keep.append(f)
+            top = folder
+            while top.parent not in (brain_dir, cache_dir):
+                top = top.parent
+            tops.append(top)
+            (top / "junk.bin").write_bytes(b"j" * 256)
+        for top in tops:
+            _age_tree(top, 60 * DAY)
+
+        pol = storage.storage_policy({"agy_cli_cleanup": True})
+        inv = storage.inventory(
+            repo_roots=[], scratch_dirs=[], cache_paths={}, include_global_caches=False,
+            agy_cli_dir=agy_root, categories=("agy_cli_history",),
+            pressure_override="critical", policy_override=pol,
+        )
+        for item in inv["categories"]["agy_cli_history"]["items"]:
+            if pathlib.Path(item["path"]) in tops:
+                self.assertFalse(item["eligible"], item)
+                self.assertEqual(item["reason"], "credential or auth file")
+        res = storage.prune(
+            dry_run=False, repo_roots=[], scratch_dirs=[], cache_paths={},
+            include_global_caches=False, agy_cli_dir=agy_root,
+            categories=("agy_cli_history",), pressure_override="critical", policy_override=pol,
+        )
+        self.assertEqual(res["removed"], [])
+        for f in keep:
+            self.assertTrue(f.exists(), f"must preserve {f}")
+        for top in tops:
+            self.assertTrue((top / "junk.bin").exists())
+
+    def test_agy_cli_empty_ssh_keys_and_dotenv_variants_preserved_at_every_depth(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        cache_dir = agy_root / "brain"
+        cache_dir.mkdir(parents=True)
+        names = [
+            "id_ecdsa", "id_dsa", "id_ecdsa_sk", "id_ed25519_sk",
+            ".env.local", ".env.production", ".env.staging", ".env.test",
+        ]
+        keep: list[pathlib.Path] = []
+        tops: list[pathlib.Path] = []
+        for i, fname in enumerate(names):
+            top = cache_dir / f"session-empty-{i}"
+            folder = top / "a" / "b"
+            folder.mkdir(parents=True)
+            f = folder / fname
+            f.write_bytes(b"")
+            keep.append(f)
+            tops.append(top)
+            (top / "junk.bin").write_bytes(b"j" * 256)
+        for top in tops:
+            _age_tree(top, 60 * DAY)
+
+        pol = storage.storage_policy({"agy_cli_cleanup": True})
+        inv = storage.inventory(
+            repo_roots=[], scratch_dirs=[], cache_paths={}, include_global_caches=False,
+            agy_cli_dir=agy_root, categories=("agy_cli_history",),
+            pressure_override="critical", policy_override=pol,
+        )
+        seen = 0
+        for item in inv["categories"]["agy_cli_history"]["items"]:
+            if pathlib.Path(item["path"]) in tops:
+                seen += 1
+                self.assertFalse(item["eligible"], item)
+                self.assertEqual(item["reason"], "credential or auth file")
+        self.assertEqual(seen, len(tops))
+        res = storage.prune(
+            dry_run=False, repo_roots=[], scratch_dirs=[], cache_paths={},
+            include_global_caches=False, agy_cli_dir=agy_root,
+            categories=("agy_cli_history",), pressure_override="critical", policy_override=pol,
+        )
+        self.assertEqual(res["removed"], [])
+        for f in keep:
+            self.assertTrue(f.exists(), f"must preserve {f}")
+        for top in tops:
+            self.assertTrue(top.is_dir() and (top / "junk.bin").exists())
+
+    def test_agy_cli_recheck_blocks_newly_active_thread_and_opt_out(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        conv_dir = agy_root / "conversations"
+        conv_dir.mkdir(parents=True)
+        race_sid = "r8888888-1111-2222-3333-444444444444"
+        race_file = conv_dir / f"{race_sid}.pb"
+        race_file.write_bytes(b"r" * 512)
+        _age_tree(race_file, 20 * DAY)
+
+        pol = storage.storage_policy({"agy_cli_cleanup": True})
+        inv = storage.inventory(
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=agy_root,
+            categories=("agy_cli_history",),
+            policy_override=pol,
+        )
+        item = inv["categories"]["agy_cli_history"]["items"][0]
+        self.assertTrue(item["eligible"])
+
+        # Opt-out policy refuses removal even if called directly with an eligible item
+        freed_off, err_off = storage._remove_agy_cli_item(item, storage.storage_policy({"agy_cli_cleanup": False}))
+        self.assertEqual(freed_off, 0)
+        self.assertEqual(err_off, "opt-in disabled")
+        self.assertTrue(race_file.exists())
+
+        # Thread becomes active referencing this session right before removal
+        store.state["threads"]["T_RACE"] = {"status": "working", "agy_sid": race_sid}
+        freed, err = storage._remove_agy_cli_item(item, pol)
+        self.assertEqual(freed, 0)
+        self.assertEqual(err, "active thread")
+        self.assertTrue(race_file.exists())
+
+    def test_agy_cli_bounded_scan_entry_cap_fails_closed_on_truncation(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        conv_dir = agy_root / "conversations"
+        brain_dir = agy_root / "brain"
+        conv_dir.mkdir(parents=True)
+        brain_dir.mkdir(parents=True)
+
+        # 1. Conversations exceeding scan_entry_cap stops strictly at cap and flags truncated
+        for idx in range(130):
+            f = conv_dir / f"sess-{idx:04d}.pb"
+            f.write_bytes(b"x" * 16)
+            _age_tree(f, 30 * DAY)
+
+        capped_inv = storage.inventory(
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=agy_root,
+            categories=("agy_cli_history",),
+            policy_override={"agy_cli_cleanup": True, "scan_entry_cap": 100},
+        )
+        cat = capped_inv["categories"]["agy_cli_history"]
+        self.assertTrue(cat["truncated"])
+        self.assertLessEqual(cat["totalCount"], 100)
+
+        # 2. A brain directory whose own subtree exceeds scan_entry_cap fails closed and is NOT deleted
+        huge_root = self.work / "huge-agy"
+        huge_brain = huge_root / "brain" / "h9999999-1111-2222-3333-444444444444"
+        huge_brain.mkdir(parents=True)
+        for idx in range(130):
+            (huge_brain / f"chunk-{idx:04d}.log").write_bytes(b"y" * 16)
+        _age_tree(huge_brain, 30 * DAY)
+
+        huge_prune = storage.prune(
+            dry_run=False,
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=huge_root,
+            categories=("agy_cli_history",),
+            policy_override={"agy_cli_cleanup": True, "scan_entry_cap": 100},
+        )
+        huge_cat = huge_prune["categories"]["agy_cli_history"]
+        self.assertTrue(huge_cat["truncated"])
+        self.assertEqual(huge_cat["items"][0]["reason"], "scan truncated")
+        self.assertFalse(huge_cat["items"][0]["eligible"])
+        self.assertEqual(huge_prune["removed"], [])
+        self.assertTrue(huge_brain.exists())
+
+    def test_agy_cli_symlinked_root_or_section_is_ignored(self) -> None:
+        real_target = self.work / "real-target"
+        (real_target / "conversations").mkdir(parents=True)
+        f = real_target / "conversations" / "old-item.pb"
+        f.write_bytes(b"z" * 128)
+        _age_tree(f, 30 * DAY)
+
+        sym_root = self.work / "sym-agy-root"
+        try:
+            os.symlink(real_target, sym_root, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable in this environment")
+
+        self.assertIsNone(storage.discover_agy_cli_root(explicit_dir=sym_root))
+        rep = storage.prune(
+            dry_run=False,
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=sym_root,
+            categories=("agy_cli_history",),
+            policy_override={"agy_cli_cleanup": True},
+        )
+        self.assertEqual(rep["removed"], [])
+        self.assertEqual(rep["categories"]["agy_cli_history"]["totalCount"], 0)
+        self.assertTrue(f.exists())
+
+        # Symlinked conversations/ section inside a real agy root is also ignored
+        real_root = self.work / "real-agy-with-sym-section"
+        real_root.mkdir()
+        os.symlink(real_target / "conversations", real_root / "conversations", target_is_directory=True)
+        rep_sec = storage.prune(
+            dry_run=False,
+            repo_roots=[],
+            scratch_dirs=[],
+            cache_paths={},
+            include_global_caches=False,
+            agy_cli_dir=real_root,
+            categories=("agy_cli_history",),
+            policy_override={"agy_cli_cleanup": True},
+        )
+        self.assertEqual(rep_sec["removed"], [])
+        self.assertEqual(rep_sec["categories"]["agy_cli_history"]["totalCount"], 0)
+        self.assertTrue(f.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

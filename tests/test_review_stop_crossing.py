@@ -103,13 +103,13 @@ class StopCrossesReviewSave(unittest.TestCase):
 
     def test_a_stop_while_the_restart_spawns_ends_its_process_unregistered(self):
         self.crash()
-        runs.stop_run("T2")                          # the stop lands while the new process is being started
         child = None
         real_spawn = runs.spawn
 
         def spawn(*args, **kw):
             nonlocal child
             child = real_spawn(*args, **kw)
+            runs.stop_run("T2")                      # stop after spawn, before the launch registers the child
             return child
         self.addCleanup(setattr, runs, "spawn", real_spawn)
         runs.spawn = spawn

@@ -20,8 +20,12 @@ from typing import Any
 from .. import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
+from . import wording
 
 DEFAULT_MODEL = "fixture-mixed"
+SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "runners" / "fixture_agent.py"   # the CLI the board ships
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -150,7 +154,7 @@ class FixtureAgent:
         text = ctx.text
         if not t.get("fixture_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid") or t.get("agy_sid")):
             text = self.handover(t, tid) + "\n\nThe user's message:\n" + text
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         argv = args(tid, t, run_id)
         cfg = {
@@ -163,7 +167,7 @@ class FixtureAgent:
         }
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan(
-            [sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
+            ctx.runner_args(self.caps.runner, rdir / "run.json"),
             exe=argv[0],
             runner_engine="fixture-agent",
             steer_dir=cfg["steer_dir"],
@@ -262,6 +266,46 @@ class FixtureAgent:
         usage.record_call_cost(call_id, 0.0, "fixture-agent", summary_thread or "")
         info["secs"] = round(time.time() - t0, 3)
         return final, info
+
+    def invocation(self, spec: SessionSpec, host: Host) -> Invocation:
+        """The standalone one-shot call (host.OneShotDriver): the shipped fixture_agent.py in --ask mode, started by
+        this interpreter, the prompt on stdin. Asking for the driver is the opt-in: no board setting is read. The
+        decision policy comes from BOARD_FIXTURE_DECISION in the spec's or the host's environment (else auto). Its ask
+        mode keeps no conversation, so a spec that asks to resume one is refused."""
+        if spec.session_id:
+            raise RuntimeError("fixture-agent can't resume a conversation in a one-shot call")
+        if not SCRIPT.is_file():
+            raise RuntimeError("fixture_agent.py was not found")
+        decision = str(spec.env.get("BOARD_FIXTURE_DECISION") or host.environment().get("BOARD_FIXTURE_DECISION")
+                       or "auto").strip().lower()
+        argv = [sys.executable, "-I", str(SCRIPT), "--ask", "--output-format", "stream-json",
+                "--model", spec.model or DEFAULT_MODEL, "--effort", spec.effort or "low", "--decision", decision]
+        return Invocation(argv, spec.cwd, stdin=spec.prompt, timeout=spec.timeout)
+
+    def reply(self, spec: SessionSpec, done: Completed) -> AskResult:
+        """The reply from fixture_agent.py's result event; it costs nothing."""
+        final = ""
+        info: dict[str, Any] = {"cost_usd": 0.0, "mode": "subprocess"}
+        for raw in (done.stdout or "").splitlines():
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("event") == "result":
+                body = ev.get("result")
+                body = body if isinstance(body, dict) else {}
+                if body.get("status", "SUCCESS") == "SUCCESS":
+                    final = str(body.get("response") or "")
+                else:
+                    final, info["error"] = "", str(body.get("error") or body.get("response") or "fixture error")[:300]
+        said = str(info.get("error") or "") or ("" if final else (done.stderr or "").strip()[-300:])
+        # a replayed account notice ("You have hit your 5-hour limit, resets 4:30am") is read as the real CLIs are
+        when = recognise.notice(said) if said else ""
+        if not final and said and (when or wording.SAYS_LIMIT.search(said)):
+            info["usage_limit"], info["error"] = when or "unknown time", "usage limit"
+        if not final and not info.get("error"):
+            info["error"] = f"fixture-agent exited with code {done.returncode}" if done.returncode else "fixture-agent gave no answer"
+        return AskResult(final, info)
 
 
 ENGINE = FixtureAgent()

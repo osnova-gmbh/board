@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, federation, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -69,6 +69,24 @@ def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) 
     return {"key": key, "group": group, "title": title, "type": kind, "default": default, **extra}
 
 
+def _housekeeping_entries() -> list[dict[str, Any]]:
+    """The Housekeeping section: each opt-in job of board/housekeeping.py (off until switched on) and its thresholds."""
+    from . import housekeeping
+    out = [_s(f"housekeeping.jobs.{j.name}", "Housekeeping", f"{j.title}: run on its schedule", "bool", False)
+           for j in housekeeping.JOBS if j.kind in ("memory", "files")]
+    out += [
+        _s("housekeeping.worktreeDays", "Housekeeping", "Old work copies: older than (days)", "number",
+           diskjobs.WORKTREE_DAYS, min=1, max=365),
+        _s("housekeeping.scratchDays", "Housekeeping", "Old scratch: older than (days)", "number",
+           diskjobs.SCRATCH_DAYS, min=1, max=365),
+        _s("housekeeping.backupDays", "Housekeeping", "Old data backups: older than (days)", "number",
+           diskjobs.BACKUP_DAYS, min=1, max=3650),
+        _s("housekeeping.backupsKeep", "Housekeeping", "Old data backups: newest to always keep", "int",
+           diskjobs.BACKUPS_KEEP, min=1, max=1000),
+    ]
+    return out
+
+
 def catalog() -> list[dict[str, Any]]:
     out = [
         _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
@@ -78,6 +96,7 @@ def catalog() -> list[dict[str, Any]]:
            [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("test_workers", "Runs", "Test workers (pytest -n for local checks)", "int", config.TEST_WORKERS, min=1, max=64),
+        _s("local_free_mb_min", "Runs", "Free memory floor for a new local run (MB)", "int", config.LOCAL_FREE_MB_MIN, min=0, max=1048576),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
@@ -126,19 +145,46 @@ def catalog() -> list[dict[str, Any]]:
         _s("continuity.cost_caps_usd.antigravity.per_day", "Limits & Safety", "Antigravity per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("storage.warn_free_gb", "Limits & Safety", "Low-disk warning threshold (GB)", "number", 15, min=0, max=10000),
         _s("storage.critical_free_gb", "Limits & Safety", "Low-disk critical threshold (GB)", "number", 5, min=0, max=10000),
+        _s("storage.warn_pct_max_free_gb", "Limits & Safety", "Low-disk warning % ceiling (GB; 0 = uncapped)", "number", 50, min=0, max=10000),
+        _s("storage.critical_pct_max_free_gb", "Limits & Safety", "Low-disk critical % ceiling (GB; 0 = uncapped)", "number", 25, min=0, max=10000),
         _s("storage.worktree_min_age_hours", "Limits & Safety", "Merged worktree cleanup age (hours)", "int", 24, min=1, max=8760),
         _s("storage.artifacts_min_age_hours", "Limits & Safety", "Artifacts & scratch cleanup age (hours)", "int", 72, min=1, max=8760),
         _s("storage.cache_min_age_hours", "Limits & Safety", "Tool cache cleanup age (hours)", "int", 168, min=1, max=8760),
+        _s("storage.agy_cli_cleanup", "Limits & Safety", "Prune aged Antigravity CLI history (conversations & brain)", "bool", False),
+        _s("storage.agy_cli_min_age_days", "Limits & Safety", "Antigravity CLI history cleanup age (days)", "int", 14, min=1, max=3650),
         _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
         _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
+    out += _housekeeping_entries()
     for level in ("now", "soon", "digest"):
         out.append(_s(f"events.levels.{level}.delay_s", "Decisions", f"{level} notification delay (seconds)", "int", {"now": 0, "soon": 600, "digest": 3600}[level], min=0, max=86400))
     return out
 
 
+# These settings are documented in the JSON example and editable through the settings API.
+# Preferring expiring quota is opt-in. The calendar alone never changes Green routing.
+RESET_SETTINGS = {s["key"]: s for s in (
+    _s("continuity.reset_schedule", "Limits & Safety", "Subscription reset calendar", "reset_schedule", {}),
+    _s("continuity.reset_probe_minutes", "Limits & Safety", "Near-reset probe interval (minutes)",
+       "int", reset_schedule.RESET_PROBE_MINUTES, min=2, max=30),
+    _s("continuity.probe_claude", "Limits & Safety", "Check Claude when idle near a reset", "bool", True),
+    _s("continuity.burn_before_reset_hours", "Limits & Safety", "Spare quota run-up (hours)",
+       "number", reset_schedule.BURN_BEFORE_RESET_HOURS, min=0),
+    _s("continuity.prefer_expiring_quota", "Limits & Safety", "Prefer expiring Green quota", "bool", False),
+    # Supervisor reserve and build-pool cycling are off until set: 0 % keeps the supervisor engine open to all work.
+    _s("continuity.supervisor_reserve_pct", "Limits & Safety", "Supervisor reserve · no new work on it from (%, 0 = off)",
+       "int", 0, min=0, max=100),
+    _s("continuity.supervisor_engine", "Limits & Safety", "Supervisor engine (empty = the orchestrator's engine)",
+       "choice", "", options=["", *ENGINES]),
+    _s("continuity.supervisor_allow_work_fallback", "Limits & Safety",
+       "Supervisor takes work when every other build engine is Red or out", "bool", False),
+    _s("continuity.pool_cycling", "Limits & Safety", "Park work until a reset when every build engine is Red or out",
+       "bool", False),
+)}
+
+
 def by_key(key: str) -> dict[str, Any] | None:
-    return next((s for s in catalog() if s["key"] == key), None)
+    return RESET_SETTINGS.get(key) or next((s for s in catalog() if s["key"] == key), None)
 
 
 def _read() -> tuple[dict[str, Any], str]:
@@ -270,6 +316,8 @@ def describe() -> dict[str, Any]:
 def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
     """The value as it is written, or why it can't be."""
     t, title = s["type"], s["title"]
+    if t == "reset_schedule":
+        return v, reset_schedule.validate(v, ENGINES)
     if t == "bool":
         if not isinstance(v, bool):
             return None, f"{title}: on or off"
@@ -442,8 +490,16 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
             if warn_item and crit_item:
                 w_val, _ = current(raw, warn_item)
                 c_val, _ = current(raw, crit_item)
-                if float(c_val) > float(w_val):
+                if float(w_val) > 0 and float(c_val) > float(w_val):
                     return "Low-disk critical threshold (GB) must be less than or equal to warning threshold"
+        if s["key"] in ("storage.warn_pct_max_free_gb", "storage.critical_pct_max_free_gb"):
+            warn_item = by_key("storage.warn_pct_max_free_gb")
+            crit_item = by_key("storage.critical_pct_max_free_gb")
+            if warn_item and crit_item:
+                w_val, _ = current(raw, warn_item)
+                c_val, _ = current(raw, crit_item)
+                if float(w_val) > 0 and float(c_val) > float(w_val):
+                    return "Low-disk critical % ceiling (GB) must be less than or equal to warning % ceiling"
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)

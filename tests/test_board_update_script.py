@@ -1,5 +1,6 @@
 """update-board.sh (linux, macOS) and update-board.ps1 (Windows) against an isolated clone, a bare upstream and an
-ephemeral port: the real script, git, SQLite and server."""
+ephemeral port: the real script, git, SQLite and server. The updater cases run early in file order because their
+Windows process and checkout setup is among the slowest groups in the suite."""
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,8 +25,11 @@ UUID = "3188e73b-85f9-4551-b64d-34294828d68e"
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True,
-                          capture_output=True, text=True).stdout.strip()
+    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd,
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise AssertionError(f"git {' '.join(map(str, args))} failed: {done.stderr.strip()}")
+    return done.stdout.strip()
 
 
 def health(port):
@@ -118,7 +123,7 @@ class UpdateBoardTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # the origin holds one commit of the files under test (tracked files, minus what a running board never reads); built
-        # once, then copied (hard links) for each test
+        # once, then copied for each test
         cls.template_dir = tempfile.TemporaryDirectory(prefix="update-board-template-")
         cls.addClassCleanup(cls.template_dir.cleanup)
         seed = Path(cls.template_dir.name) / "seed"
@@ -135,16 +140,16 @@ class UpdateBoardTest(unittest.TestCase):
         git(seed, "add", "-A")
         git(seed, "commit", "-q", "-m", "files under test")
         cls.template = Path(cls.template_dir.name) / "origin.git"
-        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(cls.template)], check=True)
+        git(seed, "clone", "-q", "--bare", "--no-hardlinks", str(seed), str(cls.template))
 
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
         self.tmp = tmp
-        subprocess.run(["git", "clone", "-q", "--bare", str(self.template), str(tmp / "origin.git")], check=True)
-        subprocess.run(["git", "clone", "-q", str(tmp / "origin.git"), str(tmp / "board")], check=True)
+        git(tmp, "clone", "-q", "--bare", "--no-hardlinks", str(self.template), str(tmp / "origin.git"))
+        git(tmp, "-c", "core.longpaths=true", "clone", "-q", "--no-hardlinks", str(tmp / "origin.git"), str(tmp / "board"))
         self.clone = tmp / "board"
         self.pusher = tmp / "pusher"
-        subprocess.run(["git", "clone", "-q", "--no-checkout", str(tmp / "origin.git"), str(self.pusher)], check=True)
+        git(tmp, "clone", "-q", "--no-hardlinks", "--no-checkout", str(tmp / "origin.git"), str(self.pusher))
         git(self.pusher, "reset", "-q")      # index = HEAD without a working tree: a commit here changes only what the test writes
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -153,41 +158,49 @@ class UpdateBoardTest(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
         self.env.update(BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
                         BOARD_CLEANUP="0", BOARD_SETTINGS=str(tmp / "settings.json"), BOARD_AUTHORITY=str(tmp / "authority.md"))
-        # start-board.sh asks uv for a Python; hand it the interpreter running this test (it has the board's dependencies)
-        shim = tmp / "bin"
-        shim.mkdir()
-        if WINDOWS:
-            (shim / "uv.cmd").write_text(f'@echo off\r\nif "%1 %2"=="python find" echo {sys.executable}\r\nexit /b 0\r\n', encoding="utf-8")
-        else:
-            (shim / "uv").write_text(f'#!/bin/sh\n[ "$1 $2" = "python find" ] && echo {sys.executable}\n', encoding="utf-8")
-            (shim / "uv").chmod(0o755)
-        self.env["PATH"] = f"{shim}{os.pathsep}{self.env.get('PATH', '')}"
+        self.env.pop("UV_PROJECT_ENVIRONMENT", None)
         self.server = None
+        self.server_launch = ""
         self.addCleanup(self.stop_server)
 
-    def stop_server(self):
-        for _ in range(3):
-            if WINDOWS:
-                subprocess.run([POWERSHELL, "-NoProfile", "-Command",
-                                f"Get-NetTCPConnection -LocalPort {self.port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}"],
-                               capture_output=True)
-            else:
-                pids = subprocess.run(["sh", "-c", f"lsof -t -iTCP:{self.port} -sTCP:LISTEN 2>/dev/null"], capture_output=True, text=True).stdout.split()
-                for pid in pids:
-                    try:
-                        os.kill(int(pid), 9)
-                    except OSError:
-                        pass
-            if self.server and self.server.poll() is None:
-                self.server.kill()
-            time.sleep(.2)
+    def control(self, *args):
+        return subprocess.run([
+            sys.executable, "-I", "-c",
+            "import sys; sys.path.insert(0,'.'); from board.selfupdate import updater_cli; updater_cli()", *args,
+        ], cwd=self.clone, env=dict(self.env, BOARD_CANARY="1"), capture_output=True, text=True, timeout=50)
 
-    def start_server(self):
-        self.server = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=self.clone, env=self.env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def stop_server(self):
+        # The test might have restarted Board. Never kill a process based on a port lookup.
+        info = health(self.port)
+        if info and info.get("launch") and info["launch"] != self.server_launch:
+            result = self.control("cleanup", info["revision"], info["launch"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+        if self.server and self.server.poll() is None:
+            if WINDOWS:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.server.pid)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            else:
+                self.server.kill()
+            self.server.wait(timeout=10)
+
+    def start_server(self, *, job=None):
+        self.server_launch = uuid.uuid4().hex
+        self.server = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=self.clone,
+                                       env=dict(self.env, BOARD_UPDATE_LAUNCH=self.server_launch),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       creationflags=(subprocess.CREATE_NO_WINDOW | 0x4) if job else 0)
+        if job:
+            try:
+                job.start(self.server)
+            except BaseException:
+                self.server.kill()
+                self.server.wait(timeout=10)
+                raise
         for _ in range(150):
-            if health(self.port):
-                return
+            info = health(self.port)
+            if info and info.get("launch") == self.server_launch:
+                return info
+            self.assertIsNone(self.server.poll(), "test server exited before becoming healthy")
             time.sleep(.2)
         self.fail("test server did not come up")
 
@@ -209,7 +222,15 @@ class UpdateBoardTest(unittest.TestCase):
                    *[names[a] if a in names else a for a in args]]
         else:
             cmd = ["sh", str(self.clone / "update-board.sh"), "--non-interactive", *args]
-        return subprocess.run(cmd, cwd=self.clone, env=self.env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        # A restarted server may outlive the shell. Windows pipe capture can keep waiting
+        # for inherited handles after the shell exits or hits its timeout.
+        stdout = self.tmp / "updater.stdout"
+        stderr = self.tmp / "updater.stderr"
+        with stdout.open("wb") as out, stderr.open("wb") as err:
+            done = subprocess.run(cmd, cwd=self.clone, env=self.env, stdout=out, stderr=err,
+                                  timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.CompletedProcess(cmd, done.returncode, stdout.read_text(errors="replace"),
+                                           stderr.read_text(errors="replace"))
 
     def push_commit(self, files):
         for name, text in files.items():
@@ -278,6 +299,57 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
         self.assertTrue(health(self.port))
 
+    def test_unrelated_listener_is_left_running(self):
+        before = git(self.clone, "rev-parse", "HEAD")
+        self.push_commit({"NOTE.txt": "new"})
+        with subprocess.Popen([sys.executable, "-I", "-m", "http.server", str(self.port), "--bind", "127.0.0.1"],
+                              cwd=self.tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as other:
+            try:
+                for _ in range(100):
+                    try:
+                        with socket.create_connection(("127.0.0.1", self.port), timeout=1):
+                            break
+                    except OSError:
+                        time.sleep(.05)
+                else:
+                    self.fail("test listener did not start")
+                done = self.update()
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("identity", done.stderr)
+                self.assertIsNone(other.poll())
+                self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
+            finally:
+                other.terminate()
+
+    def test_reused_port_cannot_stop_a_different_board_start(self):
+        job = None
+        if WINDOWS:
+            from restart_runner_cleanup import RestartJob
+            job = RestartJob()
+            self.addCleanup(job.close)
+            self.addCleanup(job.drain)
+        first = self.start_server(job=job)
+        stop = self.control("stop", first["revision"], f"{first['pid']}-{first['instance']}")
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        self.server.wait(timeout=10)
+        second = self.start_server(job=job)
+        self.assertNotEqual(first["instance"], second["instance"])
+        for pid in (first["pid"], second["pid"]):
+            result = self.control("stop", first["revision"], f"{pid}-{first['instance']}")
+            self.assertIn("process changed", result.stderr)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(health(self.port)["instance"], second["instance"])
+
+    def test_invalid_lock_leaves_active_board_and_checkout_intact(self):
+        self.start_server()
+        first = health(self.port)
+        self.push_commit({"uv.lock": "invalid lock file"})
+        done = self.update()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("validation failed", done.stderr)
+        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), first["revision"])
+        self.assertEqual(health(self.port)["instance"], first["instance"])
+
     def test_broken_upstream_is_rolled_back(self):
         self.push_commit({"server.py": "def broken(:\n"})
         before = git(self.clone, "rev-parse", "HEAD")
@@ -286,14 +358,28 @@ class UpdateBoardTest(unittest.TestCase):
         self.assertIn("rolled back", done.stderr)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before)
 
-    @unittest.skipIf(WINDOWS, "update-board.sh only: the PowerShell script has its own restart path")
-    def test_an_update_that_does_not_come_up_healthy_is_rolled_back_and_the_old_board_restarted(self):
+    def test_unhealthy_live_candidate_is_stopped_and_rolled_back(self):
         self.start_server()
-        old = health(self.port)["running"]
+        before = health(self.port)
+        (self.pusher / "board").mkdir()
+        source = (self.clone / "board/selfupdate.py").read_text(encoding="utf-8")
+        bad = self.push_commit({"board/selfupdate.py": source.replace('"ok": True,', '"ok": False,')})
+        self.env["BOARD_UPDATE_HEALTH_TRIES"] = "5"
+        done = self.update()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f"health check failed on {bad[:7]}; rolled back", done.stderr)
+        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), before["revision"])
+        restored = health(self.port)
+        self.assertTrue(restored["ok"])
+        self.assertEqual(restored["revision"], before["revision"])
+        self.assertNotEqual(restored["instance"], before["instance"])
+
+    def test_an_update_that_does_not_come_up_healthy_is_rolled_back_and_the_old_board_restarted(self):
+        self.make_venv()
+        old = self.start_server()["running"]
         before = git(self.clone, "rev-parse", "HEAD")
         # it compiles, so the syntax checks pass, but the board never starts on it
         bad = self.push_commit({"server.py": 'raise SystemExit("this commit cannot start")\n'})
-        self.env["BOARD_UPDATE_HEALTH_TRIES"] = "5"
         done = self.update()
         logs = "".join(f"\n--- {f.name}\n{f.read_text(errors='replace')[-3000:]}" for f in sorted((self.data / "logs").glob("*.log")))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr + logs)
@@ -335,7 +421,10 @@ class UpdateBoardTest(unittest.TestCase):
         self.make_venv()
         self.start_server()      # a real board writes its own schema into board.db first; then it is stopped again
         self.stop_server()
-        agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"])     # a stand-in agent process the board may act on
+        python = sys._base_executable if WINDOWS else sys.executable
+        agent = self.enterContext(subprocess.Popen([python, "-I", "-c", "import time; time.sleep(900)"],
+                                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                   stderr=subprocess.DEVNULL))
         self.addCleanup(agent.kill)
         self.seed_db("running", pid=agent.pid)
         new = self.push_commit({"NOTE.txt": "new\n"})

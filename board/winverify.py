@@ -46,6 +46,7 @@ from typing import Any
 import uuid
 
 from . import config, fence, ownbranches, policy, store, textrules
+from .engines.caps import ANTIGRAVITY, CODEX
 
 # Explicit cloud-to-PC verification signal:
 #   WINDOWS VERIFY REQUEST: owner/repo@feature_branch <40-char-sha> [tests=...] [mode=targeted|smoke]
@@ -1066,7 +1067,7 @@ def _proven_branch_owner(tid: str, t: dict[str, Any], repo: str, branch: str) ->
     if ownbranches.claimed_elsewhere(tid, branch):
         return False, f"branch {branch!r} belongs to another thread"
     from . import cloud
-    if t.get("cloud") and cloud.provider(t) in ("codex", "antigravity"):
+    if t.get("cloud") and cloud.provider(t) in (CODEX, ANTIGRAVITY):
         if ownbranches.saved_push_evidence(tid, repo, branch):
             return True, ""
         return False, (

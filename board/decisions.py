@@ -587,11 +587,34 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         info: dict[str, Any] = {}
         d: Decision
         source, fix = "engine", False
+        # Exhausted reviews need a decision, not another no-progress review or pause. This handoff starts no work
+        # and spends nothing on the decision engine. Current-head and user-intervention checks still apply.
+        with store.lock:
+            exhausted = list(dict.fromkeys(key.partition(":")[0] for key in t.get("reviewEmpty") or {}
+                                           if reviewgate.empty_count(t, key) >= reviewgate.EMPTY_MAX))
+        if exhausted and not must:
+            seen = reviewgate.snapshot(tid, t)
+            routed = False
+            with store.lock:
+                if current_turn(tid, t, msg, revision):
+                    for kind in exhausted:
+                        routed = reviews.route_empty_review(tid, t, msg, kind, seen, revision) or routed
+            if routed:
+                store.save_and_push()
+                limits.flush_rest_events()
+                return "handoff"
         if hit:
             # a brake is nobody's question: the thread rests, the orchestrator's row hears about it, and the board
             # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"
             # was put to the user as a question)
             return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()), revision)
+        # Resolve report subjects before the pure text predicates and engine
+        # prompt run. Later summary callbacks may read this evidence under lock.
+        from . import pr_scope
+        scope = pr_scope.of(tid, t, str(msg.get("answer") or ""))
+        with store.lock:
+            if current_turn(tid, t, msg, revision):
+                pr_scope.reconcile_binding(tid, t, scope)
         # a run that ended only to wait for something it started: nothing wakes an ended run, so the board sends it back
         # once to wait in the foreground (13 Dec: "Waiting for the suite result." went to the engine, back to the agent,
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
@@ -722,6 +745,8 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                     else:
                         d = last               # the instruction as it stands: apply_decision holds what is the user's
                     info = {} if failed2 else info2
+        if source == "engine":
+            info = {**info, "decidedAt": time.time()}
         return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix, revision=revision)
     except Exception as e:
         return engine_failed(tid, t, msg, e, revision)
@@ -1453,7 +1478,11 @@ def has_non_empty_left(t: Thread, answer: str, summ: Summary | None = None) -> s
     """Hard guard 1: return remaining LEFT text, or '' only when LEFT is empty/nothing."""
     parsed = textrules.parse_summary(answer or "")
     report = assessments.report_only(t)
-    for candidate in (parsed.get("left"), (summ or {}).get("left"), t.get("left")):
+    # A review summary describes the reviewer, not the underlying work. The
+    # current work report takes precedence over it, but a non-empty thread LEFT
+    # remains a hard veto (it may record actual missing work).
+    candidates = ([parsed["left"]] if "left" in parsed else [(summ or {}).get("left")]) + [t.get("left")]
+    for candidate in candidates:
         # a read-only report thread's scope notes and could-not-check disclosures name no open work
         left = _non_empty_left_value(textrules.left_without_scope_notes(str(candidate or "")) if report else candidate)
         if left:
@@ -1519,7 +1548,7 @@ READONLY_FAILURE = re.compile(
 READONLY_UNPROVEN = "read-only report does not cite the read commands it ran with their outputs"
 
 
-def has_readonly_proof(answer: str, note: str = "") -> bool:
+def has_readonly_proof(answer: str, note: str = "", *, evidence_text: str = "") -> bool:
     """True for a report of a task that changed no file: it cites at least one concrete read-only command with its output
     and has no failure. "I did not run tests/server/browser" counts only when the same clause says it does not apply."""
     if textrules.verification_gap(answer, note):
@@ -1535,7 +1564,7 @@ def has_readonly_proof(answer: str, note: str = "") -> bool:
             return False
         if READONLY_FAILURE.search(clause):
             return False
-    for line in combined.splitlines():
+    for line in (evidence_text or combined).splitlines():
         if READONLY_COMMAND.search(line) and READONLY_OUTPUT.search(line) and READONLY_OUTPUT_VALUE.search(line):
             return True
     return False
@@ -1545,8 +1574,16 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     """The thread's measured work holds no file, no non-doc path and no red CI. Not under the lock: it runs git and gh."""
     if not t.get("cwd"):
         return False                      # nothing can be measured: the generic proof rule applies
-    if t.get("pr") or thread_waits.PR_IN_TEXT.search(answer or ""):
-        return False                      # a thread with a pull request is no read-only report: never measured here
+    from . import pr_scope
+    scope = pr_scope.of(tid, t, answer)
+    bound = t.get("pr")
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        return False
+    _, context = reviewgate.thread_texts(tid)
+    refs, unresolved = _pr_refs_in_text(answer, policy.repo_identity(str(t.get("cwd") or "")), context=context)
+    if (any(not scope.is_reference(*ref.rsplit("#", 1)) for ref in refs)
+            or any(not scope.is_reference("", ref.lstrip("#")) for ref in unresolved)):
+        return False
     measure = reviewgate.work_of(tid, t) or {}
     paths = measure.get("paths") or []
     if measure.get("files") or paths or (measure.get("ci") and measure.get("ci") != "green"):
@@ -1554,10 +1591,17 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     return True
 
 
-def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
-    """Return (resolved owner/repo#num refs, unresolved bare PR #num refs) mentioned in text."""
+def _pr_refs_in_text(text: str, repo: str = "", *, context: list[str] | None = None,
+                     verified: list[str] | None = None, task_repo: str | None = None) -> tuple[list[str], list[str]]:
+    """Return resolved PR refs and unresolved bare numbers.
+
+    A supplied task_repo replaces answer history; an empty one keeps ambiguous task scope unresolved.
+    """
     resolved: list[str] = []
     unresolved: list[str] = []
+    current_repos = reviewgate._repo_map([text])
+    previous_repos = reviewgate._repo_map(context or []) if task_repo is None else {}
+    verified_repos = reviewgate._repo_map(verified or [])
     for m in thread_waits.PR_IN_TEXT.finditer(text or ""):
         prefix = (text or "")[max(0, m.start() - 24):m.start()]
         if m.group(1):
@@ -1572,11 +1616,13 @@ def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
             num = m.group(5) or m.group(6) or ""
             if not num:
                 continue
-            if repo:
-                ref = f"{repo}#{num}"
+            target = reviewgate.resolve_pr_repo(num, current_repos, previous_repos,
+                                               repo if task_repo is None else task_repo, verified=verified_repos)
+            if target:
+                ref = f"{target}#{num}"
                 if ref not in resolved:
                     resolved.append(ref)
-            elif not PR_HISTORICAL_PREFIX.search(prefix):
+            elif current_repos.get(num) or previous_repos.get(num) or not PR_HISTORICAL_PREFIX.search(prefix):
                 bare = f"#{num}"
                 if bare not in unresolved:
                     unresolved.append(bare)
@@ -1631,7 +1677,8 @@ def _verified_merged_pr_ref(t: Thread | dict[str, Any] | None) -> str:
     return ""
 
 
-def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "") -> tuple[str, str]:
+def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "",
+                       include_references: bool = False) -> tuple[str, str]:
     """Hard guard 2b: detect an unmerged, red, or unverifiable PR for tid. Never hold store.lock while calling this."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
@@ -1648,15 +1695,50 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
             return "pr_red", f"CI watch reports red/failing checks on {label}"
     repo = policy.repo_identity(cwd) if cwd else ""
     combined = f"{answer or ''}\n{note or ''}"
-    refs, unresolved = _pr_refs_in_text(combined, repo)
+    _, context = reviewgate.thread_texts(tid)
+    verified_refs: list[str] = []
+    bound = t.get("pr")
+    bound_ref = ""
+    if isinstance(bound, dict) and bound.get("verified") is True:
+        brepo = str(bound.get("repo") or repo)
+        bnum = bound.get("number") or bound.get("pr")
+        if brepo and isinstance(bnum, int) and bnum > 0:
+            bound_ref = f"{brepo}#{bnum}"
+            verified_refs.append(bound_ref)
+    if merged_ref:
+        verified_refs.append(merged_ref)
+    from . import pr_scope
+    promotion_repos = pr_scope.promotion_repositories(tid)
+    if promotion_repos:
+        repo = next(iter(promotion_repos)) if len(promotion_repos) == 1 else ""
+    refs, unresolved = _pr_refs_in_text(combined, repo, context=context, verified=verified_refs,
+                                      task_repo=repo if promotion_repos else None)
+    scope = pr_scope.of(tid, t, combined)
+    if include_references:
+        scope.references.clear()
+    if scope.ambiguous:
+        return "pr_unknown", "saved PR repository or number fields disagree"
+    refs = [ref for ref in refs if not scope.is_reference(*ref.rsplit("#", 1))]
+    unresolved = [ref for ref in unresolved if not scope.is_reference("", ref.lstrip("#"))]
+    if bound_ref and bound_ref not in refs and not scope.is_reference(*bound_ref.rsplit("#", 1)):
+        refs.append(bound_ref)
+    for required in sorted(scope.required | set(pr_replacements.required_merges(tid, repo))):
+        if required not in refs:
+            refs.append(required)
+    if promotion_repos - {ref.rsplit("#", 1)[0].lower() for ref in refs}:
+        return "pr_unknown", "no delivery PR was identified for every repository in the promotion task"
+    if scope.excluded and not refs:
+        return "pr_unknown", "excluded drafts do not prove delivery; no delivery PR could be verified"
     for ref in refs:
         pr_now = startwhen.pr_info(ref, caller="auto-accept")
         if not pr_now:
-            if merged_ref and ref.strip().lower() == merged_ref:
+            if merged_ref and ref.strip().lower() == merged_ref and not (scope.excluded or promotion_repos):
                 continue
             return "pr_unknown", f"could not verify PR {ref} state and checks via GitHub"
         if pr_now.get("checks") == "failed":
             return "pr_red", f"PR {ref} has failing/red checks"
+        if (scope.excluded or promotion_repos) and pr_now.get("checks") != "green":
+            return "pr_unknown", f"PR {ref} checks are not verified green"
         state = str(pr_now.get("state") or "").upper()
         if state == "OPEN":
             return "pr_unmerged", f"PR {ref} is still open/unmerged (checks: {pr_now.get('checks', 'unknown')})"
@@ -1672,7 +1754,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
     if unresolved:
         if not (merged_ref and all(u.lstrip("#") == merged_ref.rsplit("#", 1)[-1] for u in unresolved)):
             return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", scope.delivery_text(combined)):
         s = sentence.strip()
         if not s or UNMERGED_PR_NEGATED.search(s):
             continue
@@ -1709,33 +1791,45 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     assessment = assessments.delivered(tid, answer, note)
     report = assessments.report_only(t)
+    from . import pr_scope
+    scope = pr_scope.of(tid, t, f"{answer}\n{note}")
     measured_operations = False
-    if assessment or report:
+    local_operations = False
+    if assessment or report or scope.references:
         # This guard is called outside store.lock (like the PR check below).
         # A read-only brief or empty ownership record cannot erase actual edits.
         measure = reviewgate.work_of(tid, t)
         paths = measure.get("paths") or []
         measured_operations = bool((measure.get("ci") and measure.get("ci") != "green") or (measure.get("files") and not paths)
                                    or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in paths))
+        local_operations = any(
+            any(src.get("kind") in ("wt", "files") for src in part.get("src") or [])
+            and (bool(part.get("files") and not part.get("paths"))
+                 or any(not reviewgate.DOC_PATH.search(str(p).replace("\\", "/")) for p in part.get("paths") or []))
+            for part in measure.get("parts") or [measure])
         assessment = assessment and not measured_operations
         report = report and not measured_operations
-    gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, answer, note)
+    proof_answer, proof_note = (answer, note) if measured_operations else (scope.delivery_text(answer), scope.delivery_text(note))
+    gap = textrules.verification_gap(answer, note) if measured_operations else assessments.verification_gap(tid, proof_answer, proof_note)
     if gap:
         return "unverified", f"live verification gap: {gap}"
-    unrun = textrules.unrun_check(answer, note) if measured_operations else assessments.unrun_check(tid, answer, note)
+    unrun = textrules.unrun_check(answer, note) if measured_operations else assessments.unrun_check(tid, proof_answer, proof_note)
     if unrun:
         return "unverified", f"unrun check: {unrun}"
-    unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, answer, note)
+    unfinished = textrules.not_finished(answer, note) if measured_operations else assessments.not_finished(tid, proof_answer, proof_note)
     if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
     if check_pr:
-        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
+        # Local edits revoke the reference exception. An owned delivery PR still
+        # owes its own checks without inheriting unrelated status subjects.
+        pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref,
+                                           include_references=local_operations)
         if pr_code:
             return pr_code, pr_why
     # live proof is owed for operational changes; a read-only report thread that measurably changed nothing makes none
-    if not assessment and not report and not has_live_verification_proof(answer, note):
+    if not assessment and not report and not has_live_verification_proof(proof_answer, proof_note):
         if not measured_operations and changed_no_files(tid, t, answer):
-            if has_readonly_proof(answer, note):
+            if has_readonly_proof(proof_answer, proof_note, evidence_text=f"{answer}\n{note}"):
                 return "", ""
             if READONLY_COMMAND.search(answer or "") or READONLY_NOT_APPLICABLE.search(answer or ""):
                 return "unverified", READONLY_UNPROVEN
@@ -1922,6 +2016,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     answer, note = msg.get("answer") or "", textrules.note_of(msg)
     if kind == "complete":
         answer, note = own_report(tid, msg)
+        from . import pr_scope
+        pr_scope.of(tid, t, answer + "\n" + note)
     auto_delay = auto_accept_delay_seconds() if t.get("kind") not in ("probe", "review") else None
     unfinished = assessments.not_finished(tid, answer, note) if kind == "complete" else ""
     if kind == "complete" and textrules.only_restart_left(answer, note):
@@ -2014,6 +2110,19 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     with store.lock:
         if not fresh():
             return superseded()
+    # A direct review decision can bypass the completion gate. Exhausted empty reviews still need the same
+    # actionable limit decision, without appending another review request that can only answer "not started".
+    empty_seen = gate.get("emptySeen")
+    empty_kind = str(gate.get("kind") or gate.get("review") or rv)
+    if kind == "review" and any(key.startswith(rv + ":") and reviewgate.empty_count(t, key) >= reviewgate.EMPTY_MAX
+                                for key in t.get("reviewEmpty") or {}):
+        empty_seen = reviewgate.snapshot(tid, t)
+    if empty_seen is not None and reviewgate.empty_count(t, reviewgate.empty_key(empty_kind, empty_seen)) >= reviewgate.EMPTY_MAX:
+        with store.lock:
+            routed = fresh() and reviews.route_empty_review(tid, t, msg, empty_kind, empty_seen, revision)
+        store.save_and_push()
+        limits.flush_rest_events()
+        return "handoff" if routed else superseded()
     if gate.get("stop") and reviewgate.answers_limit(t, msg):
         # stopped on the review limit, the orchestrator wrote to the thread, and its next report finds the goal
         # reached with nothing left: that is the orchestrator's "accept as it is" (12 Dec: T168 was handed over again
@@ -2072,7 +2181,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # message a continue or a review sends carries it, so the agent quotes it and the board can tell what was answered
     dec_id = orders.new_id() if source == "engine" else ""
     entry = {"thread": tid, "decision": kind, "reason": reason, "message": message + refused if kind == "continue" else "",
-             **({"id": dec_id} if dec_id else {}),
+             **({"id": dec_id, "requestedAt": req_at, "decidedAt": info.get("decidedAt"),
+                 "messageId": msg.get("id")} if dec_id else {}),
              "review": rv if kind == "review" else "", "ask_user": ask if kind in ("ask-user", "pause") else "",
              "asked": t.get("asked", ""), "source": source, "usage": info.get("usage"),
              **brakes.cost_fields(info),     # this call's own cost, once (none when its engine-fallback entry has it)
@@ -2167,6 +2277,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             raised = set(useronly.named_classes(answer))
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
             grants.orchestrator_sent(t, mid, named)
+        entry["appliedAt"] = time.time()
         store.log_decision(entry)
         # decided again with the same outcome (after a policy change): the user was told once, not twice
         told = tid in _again and kind in ("ask-user", "park", "pause") and (t.get("lastDecision") or {}).get("kind") == kind
@@ -2227,6 +2338,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             elif kind == "complete":
                 now_stamp = store.now()
                 t["complete"] = True
+                t.pop("handoff", None)
+                t.pop("parked", None)
                 t["completedAt"] = now_stamp
                 # the board draws "accept as done" itself; the agent's or engine's own close button would be a second one
                 opts = status.without_close(opts)
@@ -2268,6 +2381,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
                     and not active_probes_of(tid, t) and not status.waiting_review(t)):
                 # Immediate guarded auto-accept (e.g. YOLO preset): hard guards, probes, and reviewgate all passed.
+                status.close_lifecycle(t)
                 t["status"], t["complete"], t["updated"] = "done", False, store.now()
                 t["needs"] = ""
                 t["autoAccepted"] = {"at": t["updated"], "after_minutes": 0}
@@ -2315,6 +2429,72 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
 _again: set[str] = set()         # threads being decided again: the same question a second time makes no new notice
 
 
+def _may_take(tid: str, t: Thread, picked: bool = False, tidy: bool = True) -> bool:
+    """The thread's own half of waiting_threads: a board thread in "needs you", not held, done, waiting to start or for
+    anything, with nothing running or being decided in it, no wait the board never skips (its review, a probe, Windows
+    verification, the merge queue), and not already picked to be decided again (unless this is its turn: picked).
+    tidy drops the mark of a review that is gone, as status.waiting_review does; without it nothing changes. Under the
+    lock."""
+    if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
+            or t.get("startWhen") or t.get("waitFor")
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
+        return False
+    if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
+        return False
+    if tid in _again and not picked:
+        return False                                 # already picked to be decided again, its turn still to come
+    review = status.waiting_review if tidy else status.review_going
+    return not (t.get("waitingProbe") or t.get("waitingWinVerify") or review(t)
+                or (t.get("kind") in ("probe", "review") and not (t.get("probeDone") or t.get("reviewDone"))))
+
+
+def _takes_from(tid: str, t: Thread, last: Message | None, last_non_review: Message | None, open_cards: set[str],
+                review_msg_id: str | None = None) -> bool:
+    """The messages' half of waiting_threads: the thread asks the user nothing (status.asks_user, from its latest
+    message that is not a review's), no card is open in it, and its latest message is a finished run of its own (for
+    a review's decision: that review's verdict, on the thread as it stands)."""
+    if status.asks_user(tid, t, last_msg=last_non_review):
+        return False
+    if tid in open_cards:
+        return False                                 # a card is open: that is the question now
+    if not last or last.get("state") != "answered" or not last.get("answer"):
+        return False
+    if review_msg_id is not None:
+        return (bool(last.get("review")) and last.get("id") == review_msg_id
+                and last.get("reviewRevision", 0) == t.get("decisionRevision", 0))
+    return status.own_answer(last) or (exhausted_review_request(t, last) and status.own_answer(last_non_review))
+
+
+def exhausted_review_request(t: Thread, last: Message | None) -> bool:
+    """An old empty-result stop is re-evaluated from the author's report, never from an invented review verdict.
+    Called under the lock: only saved counters/child metadata, no revision measurement here."""
+    kind = str((last or {}).get("review") or "")
+    if kind not in reviews.REVIEWS:
+        return False
+    child = (last or {}).get("reviewThread")
+    if child:
+        rt = store.state["threads"].get(child) or {}
+        return (bool(rt.get("reviewDone")) and not rt.get("reviewVerdict")
+                and reviewgate.empty_count(t, reviewgate.empty_key(kind, rt.get("reviewSeen"))) >= reviewgate.EMPTY_MAX)
+    return any(key.startswith(kind + ":") and reviewgate.empty_count(t, key) >= reviewgate.EMPTY_MAX
+               for key in t.get("reviewEmpty") or {})
+
+
+def offers_again(tid: str, t: Thread, msgs: list[Message], open_cards: set[str]) -> bool:
+    """Whether "decide again" (POST /api/redecide) takes the thread now: waiting_threads' own checks, on the thread's
+    messages that are not deleted, in order (those filed under its id as such: waiting_threads skips the others), and
+    the threads with a card open (waiting or being decided). It changes nothing. The page data marks such a thread
+    (redecidable), and the page offers "decide again" exactly there. Under the lock."""
+    if not _may_take(tid, t, tidy=False):
+        return False
+    own = (m for m in reversed(msgs) if m.get("thread") == tid)
+    last = next(own, None)
+    last_non_review = last if last is not None and not last.get("review") and not last.get("reviewThread") else None
+    if last is not None and last_non_review is None:
+        last_non_review = next((m for m in own if not m.get("review") and not m.get("reviewThread")), None)
+    return _takes_from(tid, t, last, last_non_review, open_cards)
+
+
 def waiting_threads(only: list[str] | None = None, picked: bool = False,
                     review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
@@ -2323,20 +2503,8 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
     threads = store.state["threads"]
     cands: list[tuple[str, Thread]] = []
     for tid, t in threads.items():
-        if only_set is not None and tid not in only_set:
-            continue
-        if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
-                or t.get("startWhen") or t.get("waitFor")
-                or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
-            continue
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
-            continue
-        if tid in _again and not picked:
-            continue                                 # already picked to be decided again, its turn still to come
-        if t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
-                                                               (t.get("probeDone") or t.get("reviewDone"))):
-            continue
-        cands.append((tid, t))
+        if (only_set is None or tid in only_set) and _may_take(tid, t, picked):
+            cands.append((tid, t))
     if not cands:
         return []
     cand_tids = {tid for tid, _ in cands}
@@ -2354,20 +2522,11 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
             last_non_review[mtid] = m
     out: list[tuple[str, Message]] = []
     for tid, t in cands:
-        if status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
-            continue
-        if tid in open_cards:
-            continue                                 # a card is open: that is the question now
         last = last_any.get(tid)
-        if not last or last.get("state") != "answered" or not last.get("answer"):
-            continue
-        if review_msg_id is not None:
-            if (not last.get("review") or last.get("id") != review_msg_id
-                    or last.get("reviewRevision", 0) != t.get("decisionRevision", 0)):
-                continue
-        elif last.get("review"):
-            continue
-        out.append((tid, last))
+        if last is not None and _takes_from(tid, t, last, last_non_review.get(tid), open_cards, review_msg_id):
+            report = last_non_review.get(tid) if review_msg_id is None and exhausted_review_request(t, last) else last
+            if report is not None:
+                out.append((tid, report))
     return out
 
 
@@ -2505,13 +2664,16 @@ def undecided_answers() -> list[str]:
             if m.get("state") in ("queued", "running", "steering"):
                 going.add(m["thread"])       # a message waits or runs: its run (or the queue sweep) moves the thread
         cands: list[tuple[str, Message]] = []
+        exhausted: set[str] = set()
         for tid, t in store.state["threads"].items():
             m = last.get(tid)
             if (tid == "ORCH" or not m or t.get("driver") != "board" or t.get("status") != "need" or t.get("complete")
                     or t.get("deciding") or tid in _engine_busy or tid in _again or tid in store.procs or tid in going
                     or t.get("run") == "running" or t.get("kind") in ("review", "probe")):
                 continue
-            if m.get("state") != "answered" or not m.get("answer") or m.get("review") or m.get("reviewThread"):
+            stranded = (not (t.get("reviewLimit") or t.get("handoff")) and exhausted_review_request(t, m))
+            if (m.get("state") != "answered" or not m.get("answer")
+                    or ((m.get("review") or m.get("reviewThread")) and not stranded)):
                 continue
             age = now - store.ts(m.get("answeredAt"))
             if age < UNDECIDED_GRACE or age > UNDECIDED_MAX_AGE:
@@ -2521,7 +2683,12 @@ def undecided_answers() -> list[str]:
                                                    or now - store.ts(tried.get("at")) < UNDECIDED_GAP):
                 continue
             cands.append((tid, m))
-    lost = [(tid, m, why) for tid, m in cands if (why := lost_decision(tid, m))]
+            if stranded:
+                exhausted.add(tid)
+    # Review-result bookkeeping is not a decision on exhausted attempts. Recover these from the author's report
+    # through waiting_threads, keeping the same admission checks and bounded reconciliation retries.
+    lost = [(tid, m, why) for tid, m in cands
+            if (why := "exhausted review has no limit decision" if tid in exhausted else lost_decision(tid, m))]
     if not lost:
         return []
     with store.lock:
@@ -2663,6 +2830,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             if delivery.pending(tid):
                 continue
             closed_at = store.now()
+            status.close_lifecycle(cur)
             cur.update(status="done", complete=False, needs="", updated=closed_at)
             cur["autoAccepted"] = {"at": closed_at, "after_minutes": delay // 60}
             cur.pop("snoozeUntil", None)
@@ -2882,6 +3050,7 @@ def mark_complete_if_ready(
                     from . import delivery
                     if not delivery.pending(tid):
                         closed_at = store.now()
+                        status.close_lifecycle(cur)
                         cur.update(status="done", complete=False, needs="", updated=closed_at)
                         cur["autoAccepted"] = {"at": closed_at, "after_minutes": 0}
                         cur.pop("snoozeUntil", None)

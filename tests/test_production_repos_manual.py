@@ -10,13 +10,13 @@ import tempfile
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-production-manual-test-"))
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import agents, config, decider, policy, runs, store, summaries, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 agents.agents_engine = lambda: "codex"
 
@@ -57,7 +57,7 @@ class ManualDispatch(unittest.TestCase):
                                                "first_message": "fix the parser", "size": "small"}, agent="ORCH")
         self.assertEqual(code, 200, out)
         t = store.state["threads"][out["thread"]]
-        self.assertEqual(t["cwd"], str(self.repo))
+        self.assertEqual(t["cwd"], str(self.repo.resolve()))
         self.assertTrue(any(m["thread"] == out["thread"] for m in store.state["messages"]))
         decisions = store.DECISIONS_LOG.read_text(encoding="utf-8") if store.DECISIONS_LOG.exists() else ""
         self.assertNotIn("production-skip", decisions)

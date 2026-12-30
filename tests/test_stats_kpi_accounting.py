@@ -108,7 +108,8 @@ def test_codex_runner_partitions_subagent_threads_and_skips_replayed_resume_fram
         tc.see(ev)
     got = tc.fields()["use"]["gpt-6.1-sol"]
     # 10 total model calls (5 parent + 5 child): each adds 200k new input, 800k cached, 10k output.
-    assert got == {"in": 2_000_000, "cw": 0, "out": 100_000, "cr": 8_000_000, "usd": None}
+    assert got == {"in": 2_000_000, "cw": 0, "out": 100_000, "cr": 8_000_000, "usd": 66.6,
+                   "priceSource": "list price", "priceVersion": pricing.CODEX_PRICE_VERSION, "priceModel": "gpt-6.1-sol"}
     assert tc.fields()["tokens"] == 2_100_000
 
 
@@ -292,6 +293,13 @@ def test_review_attribution_and_periods_deduplication():
     assert rev["reviewMustFixCatchRate"]["numerator"] == 1
     assert rev["reviewMustFixCatchRate"]["denominator"] == 2
 
+    revised = {**decisions[0], "_at": NOW - 250, "passed": True, "must_count": 0}
+    decisions.extend([revised, dict(revised)])
+    p = periods.period(NOW - 1000, NOW, data={"runs": run_list, "decisions": decisions, "events": []})
+    rev = scorecard.reviews(facts, NOW - 1000, NOW, {"T1"}, {})["reviewMustFixCatchRate"]
+    assert (p["total"]["reviewsMustFix"], p["total"]["reviews"], p["total"]["reviewConflicts"]) == (0, 2, 1)
+    assert (rev["numerator"], rev["denominator"], rev["conflicts"]) == (0, 2, 1)
+
 
 def test_live_emitters_owner_kpis_and_http_stats_endpoint():
     """End-to-end live HTTP test of /api/stats and /api/stats/tokens covering:
@@ -340,9 +348,11 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
         "statusCheckRollup": [{"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"}],
     })
     m.emit_merge_and_allocations("osnova-gmbh/board", 10, thread="T1", commit="m10", merged_at=now - 2 * DAY)
-    # Mark hotfix horizon covered for PR #10 (>24h after merge)
-    m.emit_idempotent("merge", "osnova-gmbh/board#10", now - 2 * DAY, "GitHub",
-                      repo="osnova-gmbh/board", pr=10, thread="T1", allocationComplete=True, hotfixThrough=now - 0.5 * DAY)
+    # A refresh can cover the hotfix horizon within the same clock tick as the original observation.
+    m._pending.join()
+    rows = (json.loads(line) for line in quality.LEDGER.read_text(encoding="utf-8").splitlines())
+    merge = next(row for row in rows if row["metric"] == "merge" and row.get("pr") == 10)
+    m.append(quality.LEDGER, {**merge, "hotfixThrough": now - 0.5 * DAY})
     # PR #11 (T3, small=1) fails first pass, then passes on rerun -> firstPassGreenRate must stay 0 for #11!
     m.emit_pr_observation("osnova-gmbh/board", 11, thread="T3", info={
         "createdAt": _iso(now - 800), "headRefOid": "sha11",

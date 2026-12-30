@@ -2,6 +2,7 @@
 Codex Cloud provisioning, refused-active recovery, and board-skills cloud wiring."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -329,7 +330,7 @@ class FolderTrustAutomationTests(unittest.TestCase):
         self.assertIn("--settings", argv)
         cfg = json.loads(argv[argv.index("--settings") + 1])
         self.assertEqual(cfg["trustedWorkspaces"], [str(cwd)])
-        self.assertEqual(cfg["permissions"], {"allow": [], "deny": []})
+        self.assertEqual(cfg["permissions"], {"allow": [], "deny": list(antigravity.READ_ONLY_DENY_ACTIONS)})
 
     def test_antigravity_cloud_bootstrap_passes_session_trust_and_still_refuses_interactive_prompt(self) -> None:
         cwd = TMP / "agy-cloud-dir"
@@ -432,7 +433,7 @@ class CodexCloudClientProvisioningTests(unittest.TestCase):
                 self.assertTrue(dest.is_file())
                 stamp = dest.with_suffix(".stamp")
                 self.assertTrue(stamp.is_file())
-                self.assertEqual(stamp.read_text(encoding="utf-8").strip(), builder.expected_stamp())  # type: ignore[attr-defined]
+                self.assertEqual(stamp.read_text(encoding="utf-8").strip(), f"{builder.expected_stamp()} {hashlib.sha256(dest.read_bytes()).hexdigest()}")  # type: ignore[attr-defined]
 
                 # Second call skips rebuild without touching source/build.
                 with mock.patch.object(builder, "source", side_effect=AssertionError("must not rebuild")):

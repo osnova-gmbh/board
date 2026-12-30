@@ -36,6 +36,7 @@ from . import (
     config,
     decisions,
     delivery,
+    engines,
     holds,
     limits,
     measurements,
@@ -353,6 +354,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     probe_cadence = max(60.0, min(600.0, 60.0 * pr_sweep.threshold("pr_unqueued_minutes", 10)))
     seen_probe: set[str] = set()
     probed = 0
+    observed_pr = False
     for tid, cwd, repo, pr_num, was_verified, base in probe_candidates:
         if probed >= budget:
             break
@@ -373,7 +375,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 "pr", "view", str(pr_num), "-R", repo, "--json",
                 "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,"
                 "mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,updatedAt,createdAt,"
-                "mergedAt,mergeCommit,url,comments,statusCheckRollup",
+                "mergedAt,closedAt,mergeCommit,url,comments,statusCheckRollup",
             ],
             timeout=12,
         )
@@ -400,7 +402,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                     status.bind_pr(
                         live, repo, pr_num,
                         branch=branch if is_verified else "", head=head, state="MERGED",
-                        merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=is_verified,
+                        merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=is_verified, pr_times=info,
                     )
                     tq = live.get("trunkQueue")
                     if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo and int(tq.get("pr") or 0) == pr_num:
@@ -427,6 +429,13 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 report["prReconciled"] += 1
                 acted_prs.append(f"merged {key}@{head[:12]}")
             continue
+        if pr_state == "CLOSED" and is_verified:
+            with store.lock:
+                live = store.state["threads"].get(tid)
+                if isinstance(live, dict):
+                    status.bind_pr(live, repo, pr_num, branch=branch, head=head, state="CLOSED",
+                                   url=pr_url, verified=True, pr_times=info)
+                    observed_pr = True
         if pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft"):
             continue
         # first-pass green is the first complete check run of the open pull request, seen here (outside store.lock),
@@ -439,8 +448,9 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 status.bind_pr(
                     live, repo, pr_num,
                     branch=branch if is_verified else "", head=head, state="OPEN",
-                    url=pr_url, verified=is_verified,
+                    url=pr_url, verified=is_verified, pr_times=info,
                 )
+                observed_pr |= is_verified
         reason, _age = pr_sweep.classify(info, now, trunk_box.get(key, {}))
         if reason == "green and unqueued" and pr_sweep.own(repo):
             with store.lock:
@@ -455,6 +465,8 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             else:
                 SqliteBoardStore.signal_prs(config.DATA, repo, {pr_num}, 0.0)
 
+    if observed_pr:
+        store.persist()
     log_pr_recovery(report, dispatched_prs, pruned_keys, acted_prs)
     return report
 
@@ -531,6 +543,8 @@ def check_cloud_observe(
             in_procs = tid in store.procs
         if in_procs or (t_snap is not None and t_snap.get("run") == "running"):
             continue
+        if t_snap and (t_snap.get("held") or (t_snap.get("hold") and t_snap.get("status") == "done")):
+            continue
         if t_snap is None or t_snap.get("status") == "done":
             pid, started = cloudturns._watcher_identity(record, t_snap or {}, run_id)
             if not cloudturns._watcher_alive(pid, started):
@@ -564,17 +578,17 @@ def check_cloud_observe(
             if (
                 not isinstance(t, dict)
                 or not t.get("cloud")
-                or cloud.provider(t) != "codex"
+                or cloud.provider(t) != engines.CODEX
                 or t.get("run") == "running"
                 or tid in store.procs
                 or t.get("status") == "done"
-                or t.get("hold")
+                or t.get("held")
             ):
                 continue
             needs = str(t.get("needs") or "")
-            if tid in queued_tids:
+            if tid in queued_tids or t.get("cutOff"):
                 queued_candidates.append(tid)
-            if t.get("observingCloud") or needs.startswith(_CLOUD_STALE_PREFIXES):
+            if t.get("cloudObservedPending") or t.get("observingCloud") or needs.startswith(_CLOUD_STALE_PREFIXES):
                 banner_candidates.append((tid, dict(t)))
 
     obs_exe = _resolve_observe_exe(exe)
@@ -583,15 +597,10 @@ def check_cloud_observe(
     if tids_to_probe and cloudobserve._busy.acquire(blocking=False):
         try:
             for tid in tids_to_probe:
+                if cloudobserve._finish_observed(tid):
+                    continue
                 if cloudturns.has_guard(tid):
-                    if not obs_exe:
-                        with store.lock:
-                            has_refused_wait = any(
-                                m.get("thread") == tid and m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)
-                                for m in store.state["messages"]
-                            )
-                        if not has_refused_wait:
-                            continue
+                    # Sessionless guards can expire without a history reader.
                     try:
                         cloudobserve.observe(tid, obs_exe)
                         report["observed"] += 1

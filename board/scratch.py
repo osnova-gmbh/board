@@ -98,6 +98,23 @@ def _unpublished(cwd: str) -> bool:
     return bool(_git(cwd, "log", "--branches", "--not", "--remotes", "--oneline", "-n", "1").stdout.strip())
 
 
+def is_managed_workspace(path: pathlib.Path, data: pathlib.Path) -> bool:
+    """Whether a resolved path is inside a workspace recorded by the board. Outside the lock."""
+    roots = (data / "scratch", data / "clones")
+    if not any(path != root and path.is_relative_to(root) for root in roots):
+        return False
+    with store.lock:
+        workspaces = [(t.get("scratch"), t.get("cwd")) for t in store.state["threads"].values() if t.get("scratch")]
+    for rec, cwd in workspaces:
+        owned = _owned(rec)
+        if owned is None or rec.get("removed") or not cwd:
+            continue
+        top, workspace = owned.resolve(), pathlib.Path(cwd).resolve()
+        if top.parent in roots and workspace.is_relative_to(top) and path.is_relative_to(workspace):
+            return True
+    return False
+
+
 def cleanup(tid: str) -> bool:
     """Remove the folder the board made for a closed thread. True when it went. Dirty or unpublished clones stay, a
     running thread's folder stays. Never call it with store.lock held (it reads git)."""

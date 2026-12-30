@@ -13,13 +13,18 @@ from typing import Any
 
 from .. import agents, config
 from .base import RunContext, RunPlan, kill_child_tree
-from .caps import CAPS
+from .caps import CAPS, CODEX
+from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
 from .text import usage_limit_at
 from . import wording
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["codex"]                # what an account that stops Codex says (engines/wording.py)
 MESSAGE_MARK = "\n\nThe user's message:\n"
+# A read-only one-shot call asks nobody and leaves its sandbox for nothing: without approval_policy=never, a user's
+# approvals_reviewer = "auto_review" approved a write outside `-s read-only` (a live call created a file, 30 Dec).
+NO_ESCALATION = ["-c", "approval_policy=never", "-c", "sandbox_mode=read-only"]
 
 
 class Codex:
@@ -57,11 +62,11 @@ class Codex:
         gate = agents.codex_gate(tid, run_id)            # every run has the board's command check, read-only or not
         pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
         if native:     # (the steerable runner's sandbox is workspace-write)
-            rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+            rdir = ctx.run_dir()
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = self._config(t, text, rdir, skills=refs, gate=gate["args"], alive=gate["alive"])
             (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-            return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")],
+            return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"),
                            exe=cfg["codex"], env=gate["env"], runner_engine="codex", codex_config=cfg,
                            steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
         # ORCH's board view can exceed Windows' command line limit. exec and exec resume both read "-" from stdin.
@@ -133,11 +138,11 @@ class Codex:
         from .. import usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}",
-                "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
+                "--skip-git-repo-check", *NO_ESCALATION, "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
         facts: dict[str, Any] = dict(usage.facts_of(args))
         env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
-        spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
+        spent = usage.TokenCount(fresh=True, engine=CODEX, model=model, service_tier="normal", at=t0)
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -153,12 +158,15 @@ class Codex:
                     final = it["text"]
                 if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                     info["usage"] = ev["usage"]
-                    spent.see(ev)
                 if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                     info["cost_usd"] = ev["total_cost_usd"]
                 if ev.get("type") == "thread.started" and ev.get("thread_id"):
                     # what Codex's session file says the call ran with (the run is over: its file is complete)
                     facts["reported"] = usage.codex_reported(str(ev["thread_id"]))
+            if facts.get("reported", {}).get("model"):
+                spent.model_hint = facts["reported"]["model"]
+            if "usage" in info:
+                spent.see({"type": "turn.completed", "usage": info["usage"]})
             if not final:
                 # no reply: say why if Codex did (the account's usage limit, or its exit code)
                 tail = (r.stdout or "")[-8000:] + "\n" + (r.stderr or "")[-8000:]
@@ -178,6 +186,61 @@ class Codex:
             usage.record_call_end(call_id, kind, facts, outcome=outcome, reason=str(info.get("error") or ""), thread=summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
+
+    def invocation(self, spec: SessionSpec, host: Host) -> Invocation:
+        """The standalone one-shot call (host.OneShotDriver): `codex exec --json` in Codex's read-only sandbox, no saved
+        session, the prompt on stdin ("-"). The program comes from the host, never from the board's settings; a spec
+        without a model leaves Codex its own. A spec with a session_id resumes that session, still read-only."""
+        exe = host.which("codex")
+        if not exe:
+            raise RuntimeError("codex was not found on this PC")
+        argv = [exe, "exec", *(["resume", spec.session_id] if spec.session_id else []), "--json",
+                *(["-m", spec.model] if spec.model else []),
+                "-c", f"model_reasoning_effort={agents.codex_effort(spec.effort)}", "--skip-git-repo-check",
+                *NO_ESCALATION]
+        if spec.session_id:
+            argv += ["-"]               # exec resume takes no -s/-C: the sandbox by config (NO_ESCALATION)
+        else:
+            argv += ["-s", "read-only", "-C", spec.cwd, "--ephemeral", "-"]
+        return Invocation(argv, spec.cwd, stdin=spec.prompt, timeout=spec.timeout)
+
+    def reply(self, spec: SessionSpec, done: Completed) -> AskResult:
+        """The reply from `codex exec --json`: the last agent message, the turn's token use and cost, and a usage limit
+        or an account notice as the error."""
+        final, info = "", {}
+        failed = ""                       # why the turn failed, when Codex said so (turn.failed)
+        for line in (done.stdout or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            it = ev.get("item")
+            it = it if isinstance(it, dict) else {}
+            if ev.get("type") == "item.completed" and it.get("type") == "agent_message" and it.get("text"):
+                final = str(it["text"])
+            if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
+                info["usage"] = ev["usage"]
+            if ev.get("type") == "turn.failed":
+                err = ev.get("error")
+                failed = str((err.get("message") if isinstance(err, dict) else err) or "codex turn failed")
+            if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
+                info["cost_usd"] = ev["total_cost_usd"]
+        if failed or done.returncode:
+            final = ""                    # a turn that failed is no answer, whatever it said before it failed
+        if not final:
+            tail = (done.stdout or "")[-8000:] + "\n" + (done.stderr or "")[-8000:]
+            limit = usage_limit_at(tail)
+            sig = recognise.classify("codex", failed or (done.stderr or "").strip())
+            if limit or wording.SAYS_USAGE_LIMIT.search(tail) or sig.get("kind") in ("limit", "quota"):
+                info["usage_limit"], info["error"] = limit or sig.get("when") or "unknown time", "usage limit"
+            else:
+                if sig:
+                    info["account"] = sig["kind"]
+                info["error"] = (failed[:300] if failed else f"codex exited with code {done.returncode}" if done.returncode
+                                 else "codex gave no answer")
+        return AskResult(final, info)
 
     def exec_args(self, t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
         """`codex exec` for a thread's run. The board is the one decider of what a step may do, so Codex's own layers are

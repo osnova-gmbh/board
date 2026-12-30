@@ -21,10 +21,10 @@ The design is docs/continuity.md.
                            back) moves there and its waiting message runs once that engine is in ('next run on ...')
 
 Off until the user turns it on in board-settings.json:
-  "continuity": {"enabled": true, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
-                 "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
-                 "wait_minutes": 45, "return": "stay"}"""
-import calendar
+  "continuity": {"enabled": true, "order": {"work": [<engine>, ...], "orch": [...], "decider": [...], "review": [...],
+                 "probe": [...]}, "wait_minutes": 45, "return": "stay", "rehome_max_age_hours": 24}
+  (each order lists engine names, e.g. the work order Claude, Codex, Pi; the decider order starts with Codex)
+  Set rehome_max_age_hours to 0 to disable the age cutoff for the background rehome scan."""
 import json
 import os
 import pathlib
@@ -33,32 +33,24 @@ import subprocess
 import time
 from typing import Any
 from . import agents, cloud, config, engines, ownbranches, store, usage
-from .engines import wording
+from .engines import handover as plan
+from .engines import limits as recognise
+from .engines.handover import PAID_LAST as PAID_LAST, paid_last as paid_last  # (re-exported: engines/handover.py)
+from .engines.limits import (  # (re-exported: the recognition moved to engines/limits.py)
+    ACCOUNT as ACCOUNT, IN_MINUTES as IN_MINUTES, MAX_TEXT as MAX_TEXT, SESSION as SESSION, SESSION_LOST as SESSION_LOST,
+    SIGNATURES as SIGNATURES, TRAILING_SIGNATURES as TRAILING_SIGNATURES, account as account, log_errors as log_errors)
 from .shapes import Message, Thread
 
 SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
-ACCOUNT = {
-    "cloud": engines.CLAUDE,              # legacy/Claude cloud spends the Claude account
-    "cloud:claude": engines.CLAUDE,
-    "cloud:codex": engines.CODEX,
-    "cloud:antigravity": engines.ANTIGRAVITY,
-    "claude-cloud": engines.CLAUDE,
-    "codex-cloud": engines.CODEX,
-    "antigravity-cloud": engines.ANTIGRAVITY,
-}
-MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth", "model", "capacity")   # what ends a run on an account or its setting, not the work
 # what ends a run on the thread's own conversation or remote session, not on the account: the thread moves to the next
 # engine with a hand-over, and the account stays in for every other thread
-SESSION = "session"
 # a handoff the orchestrator left unresolved for three rounds: the thread's engine could not take it further
 GAVE_UP = "handoff"
 THREAD_SCOPE = "thread"             # a signal's "scope": the failure is the thread's own, the account is not marked out
 THREAD_KINDS = (SESSION, GAVE_UP)   # the thread's own, never the account's: nothing is marked out for other threads
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
        "capacity": "running-environment limit", SESSION: "session lost", GAVE_UP: "handoff left unresolved"}
-SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with session id|"
-                          r"cloud startup did not produce a verified remote session)\b")
 CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
 # what an engine or its account runs out of for a while: a chain spent on one of these waits for an engine of the order
 # to be in again instead of asking the user before routing an exhausted chain
@@ -68,127 +60,41 @@ RESUME_FLOOR_SECS = 300   # an outage wait lasts at least this long (a lost sess
 OUT_SECS = {"limit": 1800, "quota": 6 * 3600, "auth": 6 * 3600, "model": 6 * 3600,
             "capacity": 900}   # environments free up as runs end: the engine is tried again soon   # out this long when no reset is named
 WAIT_MINUTES = 45
+REHOME_MAX_AGE_HOURS = 24
 UNCLASSIFIED = "unclassified-endings.jsonl"
-
-# (kind, signature) per engine. Real samples, each with a fixture: tests/fixtures/continuity/<engine>-<kind>*.json
-SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    **wording.SIGNATURES,
-}
-SIGNATURES["cloud"] = SIGNATURES[engines.CLAUDE]       # legacy/Claude cloud: the runner writes its lines as Claude's
-SIGNATURES["cloud:claude"] = SIGNATURES[engines.CLAUDE]
-SIGNATURES["cloud:codex"] = SIGNATURES[engines.CODEX]
-SIGNATURES["cloud:antigravity"] = SIGNATURES[engines.ANTIGRAVITY]
-SIGNATURES["claude-cloud"] = SIGNATURES[engines.CLAUDE]
-SIGNATURES["codex-cloud"] = SIGNATURES[engines.CODEX]
-SIGNATURES["antigravity-cloud"] = SIGNATURES[engines.ANTIGRAVITY]
-
-TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    **wording.TRAILING_SIGNATURES,
-}
-TRAILING_SIGNATURES["cloud:antigravity"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
-TRAILING_SIGNATURES["antigravity-cloud"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
-
-IN_MINUTES = re.compile(r"(?i)\b(?:try again|reset)s?\s+(?:in|after)\s+~?(?:(?P<h>\d+)\s*h)?\s*(?:(?P<m>\d+)\s*(?:m|min))?")
 
 
 def _stamp(secs: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))
+    return recognise.stamp(secs)
 
 
 def _secs(stamp: str) -> float:
-    try:
-        return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
-    except (TypeError, ValueError):
-        return 0.0
+    return recognise.secs(stamp)
 
 
 # ---- detection -----------------------------------------------------------------------------------------------------
 
-def _match_notice(engine: str, kind: str, text: str) -> dict[str, Any]:
-    from . import limits                        # (limits imports runs, which imports this module)
-    rel = IN_MINUTES.search(text)
-    if rel and (rel.group("h") or rel.group("m")):
-        secs = int(rel.group("h") or 0) * 3600 + int(rel.group("m") or 0) * 60
-        return {"engine": engine, "kind": kind, "when": rel.group(0).strip(), "until": _stamp(time.time() + secs)}
-    when = limits.notice(text) if kind == "limit" else ""
-    when = "" if when == "unknown time" else when
-    return {"engine": engine, "kind": kind, "when": when, "until": limits.until(when, engine=engine) if when else ""}
+def _known(engine: str) -> str:
+    """When the engine's account is in again (back_at), read at the clock of the moment: what the recognition is given as
+    known_reset."""
+    return back_at(engine, _stamp(time.time()))
 
 
 def classify_trailing(engine: str, text: str | None) -> dict[str, Any]:
-    """Detect engine-specific quota/limit banners appended to the tail of a turn (even when len(text) > MAX_TEXT or
-    the runner closed with is_error=False). Only the final tail is inspected so ordinary prose never matches."""
-    raw = (text or "").replace("\r\n", "\n").rstrip()
-    if not raw:
-        return {}
-    tail = raw[-MAX_TEXT:]
-    for kind, sig in TRAILING_SIGNATURES.get(engine, []):
-        m = sig.search(tail)
-        if m:
-            matched = " ".join(m.group(0).split())
-            return _match_notice(engine, kind, matched)
-    return {}
+    """Detect engine-specific quota/limit banners appended to the tail of a turn (see engines/limits.py)."""
+    return recognise.classify_trailing(engine, text, known_reset=_known)
 
 
 def classify(engine: str, text: str | None) -> dict[str, Any]:
     """{} when text is no account notice of this engine; else {"engine", "kind", "when", "until"}: kind one of KINDS,
-    when the reset as the notice says it ('' when it names none), until when the board would try this engine again."""
-    trailing = classify_trailing(engine, text)
-    if trailing:
-        return trailing
-    collapsed = " ".join((text or "").split())
-    collapsed = re.sub(r"^the run ended with an error:\s*", "", collapsed)        # how the Pi runner reports a model error
-    if not collapsed or len(collapsed) > MAX_TEXT:
-        return {}
-    for kind, sig in SIGNATURES.get(engine, []):
-        if sig.search(collapsed):
-            found = _match_notice(engine, kind, collapsed)
-            named = wording.CLAUDE_MODEL.search(collapsed) if kind == "model" and account(engine) == engines.CLAUDE else None
-            return {**found, "model": named.group(0)} if named else found
-    return {}
-
-
-def log_errors(log: str | None) -> list[str]:
-    """The CLI's own error messages at the end of a run's log ({"type": "error"} and turn.failed lines), last first.
-    A message that is itself JSON (Codex passes the API's error on) gives its inner message too."""
-    if not log:
-        return []
-    try:
-        with open(log, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 16000))
-            tail = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    out: list[str] = []
-    for line in tail.splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        m = ev.get("message") if ev.get("type") == "error" else \
-            (ev.get("error") or {}).get("message") if ev.get("type") == "turn.failed" and isinstance(ev.get("error"), dict) else None
-        if isinstance(m, str) and m:
-            out.append(m)
-            try:
-                inner = json.loads(m)
-                im = ((inner.get("error") or {}) if isinstance(inner, dict) else {}).get("message")
-                if isinstance(im, str) and im:
-                    out.append(im)
-            except ValueError:
-                pass
-    return list(reversed(out))
+    when the reset as the notice says it ('' when it names none), until when the board would try this engine again
+    (engines/limits.py reads the notice; this account's known reset comes from back_at)."""
+    return recognise.classify(engine, text, known_reset=_known)
 
 
 def from_log(engine: str, log: str | None) -> dict[str, Any]:
     """The first account notice among the log's own error events, or {}."""
-    for m in log_errors(log):
-        s = classify(engine, m)
-        if s:
-            return s
-    return {}
+    return recognise.from_log(engine, log, known_reset=_known)
 
 
 FAILS_TO_SWITCH = 2   # failed runs in a row on one engine, whatever their ending says, before the next engine takes over
@@ -246,15 +152,6 @@ def kind_of(tid: str, t: Thread) -> str:
     return str(t.get("kind")) if t.get("kind") in ("review", "probe") else "work"
 
 
-PAID_LAST = ("pi",)   # the user pays extra for these: every chain asks them only after every other engine of the order
-
-
-def paid_last(engines_: list[str]) -> list[str]:
-    """The same engines with the paid ones (Pi) moved to the end, the rest in their order (the user, 20 Dec: "If
-    Claude fails, in the failover order, for every situation, Pi should be the last one because I pay extra for it")."""
-    return [e for e in engines_ if e not in PAID_LAST] + [e for e in engines_ if e in PAID_LAST]
-
-
 def order(kind: str = "work") -> list[str]:
     """The user's failover order for this kind of thread; only engines the board knows.
 
@@ -288,10 +185,6 @@ def wait_instead(sig: dict[str, Any], now: float | None = None) -> bool:
 
 
 _account_gen = 0
-
-
-def account(engine: str) -> str:
-    return ACCOUNT.get(engine, engine)
 
 
 def account_generation(engine: str) -> int:
@@ -353,16 +246,47 @@ def unknown_until(now: float | None = None) -> str:
     return _stamp((time.time() if now is None else now) + mins * 60)
 
 
-def session_lost(text: str | None) -> dict[str, Any]:
-    """{"kind": "session"} when a run ended because its conversation or remote session is gone, else {}."""
-    collapsed = " ".join((text or "").split())
-    return {"kind": SESSION, "when": "", "until": ""} if collapsed and SESSION_LOST.search(collapsed[-4000:]) else {}
+session_lost = recognise.session_lost
+
+
+def _moves(t: Thread) -> list[dict[str, Any]]:
+    """The thread's failover records that are records: a hand-edited or half-written store may hold a non-list, or
+    entries that are not objects, and one of them must not stop the scans that read every thread."""
+    moves = t.get("failovers")
+    return [f for f in moves if isinstance(f, dict)] if isinstance(moves, list) else []
+
+
+def _moved(t: Thread) -> dict[str, Any]:
+    """The thread's movedFrom record ({} when it is missing or not an object)."""
+    moved = t.get("movedFrom")
+    return moved if isinstance(moved, dict) else {}
+
+
+def _record_move(t: Thread, move: dict[str, Any]) -> None:
+    """Appends a failover record; a failovers field that is not a list (a corrupt store) is replaced by one holding the
+    records that are still readable."""
+    if not isinstance(t.get("failovers"), list):
+        t["failovers"] = _moves(t)
+    t["failovers"].append(move)
+
+
+def reset_chain(t: Thread) -> None:
+    """An explicit move starts a new pass for this thread. Keep branch history and shared account marks."""
+    from . import retries
+    now = store.now()
+    for move in _moves(t):
+        if not move.get("clearedAt"):
+            move["clearedAt"] = now
+    for field in ("movedFrom", "chainExhausted", "outageResumes", "failStreak", "handoverNote"):
+        t.pop(field, None)
+    for scope in ("failover", "outage", "queue"):
+        retries.reset(t, scope)
 
 
 def chain_spent(t: Thread, kind: str) -> bool:
     """The thread already went once along the user's order for its kind within CHAIN_HOURS: no engine is left to try."""
     cut = _stamp(time.time() - CHAIN_HOURS * 3600)
-    recent = [f for f in t.get("failovers") or [] if str(f.get("at") or "") >= cut]
+    recent = [f for f in _moves(t) if not f.get("clearedAt") and str(f.get("at") or "") >= cut]
     return len(recent) >= max(1, len(order(kind)) - 1)
 
 
@@ -487,7 +411,7 @@ def clear(engine: str, *, started_gen: int | None = None, started_at: str | None
     now = store.now()
     changed = marked
     for t in store.state.get("threads", {}).values():
-        for f in t.get("failovers") or []:
+        for f in _moves(t):
             if f.get("clearedAt") or str(f.get("until") or "") <= now or account(str(f.get("from") or "")) != key:
                 continue
             if not marked and not confirmed:
@@ -544,7 +468,7 @@ def over_cap(engine: str, tid: str = "") -> str:
     return ""
 
 
-CODEX_NAME = "codex"
+CODEX_NAME = engines.CODEX
 CODEX_MODELS = pathlib.Path.home() / ".codex" / "models_cache.json"   # the models this account may use, as Codex last fetched them
 PI_AUTH = pathlib.Path.home() / ".pi" / "agent" / "auth.json"        # the providers Pi is signed in to (names only are read)
 _checked: dict[tuple[str, str], tuple[float, str]] = {}
@@ -556,9 +480,9 @@ def model_unavailable(engine: str, model: str = "") -> str:
     model call: Codex's own list of the account's models (a model missing from it is refused, 11 Dec: gpt-6-astra),
     and for Pi whether it is signed in to the model's provider (its auth file's names, or the provider's API key in
     the environment). Kept CHECK_SECS."""
-    if engine == "codex":
+    if engine == engines.CODEX:
         model = model or model_for(CODEX_NAME, {})
-    elif engine == "pi":
+    elif engine == engines.PI:
         model = model or config.pi_model()
     else:
         return ""
@@ -571,12 +495,12 @@ def model_unavailable(engine: str, model: str = "") -> str:
         return hit[1]
     why = ""
     try:
-        if engine == "codex" and CODEX_MODELS.is_file():
+        if engine == engines.CODEX and CODEX_MODELS.is_file():
             slugs = {m.get("slug") for m in json.loads(CODEX_MODELS.read_text(encoding="utf-8")).get("models") or []
                      if isinstance(m, dict)}
             if slugs and model not in slugs:
                 why = f"codex: the account's model list has no {model} (it has {', '.join(sorted(s for s in slugs if s))})"
-        elif engine == "pi" and "/" in model:
+        elif engine == engines.PI and "/" in model:
             provider = model.split("/", 1)[0]
             names = set(json.loads(PI_AUTH.read_text(encoding="utf-8"))) if PI_AUTH.is_file() else set()
             env = re.sub(r"[^A-Z0-9]", "_", provider.upper()) + "_API_KEY"
@@ -593,29 +517,36 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     """The next engine after the failed one in the user's order (then from its start) that this PC can run, that
     isn't out itself, whose model is available and that is within its cost cap; '' when none is left.
     With cloud_only=True, only eligible subscription cloud providers (claude, codex, antigravity) are returned:
-    never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`."""
-    o = order(kind)
-    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("until") or "") > store.now()}
-    at = o.index(failed) if failed in o else -1
-    if at < 0:
-        return ""                                    # an engine the user didn't put in the order: wait for it
+    never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`.
+    Work and reviews skip a supervisor engine kept for supervision (quota.reserved), unless it is the last one left
+    and continuity.supervisor_allow_work_fallback lets build work onto it."""
+    out = plan.out_accounts(_moves(t), store.now(), account)
     ro = agents.read_only(t)
-    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
+
+    def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
-            continue                                 # a cloud thread never fails over onto paid/metered pi
+            return False                             # a cloud thread never fails over onto paid/metered pi
         if ro and e not in READ_ONLY_ENGINES:
-            continue                                 # a read-only thread never moves where it could write
-        if e == failed or e in out or is_out(e) or over_cap(e, tid):
-            continue
+            return False                             # a read-only thread never moves where it could write
+        if e in out or is_out(e) or over_cap(e, tid):
+            return False
         if cloud_only:
-            ready = (e in available_cloud) if available_cloud is not None else cloud.available(e)
-            if not ready:
-                continue
-        else:
-            if agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
-                continue
-        return e
-    return ""
+            return (e in available_cloud) if available_cloud is not None else cloud.available(e)
+        return not (agents.engine_missing(e) or model_unavailable(e, model_for(e, t)))
+
+    return plan.pick_next(order(kind), failed, usable, kept=lambda e: _kept_for_supervision(e, kind),
+                          spare_ok=_supervisor_fallback)
+
+
+def _kept_for_supervision(engine: str, kind: str) -> bool:
+    """Build work (a work thread or a review) stays off the protected supervisor engine while its reserve holds."""
+    from . import quota                          # (quota imports continuity)
+    return kind in quota.BUILD_KINDS and quota.reserved(engine)
+
+
+def _supervisor_fallback() -> bool:
+    from . import quota
+    return quota.work_fallback()
 
 
 def back_at(engine: str, now: str | None = None) -> str:
@@ -632,43 +563,26 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     user's order (after the failed one, then from its start) that is in now; else the one of them that is back
     soonest, when that is before `before`. ('', '') when none is. The same rules as next_engine: read-only threads,
     cloud_only (never paid pi, never local), cost caps, a model the account has and an engine this PC can run.
-    When it is in: ''. Under the lock: callers pass pre-probed `available_cloud` for cloud threads."""
+    When it is in: ''. Under the lock: callers pass pre-probed `available_cloud` for cloud threads. A supervisor engine
+    kept for supervision is skipped for work and reviews as in next_engine."""
     now = now or store.now()
-    o = order(kind)
-    at = o.index(failed) if failed in o else -1
-    if at < 0:
-        return "", ""
-    gone: dict[str, str] = {}
-    for f in t.get("failovers") or []:
-        u = str(f.get("until") or "")
-        k = account(str(f.get("from") or ""))
-        if not f.get("clearedAt") and u > now and u > gone.get(k, ""):
-            gone[k] = u
+    gone = plan.gone_until(_moves(t), now, account)
     ro = agents.read_only(t)
-    later: list[tuple[str, str]] = []
-    for e in paid_last(o[at + 1:] + o[:at]):   # after the failed one, round to its start; Pi last
-        if e == failed or account(e) == account(failed):
-            continue
+
+    def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
-            continue
+            return False
         if ro and e not in READ_ONLY_ENGINES:
-            continue
+            return False
         if over_cap(e, tid):
-            continue
+            return False
         if cloud_only:
-            if not ((e in available_cloud) if available_cloud is not None else cloud.available(e)):
-                continue
-        elif agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
-            continue
-        back = max(back_at(e, now), gone.get(account(e), ""))
-        if not back:
-            return e, ""
-        if back < before:
-            later.append((back, e))
-    if later:
-        back, e = min(later)
-        return e, back
-    return "", ""
+            return (e in available_cloud) if available_cloud is not None else cloud.available(e)
+        return not (agents.engine_missing(e) or model_unavailable(e, model_for(e, t)))
+
+    return plan.pick_rehome(order(kind), failed, usable, lambda e: max(back_at(e, now), gone.get(account(e), "")),
+                            before=before, account=account, kept=lambda e: _kept_for_supervision(e, kind),
+                            spare_ok=_supervisor_fallback)
 
 
 # the engines whose runs the board keeps read-only for plan mode and probes: Claude (plan mode, no edit tools), Codex
@@ -677,13 +591,25 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
 READ_ONLY_ENGINES = engines.names(work=True, read_only=True)
 
 
+def named_claude(t: Thread) -> str | None:
+    """The Claude model somebody named for a thread about to leave Claude ('' none), or None when it isn't on Claude.
+    Read only: change_engine reads it while the cloud keys still say what was picked, and keeps it once the move holds."""
+    if account(engine_of(t)) != engines.CLAUDE:
+        return None
+    return (cloud.spelled(t.get("cloudPick")) if t.get("cloudNamed") else "") \
+        or agents.claude_spelled(config.own_model(t, engines.CLAUDE))
+
+
 def keep_named(t: Thread) -> None:
     """A thread is about to leave Claude: the model somebody named for it (the thread's own, or the one picked for its
     cloud session) waits for its way back (model_for). Under the lock."""
-    if account(engine_of(t)) != engines.CLAUDE:
+    hold_named(t, named_claude(t))
+
+
+def hold_named(t: Thread, named: str | None) -> None:
+    """Keep named_claude's result (None: the thread wasn't on Claude, nothing changes). Under the lock."""
+    if named is None:
         return
-    named = (cloud.spelled(t.get("cloudPick")) if t.get("cloudNamed") else "") \
-        or agents.claude_spelled(config.own_model(t, engines.CLAUDE))
     if named:
         t["claudeModel"] = named
     else:
@@ -693,7 +619,7 @@ def keep_named(t: Thread) -> None:
 def model_for(engine: str, t: Thread) -> str:
     if engine == engines.CLAUDE:
         return str(t.get("claudeModel") or "")
-    if engine == "codex":
+    if engine == engines.CODEX:
         m = config.codex_model(t)
         last = config.codex_model_last()
         if m != last and not config.own_model(t, CODEX_NAME) and model_unavailable(CODEX_NAME, m) \
@@ -831,50 +757,15 @@ def history(tid: str) -> str:
     turns of the transcript, whatever engine ran them."""
     mine = [m for m in store.state.get("messages") or [] if m.get("thread") == tid and m.get("principal") == "user"
             and not m.get("from_agent") and not m.get("auto") and not m.get("review") and m.get("state") != "deleted"]
-    parts = []
-    if mine:
-        parts.append("THE USER'S MESSAGES IN THIS THREAD (oldest first):\n" + "\n".join(
-            f"- {str(m.get('at') or '')[:16]}: {' '.join(str(m.get('text') or '').split())[:1500]}" for m in mine[-12:]))
-    turns = transcript(tid)
-    if turns:
-        parts.append(f"THE LAST {len(turns)} TURNS (the board's transcript, {transcript_file(tid)}):\n" + "\n".join(
-            f"- [{r.get('engine')}, {str(r.get('at') or '')[:16]}] {r.get('who')}: "
-            f"{' '.join(str(r.get('message') or '').split())[:300]}\n  answer: "
-            f"{' '.join(str(r.get('answer') or '').split())[-800:]}" for r in turns))
-    return "\n\n".join(parts)
+    return plan.history_text(mine, transcript(tid), str(transcript_file(tid)))
 
 
 def handover_note(tid: str, t: Thread, old: str, new: str, why: str, wip: str = "", branch: str = "",
                   *, from_cloud: bool = False, to_cloud: bool = False) -> str:
     """What the next engine reads before the message: why it took over, where the work stands, and the history."""
-    parts = [f"(board: {old} ended at its {why} at {time.strftime('%H:%M')}; you continue the same thread on {new}. "
-             "Don't redo or undo what is done: check the files and the history first.)",
-             f"GOAL: {t.get('goal') or t.get('title') or ''}",
-             f"WHERE: {t.get('cwd') or ''}" + (f" · done so far: {t.get('done')}" if t.get("done") else "")
-             + (f" · left: {t.get('left')}" if t.get("left") else "")]
-    h = history(tid)
-    if h:
-        parts.append(h)
-    if wip:
-        parts.append(f"(board: the work in progress was committed on the thread's branch as {wip}.)")
-    if to_cloud:
-        if branch:
-            parts.append(
-                f"(board: the thread ran in a {old} cloud session; its pushed work is on branch {branch} on origin. "
-                f"Run `git fetch origin {branch}` and inspect the pushed branch and PR state first, then continue "
-                "cleanly without redoing completed work. Any unpushed edits inside the old provider's VM cannot be read.)"
-            )
-        else:
-            parts.append(
-                f"(board: the thread ran in a {old} cloud session with no recorded pushed branch yet. "
-                "Any unpushed edits inside the old provider's VM cannot be read, so inspect the pushed branch and PR "
-                "state first and continue cleanly without redoing completed work.)"
-            )
-    elif branch:
-        parts.append(f"(board: the thread ran in a cloud session; its work is pushed to branch {branch} on origin. "
-                     f"Fetch it first (git fetch origin {branch}) and continue on it in a worktree of its own; any "
-                     "unpushed edits inside the old provider's VM cannot be read.)")
-    return "\n".join(parts)
+    return plan.note_text(old=old, new=new, why=why, clock=time.strftime("%H:%M"), goal=str(t.get("goal") or t.get("title") or ""),
+                          cwd=str(t.get("cwd") or ""), done=str(t.get("done") or ""), left=str(t.get("left") or ""),
+                          history=history(tid), wip=wip, branch=branch, to_cloud=to_cloud)
 
 
 def take_note(t: Thread) -> str:
@@ -911,12 +802,9 @@ def _cloud_branch(tid: str, t: Thread) -> str:
         if isinstance(items, list):
             for item in reversed(items):
                 candidates.append(_pr_branch(item))
-    moved = t.get("movedFrom")
-    if isinstance(moved, dict):
-        candidates.append(_valid_branch(moved.get("branch")))
-    for f in reversed(t.get("failovers") or []):
-        if isinstance(f, dict):
-            candidates.append(_valid_branch(f.get("branch")))
+    candidates.append(_valid_branch(_moved(t).get("branch")))
+    for f in reversed(_moves(t)):
+        candidates.append(_valid_branch(f.get("branch")))
     picked = next((b for b in candidates if b), "")
     if picked:
         return picked
@@ -971,6 +859,15 @@ def model_before(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool
     return True
 
 
+def vm_parked(sig: dict[str, Any]) -> bool:
+    """An Antigravity cloud VM limit (daily_compute or concurrent_env) while the operator's overflow policy is park:
+    the thread waits for the reset or cooldown on its own engine and is never moved to another engine."""
+    if not isinstance(sig, dict) or not sig.get("vmLimit"):
+        return False
+    from . import agy_vm_limit
+    return agy_vm_limit.operator_settings()["overflow_policy"] == "park"
+
+
 def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              available_cloud: frozenset[str] | set[str] | None = None) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
@@ -996,6 +893,8 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
         return False
     if sig["kind"] in KINDS and msg.get("state") not in ("failed", "answered", "stopped") and comeback.awaited(engine_of(t)):
         return False                       # before a start, on an old mark: the probe answers first whether it still holds
+    if vm_parked(sig):
+        return False                       # overflow policy park: a VM limit is waited out, even with failover on
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
     if sig["kind"] not in ("observation", *THREAD_KINDS) and sig.get("scope") != THREAD_SCOPE:  # a lost session or a given-up handoff is the thread's
@@ -1003,10 +902,10 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
         exhaust(tid, t, msg, f"every engine in your {kind} order failed within {CHAIN_HOURS} h, the last with "
-                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or 'claude'}",
+                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or engines.CLAUDE}",
                 str(sig["kind"]))
         return False
-    old = str(t.get("engine") or "claude")
+    old = str(t.get("engine") or engines.CLAUDE)
     if wait_instead(sig):
         return False
     branch = _cloud_branch(tid, t) if from_cloud else ""
@@ -1040,7 +939,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id"),
              **({"cloud": True} if to_cloud else {}),
              **({"wip": wip} if wip else {}), **({"branch": branch} if branch else {})}
-    t.setdefault("failovers", []).append(moved)
+    _record_move(t, moved)
     t["movedFrom"] = moved
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
@@ -1087,20 +986,20 @@ def decider_chain(failed: str) -> list[str]:
     without the one that failed (so its last engine is asked last, whichever one ran out), skipping engines that are
     out, over their cap or without their model; else Claude after Codex, as before."""
     if enabled() and order("decider"):
-        return paid_last([e for e in order("decider") if e != failed and not is_out(e) and not over_cap(e)
-                          and not model_unavailable(e)])
-    return ["claude"] if failed == "codex" else []
+        return plan.decider_order(order("decider"), failed,
+                                  lambda e: not is_out(e) and not over_cap(e) and not model_unavailable(e))
+    return plan.decider_default(failed)
 
 
 def review_engine(reviewed: str, want: str) -> str:
     """The engine an independent review runs on: never the one whose work it reviews when another can run here.
     want is the board's choice (the "review_engine" setting, or the board's own engine); when it is the reviewed
-    engine, the next one of the user's "review" order (then claude, codex, pi) that this PC can run, that isn't out
+    engine, the next one of the user's "review" order (then Claude, Codex, Pi) that this PC can run, that isn't out
     and whose model is available."""
-    reviewed = account(reviewed or "claude")
+    reviewed = account(reviewed or engines.CLAUDE)
     if want != reviewed:
         return want
-    for e in paid_last([*order("review"), "claude", "codex", "pi"]):
+    for e in plan.review_candidates(order("review")):
         if e != reviewed and e in agents.ENGINES and not agents.engine_missing(e) and not is_out(e) \
                 and not model_unavailable(e):
             return e
@@ -1119,8 +1018,8 @@ def return_due(now: str | None = None) -> list[str]:
     back: list[str] = []
     with store.lock:
         for tid, t in store.state["threads"].items():
-            m = t.get("movedFrom") or {}
-            if not m.get("from") or m.get("from") == "cloud" or m.get("cloud") or t.get("cloud") or t.get("engine") != m.get("to"):
+            m = _moved(t)
+            if not m.get("from") or not m.get("to") or m.get("from") == "cloud" or m.get("cloud") or t.get("cloud") or t.get("engine") != m.get("to"):
                 continue
             if tid != "ORCH" and settings().get("return") != "return":
                 continue
@@ -1133,14 +1032,15 @@ def return_due(now: str | None = None) -> list[str]:
             listed = order(kind_of(tid, t))
             if listed and src not in listed:
                 continue                         # the user took that engine out of the order since: it stays where it is
+            if _kept_for_supervision(src, kind_of(tid, t)):
+                continue                         # work never goes back to the supervisor while its reserve holds
             last = next((x for x in reversed(store.state["messages"]) if x["thread"] == tid and x.get("answer")
                          and x.get("state") == "answered" and not x.get("review")), None)
             t["engine"], t["model"] = src, model_for(src, t)
             t["handoverNote"] = (f"(board: while {src} was out, {m['to']} worked on this thread. Its last answer: "
                                  + (" ".join((last.get("answer") or "").split())[-1500:] if last else "none") +
                                  " Check the files before you go on.)")
-            t.setdefault("failovers", []).append({"from": m["to"], "to": src, "why": "back after the reset",
-                                                  "kind": "return", "at": now})
+            _record_move(t, {"from": m["to"], "to": src, "why": "back after the reset", "kind": "return", "at": now})
             t.pop("movedFrom", None)
             t["now"] = f"back on {src} after its reset"
             store.log_decision({"thread": tid, "decision": "failback", "from": m["to"], "to": src, "source": "rule",
@@ -1159,18 +1059,12 @@ def engine_of(t: Thread) -> str:
 
 
 def _local(stamp: str, fmt: str = "%H:%M") -> str:
-    s = _secs(stamp)
-    return time.strftime(fmt, time.localtime(s)) if s else ""
+    return plan.local_clock(stamp, fmt)
 
 
 def _when_text(stamp: str, now: str) -> str:
     """'11:01' for a time within the next day; '23 Dec' for a later one."""
-    s = _secs(stamp)
-    if not s:
-        return "its reset"
-    if s - _secs(now) < 20 * 3600:
-        return _local(stamp)
-    return _local(stamp, "%d %b").lstrip("0")
+    return plan.when_text(stamp, now)
 
 
 def pending_message(tid: str, t: Thread) -> Message | None:
@@ -1191,10 +1085,11 @@ def pending_message(tid: str, t: Thread) -> Message | None:
 
 
 def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str] | None = None,
-               now: str | None = None) -> dict[str, Any]:
+               now: str | None = None, pending_since: float | None = None) -> dict[str, Any]:
     """Moves one idle thread whose engine is out to the engine of the user's order that is in (or back) sooner. {}
     when it stays; else {"engine", "from", "back", "msg", "start"}: start is True when its message may start now,
-    False when it waits (a usage-limit wait) for the new engine's reset. Under the lock."""
+    False when it waits (a usage-limit wait) for the new engine's reset. The background scan can supply a cutoff
+    for pending work. Under the lock."""
     now = now or store.now()
     if not enabled() or tid == "ORCH" or t.get("kind") in ("probe", "review"):
         return {}                                    # the orchestrator, reviews and probes have their own fallbacks
@@ -1216,6 +1111,11 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     msg = pending_message(tid, t)
     if not msg or msg.get("state") not in ("queued", "failed"):
         return {}
+    if pending_since is not None:
+        failed_at = _secs(msg.get("answeredAt") or "") if msg["state"] == "failed" else 0
+        pending_at = failed_at or _secs(msg.get("at") or "")
+        if not pending_at or pending_at < pending_since:
+            return {}
     reset = max(back_at(old, now), str((lim or {}).get("until") or "") if isinstance(lim, dict) else "")
     if wait_instead({"kind": "limit", "until": reset}, _secs(now)):
         return {}                                    # it resets within the user's wait: it stays (and keeps its conversation)
@@ -1242,7 +1142,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     moved = {"from": old, "to": new, "why": why, "kind": "rehome", "when": str(acc.get("when") or ""),
              "until": reset, "at": now, "msg": msg.get("id"), "note": note, **({"back": back} if back else {}),
              **({"cloud": True} if from_cloud else {}), **({"branch": branch} if branch else {})}
-    t.setdefault("failovers", []).append(moved)
+    _record_move(t, moved)
     t["movedFrom"] = moved
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
@@ -1276,6 +1176,14 @@ def rehome_due(now: str | None = None) -> list[str]:
     row hears 'claude is back: N threads moved to it' once per round and engine. Returns the threads moved."""
     if not enabled():
         return []
+    now = now or store.now()
+    try:
+        max_age = float(settings().get("rehome_max_age_hours", REHOME_MAX_AGE_HOURS))
+    except (TypeError, ValueError, OverflowError):
+        max_age = REHOME_MAX_AGE_HOURS
+    if not 0 <= max_age < float("inf"):
+        max_age = REHOME_MAX_AGE_HOURS
+    pending_since = _secs(now) - max_age * 3600 if max_age else None
     with store.lock:
         candidates = [tid for tid, t in store.state["threads"].items()
                       if t.get("cloud") and t.get("status") != "done" and is_out(engine_of(t), now)]
@@ -1283,7 +1191,7 @@ def rehome_due(now: str | None = None) -> list[str]:
     moved: list[tuple[str, dict[str, Any]]] = []
     with store.lock:
         for tid, t in list(store.state["threads"].items()):
-            r = rehome_one(tid, t, available_cloud=ready, now=now)
+            r = rehome_one(tid, t, available_cloud=ready, now=now, pending_since=pending_since)
             if r:
                 moved.append((tid, r))
         by: dict[str, list[str]] = {}
@@ -1313,17 +1221,15 @@ def rehome_due(now: str | None = None) -> list[str]:
 
 def row_note(t: Thread) -> str:
     """What the thread's row shows after a move: 'moved from claude to codex: usage limit'."""
-    m = t.get("movedFrom") or {}
-    if m.get("note"):
-        return str(m["note"])                    # a re-home: 'next run on claude at 11:01 (antigravity out until 23 Dec)'
-    return f"moved from {m['from']} to {m['to']}: {m['why']}" if m.get("from") else ""
+    m = _moved(t)
+    return plan.row_note({**m, "to": m.get("to") or "", "why": m.get("why") or ""})
 
 
 def count(state: dict[str, Any]) -> dict[str, int]:
     """Failovers per 'from>to', for the stats."""
     out: dict[str, int] = {}
     for t in (state.get("threads") or {}).values():
-        for f in t.get("failovers") or []:
+        for f in _moves(t) if isinstance(t, dict) else []:
             if f.get("kind") == "return":
                 continue
             k = f"{f.get('from')}>{f.get('to')}"

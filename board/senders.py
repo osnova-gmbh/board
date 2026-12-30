@@ -5,6 +5,14 @@ from typing import Any
 _NOTE = re.compile(r"^From (T\d+) \((?:a thread's note, not the user's words|another thread's message:)")
 
 
+def reopens_closed(m: dict[str, Any]) -> bool:
+    """A message may start a closed thread when its authorship is the owner's or a verified supervisor's, or when the
+    board saved `reopens` at acceptance: a fresh send, click, retry or continue that arrived while the thread was done.
+    A notice queued before the close, and any internal automatic event, carries none of these."""
+    principal = str(m.get("principal") or "")
+    return m.get("reopens") is True or principal == "user" or bool(re.fullmatch(r"supervisor:[a-z0-9][a-z0-9-]{0,31}", principal))
+
+
 def internal(m: dict[str, Any]) -> str:
     decider = m.get("decider")
     if decider == "engine":

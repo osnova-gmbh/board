@@ -164,6 +164,8 @@ def reviewer_engine(t=None, visual=False):
         identity = str((t or {}).get("id") or (t or {}).get("goal") or "")
         index = sum(identity.encode("utf-8")) % len(independent)
         return independent[index]
+    if ready:
+        return ready[0]
     strict_order = _strict_review_order()
     if strict_order:
         fallback_order = strict_order
@@ -173,11 +175,13 @@ def reviewer_engine(t=None, visual=False):
                 filtered = [e for e in vo if e in strict_order]
                 if filtered:
                     fallback_order = filtered
-        default_engine = fallback_order[0]
     else:
         own_eng = agents.own_engine("review")
-        default_engine = own_eng if own_eng in REVIEW_ENGINES else FIRST
-    return next(iter(ready), default_engine)
+        fallback_order = [own_eng if own_eng in REVIEW_ENGINES else FIRST]
+    # nobody is ready: the first configured reviewer, never a supervisor engine kept for supervision by its usage
+    # reserve; '' when that leaves none (spawn_review then starts no review)
+    from . import quota
+    return next((e for e in fallback_order if not quota.kept_for_supervision(e, "review")), "")
 
 
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
@@ -250,7 +254,8 @@ def engine_fallback(
         return True                    # the account refuses the model, not the engine: the review stays on Claude
     from_cloud = bool(rt.get("cloud"))
     src_cloud = cloud.provider(rt) if from_cloud else ""
-    if sig and sig.get("kind") in continuity.KINDS:
+    # a thread-scoped ending (an Antigravity cloud VM limit) moves the review on but never marks the account out
+    if sig and sig.get("kind") in continuity.KINDS and sig.get("scope") != continuity.THREAD_SCOPE:
         mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
         continuity.mark_out(mark_sig)             # no tid: no "its threads move" event, a review has no thread to move
     tried = list(rt.get("engineTries") or [])
@@ -387,18 +392,21 @@ def spawn_review(tid, msg, kind):
         if spent:
             msg.update(state="answered", answeredAt=store.now(),
                        answer=f"No {kind} review started: {reviewgate.EMPTY_MAX} reviews of this work ended without a verdict.")
+            route_empty_review(tid, t, msg, kind, seen, revision)
     if spent:
         store.save_and_push()
+        from . import limits
+        limits.flush_rest_events()
         return ""
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
     # a review the board starts by itself (the PR sweep, PR recovery) is a gated one, whatever path asked: it is counted
     # against MAX_REVIEWS and stopped by it. Only a review someone asked for on the board stays out of the count.
     level = msg.get("reviewLevel") or ("deep" if msg.get("auto") else "")
     engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
-    pick = reviewgate.tier(engine, "deep", t)
+    pick = reviewgate.tier(engine, "deep", t) if engine else {}
     local = local_review_folder(t, seen)
     cwd = local or t["cwd"]
-    remote, local_reason = (False, LOCAL_REVIEW) if local else cloud.place(None, cwd, engine)
+    remote, local_reason = (False, LOCAL_REVIEW) if local or not engine else cloud.place(None, cwd, engine)
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
     def attach(child):
@@ -443,6 +451,14 @@ def spawn_review(tid, msg, kind):
             reviewgate.mark_limit(t, kind)
             msg.update(state="answered", answeredAt=store.now(), answer="Review limit reached.")
             t.update(status="need", needs="Review limit reached. Decide how to proceed.")
+            child = ""
+        elif not engine:
+            msg.update(state="answered", answeredAt=store.now(),
+                       answer=f"No {kind} review started: no reviewer can take it now, and the supervisor's "
+                              "subscription is kept for supervision by its usage reserve. Ask again once another "
+                              "reviewer is back or the reserve lifts.")
+            store.log_decision({"thread": tid, "decision": "review-not-started", "review": kind, "source": "rule",
+                                "reason": "no reviewer but the supervisor engine, kept for supervision"})
             child = ""
         else:
             child = None
@@ -660,6 +676,34 @@ def _busy_since(parent: str, pt: Thread, revision: int) -> bool:
             and pt.get("status") != "done")
 
 
+def route_empty_review(tid: str, t: Thread, msg: Message, kind: str, seen: dict[str, Any], revision: int) -> bool:
+    """Use the normal review-limit decision once per exhausted kind and snapshot. Under the lock; callers measure
+    the current snapshot outside it. Old stalled requests use this same path on re-evaluation."""
+    key = reviewgate.empty_key(kind, seen)
+    if not reviewgate.empty_pending(t, kind, seen) or not _can_return(tid, t, msg, revision):
+        return False
+    if t.get("run") == "running" or any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
+                                        for m in store.state["messages"]):
+        return False
+    if t.get("heldAsk") or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
+                               for p in store.state.get("permissions", [])):
+        return False
+    if isinstance(t.get("limit"), dict) and t["limit"].get("rest") == "stuck":
+        t.pop("limit", None)       # the review decision supersedes this automatic no-progress wake-up
+    routed = t.setdefault("reviewEmptyRouted", {})
+    if key not in routed:
+        from . import limits
+        reviewgate.mark_limit(t, kind)
+        t["reviewLimit"]["emptyKey"] = key
+        reason = reviewgate.empty_reason(kind)
+        limits.handoff(tid, t, msg,
+                       reason + "; decide via /api/threads/review-limit: accept as it is, fix, or change the task",
+                       reason, from_agent=False)
+        routed[key] = store.now()
+    t.pop("deciding", None)
+    return True
+
+
 LATE_NOTE = ("These findings are from a review of this thread's earlier work: it went on working while the review ran. "
              "Check each against your latest work and fix what still applies.")
 
@@ -772,6 +816,18 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
                   "level": level, "failed": bool(failed),
                   **({"headSha": rev_head} if rev_head else {}), **({"run": rev_run} if rev_run else {}),
                   **({"no_verdict": empties, "cause": cause} if cause else {})})
+    if cause and empties >= reviewgate.EMPTY_MAX:
+        # Stop on the third empty result even if the decision engine would otherwise call the work complete.
+        # Measure afresh without the lock: a late reviewer must not stop a newer head.
+        current_seen = reviewgate.snapshot(parent, pt)
+        with store.lock:
+            routed = (reviewgate.empty_key(kind, current_seen) == reviewgate.empty_key(kind, seen)
+                      and pm is not None and route_empty_review(parent, pt, pm, kind, current_seen, revision))
+        if routed:
+            from . import limits
+            store.save_and_push()
+            limits.flush_rest_events()
+            return
     if cause and empties == reviewgate.EMPTY_MAX:
         # the last try: the orchestrator hears of it once, with the cause, and the board starts no more for this commit
         events.record_event(parent, "review-no-verdict",
@@ -801,6 +857,15 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
         current = eligible() and pt.get("status") != "done"
+        lim = pt.get("reviewLimit") or {}
+        if (current and ok and lim.get("kind") == kind and lim.get("emptyKey")
+                and lim["emptyKey"] != reviewgate.empty_key(kind, seen)
+                and not any(p.get("thread") == parent and p.get("state") == "waiting" for p in store.state.get("permissions", []))):
+            # A real verdict on newer work supersedes this revision's empty-result stop, never another limit.
+            pt.pop("reviewLimit", None)
+            if (pt.get("handoff") or {}).get("why") == reviewgate.empty_reason(kind):
+                pt.pop("handoff", None)
+                pt.pop("parked", None)
         go = (current and pm is not None and parent not in store.procs and not pt.get("deciding")
               and not any(m["thread"] == parent and m["state"] == "queued" for m in store.state["messages"]))
         if go:

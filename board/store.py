@@ -17,6 +17,7 @@ import time
 import uuid
 from typing import Any
 from . import config, orders, payload as page_payload, peers, quiet, senders
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)
 
@@ -333,8 +334,8 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
         _t["status"] = "need"
     # steering left from a run of another engine (a Codex thread that moved to Claude, 4 Dec): off. A runner of the
     # thread's own engine stays: it may still be running, and messages sent to it steer it (board/steer.py)
-    _eng = _t.get("engine") if _t.get("engine") in ("codex", "pi", "antigravity") else "claude"
-    if _t.get("runnerEngine", "codex") != _eng:
+    _eng = _t.get("engine") if _t.get("engine") in (CODEX, PI, ANTIGRAVITY) else CLAUDE
+    if _t.get("runnerEngine", CODEX) != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)
 def steer_taken(t: dict[str, Any] | None, mid: object) -> bool:
@@ -420,7 +421,11 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
             REATTACH.append((tid, m, _pid, t["log"]))
         else:
             t["run"] = "idle"
-            if m:                                # its process ended while no board was there to read it: the board
+            if m and m.get("answer"):
+                m.update(state="answered", live="", answeredAt=m.get("answeredAt") or now())
+                if t.get("cutOff") == m["id"]:
+                    t.pop("cutOff")
+            elif m:                              # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
                          answer=CUT_OFF_ANSWER)
                 t["cutOff"] = m["id"]
@@ -1334,6 +1339,7 @@ def save_soon(tid: str | None = None) -> None:
 # reads on every decision (brakes, rests, the engine's prompt) comes from a per-thread index in memory, never from the
 # file: it was read whole, 3.7 MB, on every call.
 DECISIONS_LOG = config.DATA / "decisions.jsonl"
+DECISION_POINTS_KEEP = 200  # decisionPoints kept per thread in state, the db and the API (older ones live on in lifecycle_events)
 INDEX_KEEP = 400            # entries kept per thread in memory (the most any caller asks for)
 _dec_lock = threading.Lock()
 _index: dict[str, collections.deque[dict[str, Any]]] = {}
@@ -1465,6 +1471,10 @@ def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, 
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
     thread = entry.get("thread")
+    from .status import lifecycle_decision_source
+    point_source = lifecycle_decision_source(entry)
+    if point_source:
+        entry.setdefault("pointId", entry.get("id") or uuid.uuid4().hex)
     if entry.get("decision") in ("continue", "approve", "answer", "review", "ask-user", "complete", "park", "pause", "spawn"):
         with lock:
             entry["userMessageId"] = last_user_message(thread, state["messages"]).get("id")
@@ -1485,6 +1495,21 @@ def log_decision(entry: dict[str, Any]) -> None:
         tid = entry.get("thread")
         if isinstance(tid, str):
             _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(entry)
+    if point_source:
+        with lock:
+            target = state["threads"].get(thread)
+            if target:
+                points = target.setdefault("decisionPoints", {})
+                points[entry["pointId"]] = {
+                    "at": entry["at"], "source": point_source, "decision": entry["decision"],
+                    "episodeId": target.get("episodeId") or thread,
+                    **{key: entry[key] for key in ("requestedAt", "decidedAt", "appliedAt", "messageId") if entry.get(key) is not None},
+                }
+                # A rolling window: the lifecycle_events rows written when a point first appears keep the full record.
+                while len(points) > DECISION_POINTS_KEEP:
+                    del points[next(iter(points))]
+                if background:
+                    _dirty.set()
 
 
 _once_lock = threading.Lock()

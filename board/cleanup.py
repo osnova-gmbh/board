@@ -567,10 +567,12 @@ def _remove(p: pathlib.Path, size: int) -> int:
 
 def _writable_again(func: Any, path: str, _exc: Any) -> None:
     """A read-only file (git marks its objects so; Windows then refuses to delete them) is made writable and removed;
-    anything else that can't go is left."""
+    anything else that can't go is left. shutil also reports failed opens, scans and stats here (their callables take
+    more than a path), so only removals are retried; an unreadable folder is made accessible and left for the caller."""
     try:
         os.chmod(path, 0o700)
-        func(path)
+        if func in (os.unlink, os.remove, os.rmdir):
+            func(path)
     except OSError:
         pass
 
@@ -636,13 +638,17 @@ def run_once(
         run_storage = (not explicit_root and not is_test_data()) if include_storage is None else include_storage
         if run_storage:
             from . import storage
-            if storage.storage_policy(policy_override)["enabled"]:
+            pol = storage.storage_policy(policy_override)
+            if pol["enabled"]:
+                storage_cats: tuple[str, ...] = ("worktrees", "artifacts", "tool_caches")
+                if pol.get("agy_cli_cleanup"):
+                    storage_cats = (*storage_cats, "agy_cli_history")
                 rep = storage.prune(
                     dry_run=False,
                     now=now,
                     state=state,
                     temp_root=root,
-                    categories=("worktrees", "artifacts", "tool_caches"),
+                    categories=storage_cats,
                     pressure_override=pressure,
                     policy_override=policy_override,
                     kept_by_boards=kept,

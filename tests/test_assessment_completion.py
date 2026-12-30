@@ -8,7 +8,9 @@ import importlib
 import json
 import subprocess
 
+from http_board import scratch_dir
 from test_brakes_behavior import StateCase
+from test_relay_live import RelayBoard
 
 
 TASK = ("Conduct a read-only assessment of the installed skills. Blocked findings are acceptable. "
@@ -21,6 +23,24 @@ OFFLINE = ("Evidence: executed offline discovery; observed 10 enabled skills, 7 
 REPORTS = ("Delivered five reports: inventory.md, receipts.md, sources.md, tests.md, readiness.md.\n"
            "Evidence: inspected 5 reports; identified 4 gaps and 1 blocked finding.\n"
            "Finding: live queue verification was not performed; deployment access is absent.\nRelease: HOLD." + CLOSING)
+
+
+class SupervisorAssessment(RelayBoard):
+    def test_signed_dispatch_can_deliver_an_adverse_assessment(self):
+        work = self.enterContext(scratch_dir('board-assessment-work-'))
+        body = {'title': 'Read-only assessment', 'cwd': str(work), 'size': 'small',
+                'first_message': TASK, 'cloud': False, 'engine': 'claude'}
+        code, reply = self.call('--via', 'review-desk', 'post', '/api/threads/new', json.dumps(body))
+        self.assertEqual(code, 0, reply)
+        tid = json.loads(reply)['thread']
+        initial = next(m for m in self.snapshot()['messages'] if m['thread'] == tid)
+        self.assertEqual(initial['principal'], 'supervisor:review-desk')
+        result = self.evaluate(
+            'from board import assessments, decisions, store; '
+            'store.state.update(store.load()); tid, answer = sys.argv[2:]; '
+            'print(json.dumps([assessments.delivered(tid, answer), '
+            'decisions.auto_accept_guard_violation(tid, store.state["threads"][tid], answer)]))', tid, OFFLINE)
+        self.assertEqual(result, [True, ['', '']])
 
 
 class AssessmentCompletion(StateCase):
@@ -70,6 +90,23 @@ class AssessmentCompletion(StateCase):
         self.assertEqual(len(saved['messages']), 1)  # no identical retries
         self.assertIn('Release: HOLD', saved['messages'][0]['answer'])
         self.assertFalse(any(d.get('decision') == 'continue' for d in self.decisions()))
+
+    def test_only_a_signed_supervisor_assignment_counts_besides_the_owners(self):
+        cases = [({'principal': 'supervisor:review-desk'}, True),
+                 ({'principal': 'user'}, True),
+                 ({'principal': 'orchestrator', 'by_orch': True}, False),
+                 ({'principal': 'agent:claude', 'from_agent': True}, False),
+                 ({'principal': 'thread:T9', 'from_agent': True}, False),
+                 ({'principal': 'supervisor:review-desk', 'from_agent': True}, False),
+                 ({'principal': 'supervisor:review-desk', 'auto': True}, False),
+                 ({'principal': 'supervisor:', 'relay': 'x'}, False),
+                 ({'principal': 'supervisor:Not A Name'}, False)]
+        self.report()
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                self.store.state['messages'].clear()
+                self.answered(answer=OFFLINE, text=TASK, **fields)
+                self.assertEqual(self.assessments.delivered('T1', OFFLINE), expected)
 
     def test_five_reports_four_gaps_one_blocked_finding_survive_repeated_startup_checks(self):
         t, msg = self.report(REPORTS, TASK + ' Deliver five reports.', complete=True)

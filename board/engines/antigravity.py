@@ -13,6 +13,8 @@ from .base import RunContext, RunPlan
 from . import gate as launcher
 from .git import GIT_SAFE
 from .caps import CAPS
+from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
 from .wording import SIGNATURES as _WORDING
 
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
@@ -26,12 +28,12 @@ LAUNCH_GATE = launcher.AGY
 SIGNATURES = _WORDING["antigravity"]     # agy's limit wording (engines/wording.py)
 
 
-def gate(tid: str, run_id: str) -> str:
+def gate(tid: str, run_id: str, run_dir: pathlib.Path | None = None) -> str:
     """Write the run's hook file for agy and return its folder. agy loads hooks from every folder of its workspace
     (.agents/hooks.json): the board hands this folder over with --add-dir, so nothing is written into the thread's own
     project. Every tool call goes to pi_gate.py (its agy form), which reads its rules from BOARD_PI_GATE (pi_gate())."""
     folder, _ = agents.runtime()
-    gate = config.DATA / "runs" / f"{tid}-{run_id}" / GATE_DIR
+    gate = (config.DATA / "runs" / f"{tid}-{run_id}" if run_dir is None else run_dir) / GATE_DIR
     (gate / ".agents").mkdir(parents=True, exist_ok=True)
     cmd = (f'"{sys.executable}" {" ".join(agents.PY_FLAGS)} -c "{LAUNCH_GATE}" "{folder / agents.GATE}" '
            f'{agents.runtime_sha(agents.GATE)} --agy')
@@ -41,7 +43,7 @@ def gate(tid: str, run_id: str) -> str:
     return str(gate)
 
 
-def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+def args(tid: str, t: dict[str, Any], run_id: str, run_dir: pathlib.Path | None = None) -> list[str]:
     """An Antigravity agent run on the board, driven by steer_runner.py: agy in print mode with stream-json in and out
     (one user line per message, one result per turn), the thread's conversation (agy_sid) resumed, and the board's gate
     as a hook on every tool call. No --dangerously-skip-permissions: the gate approves what the user's policy allows.
@@ -49,8 +51,13 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     agy = config.agy_command()
     if not agy:
         raise RuntimeError("agy (the Antigravity CLI) was not found: install it, or set BOARD_AGY to agy.exe")
-    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
-            "--add-dir", gate(tid, run_id)]
+    read_only = agents.read_only(t)
+    # --disable-slash-commands keeps a message that starts with /name text, never an agy command. agy ignores
+    # --mode plan while it is set ("warning: --mode plan has no effect while slash command expansion is disabled.",
+    # 26-27 Dec: every Antigravity review ran with plan mode off), so a read-only run leaves it out: plan mode wins,
+    # and the runner keeps a leading "/" of a message text (steer_runner.AgyAdapter)
+    args = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
+            *([] if read_only else ["--disable-slash-commands"]), "--add-dir", gate(tid, run_id, run_dir)]
     if t.get("agy_sid"):
         args += ["--conversation", t["agy_sid"]]
     model = config.agy_model(t)
@@ -62,8 +69,9 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     cwd = str(t.get("cwd") or "").strip()
     allow: list[str] = []
     deny: list[str] = []
-    if agents.read_only(t):
+    if read_only:
         args += ["--mode", "plan"]                         # it only reads and plans
+        deny += list(READ_ONLY_DENY_ACTIONS)               # and, should plan mode ever be off again, still writes nothing
     else:
         dirs = git_dirs(cwd)
         if dirs:
@@ -99,6 +107,7 @@ GIT_READ_DENY_PARTS = ("config", "config.worktree")          # may hold embedded
 # Valid agy permission action(target) rules (agy 1.6.x ignores bare names like "read_file" or "*").
 # Keep legacy write(*)/edit(*) alongside write_file(*) so writes, edits, commands, URLs and MCP tools stay denied.
 DECIDER_DENY_ACTIONS = ("command(*)", "write_file(*)", "write(*)", "edit(*)", "read_url(*)", "execute_url(*)", "mcp(*)")
+READ_ONLY_DENY_ACTIONS = ("write_file(*)", "write(*)", "edit(*)")   # a read-only run (a review, plan mode): no file writes
 PROMPT_ONLY_DENY_ACTIONS = ("read_file(*)", *DECIDER_DENY_ACTIONS)
 
 
@@ -122,6 +131,31 @@ def git_dirs(cwd: str) -> list[str]:
     return out
 
 
+def _trusted_gitdir(dotgit: pathlib.Path, gdir: pathlib.Path) -> str:
+    """What the folder a .git file names is, when git itself made it so: "worktree" when it is <common>/worktrees/<name>
+    and its own gitdir file names this .git file back; "submodule" when it is inside the .git/modules folder of a
+    repository above this one; '' for anything else (a .git file anybody can write must not open an unrelated folder)."""
+    if not gdir.is_dir():
+        return ""
+    back = gdir / "gitdir"
+    if gdir.parent.name == "worktrees" and back.is_file():
+        try:
+            named = pathlib.Path(back.read_text(encoding="utf-8", errors="replace").strip())
+            named = named if named.is_absolute() else gdir / named      # worktree.useRelativePaths
+            if named.resolve() == dotgit.resolve():
+                return "worktree"
+        except OSError:
+            return ""
+    for above in dotgit.parent.parents:
+        modules = above / ".git" / "modules"
+        try:
+            if modules.is_dir() and not (above / ".git").is_symlink() and gdir.is_relative_to(modules.resolve()):
+                return "submodule"
+        except OSError:
+            continue
+    return ""
+
+
 def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
     """Scoped read_file(<path>) allow/deny rules for a repository's git metadata (HEAD, refs, logs), resolved directly
     on disk without spawning git. Ordinary workspace files are already readable via trustedWorkspaces without granting
@@ -139,6 +173,8 @@ def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
     for parent in (here, *here.parents):
         dotgit = parent / ".git"
         if dotgit.is_dir():
+            if dotgit.is_symlink():
+                break                      # a .git folder that points elsewhere: no grant
             try:
                 dirs.append(str(dotgit.resolve()).replace("\\", "/"))
             except OSError:
@@ -160,9 +196,12 @@ def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
                     gdir_res = gdir.resolve()
                 except OSError:
                     break
+                kind = _trusted_gitdir(dotgit, gdir_res)
+                if not kind:
+                    break                  # a .git file naming a folder that is no worktree or submodule of it: no grant
                 dirs.append(str(gdir_res).replace("\\", "/"))
                 commondir_file = gdir_res / "commondir"
-                if commondir_file.is_file():
+                if kind == "worktree" and commondir_file.is_file():
                     try:
                         raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
                     except OSError:
@@ -172,8 +211,10 @@ def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
                         if not cdir.is_absolute():
                             cdir = gdir_res / cdir
                         try:
-                            cdir_s = str(cdir.resolve()).replace("\\", "/")
-                            if cdir_s not in dirs:
+                            cdir_res = cdir.resolve()
+                            # a worktree's shared folder is the one that holds it (<common>/worktrees/<name>)
+                            cdir_s = str(cdir_res).replace("\\", "/")
+                            if cdir_res == gdir_res.parent.parent and cdir_s not in dirs:
                                 dirs.append(cdir_s)
                         except OSError:
                             pass
@@ -328,6 +369,63 @@ class Antigravity:
             return retry_resp, retry_info
         return "", info if "denied actions" in str(info.get("error") or "") else retry_info
 
+    DECIDER_PREFIX = ("Do not run shell commands or modify files; reply directly from the prompt (or read-only file "
+                      "inspection if needed).\n\n")
+
+    def invocation(self, spec: SessionSpec, host: Host) -> Invocation:
+        """The standalone one-shot call (host.OneShotDriver): one headless agy stream-json turn with the decision
+        engine's read-only permissions (scoped git metadata reads; commands, writes, network and MCP tools denied), the
+        prompt as one user line on stdin. The program comes from the host, never from the board's settings. A spec with
+        a session_id resumes that conversation."""
+        exe = host.which("agy")
+        if not exe:
+            raise RuntimeError("agy (the Antigravity CLI) was not found on this PC")
+        settings: dict[str, Any] = {"permissions": decider_permissions(spec.cwd)}
+        if spec.cwd:
+            settings["trustedWorkspaces"] = [spec.cwd]
+        argv = [exe, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+                *(["--conversation", spec.session_id] if spec.session_id else []),
+                *(["--model", spec.model] if spec.model else []),
+                # agy's own model with its own effort, as Engine.ask runs it; a slug that ends in its effort takes none
+                *(["--effort", EFFORT.get(spec.effort, "low")] if spec.model and not MODEL_EFFORT.search(spec.model) else []),
+                "--settings", json.dumps(settings), "-p="]
+        line = json.dumps({"event": "user", "message": {"content": self.DECIDER_PREFIX + spec.prompt}})
+        return Invocation(argv, spec.cwd, stdin=line + "\n", timeout=spec.timeout)
+
+    def reply(self, spec: SessionSpec, done: Completed) -> AskResult:
+        """The reply from agy's stream-json result event: its response, or its error read as a usage limit or an
+        account notice when it is one (denied actions say which)."""
+        err_text = ""
+        for raw in (done.stdout or "").splitlines():
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("event") != "result":
+                continue
+            body = ev.get("result")
+            body = body if isinstance(body, dict) else {}
+            if body.get("status", "SUCCESS") == "SUCCESS":
+                resp = str(body.get("response") or "")
+                if resp.strip():
+                    return AskResult(resp, {})
+                denied = body.get("denied_actions") or []
+                denied = denied if isinstance(denied, list) else [denied]
+                err_text = str(body.get("error") or (f"denied actions: {denied}" if denied else ""))
+            else:
+                err_text = str(body.get("error") or body.get("response") or "")
+        err_text = (err_text or (done.stderr or "")).strip()
+        sig = recognise.classify("antigravity", err_text) if err_text else {}
+        if sig.get("kind") in ("limit", "quota"):
+            return AskResult("", {"usage_limit": sig.get("when") or "unknown time", "error": "usage limit"})
+        if sig:
+            return AskResult("", {"error": err_text[:300], "account": sig["kind"]})
+        if err_text:
+            return AskResult("", {"error": err_text[:300]})
+        if done.returncode:
+            return AskResult("", {"error": f"exit {done.returncode}"})
+        return AskResult("", {"error": "Antigravity gave no answer"})
+
     def transcript(self, sid: str | None) -> str:
         return transcript(sid)
 
@@ -335,9 +433,9 @@ class Antigravity:
         """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
         return agents.takeover(tid, thread, "antigravity")
 
-    def review_args(self, tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+    def review_args(self, tid: str, t: dict[str, Any], run_id: str, run_dir: pathlib.Path | None = None) -> list[str]:
         """Use the normal hooked runner with plan mode enforced for independent reviews."""
-        return args(tid, {**t, "mode": "plan"}, run_id)
+        return args(tid, {**t, "mode": "plan"}, run_id, run_dir)
 
     def plan_run(self, ctx: RunContext) -> RunPlan:
         """agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every tool call
@@ -348,16 +446,16 @@ class Antigravity:
         if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
             text += "\n\n" + self.handover(t, tid)       # a thread moved to Antigravity: where it stands
         text += MESSAGE_MARK + ctx.text
-        rdir = config.DATA / "runs" / f"{tid}-{run_id}"
+        rdir = ctx.run_dir()
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
-        argv = self.review_args(tid, t, run_id) if t.get("kind") == "review" else args(tid, t, run_id)
+        argv = self.review_args(tid, t, run_id, rdir) if t.get("kind") == "review" else args(tid, t, run_id, rdir)
         # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
         text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
                  "the board's check of your tool calls: never read or write anything there.)")
         cfg = {"engine": "antigravity", "argv": argv, "cwd": t["cwd"], "text": text,
                "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return RunPlan([sys.executable, "-I", str(config.RUNNERS / self.caps.runner), str(rdir / "run.json")], exe=argv[0],
+        return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"), exe=argv[0],
                        env=agents.pi_gate(tid, run_id), runner_engine="antigravity",
                        steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"])
 

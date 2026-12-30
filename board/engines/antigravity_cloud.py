@@ -6,10 +6,9 @@ import os
 import pathlib
 import re
 import subprocess
-import sys
 from typing import Any
 
-from .. import agents, config
+from .. import agents, agy_vm_limit, config
 from .base import RunContext, RunPlan
 
 
@@ -65,16 +64,22 @@ def plan_run(ctx: RunContext) -> RunPlan:
         raise RuntimeError(why)
     thread = ctx.thread
     session = cloud.session(thread)
+    if not session:
+        # a new session launches a new cloud VM: past the daily VM limit, route around it instead of a blind retry
+        decision = agy_vm_limit.decide()
+        if decision["target"] != "cloud_agy":
+            raise RuntimeError(agy_vm_limit.refusal(decision))
     read_only = agents.read_only(thread)
     text = cloud.native_text(ctx.tid, thread, ctx.text, session, read_only)
-    folder = config.DATA / "runs" / f"{ctx.tid}-{ctx.run_id}"
+    folder = ctx.run_dir()
     folder.mkdir(parents=True, exist_ok=True)
     cfg = {"agy": config.agy_command(), "cwd": thread["cwd"], "session": session, "model": model(thread),
            "environment": environment(thread), "text": text, "effort": effort(thread),
-           "read_only": read_only, "stop_file": str(folder / "stop")}
+           "read_only": read_only, "stop_file": str(folder / "stop"),
+           "vm_usage_file": str(agy_vm_limit.usage_file())}
     if not read_only:
         from .. import ownbranches
         ownbranches.assign_branch(cfg, ctx.tid, ctx.run_id)
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-    return RunPlan([sys.executable, "-I", str(config.RUNNERS / "antigravity_cloud_runner.py"), str(folder / "run.json")],
+    return RunPlan(ctx.runner_args("antigravity_cloud_runner.py", folder / "run.json"),
                    exe=cfg["agy"], stop_file=cfg["stop_file"])

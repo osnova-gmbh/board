@@ -65,13 +65,34 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
                              r"exhausted (?:your|the) quota|"
                              r"out of quota|resource_exhausted|model_capacity_exhausted|exhausted your capacity|"
                              r"quota (?:will )?reset)\b")),
-        ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
+        # A refresh timeout can include the same sign-in instructions as a genuine logout.
+        ("auth", re.compile(r"(?is)^(?!(?=.*\bauthentication\s+required\b).*\btimed\s+out\b)"
+                            r".*?\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
                             r"login required)\b")),
         # the account's cap on cloud environments running at once (15 VMs): antigravity_cloud_runner's own words
         ("capacity", re.compile(r"(?i)\breached its running-environment limit\b")),
     ],
     "fixture-agent": [],
 }
+
+# Antigravity's cloud VM lane: its two VM limits, both apart from the account's token quota (limits.vm_limit_kind).
+# daily_compute: the daily remote-sandbox compute allowance (resets 00:00 America/Los_Angeles).
+# concurrent_env: the cap on environments running at once ("reached its running-environment limit").
+# A VM term next to a daily/allowance limit; token windows (5h, weekly, tokens, rate limits) carry no VM term.
+_VM = r"(?:cloud[- ]?vms?|vms?|virtual[- ]machines?|remote[- ]?sandbox(?:es)?|sandbox(?:es)?|compute)"
+_VM_LIMIT = r"(?:limit|quota|allowance|cap)"
+_VM_DAILY = r"(?:daily|per[- ]day|today|24[- ]?h(?:ours?)?)"
+AGY_VM_DAILY = [
+    re.compile(rf"\b{_VM_DAILY}\b[^.\n]{{0,80}}\b{_VM}\b[^.\n]{{0,80}}\b{_VM_LIMIT}", re.I),
+    re.compile(rf"\b{_VM}\b[^.\n]{{0,80}}\b{_VM_DAILY}\b[^.\n]{{0,80}}\b{_VM_LIMIT}", re.I),
+    re.compile(rf"\b{_VM}\b[^.\n]{{0,40}}\b(?:time|hours?|minutes?|usage)\b[^.\n]{{0,20}}\ballowance\b", re.I),
+    re.compile(rf"\b{_VM}\b[^.\n]{{0,60}}\b{_VM_LIMIT}\b[^.\n]{{0,60}}\b(?:reached|exceeded|exhausted|used up)\b[^.\n]{{0,60}}\b{_VM_DAILY}\b", re.I),
+]
+AGY_VM_CONCURRENT = re.compile(
+    r"running[- ]environments?[- ]limit|\b(?:concurrent|simultaneous|parallel)\b[^.\n]{0,40}\b(?:environments?|vms?|sandbox(?:es)?)\b"
+    r"[^.\n]{0,40}\b(?:limit|cap|quota)|\btoo many (?:running|active|concurrent) (?:environments|vms|sandboxes|remote agents)", re.I)
+AGY_VM_TOKEN_WORDS = re.compile(r"\btokens?\b|\b5[- ]?h(?:our)?s?\b|\bweekly\b|\brate[- ]?limit", re.I)
+AGY_VM_STRONG = re.compile(r"\b(?:cloud[- ]?vms?|vms?|virtual[- ]machines?|remote[- ]?sandbox(?:es)?)\b", re.I)
 
 # Banners an engine appends to a normal non-error assistant stream (often after > MAX_TEXT chars of partial output)
 # and closes with is_error=False. Anchored to the tail of the output so ordinary prose discussing limits never matches.

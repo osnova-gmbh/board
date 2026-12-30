@@ -66,6 +66,56 @@ class Examples(WithSettings):
         self.assertEqual(d["codex_dirs"], [])
 
 
+class Speed(WithSettings):
+    def test_local_defaults_reload_from_disk_and_codex_override_wins(self):
+        self.use(default_speed=" FAST ")
+        for engine in ("codex", "claude", "", None):
+            self.assertEqual(agents.thread_speed({"engine": engine}), "fast")
+        self.use(default_speed="fast", codex_speed=" NORMAL ")
+        self.assertEqual(agents.thread_speed({"engine": "codex"}), "normal")
+        self.assertEqual(agents.thread_speed({"engine": "claude"}), "fast")
+        self.use(default_speed="normal", codex_speed="fast")
+        self.assertEqual(agents.thread_speed({"engine": "codex"}), "fast")
+        self.assertEqual(agents.thread_speed({"engine": "claude"}), "normal")
+
+    def test_brief_speed_and_legacy_codex_tier_keep_precedence(self):
+        for default in ("normal", "fast"):
+            self.use(default_speed=default, codex_speed=default)
+            for engine in ("codex", "claude"):
+                for speed in ("normal", "fast"):
+                    self.assertEqual(agents.thread_speed({"engine": engine, "speed": speed, "tier": "ultrafast"}), speed)
+            for tier, expected in (("ultrafast", "fast"), ("fast", "fast"), ("flex", "normal")):
+                self.assertEqual(agents.thread_speed({"engine": "codex", "tier": tier}), expected)
+        self.use(default_speed="normal")
+        self.assertEqual(agents.thread_speed({"engine": "claude", "tier": "ultrafast"}), "normal")
+
+    def test_invalid_missing_and_empty_settings_fall_back_safely(self):
+        self.assertEqual(agents.thread_speed({"engine": "codex"}), "normal")
+        for invalid in ("", "turbo", None, False, 7, [], {}):
+            self.use(default_speed="fast", codex_speed=invalid)
+            self.assertEqual(agents.thread_speed({"engine": "codex", "speed": "invalid"}), "fast")
+            self.use(default_speed=invalid)
+            self.assertEqual(agents.thread_speed({"engine": "claude"}), "normal")
+        for text in ("{", "[]"):
+            config.SETTINGS_FILE.write_text(text, encoding="utf-8")
+            self.assertEqual(agents.thread_speed({"engine": "codex"}), "normal")
+
+    def test_defaults_do_not_affect_cloud_or_other_engines(self):
+        self.use(default_speed="fast", codex_speed="fast")
+        for engine in ("codex", "claude", "pi", "antigravity"):
+            self.assertEqual(agents.thread_speed({"engine": engine, "cloud": True}), "normal")
+        for engine in ("pi", "antigravity"):
+            self.assertEqual(agents.thread_speed({"engine": engine}), "normal")
+
+    def test_claude_fast_mode_still_requires_a_supported_model(self):
+        from board.engines.claude import ENGINE
+        self.use(default_speed="fast")
+        supported = {"engine": "claude", "model": agents.CLAUDE_FAST_MODELS[0]}
+        self.assertTrue(ENGINE.fast("T1", supported))
+        self.assertFalse(ENGINE.fast("T1", {"engine": "claude", "model": "sonnet"}))
+        self.assertFalse(ENGINE.fast("T1", {**supported, "speed": "normal"}))
+
+
 class Codex(WithSettings):
     def test_model_from_thread_then_setting_then_codex(self):
         self.use()
@@ -189,6 +239,19 @@ class StartScript(unittest.TestCase):
         self.assertNotIn("/home/", text)
         self.assertIn("uv python find 3.11", text)
         self.assertIn('exec "$PY" -I server.py', text)
+
+    @unittest.skipIf(sys.platform == "win32" or not shutil.which("sh"), "needs a POSIX shell")
+    def test_unix_script_prefers_project_venv(self):
+        with tempfile.TemporaryDirectory(prefix="board launch ", dir=TMP) as root:
+            d = pathlib.Path(root)
+            shutil.copy(HERE / "start-board.sh", d)
+            (d / "server.py").write_text("import sys\nprint(sys.prefix)\n")
+            python = shutil.which("python3.12") or sys.executable
+            subprocess.run([python, "-I", "-m", "venv", "--without-pip", str(d / ".venv")], check=True, timeout=60)
+            out = subprocess.run(["sh", str(d / "start-board.sh")], cwd="/", capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "BOARD_NO_BROWSER": "1"})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(pathlib.Path(out.stdout.strip()).resolve(), d.resolve() / ".venv")
 
     @unittest.skipIf(sys.platform == "win32" or not shutil.which("sh"), "needs a POSIX shell")
     def test_unix_script_starts_server_isolated(self):

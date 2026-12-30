@@ -83,20 +83,33 @@ def _read_linux_environ(pid: int) -> dict[str, str]:
     return env
 
 
+def _windows_listener_pids(port: int) -> list[str]:
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess"],
+            capture_output=True, text=True, timeout=30,   # a loaded runner starts PowerShell slowly
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted({line.strip() for line in res.stdout.splitlines() if line.strip().isdigit() and int(line) > 0})
+
+
 def _cleanup_board_server(port: int, data: pathlib.Path) -> None:
     if os.name == "nt":
-        try:
-            res = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 f"(Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess"],
-                capture_output=True, text=True, timeout=5,
-            )
-            for line in res.stdout.splitlines():
-                pid = line.strip()
-                if pid.isdigit() and int(pid) > 0:
-                    subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        # Kill every listener's process tree, then look again until the port is free: a replacement board started by
+        # a restart can come up after the first pass, and a leaked one keeps the temp folder locked.
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            pids = _windows_listener_pids(port)
+            if not pids:
+                return
+            for pid in pids:
+                try:
+                    subprocess.run(["taskkill", "/PID", pid, "/T", "/F"], capture_output=True, timeout=15)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            time.sleep(0.25)
         return
     pids = _find_linux_board_pids(data)
     for pid in pids:
@@ -430,6 +443,7 @@ raise AssertionError("restart_board should have exited after launching replaceme
     try:
         out, _ = proc.communicate(timeout=20)
         assert proc.returncode == 0, out
+        assert "Restarting after wait timeout (a run is starting in T_SLOW)" in out, out
         _wait_port_open(port, timeout=20.0)
 
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -490,7 +504,8 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
             },
         },
         "messages": [
-            {"id": "m1", "thread": "T01", "text": "work", "at": "2026-12-16T12:00:00Z", "state": "running", "startedAt": "2026-12-16T12:00:00Z"},
+            {"id": "m1", "thread": "T01", "text": "work", "at": "2026-12-16T12:00:00Z", "state": "running",
+             "startedAt": "2026-12-16T12:00:00Z", "providerAt": ""},
             {"id": "m2", "thread": "T02", "text": "done", "at": "2026-12-16T12:00:00Z", "state": "answered",
              "answer": "Done.\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"},
         ],
@@ -504,6 +519,8 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         BOARD_NO_BROWSER="1",
         BOARD_SELF_UPDATE="0",
         BOARD_SESSION="restart-sess",
+        BOARD_WATCH_EVERY_S="0.2",
+        BOARD_STALL_QUIET_S="30",
         BOARD_SETTINGS=str(settings),
         CODEX_WINDOWS_REGISTERED_CORE="1",
         CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY="OpenAI.Codex_2p2nqsd0c76g0",
@@ -534,6 +551,9 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         # Original process must exit cleanly and replacement must come up on the same port.
         assert proc.wait(timeout=20) == 0
         _wait_port_open(port, timeout=20.0)
+        # Give the replacement's watchdog a tick. The old start time is not a last-output time.
+        time.sleep(0.6)
+        assert survivor.poll() is None, "the watchdog stopped an attached run with no saved last-output time"
         # Allow the re-attached survivor to emit its final result now that the restarted server is up.
         release.write_text("go", encoding="utf-8")
 
@@ -580,8 +600,11 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
                               f"\nsurvivor done: {marker.exists()}"
                               f"\nrun log: {run_log}\nboard log: {said}")
     finally:
-        if proc.poll() is None:
-            proc.kill()
-        if survivor.poll() is None:
-            survivor.kill()
+        for child in (proc, survivor):
+            if child.poll() is None:
+                child.kill()
+            try:
+                child.wait(timeout=10)       # reaped, so no handle or child process outlives the test
+            except subprocess.TimeoutExpired:
+                pass
         _cleanup_board_server(port, data)

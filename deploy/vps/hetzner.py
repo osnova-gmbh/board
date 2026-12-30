@@ -16,6 +16,7 @@ CLI_PATH_ENV = "HCLOUD"  # names a CLI file to use instead of the one on PATH
 TOKEN_ENV = "HCLOUD_TOKEN"  # noqa: S105 (a variable name, not a secret); the CLI reads its API token from this variable
 DEFAULT_SIZE = "cx23"  # the smallest that runs a board and an agent
 DEFAULT_LOCATIONS = "fsn1,nbg1,hel1"  # tried in order
+DEFAULT_IMAGE = "ubuntu-24.04"
 
 SIGN_IN_HINT = f"set {TOKEN_ENV} in the environment, or sign {CLI} in ({CLI} context create <name>)"
 
@@ -93,7 +94,7 @@ def create_server(name: str, size: str, location: str, ssh_key: str, firewall: s
                   image: str | None = None) -> None:
     """Raises RuntimeError when this location cannot take the machine (the caller tries the next one). image: a
     snapshot id from snapshot_server(); the stock Ubuntu image when empty."""
-    hc("server", "create", "--name", name, "--type", size, "--image", image or "ubuntu-24.04", "--location", location,
+    hc("server", "create", "--name", name, "--type", size, "--image", image or DEFAULT_IMAGE, "--location", location,
        "--ssh-key", ssh_key, "--firewall", firewall, *(["--user-data-from-file", user_data] if user_data else []),
        "--label", "role=board", "--label", "managed-by=board-deploy")
 

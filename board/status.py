@@ -4,6 +4,7 @@ import re
 import time
 from typing import Any, cast
 from . import brakes, holds, store, textrules
+from .db import occurrence_time as lifecycle_timestamp
 from .shapes import Thread, Message, Option
 
 def read_only_probe(t: Thread) -> bool:
@@ -20,6 +21,12 @@ def deciding(t: Thread) -> bool:
     """The orchestrator is deciding this thread (or its row still says so): it is working, never a question for the
     user, and it never counts as "needs you"."""
     return bool(t.get("deciding")) or (t.get("needs") or "") == DECIDING_NOTE
+
+
+def own_answer(m: Message | None) -> bool:
+    """A finished run of the thread's own: answered, with an answer, and not a review's verdict. A waiting thread is
+    decided again only from such a latest message (decisions.waiting_threads)."""
+    return m is not None and m.get("state") == "answered" and bool(m.get("answer")) and not m.get("review")
 
 
 ASKS_USER_KINDS = ("ask-user", "pause")
@@ -83,14 +90,45 @@ def is_latest(tid: str, msg: Message) -> bool:
 def waiting_review(t: Thread) -> bool:
     """The thread waits for a review that is still going. A review thread that is gone, handed back or closed (the
     user stopped it, or moved it to done) no longer holds it: the mark is dropped. Under the lock."""
-    rid = str(t.get("waitingReview") or "")
-    if not rid:
-        return False
-    rv = store.state["threads"].get(rid)
-    if rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done":
+    if review_going(t):
         return True
-    t.pop("waitingReview", None)
+    if t.get("waitingReview"):
+        t.pop("waitingReview", None)
     return False
+
+
+def review_going(t: Thread) -> bool:
+    """waiting_review without its tidying: the thread's review is still going. It changes nothing. Under the lock."""
+    rid = str(t.get("waitingReview") or "")
+    rv = store.state["threads"].get(rid) if rid else None
+    return bool(rv and rv.get("kind") == "review" and not rv.get("reviewDone") and rv.get("status") != "done")
+
+
+BUSY_STATES = ("queued", "running", "steering", "pending", "intake")
+
+
+def bulk_acceptable(tid: str, t: Thread | None, msgs: list[Any], open_cards: set[str], tab: str) -> bool:
+    """The Needs-you bulk "accept" (POST /api/accept-done) closes this thread now: a finished work thread in "needs
+    you" with nothing running, queued, summarizing or being decided, no permission card open, no hold or wait, and no
+    question of its own put to the user. A review or probe thread closes only by its own accept. The page counts the
+    threads marked so (acceptable), so the number on the button is what a click closes.
+    msgs: messages holding all of the thread's own (those of other threads are skipped); open_cards: the threads with a
+    card waiting or being decided; tab: the thread's board_tab. Changes nothing. Called under the lock."""
+    from . import delivery, startwhen       # late: both import modules that import this one
+    if (not t or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
+            or not t.get("complete") or tab != "need" or tid in open_cards or tid in store.procs
+            or t.get("run") == "running" or deciding(t) or t.get("held") or t.get("hold") or t.get("waitFor")):
+        return False
+    own = [m for m in msgs if isinstance(m, dict) and m.get("thread") == tid]
+    if any(m.get("state") in BUSY_STATES or m.get("summarizing") for m in own):
+        return False
+    if startwhen.waiting(t) or review_going(t):
+        return False
+    last = next((m for m in reversed(own)
+                 if m.get("state") != "deleted" and not m.get("review") and not m.get("reviewThread")), None)
+    if asks_user(tid, t, last_msg=last):
+        return False
+    return not delivery.pending(tid, own)
 
 
 def show_need(tid: str, t: Thread, msg: Message, check_latest: bool = True) -> bool:
@@ -244,6 +282,7 @@ def bind_pr(
     merged_at: str = "",
     url: str = "",
     verified: bool = False,
+    pr_times: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Bind or update canonical PR metadata on t['pr'] without downgrading verified or MERGED state.
 
@@ -263,6 +302,13 @@ def bind_pr(
         return None
 
     ref = f"{repo_norm}#{pr_num}"
+    # A cached, measured exclusion may be used under store.lock; no GitHub or
+    # git I/O here. An expired or missing measurement keeps the usual behavior.
+    from . import pr_scope
+    tid = str(t.get("id") or "")
+    if tid and ref in pr_scope.cached_exclusions(tid, t):
+        existing_pr = t.get("pr")
+        return existing_pr if isinstance(existing_pr, dict) else None
     state_norm = str(state or "").strip().upper()
     if state_norm not in ("OPEN", "MERGED", "CLOSED"):
         state_norm = ""
@@ -285,6 +331,11 @@ def bind_pr(
     if existing and not same:
         # Never overwrite a verified or merged PR binding with an unverified text mention.
         if not verified and (existing.get("verified") is True or str(existing.get("state") or "").upper() == "MERGED"):
+            return existing
+        if (state_norm == "CLOSED" and existing.get("verified") is True
+                and str(existing.get("state") or "").upper() in ("OPEN", "MERGED")):
+            # A closed predecessor is lifecycle evidence only; it never displaces the live binding.
+            _lifecycle_pr(t, ref, "CLOSED", times=pr_times or {}, merged="", head=head_norm, observed=time.time())
             return existing
         base: dict[str, Any] = {}
     else:
@@ -326,7 +377,112 @@ def bind_pr(
         rec["mergedAt"] = now_iso
 
     t["pr"] = rec
+    if is_verified:
+        times = pr_times or {}
+        _lifecycle_pr(t, ref, effective_state, times=times, merged=merged_at, head=eff_head, observed=time.time())
     return rec
+
+
+_ORCH_POINTS = {"card-answered", "continue", "discarded-on-user-words", "message-sent", "start-when-changed",
+                "start-when-discarded", "start-when-met", "thread-created", "wait-set"}
+
+
+def lifecycle_decision_source(entry: dict[str, Any]) -> str | None:
+    source = entry.get("source")
+    if source == "engine" and entry.get("id"):
+        return "engine"
+    if source == "orchestrator" and entry.get("decision") in _ORCH_POINTS:
+        return "orchestrator"
+    return None
+
+
+def _lifecycle_pr(thread: dict[str, Any], ref: str, state: str, *, times: dict[str, Any], merged: Any,
+                  head: str, observed: float) -> None:
+    """Store verified PR evidence by identity. Poll time is kept separate from occurrence time."""
+    prs = thread.setdefault("lifecyclePrs", {})
+    previous = prs.get(ref, {})
+    record = dict(previous) if previous else {"episodeId": thread.get("episodeId") or thread.get("id"), "origin": "verified"}
+    if head:
+        record["head"] = head
+    if (created_at := lifecycle_timestamp(times.get("createdAt"))) is not None:
+        record["createdAt"] = created_at
+        start = lifecycle_timestamp(thread.get("firstStartedAt"))
+        record["relationship"] = "preexisting" if start is not None and created_at < start else "linked"
+    merged_at, closed_at = lifecycle_timestamp(merged), lifecycle_timestamp(times.get("closedAt"))
+    revision = lifecycle_timestamp(times.get("updatedAt")) or merged_at or closed_at
+    old_revision = previous.get("eventAt")
+    fresh = old_revision is None or (revision is not None and revision >= old_revision)
+    old_state = previous.get("state")
+    confirmed_merge = state == "MERGED" and merged_at is not None
+    # A verified merge is final even when its source carries no revision time.
+    if state and (old_state is None or old_state == state or state == "MERGED" or (old_state != "MERGED" and fresh)):
+        record["state"] = state
+        if revision is not None and fresh:
+            record["eventAt"] = revision
+        if confirmed_merge:
+            record["mergedAt"] = merged_at
+        if state == "CLOSED" and closed_at is not None and fresh:
+            record["closedAt"] = closed_at
+            record["closedTimes"] = sorted(set(previous.get("closedTimes", [])) | {closed_at})
+        elif state in ("OPEN", "MERGED"):
+            record.pop("closedAt", None)
+            if old_state == "CLOSED" and state == "OPEN":
+                record["reopenObservedAt"] = observed
+                if (reopened := lifecycle_timestamp(times.get("reopenedAt"))) is not None:
+                    record["reopenedTimes"] = sorted(set(previous.get("reopenedTimes", [])) | {reopened})
+    if record != previous or ref not in prs:
+        record["observedAt"] = observed
+        prs[ref] = record
+
+    # The thread-level summary describes the current episode only. Earlier episodes keep
+    # their PR evidence in their own lifecycle events.
+    current = thread.get("episodeId") or thread.get("id")
+    episode_prs = [p for p in prs.values() if p.get("episodeId", current) == current]
+    dates = [p.get("createdAt") for p in episode_prs]
+    if dates and all(d is not None for d in dates):
+        thread["firstPrAt"], thread["lastPrAt"] = min(dates), max(dates)
+    else:
+        thread.pop("firstPrAt", None)
+        thread.pop("lastPrAt", None)
+    # A replacement takes over from an older PR. An observation without an occurrence time
+    # cannot decide which of two differently dated PRs is the final one.
+    latest = max(episode_prs, key=lambda p: p.get("createdAt", 0)) if len(episode_prs) == 1 or (dates and all(dates)) else None
+    thread.pop("mergedAt", None)
+    thread.pop("prClosedAt", None)
+    thread.pop("firstMergedAt", None)
+    if merged_times := [p["mergedAt"] for p in episode_prs if "mergedAt" in p]:
+        thread["firstMergedAt"] = min(merged_times)
+    if latest and latest.get("state") == "MERGED":
+        thread["outcome"] = "merged"
+        if "mergedAt" in latest:
+            thread["mergedAt"] = latest["mergedAt"]
+    elif thread.get("outcome") != "rejected":
+        if latest and latest.get("state") == "CLOSED" and "closedAt" in latest:
+            thread["prClosedAt"] = latest["closedAt"]
+        thread["outcome"] = "closed" if thread.get("closedAt") or (latest and latest.get("state") == "CLOSED") else "open"
+
+
+def close_lifecycle(thread: dict[str, Any], *, accepted: bool = False, rejected: bool = False) -> None:
+    """Record the end of the current episode. A merged episode keeps its merge outcome."""
+    at = time.time()
+    thread["closedAt"] = at
+    if accepted:
+        thread["acceptedAt"] = at
+    pr = thread.get("pr") or {}
+    if thread.get("outcome") == "merged" or (not thread.get("outcome") and pr.get("verified") and pr.get("state") == "MERGED"):
+        thread["outcome"] = "merged"
+    else:
+        thread["outcome"] = "rejected" if rejected else "closed"
+        if rejected:
+            thread["rejectedAt"] = at
+
+
+def reopen_lifecycle(thread: dict[str, Any]) -> None:
+    """Start a new episode: the previous episode's end and outcome stay in its own events."""
+    thread["lifecycleReopenedAt"] = time.time()
+    for field in ("acceptedAt", "closedAt", "rejectedAt", "mergedAt", "firstMergedAt", "prClosedAt", "firstPrAt", "lastPrAt"):
+        thread.pop(field, None)
+    thread["outcome"] = "open"
 
 
 def parked_to_needs() -> list[str]:
@@ -367,7 +523,8 @@ def surface_stagnant_at_start() -> list[str]:
             parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
             continue_brake = is_continue_brake(t)
             outside_limit = is_outside_limit(t)
-            if continue_brake or outside_limit or (parked and not lim):
+            from . import quota          # (a park waiting for a quota reset is the board's, even once its rest mark is off)
+            if continue_brake or outside_limit or (parked and not lim and not quota.waiting_for_reset(tid, t)):
                 if t.get("status") != "need":
                     t["status"] = "need"
                     changed = True
@@ -436,6 +593,15 @@ def cloud_blocked(t: dict[str, Any]) -> bool:
     return str(t.get("needs") or "").startswith(CLOUD_BLOCKED_PREFIXES)
 
 
+def runnable_states(t: dict[str, Any]) -> tuple[str, ...]:
+    """Only count queued messages when the thread can actually start one."""
+    if (t.get("status") == "done" or cloud_blocked(t)
+            or any(t.get(k) for k in ("startWhen", "waitFor", "hold", "held", "slotWait", "limit", "localWorktreePending",
+                                      "cloudPaused"))):
+        return ("running", "steering", "intake")
+    return ("running", "steering", "intake", "queued")
+
+
 def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
               now_s: float | None = None, *, waiting_cards: set[str] | frozenset[str] | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
@@ -467,10 +633,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
             summary = (m.get("state") == "answered" and m.get("summary") is None and not m.get("summaryError")
                        and (not m.get("answeredAt") or now_s - store.ts(m.get("answeredAt")) <= 240))
             break
-    runnable = {"running", "steering", "intake"}
-    if (t.get("status") != "done" and not t.get("startWhen") and not hold and not t.get("held")
-            and not t.get("slotWait") and not cloud_blocked(t)):
-        runnable.add("queued")
+    runnable = runnable_states(t)
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
             or any(m.get("thread") == tid and m.get("state") in runnable
                    and not (m.get("federationHeld") and not m.get("federationReleasedBy")) for m in messages)):
@@ -502,6 +665,8 @@ def _waiting_eligible(t: dict[str, Any], messages: list[dict[str, Any]], permiss
         return False
     if t.get("localWorktreePending"):
         return False
+    if t.get("cloudPaused"):
+        return False            # its cloud task asked a question: only the user's written answer starts it again
     if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
         return False
     return board_tab(t, messages, permissions, now_s) == "waiting"

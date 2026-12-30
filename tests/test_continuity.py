@@ -33,6 +33,7 @@ REAL_OWNBRANCHES_OF = ownbranches.of
 DOT = chr(0xB7)
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
 GOOD = "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Wire the parser into cli.py and report."
+AUTH_TIMEOUT = "Error: authentication required. Run 'agy' to log in, then retry. error: authentication failed or timed out"
 
 
 def fixtures():
@@ -57,6 +58,13 @@ class Detection(unittest.TestCase):
 
     def test_a_notice_is_one_engines_own(self):
         self.assertEqual(continuity.classify("claude", fixtures()["pi-quota"]["text"]), {})
+
+    def test_antigravity_auth_timeout_is_no_account_notice(self):
+        for engine in ("antigravity", "cloud:antigravity", "antigravity-cloud"):
+            for notice in (AUTH_TIMEOUT, "Refresh timed out.\nAuthentication required. Please sign in."):
+                with self.subTest(engine=engine, notice=notice):
+                    self.assertEqual(continuity.classify(engine, notice), {})
+            self.assertEqual(continuity.classify(engine, "Authentication required. Please sign in.")["kind"], "auth")
 
     def test_the_reset_is_kept(self):
         self.assertEqual(continuity.classify("codex", fixtures()["codex-limit"]["text"])["when"], "Dec 10th, 2026 10:40 AM")
@@ -1441,6 +1449,46 @@ class ReHome(Base):
         self.codex_ran_out("TOFF")
         self.assertEqual(continuity.rehome_due(), [])
 
+    def test_age_cutoff_only_rehomes_recent_pending_work(self):
+        now = store.now()
+        now_secs = continuity._secs(now)
+        old = continuity._stamp(now_secs - 24 * 3600 - 1)
+        edge = continuity._stamp(now_secs - 24 * 3600)
+        with store.lock:
+            continuity.clear("claude")
+            for tid, fields in (
+                ("old-failure", {"state": "failed", "at": old, "answeredAt": old, "account": "limit"}),
+                ("old-queue", {"state": "queued", "at": old}),
+                ("unknown-age", {"state": "failed", "at": "", "limit": "unknown time"}),
+                ("recent-failure", {"state": "failed", "at": old, "answeredAt": edge, "account": "limit"}),
+                ("recent-queue", {"state": "queued", "at": edge}),
+                ("stopped", {"state": "stopped", "at": now, "account": "limit"}),
+            ):
+                self.thread(tid, engine="antigravity", run="idle")
+                self.message(tid, principal="user", **fields)
+            untouched = {tid: dict(store.state["threads"][tid])
+                         for tid in ("old-failure", "old-queue", "unknown-age", "stopped")}
+            original_messages = {m["thread"]: dict(m) for m in store.state["messages"] if m["thread"] in untouched}
+
+        self.assertEqual(continuity.rehome_due(now), ["recent-failure", "recent-queue"])
+        self.assertEqual([tid for tid, _ in self.started], ["recent-failure", "recent-queue"])
+        self.assertEqual({tid: store.state["threads"][tid] for tid in untouched}, untouched)
+        self.assertEqual({m["thread"]: m for m in store.state["messages"] if m["thread"] in untouched}, original_messages)
+
+    def test_configured_age_cutoff_and_zero_disable(self):
+        now = store.now()
+        self.cfg["rehome_max_age_hours"] = 2
+        with store.lock:
+            continuity.clear("claude")
+            t = self.thread("older-work", engine="antigravity", run="idle")
+            msg = self.message("older-work", state="failed", limit="unknown time", at=stamp(-3 * 3600))
+            t["limit"] = {"msg": msg["id"], "what": "run", "until": stamp(4 * 86400)}
+        self.assertEqual(continuity.rehome_due(now), [])
+        self.assertEqual(self.started, [])
+        self.cfg["rehome_max_age_hours"] = 0
+        self.assertEqual(continuity.rehome_due(now), ["older-work"])
+        self.assertEqual(self.started, [("older-work", msg)])
+
     def test_a_reset_within_the_wait_is_waited_for_not_rehomed(self):
         self.cfg["wait_minutes"] = 45
         t = self.thread("TSOON", engine="codex", run="idle")
@@ -1482,7 +1530,7 @@ class ReHome(Base):
 
     def test_the_start_guard_rehomes_when_another_engine_is_in(self):
         t = self.thread("T961", engine="claude", run="idle")
-        msg = self.message("T961", state="queued")
+        msg = self.message("T961", state="queued", at=stamp(-2 * 86400))
         REAL_START("T961", msg)
         self.assertEqual(t["engine"], "codex")                  # (Codex is in: the next of the order after claude)
         self.assertNotIn("limit", t)
@@ -1731,16 +1779,17 @@ class OtherEndings(Checked):
 
     decisions = FallbackBudget.decisions
 
-    def test_antigravitys_environment_cap_moves_the_thread_and_puts_antigravity_out_for_a_while(self):
+    def test_antigravitys_environment_cap_moves_the_thread_and_leaves_the_account_in(self):
+        # the cap belongs to the cloud VM lane (board/agy_vm_limit.py), not the account: local Antigravity runs and the
+        # account's token quota stay usable (30 Dec: a VM limit had put the whole account out, local runs too)
         self.cfg["order"]["work"] = ["antigravity", "claude"]
         self.t["engine"] = "antigravity"
         msg = self.message()
         self.run_ends(msg, CAPACITY)
         self.assertEqual(self.t["engine"], "claude")
         self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
-        self.assertTrue(continuity.is_out("antigravity"))
-        until = store.ts(store.state["accounts"][continuity.account("antigravity")]["until"])
-        self.assertLess(until - time.time(), 16 * 60)      # environments free up: tried again soon, not in hours
+        self.assertFalse(continuity.is_out("antigravity"))
+        self.assertNotIn(continuity.account("antigravity"), store.state.get("accounts") or {})
         self.assertNotIn("rest", self.decisions())
 
     def round_msg(self):
@@ -2021,6 +2070,18 @@ class FailingWithAnUnknownEnding(Base):
         self.run_ends(self.message("T1", "Go on."), NOTICE, tid="T1")
         self.assertTrue(continuity.is_out("claude"))
         self.assertEqual(other["engine"], "claude")
+
+    def test_auth_refresh_timeout_leaves_the_account_available_until_a_sign_out(self):
+        self.cfg["order"]["work"] = ["antigravity", "codex"]
+        self.t["engine"] = "antigravity"
+        self.run_ends(self.message(), AUTH_TIMEOUT)
+        self.assertFalse(continuity.is_out("antigravity"))
+        self.assertEqual(self.t["engine"], "antigravity")
+        self.assertEqual(self.started, [])
+
+        self.run_ends(self.message(), fixtures()["antigravity-auth"]["text"])
+        self.assertTrue(continuity.is_out("antigravity"))
+        self.assertEqual(store.state["accounts"]["antigravity"]["kind"], "auth")
 
     def test_an_answered_run_in_between_starts_the_count_again(self):
         first = self.message()

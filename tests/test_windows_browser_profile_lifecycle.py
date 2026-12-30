@@ -201,7 +201,6 @@ def test_shutdown_transport_error_still_waits_for_real_exit(browser):
 
 
 REPLAY_CONTROL = r'''
-import contextlib
 import json
 import pathlib
 import queue
@@ -216,24 +215,15 @@ from test_idle_working_rows import RowLine, page_replay
 browser, mode, report = sys.argv[1:]
 page_replay.BROWSER = browser
 profiles, receipts = [], []
-real_render, real_serve = browser_fixture.render, browser_fixture.serve
+real_wait = browser_fixture._wait_for_measurement
 
-@contextlib.contextmanager
-def unavailable_measurement(page, *, report):
-    with real_serve(page, report=report) as (url, result):
-        get = result.get
-        def fail(*args, **kwargs):
-            html = get(*args, **kwargs)
-            assert "<title>R" in html and "parser fix" in html, "the actual replay must draw before fault injection"
-            receipts.append(url)
-            if mode == "timeout":
-                raise queue.Empty
-            raise RuntimeError("idle-row measurement consumer failed")
-        with mock.patch.object(result, "get", fail):
-            yield url, result
-
-def timed_render(page, args):
-    return real_render(page, args, timeout=30)   # also the profile-release deadline: Windows can take over 10 s to let go under load
+def unavailable_measurement(browser_process, result, timeout):
+    html = real_wait(browser_process, result, timeout)
+    assert "<title>R" in html and "parser fix" in html, "the actual replay must draw before fault injection"
+    receipts.append(browser_process.pid)
+    if mode == "timeout":
+        raise queue.Empty
+    raise RuntimeError("idle-row measurement consumer failed")
 
 with observed_cleanup(profiles=profiles) as counts:
     if mode == "repeat":
@@ -242,8 +232,7 @@ with observed_cleanup(profiles=profiles) as counts:
             RowLine("test_no_review_line_when_the_review_is_closed").test_no_review_line_when_the_review_is_closed()
         assert len(counts) == 4
     else:
-        with (mock.patch.object(browser_fixture, "serve", unavailable_measurement),
-              mock.patch.object(browser_fixture, "render", timed_render)):
+        with mock.patch.object(browser_fixture, "_wait_for_measurement", unavailable_measurement):
             try:
                 RowLine("test_no_review_line_when_the_review_is_closed").test_no_review_line_when_the_review_is_closed()
             except queue.Empty:

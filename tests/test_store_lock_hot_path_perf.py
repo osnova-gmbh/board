@@ -32,7 +32,7 @@ from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-hotpath-perf-"))
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_DATA"] = str(TMP / "data")
 os.environ["BOARD_CANARY"] = "0"
 os.environ["BOARD_CLEANUP"] = "0"
 os.environ["BOARD_SELF_UPDATE"] = "0"
@@ -44,7 +44,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 
 from board import config, cycle, decisions, followups, orch, payload, runs, selfupdate, status, store, web
 
-assert config.DATA == TMP, "tests must never touch the real data folder"
+assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
 
 def _build_large_state(n_threads: int = 1050, n_messages: int = 8000, n_perms: int = 5200) -> tuple[dict, list[str]]:

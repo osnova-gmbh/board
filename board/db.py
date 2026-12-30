@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ from typing import Any, Protocol
 import uuid
 
 from . import thread_ids
+from .engines.caps import CODEX
 
 REMOTE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels", "cloud"})
@@ -38,6 +40,18 @@ def utc_stamp(value: Any = None) -> str:
         return parsed.replace(tzinfo=parsed.tzinfo or UTC).astimezone(UTC).isoformat().replace("+00:00", "Z")
     except ValueError:
         return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def occurrence_time(value: Any) -> float | None:
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return stamp.timestamp() if stamp.tzinfo else None
+        except (ValueError, OverflowError, OSError):
+            return None
+    if type(value) in (float, int) and 0 < value < math.inf:
+        return float(value)
+    return None
 
 
 def parse_strict_utc(value: Any) -> str:
@@ -331,7 +345,7 @@ class SqliteBoardStore:
     """
 
     _RUNS_DDL = (
-        """CREATE TABLE IF NOT EXISTS runs (
+        f"""CREATE TABLE IF NOT EXISTS runs (
             id TEXT PRIMARY KEY,
             thread_id TEXT NOT NULL DEFAULT '',
             thread_hash TEXT NOT NULL,
@@ -339,7 +353,7 @@ class SqliteBoardStore:
             message_id TEXT NOT NULL DEFAULT '',
             kind TEXT NOT NULL,
             state TEXT NOT NULL,
-            provider TEXT NOT NULL DEFAULT 'codex',
+            provider TEXT NOT NULL DEFAULT '{CODEX}',
             rev INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
@@ -395,6 +409,23 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS fleet_snapshots_name ON fleet_snapshots(name, id)",
     )
     _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
+    _LIFECYCLE_DDL = (
+        """CREATE TABLE IF NOT EXISTS lifecycle_events (
+            source TEXT NOT NULL, source_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+            display_id TEXT NOT NULL, episode_id TEXT NOT NULL, kind TEXT NOT NULL,
+            occurred_at REAL, observed_at REAL NOT NULL, message_id TEXT, run_id TEXT,
+            decision_id TEXT, pr_ref TEXT, evidence_json TEXT NOT NULL,
+            PRIMARY KEY(source, source_id))""",
+        "CREATE INDEX IF NOT EXISTS lifecycle_thread ON lifecycle_events(thread_id, episode_id, occurred_at)",
+        "CREATE INDEX IF NOT EXISTS lifecycle_message ON lifecycle_events(message_id) WHERE message_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS lifecycle_run ON lifecycle_events(run_id) WHERE run_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS lifecycle_decision ON lifecycle_events(decision_id) WHERE decision_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS lifecycle_pr ON lifecycle_events(pr_ref) WHERE pr_ref IS NOT NULL",
+        "CREATE TRIGGER IF NOT EXISTS lifecycle_no_update BEFORE UPDATE ON lifecycle_events "
+        "BEGIN SELECT RAISE(ABORT, 'immutable'); END",
+        "CREATE TRIGGER IF NOT EXISTS lifecycle_no_delete BEFORE DELETE ON lifecycle_events "
+        "BEGIN SELECT RAISE(ABORT, 'immutable'); END",
+    )
 
     def __init__(self, path: Path):
         self.path = path
@@ -405,6 +436,11 @@ class SqliteBoardStore:
             version = con.execute("PRAGMA user_version").fetchone()[0]
             if version > 3:
                 raise ValueError(f"Unsupported Board database schema {version}")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='lifecycle_events' AND type='table'").fetchone() is None:
+                with con:
+                    con.execute("BEGIN IMMEDIATE")
+                    for statement in self._LIFECYCLE_DDL:
+                        con.execute(statement)
             if version == 0:
                 con.execute("BEGIN IMMEDIATE")
                 if con.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -767,6 +803,10 @@ class SqliteBoardStore:
                     ids[tid] = thread_ids.identity(threads[tid].get("uuid"))
             for tid, item in changed.items():
                 self._put_thread(con, tid, item, ids)
+                prior_thread = before.get(tid) or {}
+                lifecycle_fields = ("lifecyclePrs", "decisionPoints", "closedAt", "lifecycleReopenedAt")
+                if any(item.get(k) and item[k] != prior_thread.get(k) for k in lifecycle_fields):
+                    self._lifecycle_thread(con, ids[tid], tid, item)
 
             for table, rid, seq, item, tid, body in updates:
                 tid = ids.get(tid) if tid is not None else None
@@ -795,6 +835,8 @@ class SqliteBoardStore:
                             "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, seq=excluded.seq, state=excluded.state, "
                             "created_at=excluded.created_at, body_json=excluded.body_json",
                             (rid, tid, seq, item.get("state"), utc_stamp(item.get("at")), body))
+                if table == "messages" and tid and item.get("receivedAt"):
+                    self._lifecycle_message(con, tid, item)
             for table, rid in removed:
                 con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))  # noqa: S608
                 if table == "messages":
@@ -837,6 +879,71 @@ class SqliteBoardStore:
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
                     (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+
+    @staticmethod
+    def _insert_lifecycle(con, source, uid, code, episode, kind, at, *, observed=None, message=None, run=None,
+                          decision=None, pr=None, evidence=None):
+        occurred = occurrence_time(at)
+        if occurred is None and observed is None:
+            return
+        observed_at = occurrence_time(observed) or datetime.now(UTC).timestamp()
+        identity = canonical([uid, episode, kind, message, run, decision, pr, None if run else occurred or observed_at])
+        con.execute(
+            "INSERT INTO lifecycle_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(source, source_id) DO NOTHING",
+            (source, identity, uid, code, episode, kind, occurred, observed_at, message, run, decision, pr,
+             canonical(evidence or {})),
+        )
+
+    def _lifecycle_message(self, con, uid, item):
+        tid = item["thread"]
+        provenance = {key: item[key] for key in ("requestedBy", "entryChannel", "dispatchedBy", "requestMessageId",
+                                                 "sourceMessageIds", "scheduledVia") if key in item}
+        for field in ("requested", "received", "scheduled", "released", "enqueued"):
+            self._insert_lifecycle(con, "message", uid, tid, item.get("lifecycleEpisode") or tid, field,
+                                   item.get(field + "At"), message=item["id"], evidence=provenance)
+
+    def _lifecycle_thread(self, con, uid, code, item):
+        episode = item.get("episodeId") or code
+        for field in ("accepted", "closed", "rejected", "lifecycleReopened"):
+            kind = "reopened" if field == "lifecycleReopened" else field
+            self._insert_lifecycle(con, "thread", uid, code, episode, kind, item.get(field + "At"),
+                                   evidence={"outcome": item.get("outcome")})
+        for did, point in (item.get("decisionPoints") or {}).items():
+            facts = {k: point.get(k) for k in ("source", "decision")}
+            for kind, at in (("decision-requested", point.get("requestedAt")), ("decided", point.get("decidedAt") or point.get("at")),
+                             ("decision-applied", point.get("appliedAt") or (point.get("at") if point.get("source") == "orchestrator" else None))):
+                self._insert_lifecycle(con, "decision", uid, code, point.get("episodeId") or episode, kind,
+                                       at, decision=did, message=point.get("messageId"), evidence=facts)
+        for ref, pr in (item.get("lifecyclePrs") or {}).items():
+            facts = {k: pr.get(k) for k in ("head", "origin", "relationship", "state")}
+            pr_episode = pr.get("episodeId") or episode
+            for field in ("created", "merged"):
+                self._insert_lifecycle(con, "pull-request", uid, code, pr_episode, "pr-" + field,
+                                       pr.get(field + "At"), pr=ref, observed=pr.get("observedAt") if pr.get(field + "At") else None,
+                                       evidence=facts)
+            for field in ("closed", "reopened"):
+                for at in pr.get(field + "Times") or ():
+                    self._insert_lifecycle(con, "pull-request", uid, code, pr_episode, "pr-" + field, at, pr=ref,
+                                           evidence=facts)
+            if pr.get("observedAt"):
+                self._insert_lifecycle(con, "pull-request", uid, code, pr_episode, "pr-observed", None,
+                                       observed=pr["observedAt"], pr=ref, evidence=facts)
+            if pr.get("reopenObservedAt"):
+                self._insert_lifecycle(con, "pull-request", uid, code, pr_episode, "pr-reopen-observed", None,
+                                       observed=pr["reopenObservedAt"], pr=ref, evidence=facts)
+
+    def lifecycle_run(self, facts: dict[str, Any], kind: str, at: float, *, outcome: str | None = None) -> None:
+        uid, tid = facts.get("threadUuid"), facts.get("threadDisplayId") or facts.get("thread")
+        if not uid or not tid:
+            return
+        details: dict[str, Any] = {k: facts[k] for k in ("kind", "engine", "model", "effort", "where", "size", "sizeSource",
+                                                       "serviceTier", "servedServiceTier") if k in facts}
+        if outcome is not None:
+            details["outcome"] = outcome
+        with self._transaction() as con:
+            self._insert_lifecycle(con, "run", uid, tid, facts.get("episodeId") or tid, kind, at,
+                                   message=facts.get("msg"), run=facts.get("run"), evidence=details)
 
     def fleet_autoscale_value(self, key: str) -> str | None:
         """One timer or note of the fleet autoscaler (board/fleet_autoscale.py)."""
@@ -922,7 +1029,7 @@ class SqliteBoardStore:
         """Thread bodies and queued message bodies of a board database opened read-only; None when it cannot be
         read. The fleet autoscaler (board/fleet_autoscale.py) reads Main's demand this way."""
         try:
-            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+            con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         except sqlite3.Error:
             return None
         with closing(con):
@@ -1196,6 +1303,28 @@ class SqliteBoardStore:
             con.close()
 
     @staticmethod
+    def lifecycle_snapshot(path: Path, *, reconcile: bool = False) -> tuple[list[tuple[str, str]], list[dict[str, Any]], dict[str, Any]] | None:
+        """Read threads and the lifecycle ledger at one SQLite transaction boundary."""
+        try:
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+                con.execute("BEGIN")
+                # The row id is the thread's identity; a body written before identities were attached has none.
+                threads = list(con.execute("SELECT display_id, json_set(body_json, '$.uuid', id) FROM threads"))
+                tables = {name for name, in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                con.row_factory = sqlite3.Row
+                events = [dict(row) for row in con.execute(
+                    "SELECT e.* FROM lifecycle_events e JOIN threads t ON t.id=e.thread_id "
+                    "ORDER BY observed_at, source, source_id"
+                )] if "lifecycle_events" in tables else []
+                rows = {}
+                if reconcile:
+                    for table in ("inbox", "messages"):
+                        rows[table] = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in tables else 0  # noqa: S608
+                return threads, events, rows
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
     @contextmanager
     def recovery_database(root: Path):
         root.mkdir(parents=True, exist_ok=True)
@@ -1402,7 +1531,7 @@ class SqliteBoardStore:
     ) -> None:
         stamp = utc_stamp()
         encoded = canonical(record)
-        provider = str(record.get("provider") or "codex")
+        provider = str(record.get("provider") or CODEX)
         guard_id = f"guard:{thread_hash}:{uuid.uuid4().hex}"
         with self._transaction() as con:
             if con.execute(
@@ -1493,7 +1622,7 @@ class SqliteBoardStore:
                 "rev, created_at, updated_at, released_at, payload_json) "
                 "VALUES (?, ?, ?, ?, ?, 'message', 'completed', ?, 1, ?, ?, ?, ?)",
                 (f"msg:{thread_hash}-{msg_hash}", str(record.get("thread") or ""), thread_hash,
-                 str(record.get("run") or ""), message, str(record.get("provider") or "codex"),
+                 str(record.get("run") or ""), message, str(record.get("provider") or CODEX),
                  stamp, stamp, stamp, encoded),
             )
             con.execute(
@@ -1515,7 +1644,7 @@ class SqliteBoardStore:
         damaged: bool = False,
     ) -> None:
         stamp = utc_stamp(record.get("at"))
-        provider = str(record.get("provider") or "codex")
+        provider = str(record.get("provider") or CODEX)
         with self._transaction() as con:
             row = con.execute(
                 "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
@@ -1657,28 +1786,32 @@ class SqliteBoardStore:
             if require_pre_receipt and (record.get("turn") or record.get("client_message")):
                 return False
             stamp = utc_stamp()
-            if state == "abandoned" and (audit_extra or {}).get("by") == "observer":
+            observer_abandon = state == "abandoned" and (audit_extra or {}).get("by") == "observer"
+            if observer_abandon or state == "paused":
                 # Automatic retirement must fence just this submission in the same
                 # transaction as the version-checked release, leaving later turns eligible.
                 mid = record.get("message")
-                if (not expected_version or not mid or record.get("session") or record.get("turn")
-                        or record.get("client_message") or record.get("status") == "refused-active"):
+                if not expected_version or not mid or record.get("status") == "refused-active":
+                    return False
+                if observer_abandon and (record.get("session") or record.get("turn") or record.get("client_message")):
+                    return False
+                if state == "paused" and (not expected_run or not record.get("session") or record.get("thread") != thread_id):
                     return False
                 tombstone = canonical({"thread": thread_id, "message": mid, "run": run_id,
-                                       "provider": "codex", "status": state, "at": stamp})
+                                       "provider": CODEX, "status": state, "at": stamp})
                 con.execute(
                     "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                     "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, 'message', 'abandoned', 'codex', 1, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, 'message', ?, ?, 1, ?, ?, ?, ?)",
                     (f"msg:{thread_hash}-{hashlib.sha256(mid.encode()).hexdigest()}", thread_id, thread_hash,
-                     run_id, mid, stamp, stamp, stamp, tombstone),
+                     run_id, mid, state, CODEX, stamp, stamp, stamp, tombstone),
                 )
             effective_run = guard_run or run_id or ""
             effective_run_hash = run_hash if effective_run == run_id else hashlib.sha256(effective_run.encode()).hexdigest()
             audit = {**record, "thread": record.get("thread") or thread_id, "run": effective_run,
                      "status": state, "reason": reason, "at": stamp, **(audit_extra or {})}
             encoded_audit = canonical(audit)
-            provider = str(audit.get("provider") or "codex")
+            provider = str(audit.get("provider") or CODEX)
             con.execute(
                 "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                 "rev, created_at, updated_at, released_at, payload_json) "
@@ -1791,7 +1924,7 @@ class SqliteBoardStore:
                     "rev, created_at, updated_at, released_at, payload_json, compacted) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (row_id, str(item.get("thread_id") or ""), thread_hash, run_id,
-                     message_id, kind, state, str(item.get("provider") or "codex"),
+                     message_id, kind, state, str(item.get("provider") or CODEX),
                      created, stamp, released, payload_json, compacted),
                 )
                 if cur.rowcount == 1:
@@ -1814,7 +1947,7 @@ class SqliteBoardStore:
             rows = con.execute(
                 "SELECT id, kind, payload_json FROM runs "
                 "WHERE compacted = 0 "
-                "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
+                "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled', 'paused') "
                 "AND released_at IS NOT NULL AND updated_at <= ? "
                 "AND CASE WHEN json_valid(payload_json) AND json_type(payload_json) = 'object' "
                 "THEN COALESCE(json_extract(payload_json, '$._compact'), 0) ELSE 1 END != 1 "
@@ -2412,6 +2545,8 @@ class SqliteBoardStore:
                               (thread_id, thread_id)).fetchone()
             if row is not None:
                 thread_id = str(row[3])
+            if op == "thread.send" and thread_id == "ORCH":
+                raise PermissionError("cannot send to reserved ORCH thread remotely")
             uid = str(row[2]) if row else ""
             actual_rev = int(row[0]) if row else 0
             if expected_rev is not None and actual_rev != expected_rev:
@@ -2425,7 +2560,7 @@ class SqliteBoardStore:
             if op == "thread.create":
                 if thread_id == "ORCH":
                     raise PermissionError("cannot create reserved ORCH thread remotely")
-                if row is not None and expected_rev is None:
+                if row is not None:
                     raise RevisionConflict(thread_id, expected_rev=0, actual_rev=actual_rev)
                 raw_thread = payload.get("thread")
                 src: dict[str, Any] = dict(raw_thread) if isinstance(raw_thread, dict) else dict(payload)
@@ -2508,8 +2643,6 @@ class SqliteBoardStore:
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body}
             elif op == "thread.send":
-                if thread_id == "ORCH":
-                    raise PermissionError("cannot send to reserved ORCH thread remotely")
                 if row is None:
                     raise KeyError(f"thread not found: {thread_id}")
                 disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)

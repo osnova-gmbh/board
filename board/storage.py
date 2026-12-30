@@ -5,11 +5,13 @@ Inventories and safely prunes (when aged and bounded):
 - stale Board-owned ``board-*`` temporary directories (sharing ownership/safety rules with ``board/cleanup.py``);
 - aged ``uat-artifacts`` and scratch run outputs;
 - aged build/tool caches (``uv``, ``pnpm``, ``.pytest_cache``, ``ruff``, ``mypy``) discovered from repo roots,
-  environment variables, standard OS cache directories, or ``board-settings.json`` (never hardcoded user paths).
+  environment variables, standard OS cache directories, or ``board-settings.json`` (never hardcoded user paths);
+- opt-in aged ``~/.gemini/antigravity-cli`` history (``conversations/`` and ``brain/`` only; telemetry is always
+  safe and read-only, while deletion requires explicit ``storage.agy_cli_cleanup: true``).
 
 Safety invariants (fail closed):
 - Never prune an active checkout, main repo checkout, ``config.DATA``, ``config.HERE``, symlinks/junctions,
-  locked worktrees, or folders referenced by active/non-done threads.
+  locked worktrees, OAuth/credential files, or folders/sessions referenced by active/non-done threads.
 - Never prune a worktree without verifying both ``git merge-base --is-ancestor HEAD <origin/main>`` and an empty
   ``git status --porcelain --untracked-files=all`` immediately before ``git worktree remove`` (never ``--force``).
 - Never hold ``store.lock`` across subprocess or filesystem walk I/O.
@@ -19,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -29,22 +32,27 @@ from typing import Any
 
 from . import config, store
 
-CATEGORIES: tuple[str, ...] = ("worktrees", "temp_dirs", "artifacts", "tool_caches")
+CATEGORIES: tuple[str, ...] = ("worktrees", "temp_dirs", "artifacts", "tool_caches", "agy_cli_history")
 CACHE_TOOLS: tuple[str, ...] = ("uv", "pnpm", "pytest", "ruff", "mypy")
 REPO_CACHE_DIRS: tuple[tuple[str, str], ...] = (
     ("pytest", ".pytest_cache"),
     ("ruff", ".ruff_cache"),
     ("mypy", ".mypy_cache"),
 )
+AGY_CLI_SECTIONS: tuple[str, ...] = ("conversations", "brain")
 
 DEFAULT_WARN_FREE_GB = 15.0
 DEFAULT_CRITICAL_FREE_GB = 5.0
 DEFAULT_WARN_FREE_PCT = 15.0
 DEFAULT_CRITICAL_FREE_PCT = 5.0
+DEFAULT_WARN_PCT_MAX_FREE_GB = 50.0
+DEFAULT_CRITICAL_PCT_MAX_FREE_GB = 25.0
 DEFAULT_TEMP_MIN_AGE_HOURS = 24.0
 DEFAULT_WORKTREE_MIN_AGE_HOURS = 24.0
 DEFAULT_ARTIFACTS_MIN_AGE_HOURS = 72.0
 DEFAULT_CACHE_MIN_AGE_HOURS = 168.0
+DEFAULT_AGY_CLI_CLEANUP = False
+DEFAULT_AGY_CLI_MIN_AGE_DAYS = 14.0
 DEFAULT_PRESSURE_MIN_AGE_HOURS = 2.0
 DEFAULT_MAX_ITEMS_PER_RUN = 50
 DEFAULT_MAX_DELETE_GB = 5.0
@@ -52,6 +60,28 @@ DEFAULT_SCAN_ENTRY_CAP = 25000
 DEFAULT_PRESSURE_CHECK_INTERVAL_S = 300.0
 DEFAULT_PRESSURE_CLEANUP_COOLDOWN_S = 900.0
 DEFAULT_PRESSURE_EVENT_COOLDOWN_S = 1800.0
+
+_CRED_TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
+_CRED_EXACT_TOKENS = frozenset({
+    "oauth", "cred", "creds", "credential", "credentials", "token", "tokens",
+    "auth", "secret", "secrets", "apikey", "keychain", "cookie", "cookies",
+    "onboarding", "account", "accounts", "login", "passwd", "password",
+    "netrc",
+})
+_CRED_PREFIXES = ("oauth", "cred", "secret", "passwd", "apikey")
+_CRED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx", ".netrc", ".env")
+_NESTED_EXACT_CRED_FILES = frozenset({
+    "oauth_creds.json",
+    "credentials.json",
+    "google_accounts.json",
+    "onboarding.json",
+    "tokens.json",
+    "token.json",
+    "auth.json",
+    "secrets.json",
+    ".netrc",
+    ".env",
+})
 
 _LEVEL_RANK = {"ok": 0, "warn": 1, "critical": 2}
 _watch_lock = threading.Lock()
@@ -160,13 +190,24 @@ def storage_policy(override: Mapping[str, Any] | None = None) -> dict[str, Any]:
 
     warn_gb = _float_opt(raw, "warn_free_gb", DEFAULT_WARN_FREE_GB, lo=0.0, hi=100000.0)
     crit_gb = _float_opt(raw, "critical_free_gb", DEFAULT_CRITICAL_FREE_GB, lo=0.0, hi=100000.0)
-    if crit_gb > warn_gb:
+    if warn_gb > 0 and crit_gb > warn_gb:
         crit_gb = warn_gb
 
     warn_pct = _float_opt(raw, "warn_free_pct", DEFAULT_WARN_FREE_PCT, lo=0.0, hi=100.0)
     crit_pct = _float_opt(raw, "critical_free_pct", DEFAULT_CRITICAL_FREE_PCT, lo=0.0, hi=100.0)
-    if crit_pct > warn_pct:
+    if warn_pct > 0 and crit_pct > warn_pct:
         crit_pct = warn_pct
+
+    warn_pct_max_gb = _float_opt(raw, "warn_pct_max_free_gb", DEFAULT_WARN_PCT_MAX_FREE_GB, lo=0.0, hi=100000.0)
+    crit_pct_max_gb = _float_opt(raw, "critical_pct_max_free_gb", DEFAULT_CRITICAL_PCT_MAX_FREE_GB, lo=0.0, hi=100000.0)
+    if warn_pct_max_gb > 0 and crit_pct_max_gb > warn_pct_max_gb:
+        crit_pct_max_gb = warn_pct_max_gb
+
+    agy_cli_cleanup_raw = raw.get("agy_cli_cleanup")
+    agy_cli_cleanup = agy_cli_cleanup_raw if isinstance(agy_cli_cleanup_raw, bool) else DEFAULT_AGY_CLI_CLEANUP
+    agy_cli_min_age_days = _float_opt(raw, "agy_cli_min_age_days", DEFAULT_AGY_CLI_MIN_AGE_DAYS, lo=1.0, hi=3650.0)
+    raw_agy_dir = raw.get("agy_cli_dir")
+    agy_cli_dir = raw_agy_dir.strip() if isinstance(raw_agy_dir, str) and raw_agy_dir.strip() and not config.is_unc(raw_agy_dir) else ""
 
     max_delete_gb = _float_opt(raw, "max_delete_gb", DEFAULT_MAX_DELETE_GB, lo=0.01, hi=500.0)
     max_bytes_raw = raw.get("max_bytes_per_run")
@@ -181,10 +222,15 @@ def storage_policy(override: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "critical_free_gb": crit_gb,
         "warn_free_pct": warn_pct,
         "critical_free_pct": crit_pct,
+        "warn_pct_max_free_gb": warn_pct_max_gb,
+        "critical_pct_max_free_gb": crit_pct_max_gb,
         "temp_min_age_hours": _float_opt(raw, "temp_min_age_hours", DEFAULT_TEMP_MIN_AGE_HOURS, lo=0.5, hi=8760.0),
         "worktree_min_age_hours": _float_opt(raw, "worktree_min_age_hours", DEFAULT_WORKTREE_MIN_AGE_HOURS, lo=0.5, hi=8760.0),
         "artifacts_min_age_hours": _float_opt(raw, "artifacts_min_age_hours", DEFAULT_ARTIFACTS_MIN_AGE_HOURS, lo=0.5, hi=8760.0),
         "cache_min_age_hours": _float_opt(raw, "cache_min_age_hours", DEFAULT_CACHE_MIN_AGE_HOURS, lo=0.5, hi=8760.0),
+        "agy_cli_cleanup": agy_cli_cleanup,
+        "agy_cli_min_age_days": agy_cli_min_age_days,
+        "agy_cli_dir": agy_cli_dir,
         "pressure_min_age_hours": _float_opt(raw, "pressure_min_age_hours", DEFAULT_PRESSURE_MIN_AGE_HOURS, lo=0.5, hi=168.0),
         "max_items_per_run": _int_opt(raw, "max_items_per_run", DEFAULT_MAX_ITEMS_PER_RUN, lo=1, hi=500),
         "max_bytes_per_run": max_bytes,
@@ -226,11 +272,15 @@ def _pressure_level(free_bytes: int, total_bytes: int, pol: Mapping[str, Any]) -
     free_pct = (free_bytes * 100.0 / total_bytes) if total_bytes > 0 else 100.0
     crit_gb = float(pol["critical_free_gb"])
     crit_pct = float(pol["critical_free_pct"])
+    crit_pct_max_gb = float(pol.get("critical_pct_max_free_gb", DEFAULT_CRITICAL_PCT_MAX_FREE_GB))
     warn_gb = float(pol["warn_free_gb"])
     warn_pct = float(pol["warn_free_pct"])
-    if (crit_gb > 0 and free_gb <= crit_gb) or (crit_pct > 0 and free_pct <= crit_pct):
+    warn_pct_max_gb = float(pol.get("warn_pct_max_free_gb", DEFAULT_WARN_PCT_MAX_FREE_GB))
+    crit_pct_hit = crit_pct > 0 and free_pct <= crit_pct and (crit_pct_max_gb <= 0 or free_gb <= crit_pct_max_gb)
+    if (crit_gb > 0 and free_gb <= crit_gb) or crit_pct_hit:
         return "critical"
-    if (warn_gb > 0 and free_gb <= warn_gb) or (warn_pct > 0 and free_pct <= warn_pct):
+    warn_pct_hit = warn_pct > 0 and free_pct <= warn_pct and (warn_pct_max_gb <= 0 or free_gb <= warn_pct_max_gb)
+    if (warn_gb > 0 and free_gb <= warn_gb) or warn_pct_hit:
         return "warn"
     return "ok"
 
@@ -299,6 +349,8 @@ def disk_pressure(
             "criticalFreeGb": pol["critical_free_gb"],
             "warnFreePct": pol["warn_free_pct"],
             "criticalFreePct": pol["critical_free_pct"],
+            "warnPctMaxFreeGb": pol.get("warn_pct_max_free_gb", DEFAULT_WARN_PCT_MAX_FREE_GB),
+            "criticalPctMaxFreeGb": pol.get("critical_pct_max_free_gb", DEFAULT_CRITICAL_PCT_MAX_FREE_GB),
         },
         "checkedAt": ts,
     }
@@ -325,19 +377,51 @@ def health_summary() -> dict[str, Any]:
 
 # ---- bounded scanning & git helpers ----------------------------------------------------------------------------------
 
-def _scan_bounded(path: pathlib.Path, max_entries: int = DEFAULT_SCAN_ENTRY_CAP) -> tuple[float, int, bool]:
-    """Return (newest_mtime, total_bytes, truncated) without following symlinks."""
+def _is_credential_or_auth_name(name: str) -> bool:
+    """True when an entry name looks like OAuth, token, key, account, or credential material."""
+    low = name.strip().casefold()
+    if not low:
+        return True
+    if low in _NESTED_EXACT_CRED_FILES or low.endswith(_CRED_SUFFIXES):
+        return True
+    if low == ".env" or low.startswith(".env."):
+        return True
+    if low.startswith("id_") and not low.endswith(".pub"):
+        return True  # SSH private keys: id_rsa, id_ecdsa, id_dsa, id_*_sk, ...
+    if any(marker in low for marker in ("api_key", "private_key", "id_rsa", "id_ed25519")):
+        return True
+    tokens = [tok for tok in _CRED_TOKEN_SPLIT.split(low) if tok]
+    return any(tok in _CRED_EXACT_TOKENS or tok.startswith(_CRED_PREFIXES) for tok in tokens)
+
+
+def _is_nested_credential_file(name: str) -> bool:
+    """True for any credential, token, key, secret or auth name nested at any depth inside a history folder."""
+    return _is_credential_or_auth_name(name)
+
+
+def _scan_bounded_budget(
+    path: pathlib.Path,
+    max_entries: int = DEFAULT_SCAN_ENTRY_CAP,
+    *,
+    detect_credentials: bool = False,
+) -> tuple[float, int, int, bool, bool]:
+    """Return (newest_mtime, total_bytes, entries_seen, truncated, has_credential) without following symlinks."""
     try:
         st0 = path.lstat()
     except OSError:
-        return time.time(), 0, False
+        return time.time(), 0, 0, False, False
     if not path.is_dir() or _is_link(path):
-        return st0.st_mtime, st0.st_size if path.is_file() else 0, False
+        size = st0.st_size if path.is_file() else 0
+        has_cred = detect_credentials and _is_nested_credential_file(path.name)
+        return st0.st_mtime, size, 0, False, has_cred
+    if max_entries <= 0:
+        return st0.st_mtime, 0, 0, True, False
 
     newest = st0.st_mtime
     total = 0
     seen = 0
-    truncated = False
+    has_cred = False
+    unreadable = False
     stack = [path]
     while stack:
         cur = stack.pop()
@@ -346,8 +430,9 @@ def _scan_bounded(path: pathlib.Path, max_entries: int = DEFAULT_SCAN_ENTRY_CAP)
                 for entry in it:
                     seen += 1
                     if seen > max_entries:
-                        truncated = True
-                        return newest, total, truncated
+                        return newest, total, max_entries, True, has_cred
+                    if detect_credentials and _is_nested_credential_file(entry.name):
+                        has_cred = True
                     try:
                         st = entry.stat(follow_symlinks=False)
                     except OSError:
@@ -365,7 +450,14 @@ def _scan_bounded(path: pathlib.Path, max_entries: int = DEFAULT_SCAN_ENTRY_CAP)
                         if not _is_link(ep):
                             stack.append(ep)
         except OSError:
+            unreadable = True       # contents unknown (could hold newer or credential files): fail closed
             continue
+    return newest, total, seen, unreadable, has_cred
+
+
+def _scan_bounded(path: pathlib.Path, max_entries: int = DEFAULT_SCAN_ENTRY_CAP) -> tuple[float, int, bool]:
+    """Return (newest_mtime, total_bytes, truncated) without following symlinks."""
+    newest, total, _, truncated, _ = _scan_bounded_budget(path, max_entries=max_entries)
     return newest, total, truncated
 
 
@@ -453,6 +545,71 @@ def _active_thread_refs(state: Mapping[str, Any]) -> tuple[set[str], list[pathli
                 active_paths.append(_real(pathlib.Path(raw_path)))
     used_text = cleanup.in_use(dict(state)).replace("\\", "/").casefold()
     return active_ids, active_paths, used_text
+
+
+def _agy_candidate_ids(name: str) -> set[str]:
+    """Extract normalized session/conversation/brain ID candidates from a filename or folder name."""
+    out: set[str] = set()
+    clean = name.strip()
+    if not clean:
+        return out
+    out.add(clean.casefold())
+    stem = pathlib.Path(clean).stem.strip()
+    if stem:
+        out.add(stem.casefold())
+    head = clean.split(".", 1)[0].strip()
+    if head:
+        out.add(head.casefold())
+    return out
+
+
+def _active_agy_session_ids(state: Mapping[str, Any]) -> set[str]:
+    """Collect normalized conversation/brain IDs referenced by any non-done or running thread."""
+    from . import runs
+
+    sids: set[str] = set()
+    for tid, t in (state.get("threads") or {}).items():
+        if not isinstance(t, dict):
+            continue
+        is_active = (
+            t.get("status") != "done"
+            or t.get("run") == "running"
+            or tid in store.procs
+            or tid in runs._starting
+        )
+        if not is_active:
+            continue
+        for key in ("agy_sid", "cloudSid", "sessionId", "conversationId", "brainId"):
+            raw_val = t.get(key)
+            if not isinstance(raw_val, str):
+                continue
+            val = raw_val.strip()
+            if not val:
+                continue
+            sids.add(val.casefold())
+            if "/" in val:
+                tail = val.rsplit("/", 1)[-1].strip()
+                if tail:
+                    sids.add(tail.casefold())
+    return sids
+
+
+def _agy_entry_in_use(
+    rp: pathlib.Path,
+    name: str,
+    active_sids: set[str],
+    active_paths: list[pathlib.Path],
+    used_text: str,
+) -> bool:
+    """True when an Antigravity CLI conversation/brain entry is referenced by any active/non-done thread."""
+    cand_ids = _agy_candidate_ids(name)
+    if cand_ids & active_sids:
+        return True
+    if any(ap == rp or _inside(ap, rp) or _inside(rp, ap) for ap in active_paths):
+        return True
+    if rp.as_posix().casefold() in used_text:
+        return True
+    return any(len(cid) >= 8 and cid in used_text for cid in cand_ids)
 
 
 def _path_protected_from_removal(
@@ -673,6 +830,37 @@ def discover_artifact_roots(
     return out
 
 
+def discover_agy_cli_root(
+    *,
+    policy: Mapping[str, Any] | None = None,
+    explicit_dir: pathlib.Path | str | None = None,
+) -> pathlib.Path | None:
+    """Discover the Antigravity CLI state folder (~/.gemini/antigravity-cli) without following symlinks."""
+    pol = dict(policy) if policy is not None else storage_policy()
+    cand: pathlib.Path | None = None
+    if explicit_dir is not None:
+        raw = str(explicit_dir).strip()
+        if not raw or config.is_unc(raw):
+            return None
+        cand = pathlib.Path(raw)
+    else:
+        cfg_dir = str(pol.get("agy_cli_dir") or "").strip()
+        env_dir = os.environ.get("BOARD_AGY_CLI_DIR", "").strip()
+        if cfg_dir and not config.is_unc(cfg_dir):
+            cand = pathlib.Path(cfg_dir)
+        elif env_dir and not config.is_unc(env_dir):
+            cand = pathlib.Path(env_dir)
+        else:
+            cand = pathlib.Path.home() / ".gemini" / "antigravity-cli"
+
+    if config.is_unc(str(cand)) or not cand.exists() or not cand.is_dir() or _is_link(cand):
+        return None
+    rc = _real(cand)
+    if _is_filesystem_root(rc) or rc == _real(config.DATA) or rc == _real(config.HERE):
+        return None
+    return rc
+
+
 # ---- worktree evaluation & safety checks -----------------------------------------------------------------------------
 
 def _parse_worktree_list(raw: bytes) -> list[dict[str, Any]]:
@@ -834,6 +1022,8 @@ def _worktree_safety_check(
 # ---- category inventories --------------------------------------------------------------------------------------------
 
 def _effective_min_age_s(category: str, pol: Mapping[str, Any], pressure_level: str) -> float:
+    if category == "agy_cli_history":
+        return float(pol["agy_cli_min_age_days"]) * 24.0 * 3600.0
     base_hours = {
         "worktrees": float(pol["worktree_min_age_hours"]),
         "temp_dirs": float(pol["temp_min_age_hours"]),
@@ -1138,6 +1328,134 @@ def _inventory_tool_caches(
     return _summarize_category("tool_caches", items, truncated=truncated, min_age_s=min_age_s)
 
 
+def _inventory_agy_cli_history(
+    agy_root: pathlib.Path | None,
+    state: Mapping[str, Any],
+    now: float,
+    pol: Mapping[str, Any],
+    pressure_level: str,
+) -> dict[str, Any]:
+    """Bounded dry-run telemetry and opt-in pruning candidates for ~/.gemini/antigravity-cli."""
+    from . import cleanup
+
+    min_age_s = _effective_min_age_s("agy_cli_history", pol, pressure_level)
+    opt_in = bool(pol.get("agy_cli_cleanup", DEFAULT_AGY_CLI_CLEANUP))
+    remaining = max(1, int(pol["scan_entry_cap"]))
+    items: list[dict[str, Any]] = []
+    truncated = False
+
+    if agy_root is None or not agy_root.is_dir() or _is_link(agy_root):
+        summary = _summarize_category("agy_cli_history", items, truncated=False, min_age_s=min_age_s)
+        summary["optInEnabled"] = opt_in
+        summary["root"] = ""
+        return summary
+
+    real_root = _real(agy_root)
+    _, active_paths, used_text = _active_thread_refs(state)
+    active_sids = _active_agy_session_ids(state)
+
+    for section in AGY_CLI_SECTIONS:
+        if remaining <= 0:
+            truncated = True
+            break
+        section_dir = agy_root / section
+        if not section_dir.exists() or not section_dir.is_dir() or _is_link(section_dir):
+            continue
+        real_section = _real(section_dir)
+        if real_section.parent != real_root:
+            continue
+        try:
+            with os.scandir(section_dir) as it:
+                for entry in it:
+                    if remaining <= 0:
+                        truncated = True
+                        break
+                    remaining -= 1
+                    p = pathlib.Path(entry.path)
+                    is_link = _is_link(p)
+                    item_trunc = False
+                    has_nested_cred = False
+                    if is_link:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                            newest, size = st.st_mtime, 0
+                        except OSError:
+                            newest, size = now, 0
+                    else:
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            is_dir = False
+                        if is_dir:
+                            newest, size, seen, item_trunc, has_nested_cred = _scan_bounded_budget(
+                                p, max_entries=remaining, detect_credentials=True
+                            )
+                            remaining = max(0, remaining - seen)
+                            truncated = truncated or item_trunc
+                        else:
+                            try:
+                                st = entry.stat(follow_symlinks=False)
+                                newest = st.st_mtime
+                                size = st.st_size if entry.is_file(follow_symlinks=False) else 0
+                            except OSError:
+                                newest, size = now, 0
+
+                    age_s = max(0.0, now - newest)
+                    eligible = True
+                    reason = "eligible"
+                    if is_link:
+                        eligible, reason = False, "symlink or junction"
+                    else:
+                        rp = _real(p)
+                        prot = _path_protected_from_removal(rp, allow_inside_here=False)
+                        if rp.parent != real_section:
+                            eligible, reason = False, "outside agy cli section"
+                        elif prot:
+                            eligible, reason = False, prot
+                        elif _contains_git(rp):
+                            eligible, reason = False, "contains git repository"
+                        elif cleanup._lock_held(rp):
+                            eligible, reason = False, "board lock held"
+                        elif entry.name.startswith("."):
+                            eligible, reason = False, "hidden or dotfile"
+                        elif _is_credential_or_auth_name(entry.name) or has_nested_cred:
+                            eligible, reason = False, "credential or auth file"
+                        elif _agy_entry_in_use(rp, entry.name, active_sids, active_paths, used_text):
+                            eligible, reason = False, "active thread"
+                        elif item_trunc:
+                            eligible, reason = False, "scan truncated"
+                        elif age_s < min_age_s:
+                            eligible, reason = False, "below min age"
+                        elif not opt_in:
+                            eligible, reason = False, "opt-in disabled"
+
+                    session_id = pathlib.Path(entry.name).stem if section == "conversations" else entry.name
+                    items.append({
+                        "category": "agy_cli_history",
+                        "section": section,
+                        "sessionId": session_id,
+                        "root": str(real_root),
+                        "sectionRoot": str(real_section),
+                        "path": str(p),
+                        "name": entry.name,
+                        "bytes": size,
+                        "human": human(size),
+                        "newestMtime": newest,
+                        "ageHours": round(age_s / 3600.0, 2),
+                        "minAgeHours": round(min_age_s / 3600.0, 2),
+                        "eligible": eligible,
+                        "reason": reason,
+                    })
+        except OSError:
+            continue
+
+    items.sort(key=lambda i: (str(i.get("section") or ""), str(i.get("name") or "")))
+    summary = _summarize_category("agy_cli_history", items, truncated=truncated, min_age_s=min_age_s)
+    summary["optInEnabled"] = opt_in
+    summary["root"] = str(real_root)
+    return summary
+
+
 def _summarize_category(
     name: str,
     items: list[dict[str, Any]],
@@ -1208,6 +1526,7 @@ def inventory(
     scratch_dirs: Iterable[pathlib.Path | str] | None = None,
     cache_paths: Mapping[str, Iterable[pathlib.Path | str]] | None = None,
     include_global_caches: bool = True,
+    agy_cli_dir: pathlib.Path | str | None = None,
     categories: Iterable[str] | None = None,
     pressure_override: str | None = None,
     policy_override: Mapping[str, Any] | None = None,
@@ -1221,7 +1540,8 @@ def inventory(
     snap_state = _active_thread_snapshot(state)
     t_root = pathlib.Path(temp_root) if temp_root is not None else cleanup.temp_root()
 
-    wanted = tuple(c for c in CATEGORIES if categories is None or c in set(categories))
+    cat_filter = set(categories) if categories is not None else None
+    wanted = tuple(c for c in CATEGORIES if cat_filter is None or c in cat_filter)
     pressure = disk_pressure([config.DATA, config.HERE, t_root], policy=pol, now=ts)
     eff_level = pressure_override if pressure_override in _LEVEL_RANK else str(pressure["level"])
 
@@ -1233,6 +1553,16 @@ def inventory(
         explicit_cache_paths=cache_paths,
         include_global=include_global_caches,
     )
+    want_agy_discovery = (
+        "agy_cli_history" in wanted
+        and (
+            agy_cli_dir is not None
+            or bool(pol.get("agy_cli_dir"))
+            or include_global_caches
+            or (cat_filter is not None and "agy_cli_history" in cat_filter)
+        )
+    )
+    discovered_agy = discover_agy_cli_root(policy=pol, explicit_dir=agy_cli_dir) if want_agy_discovery else None
 
     cat_reports: dict[str, dict[str, Any]] = {}
     if "worktrees" in wanted:
@@ -1247,6 +1577,8 @@ def inventory(
         cat_reports["artifacts"] = _inventory_artifacts(discovered_artifacts, snap_state, ts, pol, eff_level)
     if "tool_caches" in wanted:
         cat_reports["tool_caches"] = _inventory_tool_caches(discovered_caches, snap_state, ts, pol, eff_level)
+    if "agy_cli_history" in wanted:
+        cat_reports["agy_cli_history"] = _inventory_agy_cli_history(discovered_agy, snap_state, ts, pol, eff_level)
 
     planned, capped = _select_bounded(cat_reports, pol)
     planned_paths = {i["path"] for i in planned}
@@ -1270,10 +1602,14 @@ def inventory(
             "criticalFreeGb": pol["critical_free_gb"],
             "warnFreePct": pol["warn_free_pct"],
             "criticalFreePct": pol["critical_free_pct"],
+            "warnPctMaxFreeGb": pol["warn_pct_max_free_gb"],
+            "criticalPctMaxFreeGb": pol["critical_pct_max_free_gb"],
             "tempMinAgeHours": pol["temp_min_age_hours"],
             "worktreeMinAgeHours": pol["worktree_min_age_hours"],
             "artifactsMinAgeHours": pol["artifacts_min_age_hours"],
             "cacheMinAgeHours": pol["cache_min_age_hours"],
+            "agyCliCleanup": pol["agy_cli_cleanup"],
+            "agyCliMinAgeDays": pol["agy_cli_min_age_days"],
             "pressureMinAgeHours": pol["pressure_min_age_hours"],
             "maxItemsPerRun": pol["max_items_per_run"],
             "maxBytesPerRun": pol["max_bytes_per_run"],
@@ -1284,6 +1620,7 @@ def inventory(
             "tempRoot": str(t_root),
             "artifactRoots": [str(r) for r in discovered_artifacts],
             "cacheRoots": [{"tool": c["tool"], "scope": c["scope"], "path": str(c["path"])} for c in discovered_caches],
+            "agyCliRoot": str(discovered_agy) if discovered_agy else "",
         },
         "categories": cat_reports,
         "summary": {
@@ -1391,6 +1728,81 @@ def _remove_artifact_or_cache_item(item: Mapping[str, Any]) -> tuple[int, str]:
     return max(0, size - _scan_bounded(p)[1]), ""
 
 
+def _remove_agy_cli_item(item: Mapping[str, Any], pol: Mapping[str, Any]) -> tuple[int, str]:
+    """Re-verify opt-in, credential, symlink, and active-thread guards before deleting CLI history."""
+    from . import cleanup
+
+    if not pol.get("agy_cli_cleanup", DEFAULT_AGY_CLI_CLEANUP):
+        return 0, "opt-in disabled"
+    p = pathlib.Path(str(item["path"]))
+    section = str(item.get("section") or "")
+    root_str = str(item.get("root") or "")
+    section_root_str = str(item.get("sectionRoot") or "")
+    size = int(item.get("bytes") or 0)
+    if section not in AGY_CLI_SECTIONS or not root_str or not section_root_str:
+        return 0, "invalid agy cli item"
+    root_path = pathlib.Path(root_str)
+    section_path = pathlib.Path(section_root_str)
+    if _is_link(root_path) or _is_link(section_path) or _is_link(p):
+        return 0, "symlink or junction"
+    real_root = _real(root_path)
+    real_section = _real(section_path)
+    rp = _real(p)
+    if real_section.parent != real_root or real_section.name != section or rp.parent != real_section:
+        return 0, "outside agy cli section"
+    prot = _path_protected_from_removal(rp, allow_inside_here=False)
+    if prot:
+        return 0, prot
+    if _contains_git(rp):
+        return 0, "contains git repository"
+    if cleanup._lock_held(rp):
+        return 0, "board lock held"
+    if p.name.startswith("."):
+        return 0, "hidden or dotfile"
+    if _is_credential_or_auth_name(p.name):
+        return 0, "credential or auth file"
+    scanned_mtime = item.get("newestMtime")
+    if p.is_dir():
+        newest_now, _, _, trunc, has_nested_cred = _scan_bounded_budget(
+            p, max_entries=int(pol["scan_entry_cap"]), detect_credentials=True
+        )
+        if has_nested_cred:
+            return 0, "credential or auth file"
+        if trunc:
+            return 0, "scan truncated"
+    else:
+        try:
+            newest_now = p.lstat().st_mtime
+        except OSError:
+            return 0, "missing"
+    if isinstance(scanned_mtime, (int, float)) and newest_now > float(scanned_mtime) + 1e-6:
+        return 0, "modified since scan"
+
+    with store.lock:
+        _, live_paths, live_used = _active_thread_refs(store.state)
+        live_sids = _active_agy_session_ids(store.state)
+    if _agy_entry_in_use(rp, p.name, live_sids, live_paths, live_used):
+        return 0, "active thread"
+
+    try:
+        if p.is_file():
+            try:
+                os.chmod(p, 0o700)
+            except OSError:
+                pass
+            p.unlink()
+        elif p.is_dir():
+            cleanup.rmtree(p)
+        else:
+            return 0, "missing"
+    except OSError as exc:
+        return 0, f"{type(exc).__name__}: {exc}"
+
+    if not p.exists():
+        return size, ""
+    return max(0, size - _scan_bounded(p)[1]), ""
+
+
 def prune(
     *,
     dry_run: bool = True,
@@ -1401,6 +1813,7 @@ def prune(
     scratch_dirs: Iterable[pathlib.Path | str] | None = None,
     cache_paths: Mapping[str, Iterable[pathlib.Path | str]] | None = None,
     include_global_caches: bool = True,
+    agy_cli_dir: pathlib.Path | str | None = None,
     categories: Iterable[str] | None = None,
     pressure_override: str | None = None,
     policy_override: Mapping[str, Any] | None = None,
@@ -1420,6 +1833,7 @@ def prune(
             scratch_dirs=scratch_dirs,
             cache_paths=cache_paths,
             include_global_caches=include_global_caches,
+            agy_cli_dir=agy_cli_dir,
             categories=categories,
             pressure_override=pressure_override,
             policy_override=policy_override,
@@ -1443,6 +1857,7 @@ def prune(
                 scratch_dirs=scratch_dirs,
                 cache_paths=cache_paths,
                 include_global_caches=include_global_caches,
+                agy_cli_dir=agy_cli_dir,
                 categories=categories,
                 pressure_override=pressure_override,
                 policy_override=policy_override,
@@ -1465,6 +1880,7 @@ def prune(
             scratch_dirs=scratch_dirs,
             cache_paths=cache_paths,
             include_global_caches=include_global_caches,
+            agy_cli_dir=agy_cli_dir,
             categories=categories,
             pressure_override=pressure_override,
             policy_override=policy_override,
@@ -1486,6 +1902,8 @@ def prune(
             elif cat == "temp_dirs":
                 got = cleanup._remove(p, size)
                 err = "" if (got > 0 or not p.exists()) else "skipped by temp cleanup guard"
+            elif cat == "agy_cli_history":
+                got, err = _remove_agy_cli_item(item, pol)
             else:
                 got, err = _remove_artifact_or_cache_item(item)
 

@@ -80,7 +80,7 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         return False
     # The observer needs the marker to distinguish a dead watcher from a
     # user stop, even if a newer instruction has queued behind the guard.
-    if check_cloud and cloudturns.reason(tid, t):
+    if check_cloud and cloudturns.restart_reason(tid, t, cut):
         return False
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
     if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
@@ -115,7 +115,7 @@ def continue_cut_off() -> list[str]:
         candidates = [(tid, t, t["cutOff"], dict(t)) for tid, t in store.state["threads"].items()
                       if t.get("cutOff")]
     # Check cloudturns guard/receipts outside store.lock before _resume_ready may drop cutOff.
-    unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.reason(tid, t_snap)]
+    unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.restart_reason(tid, t_snap, cut)]
     with store.lock:
         todo = [(tid, t, cut) for tid, t, cut in unblocked if _resume_ready(tid, t, cut, check_cloud=False)]
     continued: list[str] = []
@@ -351,17 +351,20 @@ def main() -> None:
     with store.lock:
         pending_summaries = []
         for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
+            # not a thread whose cloud task asked a question (cloudPaused): only the user's written answer goes on there,
+            # and a click on either button would only queue the board's words behind that question
             _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
             if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
-                    and _tid not in cloud_blocked \
+                    and _tid not in cloud_blocked and not _t.get("cloudPaused") \
                     and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
                 _st = time.strftime("%H:%M")
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
                                   {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
                                  + [dict(o, rec=False) for o in (_t.get("options") or [])])[:textrules.MAX_BUTTONS]
-        for _tid in list(store.state["threads"]):
+        for _tid, _t in store.state["threads"].items():
             _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
-            if _last and not _last.get("subtitle"):
+            pending = _t.get("cloudObservedPending")
+            if _last and not _last.get("subtitle") and (not pending or _last.get("id") != pending):
                 pending_summaries.append(_last)
         # a restart never takes buttons away. a waiting thread without any gets them back from its last answer:
         # after a review "fix the findings", otherwise the agent's own next steps, and at least "continue".
@@ -392,6 +395,8 @@ def main() -> None:
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
         rounds.reconcile_handoffs(time.time())  # no cloud probe here: it would hold up startup (watchdog has one)
         status.surface_stagnant_at_start()
+        from .delivery import mark_before_questions_at_start    # questions asked before the board marked queues
+        mark_before_questions_at_start()
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():
@@ -420,6 +425,7 @@ def main() -> None:
     from . import quota
     orch.WATCHES.append(quota.tick)
     orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
+    orch.WATCHES.append(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
     orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes

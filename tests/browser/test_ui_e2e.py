@@ -99,7 +99,7 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
         (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, **(settings or {})}), encoding="utf-8")
     if reset or not (data / "policy.json").exists():
         (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
-    log = data / "stderr.log"
+    log = data / f"stderr-{port}-{time.monotonic_ns()}.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
             # Starting a process can take seconds on a busy or scanned machine; stop early only if the board dies.
@@ -122,6 +122,19 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
             else:
                 raise AssertionError(log.read_text())
             yield f"http://127.0.0.1:{port}", log
+        except BaseException as failure:
+            try:
+                with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as health_probe:
+                    health_probe.request("GET", "/api/health")
+                    health_reply = health_probe.getresponse()
+                    health_reply.read()
+                    health_status = str(health_reply.status)
+            except (OSError, HTTPException) as unavailable:
+                health_status = f"{type(unavailable).__name__}: {unavailable}"
+            err.flush()
+            failure.add_note(f"Isolated server at failure: exit={proc.poll()!r}; health={health_status}; "
+                             f"stderr={log.read_text(errors='replace')!r}")
+            raise
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -1036,6 +1049,8 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                                           record_video_dir=OUT / "projection-videos")
                 page = ctx.new_page()
                 page.goto("/", wait_until="domcontentloaded")
+                # Wait for the real event stream, not just parsed HTML, before the separate API client connects.
+                expect(page.locator("#live")).to_have_class(re.compile(r"\bon\b"))
                 response = page.request.get("/api/state")
                 assert response.status == 200
                 state = response.json()
@@ -1069,7 +1084,8 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 page.locator('[data-f="waiting"]').click()
                 expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
-                page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
+                capture(page, [], f"projection-{viewport_width}-restart-{restart}.png",
+                        "waiting" if viewport_width == 1440 else "waiting mobile")
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
         browser.close()
@@ -3165,7 +3181,7 @@ def _stamped_state(tmp_path, messages, *, thread="T1"):
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-@pytest.mark.parametrize("locale", ["en-US", "de-DE"])
+@pytest.mark.parametrize("locale", ["en-US", "de-DE", "fi-FI"])
 def test_reply_timestamp_once_in_header_24h_local(tmp_path, width, locale):
     # Europe/Berlin is UTC+1 in December and UTC+2 after the March change.
     cases = [
@@ -3208,6 +3224,675 @@ def test_reply_timestamp_once_in_header_24h_local(tmp_path, width, locale):
         OUT.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=OUT / f"times-{locale}-{width}.png")
         ctx.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("zone, cases", [
+    ("America/New_York", [
+        ("ny-spring-before", "2027-03-14T06:58:10Z", "2027-03-14T06:59:20Z", "01:59"),  # the last minute of winter time
+        ("ny-spring-after", "2027-03-14T06:59:30Z", "2027-03-14T07:30:20Z", "03:30"),   # 02:xx does not exist that night
+        ("ny-fall-first", "2027-11-07T05:29:10Z", "2027-11-07T05:30:20Z", "01:30"),     # 01:30 in summer time
+        ("ny-fall-second", "2027-11-07T06:29:10Z", "2027-11-07T06:30:20Z", "01:30"),    # and an hour later again, in winter time
+    ]),
+    ("Australia/Sydney", [
+        ("syd-fall-first", "2027-04-03T15:29:10Z", "2027-04-03T15:30:20Z", "02:30"),    # 02:30 in summer time
+        ("syd-fall-second", "2027-04-03T16:29:10Z", "2027-04-03T16:30:20Z", "02:30"),   # and an hour later again, in winter time
+        ("syd-spring-before", "2027-10-02T15:58:10Z", "2027-10-02T15:59:20Z", "01:59"),
+        ("syd-spring-after", "2027-10-02T15:59:30Z", "2027-10-02T16:30:20Z", "03:30"),  # 02:xx does not exist that night
+    ]),
+])
+def test_message_times_across_daylight_saving_changes(tmp_path, zone, cases):
+    # both hemispheres: the clock goes forward over a missing hour and back over a repeated one, in the 24-hour clock of
+    # a locale whose own default is the 12-hour clock
+    msgs = [dict(id=i, state="answered", at=at, answeredAt=ans, text=f"Question {i}", answer=f"Answer {i}")
+            for i, at, ans, _ in cases]
+    tid = _stamped_state(tmp_path, msgs)
+    with server(tmp_path, settings={"agents": "claude"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(base_url=url, viewport={"width": 1440, "height": 844}, locale="en-US", timezone_id=zone)
+        page = ctx.new_page()
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto(f"/#{tid}")
+        conv = page.locator("#conv")
+        for mid, *_ in cases:
+            expect(conv).to_contain_text(f"Answer {mid}")
+        for mid, *_, want in cases:
+            reply_who = conv.locator(f'[data-mid="{mid}"]').locator(".who").first.inner_text()
+            assert re.search(rf"\b{re.escape(want)}\b", reply_who), (zone, mid, reply_who)
+            assert reply_who.count(":") == 1, reply_who          # one clock time in the reply header
+        text = conv.inner_text()
+        assert not re.search(r"\b(AM|PM|am|pm)\b|\b24:\d\d\b|Invalid|NaN", text), text
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=OUT / f"times-dst-{zone.replace('/', '-')}.png")
+        ctx.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_opening_waiting_and_done_rows_keeps_counts_and_actions(tmp_path, width):
+    future = "2099-01-01T00:00:00Z"
+    threads = {
+        "T1": {"title": "Archive", "status": "done", "complete": False, "held": True, "waitingProbe": "T2"},
+        "T2": {"title": "Scheduled export", "status": "need", "complete": True,
+               "snoozeUntil": future, "hold": {"by": "user", "why": "later"}},
+        "T3": {"title": "Follow up", "status": "need", "complete": True,
+               "waitFor": {"text": "scheduled", "conds": [{"at": future}]}},
+        "T4": {"title": "Report", "status": "done"},
+    }
+    for tid, thread in threads.items():
+        thread.update(id=tid, driver="board", run="idle", updated="2026-01-01T12:00:00Z")
+    state = {"threads": threads, "messages": [], "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        with page.expect_response("**/api/threads?thread=T3"):
+            page.goto("/#T3")
+        expected = page.request.get("/api/state?lazy=1").json()["tabCounts"]
+        assert (expected["done"], expected["waiting"], expected["all"]) == (2, 2, 4), expected
+        OUT.mkdir(parents=True, exist_ok=True)
+        for tab, tids in (("waiting", ["T2", "T3"]), ("done", ["T1", "T4"])):
+            page.locator(f'[data-f="{tab}"]').click()
+            for name, count in expected.items():
+                expect(page.locator(f"#n-{name}")).to_have_text(str(count))
+            for tid in tids:
+                row = page.locator(f'#rows [data-t="{tid}"]')
+                expect(row.locator(".pill").first).to_have_text(tab)
+                expect(row.locator(".accept-button, [data-act-cont]")).to_have_count(0)
+                if tab == "done":
+                    expect(row.locator(".acts")).to_have_text("reopen")
+            capture(page, [], f"thread-{tab}-{width}.png", tab)
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path, width):
+    future = "2099-01-01T00:00:00Z"
+    threads = {
+        "T1": {"title": "Handed over", "status": "need", "needs": "",
+               "handoff": {"at": "2026-12-27T10:00:00Z", "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": "2026-12-27T10:00:00Z"}},
+        # the same, after a run of its own: what the orchestrator decides again from
+        "T5": {"title": "Handed over after its run", "status": "need", "needs": "",
+               "handoff": {"at": "2026-12-27T10:00:00Z", "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": "2026-12-27T10:00:00Z"}},
+        "T2": {"title": "Release", "status": "need", "needs": "Deploy to prod?", "snoozeUntil": future,
+               "options": [{"label": "Deploy it", "text": "Deploy to prod now"},
+                           {"label": "Not now", "text": "Leave the release for later"}]},
+        "T3": {"title": "Follow up", "status": "need", "needs": "the release window opens at noon",
+               "waitFor": {"text": "scheduled", "conds": [{"at": future}]}},
+        # waits for the independent review T9 runs (a review that is gone no longer holds it)
+        "T4": {"title": "Reviewed", "status": "need", "needs": "", "waitingReview": "T9",
+               "options": [{"label": "Ship it", "text": "Ship it now"}]},
+        "T9": {"title": "Review of T4", "status": "need", "kind": "review", "reviewOf": "T4"},
+    }
+    for tid, thread in threads.items():
+        thread.update(id=tid, driver="board", run="idle", updated="2026-12-27T10:00:00Z")
+    # T5's last run handed it over: the board decides it again from that answer (a month back, so the board's own
+    # sweep of undecided answers leaves it alone during the test)
+    ran = "2026-11-30T09:00:00Z"
+    handed = {"id": "mT5", "thread": "T5", "state": "answered", "at": ran, "answeredAt": ran, "text": "carry on",
+              "answer": "Handed over: the work so far is done.", "summary": "Handed over: the work so far is done."}
+    state = {"threads": threads, "messages": [handed], "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "waiting", "T4": "waiting", "T5": "waiting",
+                        "T9": "need"}, tabs
+        # T1 has no run of its own to decide from: the server refuses to decide it again
+        refused = page.request.post("/api/redecide", data=json.dumps({"threads": ["T1"]}),
+                                    headers={"Origin": url, "Content-Type": "application/json"})
+        assert refused.status == 409, refused.text()
+        page.locator('[data-f="waiting"]').click()
+        expect(page.locator("#n-waiting")).to_have_text("5")
+        rows = {tid: page.locator(f'#rows [data-t="{tid}"]') for tid in ("T1", "T2", "T3", "T4", "T5")}
+        # handed to the orchestrator before any run: continue, quietly, and no "decide again", which the server refuses
+        expect(rows["T1"].locator("[data-act-cont]")).to_have_count(1)
+        expect(rows["T1"].locator("[data-redecide]")).to_have_count(0)
+        # handed over after its run: that run's one "continue" (its own button now), and "decide again" after it
+        expect(rows["T5"].locator(".acts button.act")).to_have_text(["continue"])
+        expect(rows["T5"].locator("[data-act-opt]")).to_have_count(1)
+        expect(rows["T5"].locator('[data-redecide="T5"]')).to_have_text("decide again")
+        # snoozed with a question: the question and its buttons stay on the row
+        expect(rows["T2"]).to_contain_text("Deploy to prod?")
+        expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Deploy it", "Not now"])
+        # waits for a time: it can still be continued now, and its own note is no question for you
+        expect(rows["T3"].locator("[data-act-cont]")).to_have_count(1)
+        expect(rows["T3"]).not_to_contain_text("the release window opens at noon")
+        # waits for its independent review: nothing on its row skips that wait
+        expect(rows["T4"].locator(".acts")).to_have_text("waiting for its review")
+        expect(rows["T4"].locator(".acts button")).to_have_count(0)
+        for row in rows.values():
+            # "accept" belongs to "needs you" alone (the id cell's own "move to done" icon is not a row action)
+            expect(row.locator(".acts .accept-button, .acts [data-act-status]")).to_have_count(0)
+            expect(row.locator(".acts")).to_be_visible()
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"waiting-rows-actions-{width}.png", "waiting")
+        # the same threads as cards: each keeps its buttons
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        for tid, labels, ask in (("T1", ["continue"], ""), ("T2", ["Deploy it", "Not now"], "Deploy to prod?"),
+                                 ("T3", ["continue"], ""), ("T4", ["open the chat"], ""), ("T5", ["continue"], "")):
+            cards.goto(f"/#{tid}")
+            card = cards.locator(f'.scr-scroll[data-tid="{tid}"]')
+            expect(card).to_be_visible()
+            if ask:
+                expect(card).to_contain_text(ask)
+            buttons = cards.locator("#scr-actions .scr-b")
+            expect(buttons).to_have_count(len(labels))
+            # each button's own label, read without its keyboard hint, matched exactly
+            shown = buttons.evaluate_all("bs => bs.map(b => { const c = b.cloneNode(true); "
+                                         "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+            assert shown == labels, (tid, shown)
+            assert cards.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
+            cards.screenshot(path=OUT / f"waiting-card-{tid}-{width}.png")
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width):
+    # the open chat follows the row and the card: a thread the board itself holds (on its review, a probe or the
+    # merge queue) offers no option and no "decide again" there; a wait you may cut short keeps its buttons, a parked
+    # thread also "decide again" (a question the orchestrator put to you does not: it is yours to answer), and you
+    # can still write to every one of them
+    # (the runs answered a month back: the board's own sweep of undecided answers leaves them alone during the test)
+    at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
+    asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
+             "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
+    threads = {
+        "T1": {"title": "Handed over", "needs": "", "handoff": {"at": at, "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": at}},
+        "T2": dict(asked, title="Release", snoozeUntil="2099-01-01T00:00:00Z"),
+        "T4": dict(asked, title="Reviewed", waitingReview="T9"),
+        "T6": dict(asked, title="Queued merge", trunkQueue={"state": "queued"}),
+        "T7": dict(asked, title="Probed", waitingProbe="T8"),
+        "T8": {"title": "probe: is the mirror up?", "kind": "probe", "spawnedBy": "T7"},
+        "T9": {"title": "Review of T4", "kind": "review", "reviewOf": "T4"},
+    }
+    messages = []
+    for tid, thread in threads.items():
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
+        if tid not in ("T8", "T9"):
+            said = f"{thread['title']}: the work so far is done."
+            messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
+                             "text": "carry on", "answer": said, "summary": said})
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    held = {"T4": "waiting for its review", "T6": "in the merge queue", "T7": "waiting for probe T8"}
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T4": "waiting", "T6": "waiting", "T7": "waiting",
+                        "T8": "need", "T9": "need"}, tabs
+        # the server never decides such a wait again, so no page may offer it
+        refused = page.request.post("/api/redecide", data=json.dumps({"threads": ["T4"]}),
+                                    headers={"Origin": url, "Content-Type": "application/json"})
+        assert refused.status == 409, refused.text()
+        page.locator('[data-f="waiting"]').click()
+        for tid, says in held.items():
+            expect(page.locator(f'#rows [data-t="{tid}"] .acts')).to_have_text(says)
+        OUT.mkdir(parents=True, exist_ok=True)
+        for tid in ("T1", "T2", "T4", "T6", "T7"):
+            page.goto(f"/#{tid}")
+            expect(page.locator(f'#conv [data-tid="{tid}"][data-mid="m{tid}"]')).to_contain_text("the work so far is done")
+            buttons, again = page.locator("#conv .quick .button"), page.locator("#conv [data-redecide]")
+            if tid in held:
+                expect(buttons).to_have_count(0)
+                expect(again).to_have_count(0)
+            elif tid == "T1":
+                # parked with the orchestrator: the server decides it again
+                expect(page.locator('#conv [data-redecide="T1"]')).to_have_text("decide again")
+            else:
+                # the orchestrator's question waits for your answer: its buttons answer it, nothing decides it again
+                assert {"Ship it", "Hold off"} <= set(buttons.evaluate_all(labels_of)), tid
+                expect(again).to_have_count(0)
+            expect(page.locator("#msg")).to_be_editable()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
+            page.screenshot(path=OUT / f"chat-held-wait-{tid}-{width}.png")
+        # the same held threads as cards: only the way to their chat
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        for tid in held:
+            cards.goto(f"/#{tid}")
+            expect(cards.locator(f'.scr-scroll[data-tid="{tid}"]')).to_be_visible()
+            assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"], tid
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
+    # the server decides a parked thread again, and one asking a question of its own (none the orchestrator put to
+    # you), never a question the orchestrator put to you, snoozed or not: that stays yours until you answer it, nor a
+    # thread on hold, even a snoozed one in "waiting", one whose latest message is its review's verdict, or one that
+    # starts once another thread is done. Row, open chat and card offer "decide again" exactly where the server takes
+    # it, the question's own buttons answer it, and "decide again" is taken on both threads that offer it. (The runs
+    # answered a month back: the board's own sweep of undecided answers leaves them alone.)
+    at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
+    asked = {"needs": "Ship it?", "lastDecision": {"kind": "ask-user", "at": asked_at},
+             "options": [{"label": "Ship it", "text": "Ship it now"}, {"label": "Hold off", "text": "Leave it for later"}]}
+    threads = {
+        "T1": {"title": "Handed over", "needs": "", "handoff": {"at": at, "why": "the orchestrator reviews it"},
+               "parked": {"note": "waits for the orchestrator's review", "on": "orchestrator", "at": at}},
+        "T2": dict(asked, title="Release", snoozeUntil="2099-01-01T00:00:00Z"),
+        "T3": dict(asked, title="Design"),
+        "T4": {"title": "Paused export", "needs": "", "parked": {"note": "waits for the supplier", "on": "outside", "at": at},
+               "hold": {"by": "user", "why": "later", "at": at}, "snoozeUntil": "2099-01-01T00:00:00Z"},
+        "T5": {"title": "Reviewed export", "needs": "", "parked": {"note": "waits for the supplier", "on": "outside", "at": at}},
+        "T6": {"title": "Docs after the design", "needs": "",
+               "parked": {"note": "waits for the design", "on": "outside", "at": at},
+               "startWhen": {"text": "T3 is done", "conds": [{"thread": "T3", "is": "done"}]}},
+        # asks a question of its own (none the orchestrator put to you): the server decides it again
+        "T7": {"title": "Colours", "needs": "Which colour should the export use?",
+               "options": [{"label": "Blue", "text": "Use blue"}]},
+    }
+    messages = []
+    for tid, thread in threads.items():
+        # cwd: anything run for it works in the test's own folder, never in the checkout
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path))
+        said = f"{thread['title']}: the work so far is done."
+        messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
+                         "text": "carry on", "answer": said, "summary": said})
+    # T5's latest message: its quality review's verdict, nothing to fix
+    verdict, verdict_at = "quality: nothing to fix.", "2026-11-30T10:00:00Z"
+    messages.append({"id": "mT5r", "thread": "T5", "state": "answered", "at": verdict_at, "answeredAt": verdict_at,
+                     "text": "quality review", "review": "quality", "reviewThread": "T9", "answer": verdict,
+                     "summary": verdict})
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        listed = {tid: t for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        tabs = {tid: t["tab"] for tid, t in listed.items()}
+        assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "need", "T4": "waiting", "T5": "need",
+                        "T6": "waiting", "T7": "need"}, tabs
+        # the server marks the threads it would decide again now: the parked one, and the one asking a question of
+        # its own
+        assert {tid for tid, t in listed.items() if t.get("redecidable")} == {"T1", "T7"}, listed
+        # the questions, the snoozed hold, the review's verdict and the thread that starts once T3 is done: the
+        # server refuses to decide them again, so no page may offer it
+        for tid in ("T2", "T3", "T4", "T5", "T6"):
+            refused = page.request.post("/api/redecide", data=json.dumps({"threads": [tid]}),
+                                        headers={"Origin": url, "Content-Type": "application/json"})
+            assert refused.status == 409, (tid, refused.text())
+        rows = {tid: page.locator(f'#rows [data-t="{tid}"] .acts') for tid in threads}
+        expect(rows["T3"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
+        expect(rows["T3"].locator("[data-redecide]")).to_have_count(0)
+        expect(page.locator('#rows [data-t="T5"]')).to_be_visible()
+        expect(page.locator('#rows [data-t="T5"] [data-redecide]')).to_have_count(0)
+        # its own question: its button, and "decide again" after it
+        expect(rows["T7"].locator("[data-act-opt]")).to_have_text(["Blue"])
+        expect(rows["T7"].locator('[data-redecide="T7"]')).to_have_text("decide again")
+        page.locator('[data-f="waiting"]').click()
+        expect(rows["T2"].locator("[data-act-opt]")).to_have_text(["Ship it", "Hold off"])
+        expect(rows["T2"].locator("[data-redecide]")).to_have_count(0)
+        expect(rows["T4"]).to_be_visible()
+        expect(rows["T4"].locator("[data-redecide]")).to_have_count(0)
+        expect(page.locator('#rows [data-t="T6"]')).to_be_visible()
+        expect(page.locator('#rows [data-t="T6"] [data-redecide]')).to_have_count(0)
+        expect(rows["T1"].locator('[data-redecide="T1"]')).to_have_text("decide again")
+        OUT.mkdir(parents=True, exist_ok=True)
+        for tid in ("T2", "T3", "T4", "T5", "T6", "T7", "T1"):
+            page.goto(f"/#{tid}")
+            expect(page.locator(f'#conv [data-tid="{tid}"][data-mid="m{tid}"]')).to_contain_text("the work so far is done")
+            buttons, again = page.locator("#conv .quick .button"), page.locator("#conv [data-redecide]")
+            if tid == "T1":
+                expect(again).to_have_text(["decide again"])
+            elif tid == "T7":
+                assert buttons.evaluate_all(labels_of)[:1] == ["Blue"], tid
+                expect(buttons.nth(0)).to_be_enabled()
+                expect(again).to_have_text(["decide again"])
+            elif tid in ("T4", "T5", "T6"):
+                expect(again).to_have_count(0)
+            else:
+                assert buttons.evaluate_all(labels_of)[:2] == ["Ship it", "Hold off"], tid
+                expect(buttons.nth(0)).to_be_enabled()
+                expect(buttons.nth(1)).to_be_enabled()
+                expect(again).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tid
+            page.screenshot(path=OUT / f"chat-decide-again-{tid}-{width}.png")
+        # "decide again" on the parked thread: the server takes it
+        with page.expect_response("**/api/redecide") as taken:
+            page.locator('#conv [data-redecide="T1"]').click()
+        assert taken.value.status == 200 and taken.value.json()["redeciding"] == ["T1"], taken.value.text()
+        # and on the thread asking its own question: the server takes it too
+        page.goto("/#T7")
+        expect(page.locator('#conv [data-tid="T7"][data-mid="mT7"]')).to_be_visible()
+        with page.expect_response("**/api/redecide") as also:
+            page.locator('#conv [data-redecide="T7"]').click()
+        assert also.value.status == 200 and also.value.json()["redeciding"] == ["T7"], also.value.text()
+        # a question's own button answers it: the server takes it as the user's message
+        page.goto("/#T3")
+        expect(page.locator('#conv [data-tid="T3"][data-mid="mT3"]')).to_be_visible()
+        with page.expect_response("**/api/send") as sent:
+            page.locator('#conv .quick .button[data-i="0"]').click()
+        assert sent.value.status == 200 and sent.value.json()["ok"], sent.value.text()
+        # the snoozed question as a card: its buttons, and no "decide again"
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        cards.goto("/#T2")
+        expect(cards.locator('.scr-scroll[data-tid="T2"]')).to_be_visible()
+        assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["Ship it", "Hold off"]
+        expect(cards.locator("[data-redecide]")).to_have_count(0)
+        browser.close()
+
+
+def codex_cloud_client(folder, sid):
+    """A Codex cloud client standing in for an installed one: it says it has `exec --cloud --json`, and each turn sent
+    to it (a new task or the resumed one) runs for two seconds and finishes with a short answer."""
+    client = folder / "codex-exec"
+    client.write_text(f"""#!/bin/sh
+if [ "$1" = "--help" ]; then echo '--cloud --json'; exit 0; fi
+cat >/dev/null
+echo '{{"type":"thread.started","thread_id":"{sid}"}}'
+echo '{{"type":"turn.started"}}'
+sleep 2
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"Done."}}}}'
+echo '{{"type":"turn.completed","usage":{{}}}}'
+""", encoding="utf-8")
+    client.chmod(0o755)
+    return str(client)
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width):
+    # The Needs-you "accept (N)" counts exactly what its click closes: the two finished work threads, never the
+    # finished probe nor the finished thread whose own question waits for the user; a row that changed since the page
+    # counted it is named as left alone. A cloud task's question (T5) takes only the user's written answer: its row,
+    # card, chat and play key offer no "continue", the server refuses one, and the answer typed in the chat ends the
+    # pause once. (The runs answered a month back: the board's own sweep of undecided answers leaves them alone.)
+    at, asked_at, ran = "2026-12-27T09:00:00Z", "2026-12-27T09:30:00Z", "2026-11-30T09:00:00Z"
+    sid = "019f0000-0000-7000-8000-000000000001"
+    question = f"Cloud task {sid} paused. Question: Which file should the parser fix touch?"
+    threads = {
+        "T1": {"title": "Export report", "complete": True},
+        "T2": {"title": "Import report", "complete": True},
+        "T3": {"title": "Probe: does the export run", "complete": True, "kind": "probe", "probeDone": True},
+        "T4": {"title": "Export naming", "complete": True, "needs": "Which name should the export use?",
+               "lastDecision": {"kind": "ask-user", "at": asked_at}},
+        "T5": {"title": "Parser fix", "engine": "codex", "cloud": True, "cloudProvider": "codex", "codex_sid": sid,
+               "cloudSid": sid, "cloudPaused": "mT5", "needs": question},
+    }
+    messages = []
+    for tid, thread in threads.items():
+        # cwd: anything run for it works in the test's own folder, never in the checkout
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path), options=[])
+        thread.setdefault("needs", "")
+        if tid == "T5":       # the run that asked: it ended on the cloud task's question
+            messages.append({"id": "mT5", "thread": "T5", "state": "failed", "cloudInput": True, "principal": "user",
+                             "at": ran, "answeredAt": ran, "text": "fix the parser", "answer": question})
+        else:
+            # its closing lines say the goal is reached: the board keeps the thread finished
+            said = f"{thread['title']}: done.\nDONE: {thread['title']}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+            messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
+                             "text": "carry on", "answer": said, "summary": said})
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    OUT.mkdir(parents=True, exist_ok=True)
+    # an installed Codex cloud client stands ready (a stand-in), so the answer's run starts and comes back
+    client = codex_cloud_client(tmp_path, sid)
+    with server(tmp_path, overrides={"BOARD_CODEX_CLOUD": client}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        hdr = {"Origin": url, "Content-Type": "application/json"}
+        listed = page.request.get("/api/state").json()["threads"]
+        assert {tid: listed[tid]["tab"] for tid in threads} == dict.fromkeys(threads, "need"), listed
+        # the server marks what its bulk accept closes; the page counts exactly those
+        assert {tid for tid in threads if listed[tid].get("acceptable")} == {"T1", "T2"}, listed
+        # the board's start gives a thread whose last run broke off "continue" / "where did you stop?": never the
+        # cloud task's question, which takes only the user's written answer
+        assert listed["T5"]["options"] == [], listed["T5"]
+        accept = page.locator("#accept-done")
+        expect(accept).to_have_text("accept (2)")
+        # the cloud task's question: no "continue" on its row, and the server refuses one
+        row5 = page.locator('#rows [data-t="T5"]')
+        expect(row5).to_contain_text("waits for your written answer")
+        expect(row5.locator("[data-act-cont]")).to_have_count(0)
+        expect(row5.locator("[data-act-opt]")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        # the whole page: on a phone the rows and the toolbar sit below the chat
+        page.screenshot(path=OUT / f"accept-count-rows-{width}.png", full_page=True)
+        refused = page.request.post("/api/continue", data=json.dumps({"thread": "T5"}), headers=hdr)
+        assert refused.status == 409 and "written answer" in refused.json()["error"], refused.text()
+        # nor in its chat: the question, asking for the written answer, and a play key that is off
+        page.goto("/#T5")
+        asked = page.locator('#conv [data-tid="T5"][data-mid="mT5"]')
+        expect(asked).to_contain_text("asks you")
+        expect(asked).to_contain_text("Which file should the parser fix touch?")
+        expect(page.locator("#conv")).not_to_contain_text("pick continue below")
+        expect(page.locator("#runkey")).to_be_disabled()
+        page.screenshot(path=OUT / f"cloud-question-chat-{width}.png")
+        # nor on its card: only the chat, where the answer is written
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        cards.goto("/#T5")
+        expect(cards.locator('.scr-scroll[data-tid="T5"]')).to_be_visible()
+        assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"]
+        cards.screenshot(path=OUT / f"cloud-question-card-{width}.png")
+        cards.close()
+
+        # the click sends the version each row showed: T2 changed since (an older version on the way), so the server
+        # closes T1 alone and the page names T2 as left alone
+        def older_t2(route):
+            body = json.loads(route.request.post_data)
+            body["threads"]["T2"] = "an older version"
+            route.continue_(post_data=json.dumps(body))
+        page.route("**/api/accept-done", older_t2)
+        with page.expect_response("**/api/accept-done") as first:
+            accept.click()
+        assert first.value.json()["closed"] == ["T1"], first.value.text()
+        expect(page.locator("body")).to_contain_text("Left alone: T2")
+        page.screenshot(path=OUT / f"accept-count-left-alone-{width}.png", full_page=True)
+        page.unroute("**/api/accept-done")
+        expect(accept).to_have_text("accept (1)")
+        with page.expect_response("**/api/accept-done") as second:
+            accept.click()
+        assert second.value.json()["closed"] == ["T2"], second.value.text()
+        expect(accept).to_have_text("accept")
+        after = page.request.get("/api/state").json()["threads"]
+        # T1 and T2 are done; the probe, the open question and the cloud task's question are left as they were
+        assert {tid: after[tid]["status"] for tid in threads} == {"T1": "done", "T2": "done", "T3": "need",
+                                                                    "T4": "need", "T5": "need"}, after
+
+        # the user's written answer, typed in the chat: filed as the user's own, it ends the pause, once
+        page.goto("/#T5")
+        expect(asked).to_be_visible()
+        page.locator("#msg").fill("Only src/parser.py")
+        with page.expect_response("**/api/send") as sent:
+            page.locator("#msg").press("Enter")
+        assert sent.value.status == 200, sent.value.text()
+        filed = sent.value.json()["message"]
+        assert (filed["principal"], filed["text"]) == ("user", "Only src/parser.py"), filed
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            now = page.request.get("/api/state").json()
+            mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == "Only src/parser.py"]
+            if "cloudPaused" not in now["threads"]["T5"] and mine and mine[0]["state"] == "answered":
+                break
+            time.sleep(0.2)
+        assert "cloudPaused" not in now["threads"]["T5"], now["threads"]["T5"]
+        assert len(mine) == 1 and mine[0]["state"] != "queued", mine
+        assert mine[0]["state"] == "answered" and mine[0].get("cloudAnswer") == "mT5", mine   # its run went and came back
+        # its chat after the answer (the panel moved on when T5 left "needs you": open it again): the answer under the
+        # user's name, and the question no longer waits for it
+        page.goto("/")
+        page.goto("/#T5")
+        answer = page.locator("#conv .message").filter(has_text="Only src/parser.py")
+        expect(answer.first).to_be_visible()
+        expect(answer.first.locator(".who")).to_contain_text("you")
+        expect(page.locator("#conv")).not_to_contain_text("write your answer below")
+        page.screenshot(path=OUT / f"cloud-question-answered-{width}.png", full_page=True)
+        browser.close()
+
+
+@pytest.mark.parametrize("launcher", ["installed", "missing"])
+@pytest.mark.parametrize("width", [1440, 390])
+def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width, launcher):
+    # The orchestrator holds T5, whose cloud task asked which file, and T6, which asked nothing. T6 alone gets the
+    # hold's "continue here" and the Paused tab's "resume (1)". T5's row, card and chat say its cloud task waits for
+    # the user's written answer and offer no button for it, the server refuses the hold's button and leaves T5 out of
+    # a resume, and the answer typed in its chat lifts the hold and ends the pause, past the board's words an older
+    # click left queued and the user's own words from before the question, which wait behind it. Neither gets a
+    # "send now" while the question waits, and nothing says the question was answered. Where its run can't start (no
+    # Codex cloud client), the question waits for a written answer again, and a later answer is taken as the first was.
+    at, ran = "2026-12-27T09:00:00Z", "2026-11-30T09:00:00Z"
+    sid = "019f0000-0000-7000-8000-000000000001"
+    question = f"Cloud task {sid} paused. Question: Which file should the parser fix touch?"
+    release = "The hold is lifted: continue where you stopped."
+    threads = {
+        "T5": {"title": "Parser fix", "engine": "codex", "cloud": True, "cloudProvider": "codex", "codex_sid": sid,
+               "cloudSid": sid, "cloudPaused": "mT5"},
+        "T6": {"title": "Export report"},
+    }
+    for tid, thread in threads.items():
+        # cwd: anything run for it works in the test's own folder, never in the checkout
+        thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path), needs="",
+                      hold={"why": "parked for the judge", "by": "orchestrator", "at": at, "stop": False},
+                      options=[{"label": "continue here", "text": release, "rec": False}])
+    messages = [
+        {"id": "mT5", "thread": "T5", "state": "failed", "cloudInput": True, "principal": "user", "at": ran,
+         "answeredAt": ran, "text": "fix the parser", "answer": question},
+        # the board's words an older "continue here" left waiting behind the question
+        {"id": "qT5", "thread": "T5", "state": "queued", "principal": "board", "via": "button", "at": ran,
+         "text": release},
+        # the user's own words, queued while its cloud turn ran, before it asked: the board marks them so as it starts
+        {"id": "eT5", "thread": "T5", "state": "queued", "principal": "user", "at": "2026-11-30T08:59:00Z",
+         "text": "also bump the version"},
+        {"id": "mT6", "thread": "T6", "state": "answered", "at": ran, "answeredAt": ran, "text": "carry on",
+         "answer": "Export report: half done.\nDONE: the export\nLEFT: the import\nNEEDS YOU: nothing\nGOAL REACHED: no"},
+    ]
+    state = {"threads": threads, "messages": messages, "permissions": [], "orchRounds": {"on": False}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    labels_of = ("bs => bs.map(b => { const c = b.cloneNode(true); "
+                 "c.querySelectorAll('.kbd-hint').forEach(k => k.remove()); return c.textContent.trim(); })")
+    OUT.mkdir(parents=True, exist_ok=True)
+    # the answer's run: a Codex cloud client stands ready (a stand-in), or there is none and the run can't start
+    client = codex_cloud_client(tmp_path, sid) if launcher == "installed" else str(tmp_path / "no-codex-client")
+    with server(tmp_path, overrides={"BOARD_CODEX_CLOUD": client}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/")
+        hdr = {"Origin": url, "Content-Type": "application/json"}
+        listed = page.request.get("/api/state").json()["threads"]
+        assert {tid: listed[tid]["tab"] for tid in threads} == {"T5": "paused", "T6": "paused"}, listed
+        page.locator('.toolbar .tab[data-f="paused"]').click()
+        resume = page.locator("#accept-done")
+        expect(resume).to_have_text("resume (1)")
+        row5, row6 = page.locator('#rows [data-t="T5"]'), page.locator('#rows [data-t="T6"]')
+        expect(row5).to_contain_text("its cloud task waits for your written answer: write it to go on")
+        expect(row5.locator("[data-act-opt]")).to_have_count(0)
+        expect(row5.locator("[data-act-cont]")).to_have_count(0)
+        expect(row6).to_contain_text("nothing needed from you")
+        expect(row6.locator("[data-act-opt]", has_text="continue here")).to_have_count(1)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.screenshot(path=OUT / f"held-cloud-question-rows-{width}.png", full_page=True)
+        # the server: the hold's button for T5 is refused, and a resume that names T5 leaves it as it is
+        refused = page.request.post("/api/send", data=json.dumps({"thread": "T5", "text": release, "by": "you",
+                                                                  "via": "button"}), headers=hdr)
+        assert refused.status == 409 and "written answer" in refused.json()["error"], refused.text()
+        skipped = page.request.post("/api/resume-held", data=json.dumps({"tab": "paused", "threads": ["T5"]}),
+                                    headers=hdr)
+        assert skipped.json()["resumed"] == [] and "written answer" in skipped.json()["skipped"]["T5"], skipped.text()
+        for mid in ("qT5", "eT5"):          # "send now" on what waits behind the question: refused, the hold stays
+            sent_now = page.request.post("/api/send-now", data=json.dumps({"id": mid}), headers=hdr)
+            assert sent_now.status == 409 and "written answer" in sent_now.json()["error"], sent_now.text()
+        # the page's "resume (1)" resumes T6 alone
+        with page.expect_response("**/api/resume-held") as resp:
+            resume.click()
+        assert resp.value.status == 200 and resp.value.json()["resumed"] == ["T6"], resp.value.text()
+        expect(page.locator("body")).to_contain_text("Resumed T6")
+        page.screenshot(path=OUT / f"held-cloud-question-resumed-{width}.png", full_page=True)
+        t5 = page.request.get("/api/state").json()["threads"]["T5"]
+        assert t5.get("hold") and t5.get("cloudPaused") == "mT5", t5
+        # its card: only the chat, and a line that says what goes on
+        cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        cards.add_init_script("localStorage.setItem('board.view', 'screens')")
+        cards.goto("/#T5")
+        expect(cards.locator('.scr-scroll[data-tid="T5"]')).to_be_visible()
+        expect(cards.locator("body")).to_contain_text("only your written answer goes on")
+        assert cards.locator("#scr-actions .scr-b").evaluate_all(labels_of) == ["open the chat"]
+        cards.screenshot(path=OUT / f"held-cloud-question-card-{width}.png")
+        cards.close()
+        # its chat: the question, no quick button, and a play key that is off
+        page.goto("/#T5")
+        expect(page.locator('#conv [data-tid="T5"][data-mid="mT5"]')).to_contain_text("asks you")
+        expect(page.locator("#conv .quick")).to_have_count(0)
+        # nothing queued behind the question answers it, and what waits there gets no "send now"
+        expect(page.locator("#conv .q-gone")).to_have_count(0)
+        expect(page.locator("#conv [data-qnow]")).to_have_count(0)
+        expect(page.locator('#conv [data-qedit="eT5"]')).to_have_count(1)
+        expect(page.locator("#runkey")).to_be_disabled()
+        page.screenshot(path=OUT / f"held-cloud-question-chat-{width}.png")
+        def answer_with(text):
+            # the user's written answer, typed in its chat: filed as the user's own, then it goes on as the answer
+            page.locator("#msg").fill(text)
+            with page.expect_response("**/api/send") as sent:
+                page.locator("#msg").press("Enter")
+            assert sent.value.status == 200, sent.value.text()
+            filed = sent.value.json()["message"]
+            assert (filed["principal"], filed["text"]) == ("user", text), filed
+            deadline, behind = time.monotonic() + 30, None
+            while time.monotonic() < deadline:
+                now = page.request.get("/api/state").json()
+                mine = [m for m in now["messages"] if m["thread"] == "T5" and m.get("text") == text]
+                if mine and mine[0]["state"] != "queued" and behind is None:
+                    # the moment it left the queue, first: what waited from before the question was still there
+                    behind = {m["id"]: m["state"] for m in now["messages"] if m["id"] in ("qT5", "eT5")}
+                if mine and mine[0]["state"] in ("answered", "failed"):
+                    break
+                time.sleep(0.2)
+            assert behind == {"qT5": "queued", "eT5": "queued"}, behind
+            assert len(mine) == 1, mine
+            return now["threads"]["T5"], mine[0]
+
+        t5, mine = answer_with("Only src/parser.py")
+        assert not t5.get("hold"), t5                       # the user's own words lift the hold
+        if launcher == "installed":
+            # its run went and came back: the pause is over, and it went first, as the answer to the question
+            assert mine["state"] == "answered" and "cloudPaused" not in t5, (t5, mine)
+            assert mine.get("cloudAnswer") == "mT5", mine
+        else:
+            # no client to run it: the answer never reached the cloud task, so its question waits for a written answer
+            # again, and what was written before it still waits behind that answer
+            assert mine["state"] == "failed" and mine["answer"].startswith("the run couldn't start"), mine
+            assert t5.get("cloudPaused") == "mT5" and "cloudAnswer" not in mine, (t5, mine)
+            page.goto("/")
+            page.goto("/#T5")
+            expect(page.locator("#conv")).to_contain_text("write your answer below: only that goes on.")
+            expect(page.locator("#conv [data-qnow]")).to_have_count(0)
+            # and the note under the answer that couldn't start points to the written answer, not to a continue
+            expect(page.locator("#conv")).to_contain_text("its cloud task still waits for your written answer: write it below.")
+            expect(page.locator("#conv")).not_to_contain_text("pick continue below")
+            page.screenshot(path=OUT / f"held-cloud-question-not-started-{width}.png", full_page=True)
+            # a later written answer is taken as the answer again, past what waited, and fails here as the first did
+            t5, again = answer_with("Only src/parser.py, please")
+            assert again["state"] == "failed" and t5.get("cloudPaused") == "mT5", (t5, again)
+        page.goto("/")
+        page.goto("/#T5")
+        answer = page.locator("#conv .message").filter(has_text="Only src/parser.py")
+        expect(answer.first).to_be_visible()
+        expect(answer.first.locator(".who")).to_contain_text("you")
+        page.screenshot(path=OUT / (f"held-cloud-question-answered-{width}.png" if launcher == "installed"
+                                    else f"held-cloud-question-answered-again-{width}.png"), full_page=True)
         browser.close()
 
 

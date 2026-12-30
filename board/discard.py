@@ -179,7 +179,7 @@ def close(tids: list[str], quote: str, why: str = "") -> tuple[int, dict[str, An
                 if m.get("thread") == k and m.get("state") in ("queued", "pending", "held"):
                     m["state"] = "deleted"           # dropped with the thread: nothing of it runs any more
             from . import cycle
-            cycle.close(k, t, "discard", False)
+            cycle.close(k, t, "discard", False, rejected=True)
             t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
             t["options"], t["needs"] = [], ""
             t.pop("parked", None)

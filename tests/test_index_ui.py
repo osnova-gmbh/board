@@ -59,11 +59,11 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
+    const("TAB_NOTE"), const("snoozed"), const("onHold"), const("waitFixed"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("dt"), const("whenSuffix"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
-    const("inl"), const("junkOpt"), const("closeOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("cloudBlocked"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
-    const("orchAsked"), const("canRedecide"), const("againBtn"),
+    const("inl"), const("junkOpt"), const("closeOpt"), const("cloudAsks"), const("recoverOpt"), const("dropOpt"), const("liveParts"), const("sumWait"), const("summarizing"), const("cloudBlocked"), const("busy"), const("waitStart"), const("waitsQuietly"), const("tabOf"),
+    const("againBtn"), const("redecidable"),
     const("openWhy"), const("decKey"), const("decWords"), const("shortWhy"), func("decLine"),
     func("waitingPerms"), const("permWhy"), const("checking"),
     const("fileName"), func("describe"), const("permBy"), const("boardSent"), const("newsFrom"), const("answerBy"), const("permOwner"), const("byLines"),
@@ -171,8 +171,13 @@ class WorkingTab(unittest.TestCase):
         note = "the orchestrator is deciding this…"
         self.assertEqual(self.tab({"id": "T14", "status": "need", "needs": note}), "working")
         self.assertTrue(run(f"console.log(JSON.stringify(deciding({json.dumps({'id': 'T14', 'needs': note})})));"))
-        self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
-                             "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
+        # the page's half only, on threads as the server sends them: "decide again" goes by the server's mark, and a
+        # thread being decided comes unmarked. That the server leaves it unmarked (T29) while it marks a row that
+        # only says so (T8) is checked in tests/test_decide_again_marks.py
+        waits = {"id": "T14", "status": "need", "needs": "", "parked": {"note": "waits for the supplier"}}
+        self.assertEqual(run(f"const w={json.dumps(waits)}; console.log(JSON.stringify([redecidable({{...w, redecidable:true}}),"
+                             " redecidable({...w, deciding:true}), redecidable({...w, redecidable:true, id:'ORCH'})]));"),
+                         [True, False, False])
 
     def test_an_item_handed_to_the_orchestrator_is_waiting(self):
         ho = {"item": "check for Docker containers labelled for this work", "why": "no Docker in this session"}
@@ -715,40 +720,39 @@ class BoardSentMessages(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class DecideAgain(unittest.TestCase):
-    """ "decide again" is offered where a thread rests on the orchestrator's own call: a waiting thread, and a thread
-    that is with the user because the orchestrator's latest decision was to ask them."""
+    """ "decide again" is offered exactly where the server decides a thread again (decisions.waiting_threads): the
+    page data marks such a thread (redecidable), and the row and the open chat follow that mark alone, nothing
+    narrower and nothing wider. Which threads the server marks (a question the orchestrator put to the user stays
+    theirs until they answer it, so it is never marked, snoozed or not), drawn by this page's own row and chat code,
+    is in tests/test_decide_again_marks.py."""
 
     WAITS: ClassVar[dict[str, Any]] = {"id": "T12", "status": "need", "parked": {"note": "waits for the supplier"}}
     ASKED: ClassVar[dict[str, Any]] = {"id": "T12", "status": "need", "needs": "Which design?",
                                        "lastDecision": {"kind": "ask-user", "at": "2026-12-04T10:00:00Z"}}
 
     def can(self, thread, messages=()):
-        return run(f"S.messages={json.dumps(list(messages))}; console.log(JSON.stringify(canRedecide({json.dumps(thread)})));")
+        return run(f"S.messages={json.dumps(list(messages))}; console.log(JSON.stringify(redecidable({json.dumps(thread)})));")
 
     def msg(self, at, **more):
         return dict({"thread": "T12", "state": "answered", "at": at, "answer": "x", "summary": "s"}, **more)
 
-    def test_a_waiting_thread_can_be_decided_again(self):
-        self.assertTrue(self.can(self.WAITS))
+    def test_a_thread_the_server_marks_can_be_decided_again(self):
+        self.assertTrue(self.can(dict(self.WAITS, redecidable=True)))
+        self.assertFalse(self.can(self.WAITS))
 
-    def test_a_thread_the_orchestrator_passed_to_the_user_can_be_decided_again(self):
-        self.assertTrue(self.can(self.ASKED))
-        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T09:00:00Z")]))                      # the answer it decided on
-        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z", state="deleted")]))
-        self.assertTrue(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z", thread="T9")]))         # another thread's
+    def test_the_page_keeps_no_rule_of_its_own(self):
+        # the server's mark decides, whatever else the thread shows: one the server takes is offered where a reading
+        # of the page's own would hide it (a question of its own, a row that is not parked, a note that it is being
+        # decided while nothing decides it), and one it leaves unmarked is not offered, parked or not
+        ran = [self.msg("2026-12-04T09:00:00Z")]
+        for thread in (self.WAITS, self.ASKED, dict(self.ASKED, snoozeUntil="2099-01-01T00:00:00Z"),
+                       dict(self.WAITS, needs="Which design?"), {"id": "T12", "status": "need", "needs": ""},
+                       dict(self.WAITS, needs="the orchestrator is deciding this…")):
+            self.assertTrue(self.can(dict(thread, redecidable=True), ran), thread)
+            self.assertFalse(self.can(thread, ran), thread)
 
-    def test_not_once_the_thread_moved_on_or_when_the_question_is_its_own(self):
-        self.assertFalse(self.can(self.ASKED, [self.msg("2026-12-04T11:00:00Z")]))                     # a newer message
-        self.assertFalse(self.can({"id": "T12", "status": "need", "needs": "Which design?"}))          # no decision at all
-        self.assertFalse(self.can(dict(self.ASKED, lastDecision={"kind": "continue", "at": "2026-12-04T10:00:00Z"})))
-        self.assertFalse(self.can(dict(self.ASKED, needs="nothing")))
-        self.assertFalse(self.can(dict(self.ASKED, complete=True)))
-        self.assertFalse(self.can(dict(self.ASKED, status="done")))
-
-    def test_not_while_it_works_and_never_for_the_orchestrator(self):
-        self.assertFalse(self.can(dict(self.WAITS, run="running")))
-        self.assertFalse(self.can(dict(self.WAITS, deciding=True)))
-        self.assertFalse(self.can(dict(self.WAITS, id="ORCH")))
+    def test_never_for_the_orchestrator(self):
+        self.assertFalse(self.can(dict(self.WAITS, id="ORCH", redecidable=True)))
         self.assertFalse(self.can(None))
 
     def test_the_button_is_quiet_and_says_what_it_does(self):
@@ -758,10 +762,93 @@ class DecideAgain(unittest.TestCase):
         self.assertIn('data-redecide="T&quot;1"', run("""console.log(JSON.stringify(againBtn('T"1')));"""))
         self.assertRegex(CSS, r"\.again\{")
 
+    def test_not_on_a_row_whose_wait_the_board_never_skips(self):
+        # parked in the merge queue, on its review or on Windows verification, as the server sends such a thread:
+        # unmarked (that the server refuses it and leaves it unmarked, T31, T32 and T34, is checked in
+        # tests/test_decide_again_marks.py). Its row offers nothing but the wait's words, so this page test can fail
+        # for the row's own drawing, not for the server's mark
+        for wait, says in (({"trunkQueue": {"state": "queued"}}, "in the merge queue"),
+                           ({"waitingReview": "T9"}, "waiting for its review"),
+                           ({"waitingWinVerify": {"branch": "f"}}, "waiting for Windows verification")):
+            t = dict(self.WAITS, id="T1", driver="board", run="idle", tab="waiting", **wait)
+            # the whole page's own functions, on the thread as the server sends it
+            got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[]; S.permissions=[]; const r=rowActs(t);"
+                           "console.log(JSON.stringify([redecidable(t), r.acts, r.again]));")
+            self.assertEqual(got, [False, f'<span class="number">{says}</span>', ""], wait)
+
+    def test_nor_in_the_open_thread_while_the_board_holds_it(self):
+        # the open chat follows the row, on the thread as the server sends it: on its review, Windows verification, a
+        # probe or the merge queue it comes unmarked (that the server leaves it so, T31 to T34, is checked in
+        # tests/test_decide_again_marks.py), and the chat offers neither the thread's buttons, which it hides for
+        # the wait itself, nor "decide again"; the same parked thread without such a wait, marked as the server marks
+        # it, keeps both
+        parked = {"needs": "", "parked": {"note": "waits for the supplier"},
+                  "options": [{"label": "Ship it", "text": "Ship it now"}]}
+        answer = {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-12-27T09:00:00Z",
+                  "answer": "Built it.", "summary": "Built it."}
+        for wait in ({}, {"trunkQueue": {"state": "queued"}}, {"waitingReview": "T9"},
+                     {"waitingWinVerify": {"branch": "f"}}, {"waitingProbe": "T8"}):
+            t = dict(parked, id="T1", status="need", driver="board", run="idle", **wait,
+                     **({} if wait else {"redecidable": True}))
+            got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[{json.dumps(answer)}]; S.permissions=[];"
+                           "renderPanel(); const tab=tabOf(t), r=rowActs(t,[],tab), chat=$('conv').innerHTML;"
+                           "console.log(JSON.stringify([tab, redecidable(t), r.acts.includes('data-act-opt'), r.again!=='',"
+                           " chat.includes('data-i=\"0\"'), chat.includes('data-redecide')]));")
+            want = ["waiting", False, False, False, False, False] if wait else ["need", True, True, True, True, True]
+            self.assertEqual(got, want, wait)
+
+    def test_the_row_and_the_open_thread_follow_the_servers_mark(self):
+        # one rule for both: marked, the row and the open chat offer "decide again" after the thread's own buttons;
+        # unmarked, neither does, whatever the thread shows: parked (snoozed or not), a question the orchestrator put
+        # to the user (snoozed or not), a question of its own, a lost decision, on hold (snoozed), its review's
+        # verdict last. Every one keeps its own buttons, on the row and in the chat. Which of them the server marks,
+        # with every case this test once held, is in tests/test_decide_again_marks.py
+        opts = {"options": [{"label": "Ship it", "text": "Ship it now"}]}
+        parked = dict(opts, needs="", parked={"note": "waits for the supplier"})
+        asked = dict(opts, needs="Ship it?", lastDecision={"kind": "ask-user", "at": "2026-12-27T10:00:00Z"})
+        later, hold = {"snoozeUntil": "2099-01-01T00:00:00Z"}, {"hold": {"by": "user", "why": "later"}}
+        answer = {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-12-27T09:00:00Z",
+                  "answer": "Built it.", "summary": "Built it."}
+        verdict = dict(answer, id="m2", at="2026-12-27T09:30:00Z", answer="quality: nothing to fix.",
+                       summary="quality: nothing to fix.", review="quality", reviewThread="T9")
+        cases = (("parked", parked, [answer]), ("parked, snoozed", dict(parked, **later), [answer]),
+                 ("asked", asked, [answer]), ("asked, snoozed", dict(asked, **later), [answer]),
+                 ("a question of its own", dict(opts, needs="Which colour?"), [answer]),
+                 ("its decision lost", dict(opts, needs=""), [answer]),
+                 ("on hold, snoozed", dict(parked, **hold, **later), [answer]),
+                 ("a review's verdict last", parked, [answer, verdict]))
+        for name, fields, messages in cases:
+            for marked in (True, False):
+                t = dict({"id": "T1", "status": "need", "driver": "board", "run": "idle"}, **fields,
+                         **({"redecidable": True} if marked else {}))
+                got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages={json.dumps(messages)}; S.permissions=[];"
+                               "renderPanel(); const r=rowActs(t,waitingPerms(t.id),tabOf(t)), chat=$('conv').innerHTML;"
+                               "console.log(JSON.stringify([r.again.includes('data-redecide'), chat.includes('data-redecide'),"
+                               " r.acts.includes('data-act-opt'), chat.includes('data-i=\"0\"')]));")
+                self.assertEqual(got, [marked, marked, True, True], (name, marked))
+
+    def test_a_message_the_board_accepts_takes_it_away_at_once(self):
+        # the server never decides a thread again whose latest message is not answered yet: once the board accepts a
+        # message (its reply carries only part of the thread), the row and the open chat drop "decide again" at once,
+        # before the thread's next update arrives. A reply for a message the page already had changes nothing
+        t = {"id": "T1", "status": "need", "driver": "board", "run": "idle", "needs": "", "redecidable": True,
+             "parked": {"note": "waits for the supplier"}, "options": [{"label": "Ship it", "text": "Ship it now"}]}
+        answer = {"id": "m1", "thread": "T1", "state": "answered", "at": "2026-12-27T09:00:00Z",
+                  "answer": "Built it.", "summary": "Built it."}
+        sent = {"id": "m2", "thread": "T1", "state": "queued", "text": "Ship it now", "at": "2026-12-27T10:00:00Z"}
+        shown = ("renderPanel(); out.push([rowActs(t,[],tabOf(t)).again.includes('data-redecide'),"
+                 " $('conv').innerHTML.includes('data-redecide'), 'redecidable' in t]);")
+        got = page_run(f"Object.assign(t,{json.dumps(t)}); S.messages=[{json.dumps(answer)}]; S.permissions=[]; const out=[];"
+                       + shown
+                       + f"applySent('T1',{{message:{json.dumps(answer)},thread:{{id:'T1',status:'need'}}}});" + shown
+                       + f"applySent('T1',{{message:{json.dumps(sent)},thread:{{id:'T1',status:'need',needs:''}}}});"
+                       + shown + "console.log(JSON.stringify(out));")
+        self.assertEqual(got, [[True, True, True], [True, True, True], [False, False, False]])
+
     def test_it_is_on_the_waiting_row_and_in_the_open_thread(self):
-        self.assertIn('const again = parked(t)&&canRedecide(t)&&!perms.length&&!t.waitingProbe ? againBtn(t.id) : "";', PAGE)
+        self.assertIn('return {acts,again:redecidable(t)?againBtn(t.id):""}; }', PAGE)
         self.assertIn('<td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>', PAGE)
-        self.assertIn('+(canRedecide(t)?againBtn(t.id):"");', PAGE)
+        self.assertIn('+(redecidable(t)?againBtn(t.id):"");', PAGE)
 
     def test_it_asks_for_this_thread_only_and_names_an_older_server(self):
         self.assertIn('post("/api/redecide",{threads:[id]})', PAGE)
@@ -1429,6 +1516,16 @@ class Screens(unittest.TestCase):
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
         self.assertEqual(got, [False, False, True, False])
+
+    def test_a_waiting_card_offers_nothing_that_skips_a_wait_the_board_never_skips(self):
+        # its review, Windows verification or the merge queue: no question's button, no "continue" and no "run it
+        # here" for a message from another board; only the chat
+        got = self.ask(self.state() +
+            "const waits=[{waitingReview:'T9'},{waitingWinVerify:{branch:'f'}},{trunkQueue:{state:'queued'}}];"
+            "waits.forEach((w,i)=>{S.threads['W'+i]={id:'W'+i,title:'waits',status:'need',run:'idle',driver:'board',"
+            "updated:'2026-01-02T20:00:00Z',needs:'pick one',federationHeld:true,options:[{label:'go',text:'go on',rec:true}],...w};});"
+            "console.log(JSON.stringify(waits.map((w,i)=>[tabOf(S.threads['W'+i]),scrOf(S.threads['W'+i]).acts.map(a=>a.label)])));")
+        self.assertEqual(got, [["waiting", ["open the chat"]]] * 3)
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: complete, continue brake, and non-done hold each surface an open card in Needs You

@@ -18,10 +18,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs",
+    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production",
-    "engines": "agents steer",
-    "orchestration": "branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol",
+    "engines": "agents steer session_attach",
+    "orchestration": "branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol",
     "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
@@ -105,6 +105,17 @@ class Layers(unittest.TestCase):
                 if imp in LAYER_OF:
                     self.assertLessEqual(RANK[LAYER_OF[imp]], RANK["engines"], f"{p.name} imports {imp}")
 
+    def test_pure_engine_modules_import_nothing_outside_engines(self):
+        for name in PURE_ENGINE_MODULES:
+            path = BOARD / "engines" / f"{name}.py"
+            self.assertTrue(path.is_file(), f"missing pure engine module {name}.py")
+            self.assertEqual(any_board_imports_in_package(path), set(),
+                             f"board/engines/{name}.py must stay pure and import nothing from board outside board/engines/")
+
+
+PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
+                       "text", "usage", "wording")
+
 
 def module_imports_in_package(path: pathlib.Path) -> set[str]:
     """The board modules a driver imports at module level (from .. import x, from ..x import y)."""
@@ -115,6 +126,26 @@ def module_imports_in_package(path: pathlib.Path) -> set[str]:
                 out.update(a.name for a in node.names)
             else:
                 out.add(node.module.split(".")[0])
+    return out
+
+
+def any_board_imports_in_package(path: pathlib.Path) -> set[str]:
+    """Every import of a board module outside board/engines/ anywhere in a file (module level or inside functions)."""
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom):
+            if node.level >= 2:
+                if node.module is None:
+                    out.update(a.name for a in node.names)
+                else:
+                    out.add(node.module.split(".")[0])
+            elif node.level == 0 and node.module and (node.module == "board" or node.module.startswith("board.")):
+                if not node.module.startswith("board.engines"):
+                    out.add(node.module)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.name == "board" or alias.name.startswith("board.")) and not alias.name.startswith("board.engines"):
+                    out.add(alias.name)
     return out
 
 

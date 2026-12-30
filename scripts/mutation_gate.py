@@ -29,13 +29,15 @@ class Mutation(NamedTuple):
 
 
 MUTATIONS = [
-    Mutation("M01 stale needs", JS, 't.status==="done"||nothing(t.needs)', 'nothing(t.needs)', ROW),
-    Mutation("M02 stale complete", JS, 't.status!=="done"&&t.complete?', 't.complete?', ROW),
+    Mutation("M01 stale needs", JS, '(tab!=="need"&&!(tab==="waiting"&&snoozed(t)&&!t.complete))||nothing(t.needs)',
+             'nothing(t.needs)', ROW),
+    Mutation("M02 stale complete", JS, 'tab==="need"&&t.complete&&!perms.length?"complete · accept"',
+             't.complete&&!perms.length?"complete · accept"', ROW),
     Mutation("M03 rising cost", JS, '"tokens per thread",false', '"tokens per thread",true',
              "index_ui.py::Dashboard::test_rising_turns_and_tokens_are_bad"),
     Mutation("M04 review title", JS, 'if(pt) return `${raw} — ${pt}`;', 'if(false) return `${raw} — ${pt}`;',
              "index_ui.py::WorkingTab::test_review_title_includes_parent"),
-    Mutation("M05 closed panel", JS, 't.complete && !isOrch(t) && t.status!=="done"', 't.complete && !isOrch(t)',
+    Mutation("M05 closed panel", JS, 't.complete && !isOrch(t) && tabOf(t)==="need"', 't.complete && !isOrch(t)',
              "board_menu.py::NotDoneYet::test_page_offers_no_accept_on_a_closed_thread"),
     Mutation("M09 leaked fields", "board/payload.py", " if k not in THREAD_INTERNAL", "", PAGE),
     Mutation("M10 stale timestamp", "board/payload.py", 'nt["updated"] = done_last', 'pass', PAGE),

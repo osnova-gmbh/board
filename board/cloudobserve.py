@@ -8,13 +8,21 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, store, summaries, textrules, winverify
+from . import cloud, cloudmerge, cloudturns, config, delivery, engines, store, summaries, textrules, winverify
 from .engines import codex_cloud
 
 _busy = threading.Lock()
 _next = 0.0
 _cursor = 0
 _REF_LINE_RE = re.compile(r"\((?:order|decision|message)\s+([a-z2-7]{8})\b[^)]*\)", re.I)
+_WAIT_PREFIXES = ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION)
+
+
+def _waiting(tid, record, reason):
+    """Explain an observation limit without changing admission or exposing remote content."""
+    store.log_decision_once({"thread": tid, "decision": "cloud-observation-wait",
+                             "run": record.get("run"), "reason": reason},
+                            f"{record.get('run')}:{reason}", quiet_s=300)
 
 
 def _user_text(items):
@@ -61,13 +69,15 @@ def _fuzzy_prompt_match(record, items):
 
 def read(exe, cwd, *args):
     env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "CODEX_API_KEY")}
-    result = subprocess.run([exe, "--board-observe", *args], cwd=cwd, stdin=subprocess.DEVNULL,
+    # History belongs to the remote session, even when its local worktree is gone.
+    observe_cwd = cwd if cwd and os.path.isdir(cwd) else config.HERE
+    result = subprocess.run([exe, "--board-observe", *args], cwd=observe_cwd, stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=30, encoding="utf-8", env=env)
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def match(record, data):
-    if not record.get("session") or data.get("session") != record["session"]:
+def match(record, data, *, exact_only=False, distinguish_empty=False):
+    if not isinstance(data, dict) or not record.get("session") or data.get("session") != record["session"]:
         return None
     fuzzy_matches = []
     prev_answers = {str(x).strip() for x in (record.get("prev_answers") or ()) if str(x).strip()}
@@ -90,8 +100,12 @@ def match(record, data):
             answers = [i["text"] for i in items if i.get("type") == "agentMessage" and i.get("phase") == "final_answer"]
             if len(answers) == 1 and isinstance(answers[0], str) and answers[0].strip():
                 return answers[0]
+            if distinguish_empty and all(isinstance(a, str) and not a.strip() for a in answers):
+                return ""
             return None
-        if not record.get("turn") and _fuzzy_prompt_match(record, items):
+        if record.get("client_message") and any(i.get("type") == "userMessage" and i.get("clientId") for i in items):
+            continue
+        if not exact_only and not record.get("turn") and _fuzzy_prompt_match(record, items):
             if turn["status"] != "completed" or turn.get("error"):
                 continue
             answers = [i["text"] for i in items if i.get("type") == "agentMessage" and i.get("phase") == "final_answer"]
@@ -137,44 +151,42 @@ def pre_receipt_turn(record: dict[str, Any], data: Any) -> tuple[str, str | None
 def observe(tid, exe):
     with store.lock:
         info = cloudturns.request_info(tid)
+        if info.get("retryable"):
+            raise OSError("database is locked")
         if not info.get("can_abandon") or info.get("damaged"):
             return
         t = store.state["threads"][tid]
         has_guard = cloudturns.has_guard(tid)
-        if t.get("hold") or tid in store.procs or t.get("run") == "running" or (not has_guard and t.get("runId") != info["run"]):
+        held = bool(t.get("hold"))
+        if tid in store.procs or t.get("run") == "running":
+            return
+        if (held or not has_guard) and t.get("runId") != info["run"]:
             return
         record = cloudturns.get_guard(tid) if has_guard else cloudturns.legacy_receipt(tid, t)
         if not record or not record.get("message"):
             return
+        if held and (record.get("status") == "refused-active" or not record.get("session")
+                     or not (record.get("turn") or record.get("client_message"))):
+            return
         session = record.get("session") or t.get("cloudSid") or ""
         if not session:
-            created = store.ts(info.get("created_at"))
-            if not has_guard or not created or time.time() - created < delivery.OBSERVE_SECONDS:
+            if held:
                 return
-            why = "launch process gone and no session ID after the observation window"
-            if not cloudturns.release_guard(
-                    tid, info["run"], state="abandoned", reason=why, expected_run=info["run"],
-                    expected_version=info["version"], audit_extra={"by": "observer", "remote_status": "unknown"}):
-                return
-            if str(t.get("needs") or "").startswith((cloudturns.NO_SESSION, cloudturns.WAIT, "Observing active Codex Cloud turn")):
-                t["needs"] = ""
-            t.pop("observingCloud", None)
-            store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": "observer",
-                                "run": info["run"], "message": record["message"], "remote_status": "unknown", "reason": why})
-            store.save_and_push()
+            _waiting(tid, record, "missing-session-identity")
             return
         if not exe and record.get("status") != "refused-active":
+            _waiting(tid, record, "supported-observer-unavailable")
             return
         if not record.get("session"):
             record = {**record, "session": session}
-        cwd = t["cwd"]
+        cwd = t.get("cwd")
         waiting_since = next((m.get("remoteWait") for m in reversed(store.state["messages"])
                               if m["thread"] == tid and m.get("state") == "queued" and m.get("remoteWait")
                               and not m.get("dropped")
                               and record["message"] in (m.get("id"), m.get("supersedes"), m.get("deliveryId"))), None)
         target_msg = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid
                            and (m.get("id") == record["message"] or m.get("supersedes") == record["message"])), None)
-        if target_msg:
+        if target_msg and record.get("status") != "refused-active":
             prev_answers = [
                 str(m.get("answer") or "").strip() for m in store.state["messages"]
                 if m.get("thread") == tid and m.get("state") == "answered" and m is not target_msg
@@ -195,63 +207,44 @@ def observe(tid, exe):
         data = {}
     if refused and waiting_since and time.time() - waiting_since >= delivery.OBSERVE_SECONDS:
         ready = cloud.available_providers()
-    _apply_history(tid, info, record, data, ready)
+    _apply_history(tid, info, record, data, ready, exact_only=held)
 
 
-def _apply_history(tid, info, record, data, ready=None):
+def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
     """Revalidate the local guard after reading remote history outside the lock."""
     path = cloudturns.guard(tid)
     refused = record.get("status") == "refused-active"
-    answer = None if refused else match(record, data)
-    pre_receipt = None if (refused or answer is not None) else pre_receipt_turn(record, data)
-    reconcile_only = False
-    pre_turn_id = ""
     with store.lock:
         current = cloudturns.request_info(tid)
+        if current.get("retryable"):
+            raise OSError("database is locked")
         if not current.get("can_abandon") or current["version"] != info["version"] or current["run"] != info["run"]:
             return
         t = store.state["threads"][tid]
         has_guard = cloudturns.has_guard(path)
-        if t.get("hold") or tid in store.procs or t.get("run") == "running" or (not has_guard and t.get("runId") != info["run"]):
+        held = bool(t.get("hold"))
+        exact_only = exact_only or held
+        if tid in store.procs or t.get("run") == "running":
+            return
+        if (exact_only or not has_guard) and t.get("runId") != info["run"]:
             return
         if refused:
-            delivery.resolve(tid, info, record, data, ready)
+            if not exact_only:
+                delivery.resolve(tid, info, record, data, ready)
+            return
+        # Recovery must identify the submitted turn, never borrow a nearby answer.
+        answer = match(record, data, exact_only=True)
+        if exact_only and (answer is None or t.get("cloudSid") not in (None, "", record["session"])):
+            _waiting(tid, record, "no-unique-matching-completed-answer")
             return
         msg = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid
                     and (m["id"] == record["message"] or
                          (m.get("supersedes") == record["message"] and m.get("observedRun") == info["run"]))), None)
-        if answer is None and pre_receipt is not None:
-            pre_turn_id, pre_answer = pre_receipt
-            if msg and msg.get("state") == "stopped" and (t.get("cutOff") != msg["id"] or msg.get("answer") != store.CUT_OFF_ANSWER):
-                return
-            if not msg or msg.get("state") == "deleted" or (msg.get("state") == "answered" and msg.get("observedRun") != info["run"]):
-                reconcile_only = True
-            else:
-                prev_answers: set[str] = set()
-                for m in store.state["messages"]:
-                    if (m.get("thread") == tid and m.get("state") == "answered"
-                            and m is not msg and m.get("id") != record["message"]
-                            and m.get("supersedes") != record["message"]):
-                        raw = str(m.get("answer") or "")
-                        if raw.strip():
-                            prev_answers.add(raw.strip())
-                            prev_answers.add(textrules.split_closing(raw).strip())
-                if (pre_answer and pre_answer.strip() not in prev_answers
-                        and textrules.split_closing(pre_answer).strip() not in prev_answers):
-                    answer = pre_answer
-                else:
-                    reconcile_only = True
-        if reconcile_only:
-            t.pop("observingCloud", None)
-            if str(t.get("needs") or "").startswith((cloudturns.WAIT, "Observing active Codex Cloud turn")):
-                t["needs"] = ""
-            if not cloudturns.has_guard(path):
-                t["observedRun"] = info["run"]
-            t["updated"] = store.now()
-            store.save_and_push()
-        elif not answer:
+        if not answer:
             if not isinstance(data, dict) or data.get("session") != record["session"]:
+                _waiting(tid, record, "history-unavailable-or-session-mismatch")
                 return
+            _waiting(tid, record, "no-unique-matching-completed-answer")
             raw_history = data.get("history")
             history = raw_history if isinstance(raw_history, list) else []
             if any(isinstance(p, dict) and isinstance(p.get("turn"), dict) and p["turn"].get("status") == "inProgress" for p in history):
@@ -264,7 +257,7 @@ def _apply_history(tid, info, record, data, ready=None):
                 store.save_and_push()
             return
         else:
-            if not msg or msg.get("state") == "deleted" or msg.get("review"):
+            if not msg or msg.get("state") == "deleted" or msg.get("review") or (exact_only and msg.get("dropped")):
                 return
             if msg.get("state") == "stopped":
                 # The watcher was interrupted. Only its exact verified remote
@@ -275,10 +268,9 @@ def _apply_history(tid, info, record, data, ready=None):
             if msg.get("state") == "answered" and msg.get("observedRun") != info["run"]:
                 if msg.get("answer") != answer:
                     return
-                t.pop("observingCloud", None)
-                if str(t.get("needs") or "").startswith((cloudturns.WAIT, "Observing active Codex Cloud turn", "Cloud request already collected/retired")):
-                    t["needs"] = ""
-                t["updated"] = store.now()
+                _clear_wait_banner(t)
+                if not held:
+                    t["updated"] = store.now()
                 store.save_and_push()
                 msg = None
             elif msg.get("state") == "answered" and msg.get("observedRun") == info["run"]:
@@ -288,60 +280,85 @@ def _apply_history(tid, info, record, data, ready=None):
                 store.preserve_finished(msg)
                 msg.update(state="answered", answer=answer, answeredAt=store.now(), observedRun=info["run"])
             if msg is not None:
-                t.pop("observingCloud", None)
-                summary = textrules.parse_summary(answer)
-                t.update(needs=summary.get("needs") or "", updated=store.now(), status="need", observedRun=info["run"],
-                         done=summary.get("done") or "", left=summary.get("left") or "")
-                if not t.get("cloudSid"):
-                    t.update(cloudSid=record["session"], cloudModel=record.get("model"), cloudSessionEnv=record.get("environment"))
-                if msg.get("answer") and msg.get("state") == "answered" and not msg.get("summary") and not msg.get("review"):
-                    msg["summarizing"] = True
-                    msg_to_summarize = msg
-                else:
-                    msg_to_summarize = None
+                _record_answer(t, msg, record, answer)
                 store.save_and_push()
-                if msg_to_summarize is not None:
-                    threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
     store.flush(isolate_conflicts=True)
     with store.lock:
         t = store.state["threads"].get(tid) or {}
-        if cloudturns.guard_version(path) != info["version"] or t.get("hold") or tid in store.procs or t.get("run") == "running":
-            return
-        if reconcile_only:
-            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(
-                tid, info["run"], turn_id=pre_turn_id, expected_version=str(info.get("version") or "")
-            ):
-                return
-            store.log_decision({"thread": tid, "decision": "cloud-pre-receipt-reconciled", "run": info["run"], "turn": pre_turn_id})
-            store.save_and_push()
+        if (cloudturns.guard_version(path) != info["version"] or tid in store.procs or t.get("run") == "running"
+                or not t or t.get("held") or t.get("status") == "done"):
             return
         if cloudturns.has_guard(path):
             cloudturns.completed(
                 path, expected_run=info["run"], expected_version=str(info.get("version") or "") or None)
-        if msg is not None:
+        store.log_decision({"thread": tid, "decision": "cloud-turn-collected", "run": info["run"]})
+        store.save_and_push()
+    _finish_observed(tid)
+
+
+def _clear_wait_banner(t):
+    t.pop("observingCloud", None)
+    if str(t.get("needs") or "").startswith((*_WAIT_PREFIXES, "Observing active Codex Cloud turn")):
+        t["needs"] = ""
+
+
+def _record_answer(t, msg, record, answer):
+    _clear_wait_banner(t)
+    t.update(observedRun=msg["observedRun"], cloudObservedPending=msg["id"])
+    if not t.get("hold"):
+        summary = textrules.parse_summary(answer)
+        t.update(needs=summary.get("needs") or "", updated=store.now(), status="need",
+                 done=summary.get("done") or "", left=summary.get("left") or "")
+    if record.get("session") and not t.get("cloudSid"):
+        t.update(cloudSid=record["session"], cloudModel=record.get("model"), cloudSessionEnv=record.get("environment"))
+
+
+def _finish_observed(tid: str) -> bool:
+    """Dispatch a persisted answer's follow-up work after collection and release of any hold."""
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if (not t or not t.get("cloud") or cloud.provider(t) != engines.CODEX or not t.get("cloudObservedPending")
+                or t.get("hold") or t.get("held")
+                or tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or cloudturns.has_guard(tid)):
+            return False
+        mid = t.pop("cloudObservedPending")
+        msg = next((m for m in store.state["messages"] if m.get("thread") == tid and m.get("id") == mid), None)
+        if (msg and msg.get("state") == "answered" and msg.get("answer") and not msg.get("review")
+                and msg.get("observedRun") == t.get("observedRun")):
+            _clear_wait_banner(t)
             if not winverify.handle(tid, msg):
                 cloudmerge.handle(tid, msg)
-        extra = {"pre_receipt": True, "turn": pre_turn_id} if pre_turn_id else {}
-        store.log_decision({"thread": tid, "decision": "cloud-turn-collected", "run": info["run"], **extra})
+            if not msg.get("summary") and not msg.get("summarizing"):
+                msg["summarizing"] = True
+                threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
         store.save_and_push()
+    return True
+
+
+def _interrupted(t, msg):
+    return (msg.get("state") == "stopped" and msg.get("answer") == store.CUT_OFF_ANSWER
+            and t.get("cutOff") == msg.get("id"))
 
 
 def _reconcile_collected(tid: str, exe: str) -> bool:
-    """Recover or retire queued cloud messages that already have a completed/abandoned tombstone on disk."""
+    """Recover queued or interrupted turns whose relay retired the request before the answer was saved."""
     path = cloudturns.guard(tid)
-    blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION)
+    blocked_prefixes = _WAIT_PREFIXES
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
+        if (not t or t.get("held") or t.get("status") == "done" or t.get("cloudObservedPending")
+                or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
+        held = bool(t.get("hold"))
         blocked_msg = next(
             (m for m in store.state["messages"]
-             if m.get("thread") == tid and m.get("state") == "queued" and not m.get("review")
+             if m.get("thread") == tid and not m.get("review") and not m.get("dropped")
+             and (m.get("state") == "queued" or _interrupted(t, m))
              and cloudturns.seen(path, str(m.get("id") or ""))),
             None,
         )
         if blocked_msg is None:
-            if str(t.get("needs") or "").startswith(blocked_prefixes) and not cloudturns.legacy_receipt(tid, t):
+            if not held and str(t.get("needs") or "").startswith(blocked_prefixes) and not cloudturns.legacy_receipt(tid, t):
                 t.pop("observingCloud", None)
                 t["needs"] = ""
                 t["updated"] = store.now()
@@ -349,6 +366,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                 store.save_and_push()
                 return True
             return False
+        interrupted = _interrupted(t, blocked_msg)
         mid = str(blocked_msg.get("id") or "")
         cwd = str(t.get("cwd") or "")
         prompt_text = str(blocked_msg.get("text") or "")
@@ -360,9 +378,14 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     record = cloudturns.collected_receipt(tid, mid)
     if record:
         record = {**record, "prompt_text": prompt_text, "msg_ref": msg_ref, "prev_answers": prev_answers}
+    if held and (not record or record.get("status") != "completed"
+                                  or not (record.get("turn") or record.get("client_message"))):
+        return False
     answer = None
+    exact_answer = None
     turn_failed = False
-    if record and record.get("status") == "completed" and record.get("session") and exe and cwd:
+    empty_turn = False
+    if record and record.get("status") == "completed" and record.get("session") and exe:
         args = [str(record["session"])]
         if record.get("turn"):
             args.append(str(record["turn"]))
@@ -371,8 +394,10 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         except (OSError, ValueError, subprocess.SubprocessError):
             data = {}
         if isinstance(data, dict) and data.get("session") == record.get("session"):
-            answer = match(record, data)
-            if answer is None:
+            exact_answer = match(record, data, exact_only=True, distinguish_empty=interrupted)
+            empty_turn = exact_answer == ""
+            answer = exact_answer if held or interrupted else match(record, data)
+            if answer is None and not interrupted:
                 pre = pre_receipt_turn(record, data)
                 if pre is not None:
                     answer = pre[1]
@@ -388,28 +413,52 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                     return False
     elif record is None or record.get("status") in ("completed", "abandoned"):
         turn_failed = True
-    if answer is None and not turn_failed:
-        return False
-    msg_to_summarize = None
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
+        if (not t or t.get("held") or t.get("status") == "done" or t.get("cloudObservedPending")
+                or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
-        msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid and m.get("state") == "queued"), None)
-        if msg is None:
+        msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid
+                    and not m.get("dropped") and not m.get("review")), None)
+        if msg is not blocked_msg:
+            return False
+        if held or t.get("hold") or interrupted:
+            if (not record or record.get("run") != t.get("runId")
+                    or t.get("cloudSid") not in (None, "", record.get("session"))):
+                return False
+            answer = exact_answer
+            if (held or t.get("hold")) and not answer:
+                return False
+        if interrupted:
+            if not _interrupted(t, msg) or not record:
+                return False
+            if not answer:
+                if record.get("status") == "abandoned":
+                    t.pop("cutOff")
+                elif record.get("status") != "completed" or t.get("observedRun") == record["run"]:
+                    return False
+                elif empty_turn:
+                    # Only a fresh continuation can use this session. Keep the original receipt fenced.
+                    t.update(observedRun=record["run"], cloudSid=record["session"])
+                else:
+                    stopped = store.ts(msg.get("answeredAt"))
+                    if not stopped or time.time() - stopped < delivery.OBSERVE_SECONDS:
+                        return False
+                    from . import limits
+                    t.pop("cutOff")
+                    limits.handoff(tid, t, msg, "Check the interrupted cloud turn before continuing",
+                                   "The relay finished but its answer could not be verified", from_agent=False)
+                _clear_wait_banner(t)
+                store.save_and_push()
+                return True
+            t.pop("cutOff")
+            store.preserve_finished(msg)
+        elif msg.get("state") != "queued" or (answer is None and not turn_failed):
             return False
         if answer:
             msg.update(state="answered", answer=answer, answeredAt=store.now(),
                        observedRun=(record or {}).get("run") or t.get("runId") or "")
-            summary = textrules.parse_summary(answer)
-            t.update(needs=summary.get("needs") or "", updated=store.now(), status="need",
-                     done=summary.get("done") or "", left=summary.get("left") or "")
-            if record and record.get("session") and not t.get("cloudSid"):
-                t.update(cloudSid=record["session"], cloudModel=record.get("model"),
-                         cloudSessionEnv=record.get("environment"))
-            if not msg.get("summary") and not msg.get("review"):
-                msg["summarizing"] = True
-                msg_to_summarize = msg
+            _record_answer(t, msg, record, answer)
         elif record and record.get("status") == "abandoned":
             msg.update(state="stopped", remoteAbandoned=True)
             if str(t.get("needs") or "").startswith(blocked_prefixes):
@@ -426,17 +475,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     if answer:
         # Persist the recovered answer before allowing any merge side effects.
         store.flush(isolate_conflicts=True)
-        if msg_to_summarize is not None:
-            threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
-        with store.lock:
-            current = store.state["threads"].get(tid)
-            if (current is t and not t.get("hold") and tid not in store.procs and t.get("run") != "running"
-                    and msg.get("state") == "answered" and msg.get("answer") == answer
-                    and any(item is msg for item in store.state["messages"]) and not cloudturns.has_guard(path)):
-                # Reference attribution can set ownershipChecked without requesting a merge.
-                checked = msg.get("ownershipChecked")
-                if winverify.handle(tid, msg) or cloudmerge.handle(tid, msg) or msg.get("ownershipChecked") != checked:
-                    store.save_and_push()
+        _finish_observed(tid)
     return True
 
 
@@ -446,6 +485,7 @@ def worker():
         with store.lock:
             waiting = {m["thread"] for m in store.state["messages"]
                        if m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)}
+            interrupted = {tid for tid, t in store.state["threads"].items() if t.get("cutOff")}
             blocked_queued = {
                 m["thread"] for m in store.state["messages"]
                 if m.get("state") == "queued" and not m.get("review")
@@ -453,7 +493,7 @@ def worker():
                     ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION))
             }
             ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == "codex"
-                   and t.get("run") != "running" and t.get("status") != "done" and not t.get("hold") and t.get("runId")]
+                   and t.get("run") != "running" and t.get("status") != "done" and not t.get("held") and t.get("runId")]
         if not ids:
             return
         exe = codex_cloud.executable()
@@ -467,29 +507,42 @@ def worker():
         for _ in range(min(256, len(ids))):
             tid = ids[_cursor % len(ids)]
             _cursor += 1
-            if not exe and tid not in waiting and tid not in blocked_queued and not cloudturns.has_guard(tid):
-                continue
-            if not cloudturns.has_guard(tid):
-                if _reconcile_collected(tid, exe):
-                    probes += 1
-                    if probes >= 8:
-                        break
-                    continue
-                with store.lock:
-                    t = store.state["threads"].get(tid) or {}
-                    if not (t.get("needs") or t.get("cutOff")) or not cloudturns.legacy_receipt(tid, t):
-                        continue
-            probes += 1
-            try:
-                observe(tid, exe)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
-                store.log_decision({"thread": tid, "decision": "cloud-observation-error", "reason": type(exc).__name__})
+            probes += bool(_probe_with_retry(tid, exe, tid in interrupted or tid in waiting or tid in blocked_queued))
             if probes >= 8:
                 break
     except (OSError, subprocess.SubprocessError):
         return
     finally:
         _busy.release()
+
+
+def _probe_with_retry(tid, exe, pending):
+    """Retry transient SQLite contention outside store.lock; one bad request cannot abort the sweep."""
+    for attempt in range(3):
+        try:
+            if _finish_observed(tid):
+                return True
+            guarded = cloudturns.has_guard(tid)
+            if not exe and not pending and not guarded:
+                return False
+            if not guarded:
+                if _reconcile_collected(tid, exe):
+                    return True
+                with store.lock:
+                    t = store.state["threads"].get(tid) or {}
+                    if not (t.get("needs") or t.get("cutOff")) or not cloudturns.legacy_receipt(tid, t):
+                        return False
+            observe(tid, exe)
+            return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            transient = isinstance(exc, OSError) and any(
+                text in str(exc).lower() for text in ("database is locked", "database table is locked", "database is busy"))
+            store.log_decision({"thread": tid, "decision": "cloud-observation-error", "reason": type(exc).__name__,
+                                "attempt": attempt + 1, "retry": transient and attempt < 2})
+            if not transient or attempt == 2:
+                return True
+            time.sleep((0.1, 0.5)[attempt])
+    return True
 
 
 def tick():

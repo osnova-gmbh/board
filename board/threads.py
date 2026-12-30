@@ -66,36 +66,80 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
                 + (": a cloud orchestrator is moved with its cloud setting" if t.get("cloud") else f" (not {engine})"))
     if t.get("kind") == "probe":
         return "a probe runs on the board's probe engine"
-    if tid in store.procs or t.get("run") == "running":
+    if tid in store.procs or tid in runs._starting or t.get("run") == "running":
         return "it's working; change its engine when this run has finished"
-    if t.get("engine") == engine and (t.get("model") or "") == model:
+    from . import cloud, continuity
+    was_cloud, old_engine = bool(t.get("cloud")), continuity.engine_of(t)
+    switching = old_engine != engine
+    # The stored local choice can name another engine than the one the thread runs on (a cloud thread's provider):
+    # the decision is engine_of's, and a local choice that moves still never resumes that engine's older conversation.
+    local_moved = str(t.get("engine") or engines.CLAUDE) != engine
+    if not switching and not local_moved and (t.get("model") or "") == model:
         return ""
-    was_cloud, old_engine = bool(t.get("cloud")), t.get("engine")
-    if old_engine != engine:
-        from . import continuity
-        continuity.keep_named(t)
-        model = model or (continuity.model_for(engine, t) if engine == engines.CLAUDE else "")
-    if was_cloud and old_engine != engine:
-        from . import cloud
-        cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
-    if t.get("engine") != engine:
+    if switching:
+        queued = [m for m in store.state["messages"] if m.get("thread") == tid
+                  and m.get("state") == "queued" and not m.get("dropped")]
+        if was_cloud:
+            why = _cloud_switch_blocked(tid, t, queued)
+            if why:
+                return why
+        named = continuity.named_claude(t)           # read while the cloud keys still hold the pick; kept below
+        if not model and engine == engines.CLAUDE:
+            model = named if named is not None else continuity.model_for(engine, t)
+        if was_cloud:
+            # a stale wait would make set_cloud refuse: lifted for it, and put back when it refuses anyway, so a
+            # refusal leaves the thread and its messages as they were
+            waits = [(m, {k: m.pop(k) for k in ("remoteWait", "blockingTurn", "alerted") if k in m}) for m in queued]
+            why = cloud.set_cloud(tid, False)
+            if why:
+                for m, kept in waits:
+                    m.update(kept)
+                return why
+        continuity.hold_named(t, named)
+    if switching or local_moved:
         sid_field = ENGINE_SID.get(engine) or engines.caps_of(engine).sid_field
         if sid_field:
             t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
     if tid == "ORCH":
         t["orchListed"] = agents.orch_engines()       # a choice made now holds until the settings change
-    _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
-        from . import cloud
-        if old_engine != engine:
+        if switching:
             why = cloud.set_cloud(tid, True)
             if why:
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
+    if switching:
+        from . import delivery
+        _drop_foreign_limit(tid, t, old_engine)
+        continuity.reset_chain(t)
+        if status.cloud_blocked(t) or str(t.get("needs") or "").startswith((delivery.WAIT, "Observing active Codex Cloud turn")):
+            t["needs"] = ""
+        t.pop("observingCloud", None)
+        t.pop("slotWait", None)                  # the new engine has its own capacity check
+        for m in store.state["messages"]:
+            if m.get("thread") == tid and m.get("state") == "queued" and not m.get("dropped"):
+                for key in ("sweepNext", "sweepTries", "undeliverable", "failoverFrom"):
+                    m.pop(key, None)
     store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source,
                         **({"by": source} if source.startswith("supervisor:") else {})})
+    return ""
+
+
+def _cloud_switch_blocked(tid: str, t: Thread, queued: list[Message]) -> str:
+    """A stale wait can go. A real request still needs its observer on the original session."""
+    from . import cloudturns
+    if t.get("cloudObservedPending"):
+        return "waiting for the recovered answer to be processed"
+    why = cloudturns.restart_reason(tid, t, str(t.get("cutOff") or ""))
+    if why:
+        return why
+    if any(m.get("remoteWait") for m in queued) and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t)):
+        return "waiting for remote turn"
+    for m in queued:
+        if cloudturns.seen(cloudturns.guard(tid), str(m["id"])):
+            return "the queued request already has a remote receipt or its history is unavailable"
     return ""
 
 
@@ -105,7 +149,7 @@ def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
     kept its timed wake from firing). The wait goes; its message runs on the new engine, at once, or after that
     engine's own reset when the board knows it is out (runs.start_run's guard). A rest of the board's own and the
     decision engine's limit stay. Under the lock."""
-    from . import continuity, limits
+    from . import continuity, limits, retries
     lim = t.get("limit")
     if not isinstance(lim, dict) or lim.get("rest") or lim.get("what") != "run":
         return
@@ -114,6 +158,7 @@ def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
     if not owner or owner == new:
         return
     t.pop("limit", None)
+    retries.reset(t, "limit")
     msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
     if msg and msg.get("state") in ("failed", "queued"):
         store.preserve_finished(msg, carry_authority=True)
@@ -200,6 +245,10 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
                 msg.setdefault("principal", senders.internal(msg))
+                received = time.time()
+                msg.update(requestedAt=received, receivedAt=received, enqueuedAt=received,
+                           requestedBy=msg["principal"], entryChannel="board",
+                           lifecycleEpisode=(current or {}).get("episodeId") or tid)
                 if on_admit:
                     on_admit()
                 if expected_wait is not None and current:
@@ -221,6 +270,8 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
         if flags.get("reviewFix") and t.get("status") == "done":
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
+            status.reopen_lifecycle(t)
+            msg["lifecycleEpisode"] = t["episodeId"]
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
         waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
                    or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
@@ -487,6 +538,24 @@ def default_folder() -> str:
     return str(config.HERE.parent)
 
 
+def dispatch_folder(cwd: str) -> tuple[str, str]:
+    """Resolve a proposed working folder before using it. Outside the lock."""
+    from . import scratch
+
+    try:
+        path = pathlib.Path(cwd).resolve(strict=True)
+        here, data = config.HERE.resolve(), config.DATA.resolve()
+        if path != here and path != data:
+            if path.is_relative_to(data):
+                if scratch.is_managed_workspace(path, data):
+                    return str(path), ""
+            elif not path.is_relative_to(here):
+                return str(path), ""
+    except (OSError, RuntimeError, ValueError):
+        return "", "could not resolve cwd to an existing folder"
+    return "", "cwd is in the running Board checkout or its data folder. Choose a separate work folder, repo or scratch folder"
+
+
 SIZES = ("tiny", "small", "medium", "large", "hierarchical")     # the orchestrator's triage sizes, smallest first
 # tiny: a chore (a status text, a label, a one-line doc fix): Sonnet by default (Haiku when the brief names it), and the
 # review gate treats it as small
@@ -520,7 +589,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
                admission: tuple[store.BoardStore, int] | None = None, cloud_launch: bool = False, effort: str = "",
-               own_folder: bool = False, **extra: Any) -> str:
+               own_folder: bool = False, request: dict[str, Any] | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -572,16 +641,25 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         if callable(first):
             first = first(tid)
         th = store.state["threads"][tid]
+        received = time.time()
+        th.update(request or {"requestedAt": received, "requestedBy": "board", "entryChannel": "board"},
+                  receivedAt=received, outcome="open")
         if th.get("size") not in SIZES and th.get("kind") not in ("review", "probe"):
             # every work thread has a size: the orchestrator's triage size, else one estimated from its first
             # message, kept as estimated (the stats page counts them apart; the review gate reads only "size")
             th.pop("size", None)
             th["sizeEstimate"] = estimate_size(first)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
+               **{field: th[field] for field in ("requestedAt", "receivedAt", "requestedBy", "entryChannel",
+                                                "dispatchedBy", "scheduledVia", "sourceMessageIds", "requestMessageId") if field in th},
+               "lifecycleEpisode": th.get("episodeId") or tid,
                "principal": "board", **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
+            th["scheduledAt"] = msg["scheduledAt"] = received
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
+        else:
+            th["enqueuedAt"] = msg["enqueuedAt"] = received
         store.state["messages"].append(msg)
         if th.get("kind") not in ("review", "probe"):
             from . import measurements
@@ -596,6 +674,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                 store.state["messages"].remove(msg)
                 del store.state["threads"][tid]
                 raise
+    if th.get("requestedBy") == "orchestrator" or th.get("dispatchedBy") == "orchestrator":
+        store.log_decision({"thread": tid, "decision": "thread-created", "source": "orchestrator"})
     if start_when:
         store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
                             "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})

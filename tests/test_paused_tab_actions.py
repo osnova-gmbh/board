@@ -211,6 +211,55 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
             with store.lock:
                 store.state["threads"]["T_PLAIN"]["hold"] = {"by": "orchestrator", "why": "judge"}
 
+    def test_working_tab_stop_names_the_selected_rows_it_left_alone(self):
+        with store.lock:
+            store.state["threads"].update({
+                "T_RUN": {"id": "T_RUN", "title": "runs", "status": "working", "run": "running", "driver": "board"},
+                "T_ASKS": {"id": "T_ASKS", "title": "asks", "status": "working", "run": "running", "driver": "board"},
+                "T_ENDED": {"id": "T_ENDED", "title": "ended", "status": "need", "run": "idle", "driver": "board"},
+            })
+            store.state["permissions"].append({"id": "p-asks", "thread": "T_ASKS", "state": "waiting", "at": "2026-12-27T10:00:00Z"})
+        store.save_and_push()
+        # The page drew all three in Working; since then one waits on a permission card and one ended.
+        st, res = self.req("POST", "/api/stop-all", {"threads": ["T_RUN", "T_ASKS", "T_ENDED", "T_GONE"]})
+        self.assertEqual(st, 200)
+        self.assertEqual(res["stopped"], ["T_RUN"])
+        self.assertEqual(self.stopped, ["T_RUN"])
+        self.assertEqual(set(res["skipped"]), {"T_ASKS", "T_ENDED", "T_GONE"})
+        self.assertIn("needs you", res["skipped"]["T_ASKS"])
+        self.assertIn("no longer running", res["skipped"]["T_ENDED"])
+        self.assertIn("no such thread", res["skipped"]["T_GONE"])
+        with store.lock:
+            self.assertEqual(holds.hold_of(store.state["threads"]["T_RUN"])["by"], "user")
+            self.assertIsNone(holds.hold_of(store.state["threads"]["T_ASKS"]))
+            self.assertEqual(store.state["threads"]["T_ASKS"]["run"], "running")
+
+    def test_resume_selection_that_names_the_orchestrator_keeps_its_hold(self):
+        with store.lock:
+            store.state["threads"]["ORCH"]["hold"] = {"by": "user", "why": "stopped to look", "stop": True}
+        store.save_and_push()
+        st, res = self.req("POST", "/api/resume-held", {"tab": "paused", "threads": ["ORCH"]})
+        self.assertEqual(st, 200)
+        self.assertEqual((res["resumed"], list(res["skipped"])), ([], ["ORCH"]))
+        self.assertIn("Resume all held", res["skipped"]["ORCH"])
+        with store.lock:
+            self.assertEqual(holds.hold_of(store.state["threads"]["ORCH"])["by"], "user")
+
+    def test_paused_tab_resume_names_a_held_row_that_waits_on_a_permission(self):
+        with store.lock:
+            store.state["threads"]["T_CARD"] = {"id": "T_CARD", "title": "asks", "status": "need", "driver": "board",
+                                               "hold": {"by": "orchestrator", "why": "judge"}}
+            store.state["permissions"].append({"id": "p-card", "thread": "T_CARD", "state": "waiting", "at": "2026-12-27T10:00:00Z"})
+        store.save_and_push()
+        st, state = self.req("GET", "/api/state")
+        self.assertEqual(state["threads"]["T_CARD"]["tab"], "need")
+        st, res = self.req("POST", "/api/resume-held", {"tab": "paused", "threads": ["T_CARD"]})
+        self.assertEqual(st, 200)
+        self.assertEqual((res["resumed"], list(res["skipped"])), ([], ["T_CARD"]))
+        self.assertIn("needs you", res["skipped"]["T_CARD"])
+        with store.lock:
+            self.assertIsNotNone(holds.hold_of(store.state["threads"]["T_CARD"]))
+
     def test_start_waiting_starts_startwhen_and_wakes_snoozed_without_forcing_slot_or_waitfor(self):
         future = "2099-01-01T00:00:00Z"
         with store.lock:

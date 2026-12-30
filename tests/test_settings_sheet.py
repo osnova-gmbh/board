@@ -578,3 +578,94 @@ def test_repair_board_name_defaults_and_persistence(tmp_path, monkeypatch):
     assert runsettings.save("board_name", "invalid name")
     assert runsettings.save("board_name", reset=True) == ""
     assert config.board_name() == spec["default"]
+
+
+HOUSEKEEPING_JOBS = ["docker-vm-cache", "docker-leftovers", "orphan-processes", "finished-tests", "kernel-memory",
+                     "old-work-copies", "old-scratch", "old-backups"]
+
+
+def test_housekeeping_section_lists_every_job_and_threshold(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "board-settings.json")
+    group = next(g for g in runsettings.describe()["groups"] if g["name"] == "Housekeeping")
+    items = {it["key"]: it for it in group["items"]}
+    assert set(items) == {f"housekeeping.jobs.{n}" for n in HOUSEKEEPING_JOBS} | {
+        "housekeeping.worktreeDays", "housekeeping.scratchDays", "housekeeping.backupDays", "housekeeping.backupsKeep"}
+    assert all(items[f"housekeeping.jobs.{n}"]["value"] is False for n in HOUSEKEEPING_JOBS)
+    assert (items["housekeeping.worktreeDays"]["value"], items["housekeeping.scratchDays"]["value"],
+            items["housekeeping.backupDays"]["value"], items["housekeeping.backupsKeep"]["value"]) == (3, 7, 14, 3)
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("housekeeping.jobs.old-backups", 1), ("housekeeping.jobs.old-backups", "true"),
+    ("housekeeping.worktreeDays", 0), ("housekeeping.worktreeDays", 366), ("housekeeping.worktreeDays", float("nan")),
+    ("housekeeping.scratchDays", -1), ("housekeeping.scratchDays", "soon"),
+    ("housekeeping.backupDays", 3651), ("housekeeping.backupsKeep", 0), ("housekeeping.backupsKeep", 1.5),
+    ("housekeeping.backupsKeep", 1001),
+])
+def test_housekeeping_settings_refuse_bad_values_and_leave_the_file(tmp_path, monkeypatch, key, bad):
+    path = tmp_path / "board-settings.json"
+    path.write_text(json.dumps({"unrelated": 1}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    before = path.read_text()
+    assert runsettings.save(key, bad)
+    assert path.read_text() == before
+
+
+def test_housekeeping_http_save_shows_in_the_housekeeping_route_at_once(tmp_path, monkeypatch):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    from board import housekeeping, web
+
+    path = tmp_path / "board-settings.json"
+    path.write_text(json.dumps({"unrelated": {"keep": True}, "housekeeping": {"protect": ["x"]}}), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.delenv("BOARD_HOUSEKEEPING", raising=False)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+    port = srv.server_port
+    monkeypatch.setattr(web, "HOSTS", {f"127.0.0.1:{port}"})
+    monkeypatch.setattr(web, "ORIGINS", {f"http://127.0.0.1:{port}"})
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        def req(method, url_path, body=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            headers = {"Host": f"127.0.0.1:{port}", "Cookie": f"{web.COOKIE}={config.SESSION}",
+                       "Origin": f"http://127.0.0.1:{port}"}
+            raw = json.dumps(body).encode() if body is not None else None
+            if raw:
+                headers["Content-Type"] = "application/json"
+            try:
+                conn.request(method, url_path, body=raw, headers=headers)
+                resp = conn.getresponse()
+                return resp.status, json.loads(resp.read().decode())
+            finally:
+                conn.close()
+
+        def on():
+            st, view = req("GET", "/api/housekeeping")
+            assert st == 200
+            return {j["name"]: j["on"] for j in view["jobs"]}
+
+        assert not any(on()[n] for n in HOUSEKEEPING_JOBS)
+        for name in HOUSEKEEPING_JOBS:
+            assert req("POST", "/api/settings", {"key": f"housekeeping.jobs.{name}", "value": True})[0] == 200
+        assert all(on()[n] for n in HOUSEKEEPING_JOBS)
+        assert req("POST", "/api/settings", {"key": "housekeeping.jobs.old-scratch", "value": False})[0] == 200
+        assert on()["old-scratch"] is False and on()["old-backups"] is True
+        for key, val in [("worktreeDays", 5), ("scratchDays", 10), ("backupDays", 30), ("backupsKeep", 6)]:
+            assert req("POST", "/api/settings", {"key": f"housekeeping.{key}", "value": val})[0] == 200
+        assert req("POST", "/api/settings", {"key": "housekeeping.backupsKeep", "value": 0})[0] == 400
+        saved = json.loads(path.read_text())
+        assert saved["unrelated"] == {"keep": True}
+        assert saved["housekeeping"]["protect"] == ["x"]
+        assert saved["housekeeping"]["jobs"]["old-scratch"] is False
+        assert {k: saved["housekeeping"][k] for k in ("worktreeDays", "scratchDays", "backupDays", "backupsKeep")} == {
+            "worktreeDays": 5, "scratchDays": 10, "backupDays": 30, "backupsKeep": 6}
+        ctx = housekeeping.context(threads={})
+        assert ctx.num("worktreeDays", 3) == 5 and int(ctx.num("backupsKeep", 3)) == 6
+        assert req("POST", "/api/settings", {"key": "housekeeping.jobs.old-backups", "reset": True})[0] == 200
+        assert on()["old-backups"] is False
+        assert "old-backups" not in json.loads(path.read_text())["housekeeping"]["jobs"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

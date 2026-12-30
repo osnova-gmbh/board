@@ -14,7 +14,9 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from . import hostmem
 from .engines import git as _engine_git
+from .engines.caps import ANTIGRAVITY as _ANTIGRAVITY, CLAUDE as _CLAUDE, CODEX as _CODEX, PI as _PI
 
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
 # a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
@@ -50,7 +52,7 @@ PROBES_PER_PARENT = 1         # open probes per parent thread
 PROBES_AT_ONCE = 2            # open probes across the board
 PROBES_PER_DAY = 5            # probes created in the last 24 hours
 # probes run on Claude, not Codex: Codex reports no dollar cost, so only Claude's --max-budget-usd can hold the cap
-PROBE_ENGINE: dict[str, Any] = {"engine": "claude", "steering": False}
+PROBE_ENGINE: dict[str, Any] = {"engine": _CLAUDE, "steering": False}
 # Events to ORCH: how fast ORCH hears about an ask-user / pause / complete decision depends on its importance.
 # The levels and the rules (derived from authority.md) live in board-settings.json, read fresh each time;
 # these defaults only apply when that file is missing or broken.
@@ -194,6 +196,7 @@ def setting(name: str, default: Any = None) -> Any:
       auto_accept_complete_after_minutes  minutes before guarded auto-accept closes a verified complete thread (0 = off unless auto_accept_complete is true)
       local_worktree  true: fetch origin and isolate new local Git work threads; false/missing: existing checkout
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
+      local_free_mb_min  no further local run starts while free memory is under this many MB; the first always may (LOCAL_FREE_MB_MIN; 0: off)
       cloud_helper     false: every look at a Claude cloud session starts a `claude -p` of its own; true or missing: one process per board makes them all (cloudhelper.py)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
@@ -227,6 +230,7 @@ def per_kind(section: str, kind: str, default: str) -> str:
 
 
 LOCAL_RUNS_MAX = 16                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
+LOCAL_FREE_MB_MIN = 2048             # no further local run starts while free memory is under this (setting local_free_mb_min; 0: no floor)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 
@@ -353,7 +357,7 @@ def codex_pick(t: dict[str, Any] | None = None) -> tuple[str, str]:
     and hierarchical threads) on codex_model_large at codex_effort_large; the rest on codex_model_small. A mapped model
     a run found refused gives way to codex_model (then CODEX_MODEL): Codex itself
     stays in. No thread: the small one."""
-    own = own_model(t, "codex")
+    own = own_model(t, _CODEX)
     if isinstance(own, str) and own:
         return own, ""
     last = codex_model_last()
@@ -380,7 +384,7 @@ PI_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"     # Pi's model when the s
 
 def pi_model(t: dict[str, Any] | None = None) -> str:
     """The Pi model for a thread ("provider/id"): its own, else the setting, else DeepSeek V4.1 Flash (PI_MODEL)."""
-    m = own_model(t, "pi") or setting("pi_model", "")
+    m = own_model(t, _PI) or setting("pi_model", "")
     return m if isinstance(m, str) and m else PI_MODEL
 
 
@@ -467,7 +471,7 @@ for _k in INHERITED_AGENT_ENV:
         os.environ.pop(_k, None)
 
 
-TEST_WORKERS = 6        # pytest workers for local checks: -n auto meant 32 on the owner's PC, ~10 GB a run
+TEST_WORKERS = hostmem.MAX_DEFAULT_WORKERS  # most pytest workers by default (-n auto meant 32 on the owner's PC, ~10 GB a run); fewer on a small host
 # Git Bash rewrites an argument that starts with / into a Windows path ("/trunk merge" -> "C:/Program Files/Git/trunk
 # merge" in a PR comment): these prefixes are left alone in every agent the board starts
 MSYS_KEEP = ("/trunk", "/api/")
@@ -475,12 +479,15 @@ MSYS_KEEP = ("/trunk", "/api/")
 
 def test_workers() -> int:
     """How many pytest workers local checks use: BOARD_TEST_WORKERS (the OS env or .env), else board-settings.json
-    "test_workers" (the Settings sheet), else TEST_WORKERS. Always 1..64."""
-    raw = os.environ.get("BOARD_TEST_WORKERS") or setting("test_workers", TEST_WORKERS)
+    "test_workers" (the Settings sheet), else what this host's RAM fits (hostmem.default_workers: one per 4 GB, at
+    most TEST_WORKERS). Always 1..64. Agents get it as PYTEST_XDIST_AUTO_NUM_WORKERS, so their -n auto follows it."""
+    raw = os.environ.get("BOARD_TEST_WORKERS") or setting("test_workers", None)
+    if raw in (None, "", 0, "0"):
+        return hostmem.default_workers()
     try:
         return max(1, min(64, int(raw)))
     except (TypeError, ValueError):
-        return TEST_WORKERS
+        return hostmem.default_workers()
 
 
 def agent_defaults(env: dict[str, str]) -> dict[str, str]:
@@ -507,7 +514,7 @@ def clean_env(base: Mapping[str, str] | None = None, *, strip_session: bool = Fa
 
 SESSION = _INHERITED or secrets.token_urlsafe(32)
 RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
-CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which("claude") or "claude"
+CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which(_CLAUDE) or _CLAUDE
 # the shim npm and pnpm write for a node program on Windows (pi.CMD): its script, from the shim's own folder
 _SHIM_JS = re.compile(r'"%~dp0\\?([^"%]+\.(?:c|m)?js)"', re.I)
 
@@ -516,7 +523,7 @@ def pi_command() -> list[str]:
     """How the board starts Pi: BOARD_PI (a program, or Pi's cli.js), else `pi` on PATH. On Windows `pi` is a .cmd
     shim, which the board never runs (cmd.exe reads its own meaning into the arguments): the shim's node script is
     started with node instead. [] when Pi can't be found."""
-    raw = os.environ.get("BOARD_PI") or shutil.which("pi") or ""
+    raw = os.environ.get("BOARD_PI") or shutil.which(_PI) or ""
     if not raw:
         return []
     p = pathlib.Path(raw)
@@ -551,7 +558,7 @@ def agy_command() -> str:
 def agy_model(t: dict[str, Any] | None = None) -> str:
     """The Antigravity model for a thread (a slug `agy models` lists): its own, else the setting, else '' (agy's own)."""
     big = (t or {}).get("size") in ("large", "hierarchical", "complex")
-    m = own_model(t, "antigravity") or (setting("antigravity_model_large", "") if big else "") or setting("antigravity_model", "") or "gemini-4-neon"
+    m = own_model(t, _ANTIGRAVITY) or (setting("antigravity_model_large", "") if big else "") or setting("antigravity_model", "") or "gemini-4-neon"
     return m if isinstance(m, str) else ""
 # a thread's permission mode: only these (state.json is checked at load, and every run checks again)
 SETTING_MODES = ("default", "plan", "acceptEdits", "auto")

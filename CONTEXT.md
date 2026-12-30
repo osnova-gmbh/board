@@ -53,3 +53,42 @@ Two causes, both in `board/measurements.py`:
 
 On the 24-hour view, merges younger than a day are not mature yet; the page then shows the day before's figure or the
 known spend per merge so far, and says which it is.
+
+## Host memory, reset calendar and supervisor reserve (26-29 Dec 2026)
+
+- **Memory.** A 16 GB server without swap ran out of memory twice in an hour: `local_runs_max` counts runs, not the
+  pytest workers each run starts. `board/hostmem.py` (standard library only, so `scripts/pre_pr_check.py` can load it)
+  reads total and free RAM; `config.test_workers()` uses one worker per 4 GB (1 to 6) unless `test_workers` or
+  `BOARD_TEST_WORKERS` is set, and `runs.py` starts no further local run while free memory is under
+  `local_free_mb_min` (2048 MB by default; the first run always may).
+- **Resets.** `board/reset_schedule.py` turns the `continuity.reset_schedule` calendar (weekly wall-time windows, or
+  rolling windows of 2 hours or more) into the next expected reset per account; a reset the provider reported for a
+  window of the same length wins over the calendar. `board/comeback.py` probes an engine marked out every 30-60
+  minutes (`probe_minutes`, default 45) and every 5 minutes (`reset_probe_minutes`, 2-30) from 15 minutes before to 90
+  minutes after a reset; an engine that answers is cleared and its parked threads wake.
+- **Reserve.** `board/quota.py` keeps new work and reviews off the supervisor engine once it passes
+  `supervisor_reserve_pct`, so the orchestrator and decision engine keep running around the clock; with
+  `pool_cycling` it parks board-started work while every build engine is Red or out. Off by default; only with
+  continuity enabled does anything move.
+
+## Grounded usage, prices and cycle times
+
+- A price carries its source: list price, an engine-default or historical fallback, a billed estimate (pi only) or
+  an API-equivalent estimate (subscriptions). A model with no known price is unpriced (`None`), never $0, and a total
+  that leaves fallbacks out is reported as known spend (`board/engines/pricing.py`).
+- `board/engines/` has four modules with no board imports: `text.py`, `limits.py`, `pricing.py` and `usage.py`
+  (they import only each other and `caps`, `events`). The board's ledger, backfill and waiting stay in
+  `board/usage.py`, `board/limits.py` and `board/continuity.py`, which re-export the names.
+- `board/cycle.py` keeps episode clocks (thread end-to-end, by reason: paused, human, upstream, review, CI, running,
+  idle); `measurements.cycle_times` serves `GET /api/stats/cycle-times`. `scripts/cycle_time_report.py` prints the same
+  report from a snapshot (`board.db`, `usage.jsonl`, `decisions.jsonl`); `--by-engine` regroups it by engine x service
+  tier x complexity.
+
+## Disk and deployment
+
+- `board/storage.py`: a percent threshold counts only when free space is also under its GB cap (defaults 50 GB warn,
+  25 GB critical), so a multi-terabyte drive is not "low" at 15 %. Aged antigravity cli history is deleted only with
+  `storage.agy_cli_cleanup: true` (older than 14 days by default). `board/housekeeping.py` is the one registry of
+  housekeeping jobs; the memory and folder jobs stay off until `board-settings.json` switches them on.
+- `deploy/vps/` names no provider: `create_board_server.py`, `render_cloud_init.py` and `server_lifecycle.py` load one
+  adapter file by path, and that file is the only place a provider is named.

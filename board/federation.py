@@ -984,17 +984,25 @@ class QuotaDigestManager:
                 continue
 
             gen_dt = _parse_utc(str(digest.get("generated_at") or ""))
-            if gen_dt is not None and (clock - gen_dt).total_seconds() > self.quota_cfg.stale_after_s:
+            if gen_dt is None or (clock - gen_dt).total_seconds() > self.quota_cfg.stale_after_s:
+                # A digest with no readable timestamp has no known age: treat it as stale, never as fresh.
                 evaluations.append({"board_id": bid, "eligible": False, "reason": "stale_quota_digest"})
                 continue
 
-            state = str(digest.get("throttle_state") or "green").lower()
-            pressure = float(digest.get("quota_pressure") or 0.0)
-            active = int(digest.get("active_runs") or 0)
-            raw_cap = digest.get("capacity_available")
-            cap = int(raw_cap) if raw_cap is not None else max(0, peer.max_inflight_threads - active)
-            spend_1h = float(digest.get("spend_1h_usd") or 0.0)
-            accepting = bool(digest.get("accepting_dispatches", True))
+            try:
+                state = str(digest.get("throttle_state") or "green").lower()
+                pressure = float(digest.get("quota_pressure") or 0.0)
+                active = int(digest.get("active_runs") or 0)
+                raw_cap = digest.get("capacity_available")
+                cap = int(raw_cap) if raw_cap is not None else max(0, peer.max_inflight_threads - active)
+                spend_1h = float(digest.get("spend_1h_usd") or 0.0)
+            except (TypeError, ValueError, OverflowError):
+                # A peer's malformed digest must not crash dispatch to its healthy siblings.
+                evaluations.append({"board_id": bid, "eligible": False, "reason": "invalid_quota_digest"})
+                continue
+            raw_accepting = digest.get("accepting_dispatches", True)
+            accepting = raw_accepting.strip().lower() not in ("false", "0", "no", "") if isinstance(raw_accepting, str) \
+                else bool(raw_accepting)
 
             if peer.quota_budget_usd > 0 and spend_1h >= peer.quota_budget_usd:
                 evaluations.append({"board_id": bid, "eligible": False, "reason": "over_quota_budget", "spend_1h_usd": spend_1h})

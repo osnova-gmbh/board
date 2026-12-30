@@ -1,5 +1,6 @@
 """Zero-mock behavioral tests for T904: forced-restart auto-resume across engines, Windows owner_access
 fast-path/caching, PID-reuse hardening, pre-receipt --board-observe recovery, and non-blocking HTTP startup."""
+from contextlib import ExitStack
 import hashlib
 import http.client
 import json
@@ -12,6 +13,8 @@ import subprocess
 import sys
 import textwrap
 import time
+
+from fixtures.continuity.stand_in import make_python_cli
 
 ROOT = Path(__file__).resolve().parents[1]
 DEAD_PID = 2 ** 30 + 9
@@ -316,8 +319,7 @@ def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
 
 
 def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
-    """Pre-receipt Codex Cloud sessions with a dead watcher stay blocked while any remote turn is inProgress,
-    and collect or reconcile cleanly without forcing hold once --board-observe confirms every turn is completed."""
+    """Unidentified history stays blocked; a saved turn receipt permits exact completed result collection."""
     observe_payload = tmp_path / "observe-response.json"
     fake_exe = tmp_path / "codex-exec"
     if sys.platform != "win32":
@@ -345,7 +347,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
 
     step = run_observe_expr()
 
-    # Case 1 & 2: inProgress stays blocked, then completed pre-receipt collects result without forcing hold.
+    # Case 1 & 2: inProgress stays blocked, then a matching receipt permits collection.
     _run_board(tmp_path, f"""
         import json, pathlib
         payload_file = pathlib.Path({str(observe_payload)!r})
@@ -378,7 +380,8 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
         assert t.get("observingCloud") is True
         assert cloudturns.reason(tid, t)
 
-        # Once --board-observe confirms EVERY remote turn is completed, collect result without forcing hold.
+        # A trusted saved turn identifier is required even if every turn has finished.
+        cloudturns.receipt(guard, turn="turn-2")
         payload_file.write_text(json.dumps({{
             "session": "sess-pre1",
             "history": [
@@ -402,8 +405,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
                    for m in saved["messages"])
     """)
 
-    # Case 3: Pre-receipt where watcher died before creating a new turn (latest completed turn already in history)
-    # reconciles cleanly without duplicating the old answer and without forcing hold.
+    # Case 3: an older completed answer does not identify the interrupted request.
     data2 = tmp_path / "case3"
     data2.mkdir()
     _run_board(data2, f"""
@@ -434,11 +436,11 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not cloudturns.has_guard(tid)
+        assert cloudturns.has_guard(tid)
         assert not t.get("hold")
-        assert cloudturns.reason(tid, t) == ""
-        assert t.get("needs") == ""
-        # Old answer was NOT duplicated onto m2; m2 remains cutOff so continue_cut_off can now safely resume it.
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
+        assert t.get("needs") == cloudturns.WAIT
+        # Old answer was not duplicated; automatic continuation stays blocked.
         answered = [m for m in store.load()["messages"] if m.get("state") == "answered"]
         assert len(answered) == 1 and answered[0]["id"] == "m1"
         assert t.get("cutOff") == "m2"
@@ -507,16 +509,15 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not cloudturns.has_guard(tid)
+        assert cloudturns.has_guard(tid)
         assert not t.get("hold")
-        assert cloudturns.reason(tid, t) == ""
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
         answered = [m for m in store.load()["messages"] if m.get("state") == "answered"]
         assert len(answered) == 1 and answered[0]["id"] == "m1"
         assert t.get("cutOff") == "m2"
     """)
 
-    # Case 6 & 7: Pre-receipt when msg is already answered (without observedRun) reconciles and retires the guard
-    # without overwriting the answer, and cloudturns.compact() compacts the aged observer-reconciled row in board.db.
+    # Case 6 & 7: an already-saved answer cannot identify an unrelated remote result or permit compaction.
     data5 = tmp_path / "case6"
     data5.mkdir()
     _run_board(data5, f"""
@@ -543,55 +544,66 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not cloudturns.has_guard(tid)
+        assert cloudturns.has_guard(tid)
         assert not t.get("hold")
-        assert cloudturns.reason(tid, t) == ""
+        assert cloudturns.reason(tid, t) == cloudturns.WAIT
         assert m1["answer"] == "Original answer already recorded"
-        assert cloudturns.retired(guard, "r5") is True
+        assert cloudturns.retired(guard, "r5") is False
 
-        # Compact aged observer-reconciled run rows in board.db and verify replay identity + turn are retained.
-        assert cloudturns.compact(now=time.time() + cloudturns.FULL_RECEIPT_KEEP_S + 60) >= 1
-        assert cloudturns.retired(guard, "r5") is True
+        assert cloudturns.compact(now=time.time() + cloudturns.FULL_RECEIPT_KEEP_S + 60) == 0
+        assert cloudturns.has_guard(tid)
     """)
     with sqlite3.connect(data5 / "board.db") as conn:
         rows = conn.execute("SELECT state, payload_json FROM runs WHERE kind='run' AND run_id='r5'").fetchall()
-    assert len(rows) == 1
-    assert rows[0][0] == "reconciled"
-    saved_meta = json.loads(rows[0][1])
-    assert saved_meta["_compact"] is True
-    assert saved_meta["by"] == "observer"
-    assert saved_meta["status"] == "reconciled"
-    assert saved_meta["turn"] == "turn-9"
+    assert rows == []
 
 
 def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: Path) -> None:
     """Server HTTP port responds immediately without waiting on slow deferred startup tasks."""
     port = _free_port()
     marker = tmp_path / "deferred-started"
-    release = tmp_path / "release-deferred"
     script = textwrap.dedent(f"""\
-        import pathlib, sys, time
+        import pathlib, sys, threading
         sys.path.insert(0, '.')
         from board import app
-        orig = app.continue_cut_off
         def slow_continue():
             pathlib.Path({str(marker)!r}).write_text("started", encoding="utf-8")
-            deadline = time.monotonic() + 30
-            while not pathlib.Path({str(release)!r}).exists():
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("HTTP check never released deferred startup")
-                time.sleep(0.05)
-            return orig()
+            threading.Event().wait(60)
+            raise TimeoutError("HTTP startup test did not stop the server")
         app.continue_cut_off = slow_continue
         app.main()
     """)
     env = dict(os.environ, BOARD_DATA=str(tmp_path), BOARD_PORT=str(port),
+               BOARD_SETTINGS=str(tmp_path / "board-settings.json"), BOARD_AUTHORITY=str(tmp_path / "authority.md"),
                BOARD_NO_BROWSER="1", BOARD_CLEANUP="0", BOARD_CANARY="0")
-    proc = subprocess.Popen([sys.executable, "-I", "-c", script], cwd=ROOT, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
+    with ExitStack() as cleanup:
+        job = None
+        if os.name == "nt":
+            from restart_runner_cleanup import RestartJob
+            job = RestartJob()
+            cleanup.callback(job.close)
+        proc = subprocess.Popen([sys.executable, "-I", "-c", script], cwd=ROOT, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                creationflags=(subprocess.CREATE_NO_WINDOW | 0x4) if job else 0)
+        assert proc.stdout is not None
+        cleanup.enter_context(proc.stdout)
+
+        def stop_server() -> None:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        cleanup.callback(stop_server)
+        if job:
+            cleanup.callback(job.drain)
+            job.start(proc)
+
         # Interpreter imports are setup, not the deferred-work responsiveness check.
-        # Holding recovery until the response also catches a synchronous call reliably.
+        # Recovery stays blocked, so the response proves it runs independently.
         setup_deadline = time.monotonic() + 30
         while not marker.exists() and time.monotonic() < setup_deadline:
             if proc.poll() is not None:
@@ -623,20 +635,9 @@ def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: P
         assert status_code in (200, 303), f"server did not respond in time (status={status_code}, elapsed={elapsed:.2f}s)"
         # HTTP must serve while recovery is still blocked, within the original deadline.
         assert elapsed < 3.5, f"HTTP blocked on deferred startup ({elapsed:.2f}s)"
-        assert not release.exists()
-    finally:
-        release.write_text("done", encoding="utf-8")
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-        if proc.stdout:
-            proc.stdout.close()
 
 
-def test_interrupted_cloud_launch_releases_only_its_message_after_restart(tmp_path: Path) -> None:
+def test_cloud_observe_interrupted_launch_never_releases_on_timeout_after_restart(tmp_path: Path) -> None:
     # First Board process exits after claiming the request, before recording a session.
     _run_board(tmp_path, """
         tid = "T1403"
@@ -675,20 +676,14 @@ echo '{"type":"turn.completed","usage":{}}'
             db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
         cloudobserve.observe(tid, "")
         cloudobserve.observe(tid, "")
-        assert not cloudturns.has_guard(tid) and not t.get("hold"), t
-        assert cloudturns.seen(cloudturns.guard(tid), "first") and cloudturns.retired(cloudturns.guard(tid), "cut")
-        assert not cloudturns.reason(tid, t, "next")
-        assert [m["id"] for _, m in runs.stranded()] == ["next"]
+        assert cloudturns.has_guard(tid) and not t.get("hold"), t
+        assert not cloudturns.retired(cloudturns.guard(tid), "cut")
+        assert cloudturns.reason(tid, t, "next")
+        assert not runs.stranded()
         assert t["engine"] == t["cloudProvider"] == "codex" and not t.get("cloudSid")
         decisions = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
-        assert len([d for d in decisions if d["decision"] == "cloud-request-abandoned"]) == 1
-        if os.name == "posix":
-            assert tid in runs.sweep_queue(), (t, store.state["messages"])
-            deadline = time.monotonic() + 15
-            while tid in store.procs and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert t.get("cloudSid") == "fresh" and t["cloudProvider"] == "codex", (t, store.state["messages"])
-            assert cloudturns.collected_receipt(tid, "next")["session"] == "fresh"
+        assert not [d for d in decisions if d["decision"] == "cloud-request-abandoned"]
+        assert tid not in runs.sweep_queue()
     """, extra_env={"BOARD_CODEX_CLOUD": str(client)})
 
 
@@ -713,3 +708,313 @@ def test_old_cloud_guard_keeps_session_or_live_watcher(tmp_path: Path) -> None:
             assert not settle.due(t, "cloud-request", time.time())
             assert cloudturns.has_guard(tid) and not t.get("hold")
     """)
+
+
+def test_collected_cloud_result_cannot_reopen_a_thread_closed_during_the_read(tmp_path: Path) -> None:
+    script = tmp_path / "history.py"
+    script.write_text(textwrap.dedent("""\
+        import json, pathlib, time
+        pathlib.Path("reading").touch()
+        deadline = time.monotonic() + 10
+        while not pathlib.Path("release").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        print(json.dumps({"session": "session", "history": [{"turn": {"id": "turn", "status": "completed"},
+            "items": [{"turnId": "turn", "item": {"type": "agentMessage", "phase": "final_answer",
+                                                    "text": "Earlier work finished"}}]}]}))
+    """), encoding="utf-8")
+    client = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        import threading, time
+        tid = "T1"
+        row = dict(id=tid, cloud=True, cloudProvider="codex", cloudSid="session", cwd=str(config.DATA),
+                   status="need", run="idle", runId="run", needs=cloudturns.WAIT)
+        msg = dict(id="notice", thread=tid, state="queued", principal="board", text="an earlier automatic notice")
+        store.state.update(threads={{tid: row}}, messages=[msg])
+        path = cloudturns.guard(tid)
+        cloudturns.claim(dict(thread=tid, message="notice", run="run", session="session", request_guard=str(path)))
+        cloudturns.receipt(path, turn="turn")
+        cloudturns.completed(path)
+
+        results = []
+        reader = threading.Thread(target=lambda: results.append(cloudobserve._reconcile_collected(tid, {client!r})))
+        reader.start()
+        deadline = time.monotonic() + 10
+        while not (config.DATA / "reading").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        with store.lock:
+            row["status"] = "done"
+        (config.DATA / "release").touch()
+        reader.join(timeout=10)
+        assert results == [False], results
+        assert row["status"] == "done" and msg["state"] == "queued", (row, msg)
+    """)
+
+
+def test_restart_checks_original_running_message_before_admitting_a_new_turn(tmp_path: Path) -> None:
+    _run_board(tmp_path, """
+        for tid in ("saved", "collected", "pending"):
+            store.state["threads"][tid] = dict(id=tid, title=tid, engine="codex", cloud=True, cloudProvider="codex",
+                runId=tid, run="running", pid=os.getpid(), pidStarted=peers.started(os.getpid()),
+                status="working", driver="board", cwd=str(config.DATA))
+            store.state["messages"].append(dict(id=tid, thread=tid, state="running", text="work", at=store.now(),
+                **({"answer": "finished"} if tid == "saved" else {})))
+            if tid != "saved":
+                path = cloudturns.claim(dict(thread=tid, message=tid, run=tid, session="remote",
+                                             request_guard=str(cloudturns.guard(tid))))
+                if tid == "collected":
+                    cloudturns.receipt(path, turn="original")
+                    cloudturns.completed(path)
+        store.flush()
+    """)
+    for _ in range(2):
+        _run_board(tmp_path, """
+            import subprocess
+            app.reconcile_startup_state(store.state, set())
+            threads = store.state["threads"]
+            with subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as p:
+                threads["busy"] = dict(id="busy", run="running", cloud=True, cloudProvider="codex")
+                store.procs["busy"] = p
+                assert app.continue_cut_off() == []
+                del threads["busy"], store.procs["busy"]
+            assert len(store.state["messages"]) == 3
+            saved = next(m for m in store.state["messages"] if m["thread"] == "saved")
+            assert (saved["state"], saved["answer"]) == ("answered", "finished")
+            assert not threads["saved"].get("cutOff")
+            assert cloudturns.collected_receipt("collected", "collected")["status"] == "completed"
+            assert threads["pending"]["cutOff"] == "pending" and cloudturns.has_guard("pending")
+            store.flush()
+        """)
+
+    # Read-only history becomes available later. Collect the original answer exactly once.
+    script = tmp_path / "history.py"
+    script.write_text("""
+import json, sys
+assert sys.argv[1] == "--board-observe"
+if len(sys.argv) == 2:
+    print("board-history-v1")
+else:
+    assert sys.argv[2:] == ["remote", "original"]
+    print(json.dumps({"session": "remote", "history": [
+        {"turn": {"id": "original", "status": "completed"}, "items": [
+            {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "recovered"}}]}]}))
+""", encoding="utf-8")
+    reader = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        from board import watchdog
+        store.state["threads"]["pending"]["hold"] = dict(by="user", why="paused")
+        assert watchdog.check_cloud_observe(exe={reader!r})["tombstonesReconciled"] == 1
+        assert watchdog.check_cloud_observe(exe={reader!r})["tombstonesReconciled"] == 0
+        assert app.continue_cut_off() == []
+        saved = store.board_store().read_state()
+        assert "cutOff" not in saved["threads"]["collected"]
+        assert [(m["supersedes"], m["answer"]) for m in saved["messages"]
+                if m["thread"] == "collected" and m["state"] == "answered"] == [("collected", "recovered")]
+    """)
+
+
+def _restart_with_receipt(data: Path, *, completed: bool, expired: bool = True) -> None:
+    _run_board(data, """
+        completed = os.environ["TEST_COMPLETED"] == "1"
+        expired = os.environ["TEST_EXPIRED"] == "1"
+        tid = "T27"
+        store.state["threads"][tid] = dict(id=tid, title=tid, cloud=True, engine="codex", cloudProvider="codex",
+            runId="run", run="running", pid=os.getpid(), status="working", driver="board", cwd=str(config.DATA))
+        store.state["messages"].append(dict(id="original", thread=tid, state="running", text="work", at=store.now()))
+        path = cloudturns.claim(dict(thread=tid, message="original", run="run",
+            session="remote" if completed else "", request_guard=str(cloudturns.guard(tid))))
+        if completed:
+            cloudturns.receipt(path, turn="turn")
+            cloudturns.completed(path)
+        elif expired:
+            import sqlite3
+            with sqlite3.connect(config.DATA / "board.db") as db:
+                db.execute("UPDATE runs SET created_at='2020-01-01T00:00:00Z' WHERE kind='guard'")
+        store.flush()
+    """, extra_env={"TEST_COMPLETED": str(int(completed)), "TEST_EXPIRED": str(int(expired))})
+
+
+def test_cloud_observe_expired_launch_without_session_stays_blocked_without_reader(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=False)
+    _run_board(tmp_path, """
+        from board import watchdog
+        watchdog.check_cloud_observe(exe="")
+        assert cloudturns.has_guard("T27")
+        assert not cloudturns.retired(cloudturns.guard("T27"), "run")
+        assert store.state["threads"]["T27"].get("cutOff")
+    """)
+
+
+def test_unexpired_launch_without_session_stays_guarded(tmp_path: Path) -> None:
+    # A launch still within its window can yet get its session: the watchdog keeps its guard and its message.
+    _restart_with_receipt(tmp_path, completed=False, expired=False)
+    _run_board(tmp_path, """
+        from board import watchdog
+        for _ in range(2):
+            watchdog.check_cloud_observe(exe="")
+            assert cloudturns.has_guard("T27")
+            assert not cloudturns.seen(cloudturns.guard("T27"), "original")
+        msg = next(m for m in store.state["messages"] if m["thread"] == "T27")
+        assert msg["answer"] == store.CUT_OFF_ANSWER and store.state["threads"]["T27"]["cutOff"] == "original"
+    """)
+
+
+def test_cloud_observe_timeout_cannot_authorize_engine_switch(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=False)
+    _run_board(tmp_path, """
+        from board import threads
+        cloudobserve.observe("T27", "")
+        with store.lock:
+            assert threads.change_engine("T27", "claude", "")
+        assert store.state["threads"]["T27"]["engine"] == "codex"
+        assert cloudturns.has_guard("T27")
+        assert store.state["threads"]["T27"].get("cutOff")
+    """)
+
+
+def test_completed_empty_turn_allows_fresh_continuation(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=True)
+    script = tmp_path / "empty.py"
+    script.write_text("""
+import json
+print(json.dumps({"session": "remote", "history": [
+    {"turn": {"id": "turn", "status": "completed"}, "items": []}]}))
+""", encoding="utf-8")
+    reader = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        assert cloudobserve._reconcile_collected("T27", {reader!r})
+        t = store.state["threads"]["T27"]
+        assert cloudturns.reason("T27", t, "original")
+        assert app._resume_ready("T27", t, "original"), t
+        assert t["cloudSid"] == "remote"
+    """)
+
+
+def test_unavailable_history_hands_off_once_after_observation_window(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=True)
+    _run_board(tmp_path, """
+        from board import watchdog
+        t = store.state["threads"]["T27"]
+        watchdog.check_cloud_observe(exe="")
+        assert t["cutOff"] == "original" and not t.get("handoff")
+        msg = next(m for m in store.state["messages"] if m["thread"] == "T27")
+        msg["answeredAt"] = "2020-01-01T00:00:00Z"
+        watchdog.check_cloud_observe(exe="")
+        assert t["handoff"]["msg"] == "original" and not t.get("cutOff"), t
+        assert not cloudobserve._reconcile_collected("T27", "")
+        assert cloudturns.reason("T27", t, "original")
+    """)
+
+
+def test_ambiguous_answers_cannot_authorize_continuation(tmp_path: Path) -> None:
+    _restart_with_receipt(tmp_path, completed=True)
+    script = tmp_path / "ambiguous.py"
+    script.write_text("""
+import json
+print(json.dumps({"session": "remote", "history": [
+    {"turn": {"id": "turn", "status": "completed"}, "items": [
+        {"turnId": "turn", "item": {"type": "agentMessage", "phase": "final_answer", "text": text}}
+        for text in ("one", "two")]}]}))
+""", encoding="utf-8")
+    reader = make_python_cli(tmp_path / "bin", script, name="history")
+    _run_board(tmp_path, f"""
+        from board import threads
+        assert not cloudobserve._reconcile_collected("T27", {reader!r})
+        t = store.state["threads"]["T27"]
+        assert not app._resume_ready("T27", t, "original")
+        t.pop("cutOff")
+        t["cloudObservedPending"] = "original"
+        with store.lock:
+            assert threads.change_engine("T27", "claude", "")
+        assert t["cloudProvider"] == "codex"
+    """)
+
+
+def test_refused_move_off_the_cloud_leaves_thread_and_messages_unchanged(tmp_path: Path) -> None:
+    _run_board(tmp_path, """
+        import copy
+        from board import threads
+        for tid, provider, target in (("C", "codex", "claude"), ("A", "claude", "codex")):
+            store.state["threads"][tid] = dict(id=tid, title=tid, engine=provider, cloud=True, cloudProvider=provider,
+                cloudSid="previous", cloudPick="claude-opus-5-5", cloudNamed=True, run="idle", status="need",
+                driver="board", cwd=str(config.DATA))
+            store.state["messages"] += [
+                dict(id=tid + "-next", thread=tid, state="queued", text="next", at=store.now(),
+                     remoteWait=1.0, blockingTurn="old", alerted=True),
+                # an earlier request still waits for its remote turn: the move off the cloud is refused
+                dict(id=tid + "-earlier", thread=tid, state="stopped", text="earlier", at=store.now(), remoteWait=1.0)]
+            view = lambda: copy.deepcopy((store.state["threads"][tid],
+                                          [m for m in store.state["messages"] if m["thread"] == tid]))
+            before = view()
+            with store.lock:
+                why = threads.change_engine(tid, target, "")
+            assert why == "waiting for remote turn", why
+            assert view() == before, (view(), before)
+    """)
+
+
+def test_local_choice_naming_another_engine_starts_a_fresh_conversation(tmp_path: Path) -> None:
+    # The cloud session runs on Claude while the stored local choice still names Codex: choosing Claude keeps the
+    # cloud session and never resumes the older local Claude conversation.
+    _run_board(tmp_path, """
+        from board import threads
+        store.state["threads"]["T"] = t = dict(id="T", title="T", engine="codex", cloud=True, cloudProvider="claude",
+            cloudSid="remote", ccid="older-local", run="idle", status="need", driver="board", cwd=str(config.DATA))
+        with store.lock:
+            assert threads.change_engine("T", "claude", "") == ""
+        assert (t["engine"], t["cloudSid"]) == ("claude", "remote"), t
+        assert "ccid" not in t, t
+        t["ccid"] = "current"
+        with store.lock:
+            assert threads.change_engine("T", "claude", "") == ""      # nothing moves: the conversation stays
+        assert t["ccid"] == "current"
+    """)
+
+
+def test_retried_run_does_not_report_its_earlier_failure_after_restart(tmp_path: Path) -> None:
+    script = tmp_path / "slow.py"
+    script.write_text("import sys, time\n"
+                      "if '--version' in sys.argv:\n    print('2.1.999 (Claude Code)')\n    raise SystemExit\n"
+                      "time.sleep(120)\n", encoding="utf-8")
+    exe = make_python_cli(tmp_path / "bin", script, name="claude")
+    pid_file = tmp_path / "run.pid"
+    _run_board(tmp_path, f"""
+        store.state["threads"]["T"] = t = dict(id="T", title="T", engine="claude", run="idle", status="need",
+                                               driver="board", cwd=str(config.DATA))
+        m = dict(id="m", thread="T", state="failed", text="work", at=store.now(),
+                 answer="the earlier try failed", answeredAt=store.now())
+        store.state["messages"].append(m)
+        store.flush()
+        # A retry has a distinct queued identity; legacy queued copies may still carry the earlier failure fields.
+        m = dict(m, id="retry", state="queued", retryOf=m["id"])
+        store.state["messages"].append(m)
+        runs.start_run("T", m)
+        assert t.get("run") == "running" and m["state"] == "running", (t, m)
+        assert "answer" not in m and "answeredAt" not in m, m
+        with store.lock:
+            store.flush()
+        open({str(pid_file)!r}, "w").write(str(t["pid"]))
+        os._exit(0)                                # the board goes away while the run works
+    """, extra_env={"BOARD_CLAUDE": exe})
+    import signal
+    pid = int(pid_file.read_text())
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as exc:
+        # A Windows runner job may already have ended with its interrupted parent.
+        if os.name != "nt" or getattr(exc, "winerror", None) != 87:
+            raise
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    _run_board(tmp_path, """
+        original = next(m for m in store.state["messages"] if m["id"] == "m")
+        assert (original["state"], original["answer"]) == ("failed", "the earlier try failed"), original
+        m = next(m for m in store.state["messages"] if m["id"] == "retry")
+        assert (m["state"], m["answer"]) == ("stopped", store.CUT_OFF_ANSWER), m
+        assert store.state["threads"]["T"]["cutOff"] == "retry"
+    """, extra_env={"BOARD_CLAUDE": exe})

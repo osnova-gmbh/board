@@ -47,12 +47,12 @@ import uuid
 from typing import Any
 from pydantic import ValidationError
 from .startwhen_models import OutcomeSpec, PrInfo, RunInfo, condition_dict, parse_condition, parse_outcome, timezone_info, utc_at
-from . import config, events, ghcalls, holds, runs, store, textrules
+from . import config, events, followups, ghcalls, holds, runs, store, textrules
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
-PR_KEEP = 60                      # seconds one gh answer about a pull request serves every condition that asks
-FINISHED_EVERY = 900              # seconds between two checks of a closed pull request or a finished run
+PR_KEEP = 60                      # seconds to cache replacement pull requests
 PR_TIMEOUT = 30                   # one gh call at most this long
+FINISHED_EVERY = 900              # seconds between two checks of a closed pull request or a finished run
 PR_BACKGROUND = True              # gh runs on its own thread, so a slow gh never holds up the board's loop (tests: off)
 _pr_busy = threading.Lock()
 PR_RE = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
@@ -308,13 +308,6 @@ def pending_message(tid: str, text: str, flags: dict[str, Any] | None = None) ->
     return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "pending", **(flags or {})}
 
 
-def _gh_json(args: list[str], caller: str = "startwhen") -> Any:
-    """gh's JSON answer, or None when gh can't tell (try again later). One answer serves every condition and the batch
-    report for PR_KEEP seconds; a merged pull request's for good (it can't change any more)."""
-    return ghcalls.json_call(caller, args, timeout=PR_TIMEOUT, ttl=PR_KEEP,
-                             final=lambda j: isinstance(j, dict) and str(j.get("state") or "").upper() == "MERGED")
-
-
 def checks_of(rollup: Any) -> str:
     """green | failed | pending, from gh's statusCheckRollup (check runs and commit statuses)."""
     from . import policy
@@ -333,13 +326,34 @@ def pr_info(pr: str, caller: str = "startwhen") -> dict[str, Any] | None:
     """{"state": MERGED | CLOSED | OPEN, "checks": green | failed | pending, "nochecks": no check at all} as gh says
     it, or None."""
     m = PR_RE.match(pr)
-    j = _gh_json(["pr", "view", m.group(2), "--repo", m.group(1), "--json", "state,statusCheckRollup"], caller) if m else None
-    if not isinstance(j, dict) or not j.get("state"):
+    if not m:
         return None
+    repo, number = m.groups()
+    pull = ghcalls.rest(caller, f"repos/{repo}/pulls/{number}")
+    if not isinstance(pull, dict) or not pull.get("state"):
+        return None
+    head = pull.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]+", sha):
+        return None
+    state = "MERGED" if pull.get("merged") else str(pull["state"]).upper()
+    commit = f"repos/{repo}/commits/{sha}"
+    rollup: list[dict[str, Any]] = []
+    for endpoint, key in (("check-runs", "check_runs"), ("status", "statuses")):
+        path = f"{commit}/{endpoint}?per_page=100"
+        page = 1
+        while True:
+            data = ghcalls.rest(caller, path if page == 1 else f"{path}&page={page}")
+            items = data.get(key) if isinstance(data, dict) else None
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                return None
+            rollup.extend(items)
+            if len(items) < 100:
+                break
+            page += 1
     try:
-        rollup = j.get("statusCheckRollup")
-        return PrInfo.model_validate({"state": str(j["state"]).upper(), "checks": checks_of(rollup),
-                                      "nochecks": not any(isinstance(x, dict) for x in rollup or [])}).model_dump()
+        return PrInfo.model_validate({"state": state, "checks": checks_of(rollup),
+                                      "nochecks": not rollup}).model_dump()
     except ValidationError:
         return None
 
@@ -408,11 +422,18 @@ def _state_met_now(c: dict[str, Any], set_at: str, now_s: float) -> bool:
     return False
 
 
+def _unapproved_followup(t: dict[str, Any], sw: dict[str, Any]) -> bool:
+    by = str(sw.get("by") or "")
+    return by != "user" and not by.startswith("supervisor:") and followups.needs_start_approval(t.get("followUpOf"))
+
+
 def refusal(t: dict[str, Any] | None, source: str) -> str:
     """Why this thread can't be started now by source ("rule", "orchestrator", "user"), or ''. Under the lock."""
     sw = waiting(t)
     if not t or not sw:
         return "it doesn't wait to start (it has started, or was discarded)"
+    if source != "user" and not source.startswith("supervisor:") and _unapproved_followup(t, sw):
+        return followups.START_APPROVAL
     if t.get("id") in store.procs or t.get("run") == "running":
         return "a run is going in it"
     h = holds.hold_of(t)
@@ -438,6 +459,7 @@ def start(tid: str, why: str, source: str) -> bool:
         t["needs"], t["updated"] = "", store.now()
         if msg:
             t["status"] = "working"
+            t["enqueuedAt"] = msg["enqueuedAt"] = msg["releasedAt"] = time.time()
             msg["state"], msg["startedBecause"] = "queued", why
             facts = start_facts(tid, sw)
             if facts:
@@ -510,7 +532,7 @@ def discard(tid: str, source: str, why: str = "") -> bool:
             msg["state"] = "deleted"
         t["options"], t["needs"] = [], ""
         from . import cycle
-        cycle.close(tid, t, "discard", False)
+        cycle.close(tid, t, "discard", False, rejected=source in ("user", "orchestrator"))
         t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
         _drop_events(tid)
     store.log_decision({"thread": tid, "decision": "start-when-discarded", "source": source,
@@ -530,6 +552,8 @@ def mark(key: str, now_s: float) -> bool:
         for tid, t in store.state["threads"].items():
             sw = t.get(key) if isinstance(t.get(key), dict) else None
             if not sw:
+                continue
+            if key == "startWhen" and _unapproved_followup(t, sw):
                 continue
             for c in sw.get("conds") or []:
                 if (c.get("prState") == "MERGED" and c.get("pr")
@@ -609,11 +633,15 @@ def due(now_s: float | None = None) -> list[str]:
             sw = waiting(t)
             if not sw:
                 continue
-            dead = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
-            if dead and sw.get("otherwise") == "discard" and not holds.hold_of(t):
+            approval_needed = _unapproved_followup(t, sw)
+            if approval_needed:
+                dead, stall = followups.START_APPROVAL, ""
+            else:
+                dead = "; ".join(w for w in (impossible(c) for c in sw.get("conds") or []) if w)
+                stall = "; ".join(w for w in (stalled(c, now_s) for c in sw.get("conds") or []) if w)
+            if dead and not approval_needed and sw.get("otherwise") == "discard" and not holds.hold_of(t):
                 not_taken.append((tid, dead))        # the branch not taken: discarded below, nobody is asked
                 continue
-            stall = "; ".join(w for w in (stalled(c, now_s) for c in sw.get("conds") or []) if w)
             why = "; ".join(w for w in (dead, stall) if w)
             if bool(stall and not dead) != bool(sw.get("stall")):
                 if stall and not dead:
@@ -714,7 +742,7 @@ def _merge_rule(pr: str) -> bool:
 
 def pr_holds(c: dict[str, Any], info: dict[str, Any]) -> bool:
     """A pull request condition holds by gh's answer."""
-    return {"green": info["checks"] == "green", "closed": info["state"] == "CLOSED",
+    return {"green": info["checks"] == "green" and info["state"] != "CLOSED", "closed": info["state"] == "CLOSED",
             "failed": info["checks"] == "failed"}.get(c.get("is") or "", info["state"] == "MERGED")
 
 

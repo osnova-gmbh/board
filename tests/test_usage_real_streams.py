@@ -366,12 +366,13 @@ class CodexCloud(unittest.TestCase):
         usage._tokens_filled = usage._spend_filled = usage._use_filled = False
         for rid in ("codexcloud1", "codexcloud2"):
             d = BY_ID[rid]
-            self.assertEqual(usage.log_tokens(FX / "logs" / f"{rid}.jsonl", resumed_codex=True), {})
+            expected = {"usageStatus": "unreported", "usageReason": "cloud zero placeholder"}
+            self.assertEqual(usage.log_tokens(FX / "logs" / f"{rid}.jsonl", resumed_codex=True), expected)
             usage._append([start_row(d)])
             tc = usage.TokenCount(resumed_codex=True)
             for ev in lines_of(rid):
                 tc.see(ev)
-            self.assertEqual(tc.fields(), {})
+            self.assertEqual(tc.fields(), expected)
             with mock.patch.object(usage, "now_s", return_value=d["end"]):
                 usage.record_end(rid, {"state": "answered", "cost": None}, tc)
         rows = usage.load()[0]
@@ -380,11 +381,13 @@ class CodexCloud(unittest.TestCase):
             self.assertNotIn("tokens", row)
             self.assertNotIn("use", row)
             self.assertNotIn("spend", row)
+            self.assertEqual((row["usageStatus"], row["usageReason"]), ("unreported", "cloud zero placeholder"))
             self.assertEqual(row["outcome"], "answered")
         lo, hi = day_bounds("2026-12-16")
         win = tokenstats.window(rows, [], [], lo, hi)
         self.assertEqual((win["runsWithoutFigures"], win["runsWithoutFiguresByEngine"]), (2, {"codex cloud": 2}))
-        self.assertEqual((win["totals"]["tokens"], win["totals"]["spend"], win["rows"]), (0, None, []))   # no dollars shown as $0
+        self.assertEqual((win["totals"]["tokens"], win["totals"]["spend"], win["rows"]), (None, None, []))
+        self.assertEqual((win["coverage"][0]["unreported"], win["coverage"][0]["reported"]), (2, 0))
 
     def test_a_cloud_stream_that_never_completed_is_no_more_a_zero(self):
         """What a missing completion (or a failed login) looks like: the same empty result, so a zero is never proven by
@@ -392,10 +395,20 @@ class CodexCloud(unittest.TestCase):
         for cut in ("turn.completed", "board.cloud"):
             events = [e for e in lines_of("codexcloud1")]
             events = events[:[e["type"] for e in events].index(cut)]
-            tc = usage.TokenCount(resumed_codex=True)
+            tc = usage.TokenCount(resumed_codex=True, engine="codex", where="cloud")
             for ev in events:
                 tc.see(ev)
-            self.assertEqual(tc.fields(), {}, cut)
+            self.assertEqual(tc.fields(), {"usageStatus": "unreported", "usageReason": "no token counters"}, cut)
+
+    def test_explicit_local_zero_and_cache_only_cloud_are_measured(self):
+        local = usage.TokenCount(engine="codex", where="local", model="gpt-5", service_tier="normal")
+        local.see({"type": "turn.completed", "usage": {"input_tokens": 0, "output_tokens": 0}})
+        self.assertEqual((local.fields()["tokens"], local.fields()["spend"], local.fields()["usageStatus"]), (0, 0.0, "reported"))
+        cloud = usage.TokenCount(engine="codex", where="cloud")
+        for ev in lines_of("codexcloud1"):
+            cloud.see(ev)
+        cloud.see({"type": "turn.completed", "usage": {"input_tokens": 5, "cached_input_tokens": 5, "output_tokens": 0}})
+        self.assertEqual((cloud.fields()["tokens"], cloud.fields()["processedTokens"], cloud.fields()["usageStatus"]), (0, 5, "reported"))
 
 
 if __name__ == "__main__":

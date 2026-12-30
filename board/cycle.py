@@ -64,10 +64,13 @@ def transition(state: Row) -> None:
             _previous[tid] = key
 
 
-def close(tid: str, t: Row, route: str, human: bool, actor: str = "") -> None:
+def close(tid: str, t: Row, route: str, human: bool, actor: str = "", *, rejected: bool = False) -> None:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
+    from . import status
+
     accepted = bool(human and t.get("complete"))
+    status.close_lifecycle(t, accepted=accepted, rejected=rejected)
     emit(
         "thread-accepted-done" if accepted else "closed",
         thread=tid,
@@ -278,7 +281,7 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
             "/day",
             "delivery",
             n,
-            n * DAY / (hi - lo) if stamps else None,
+            n * DAY / (hi - lo) if stamps and hi > lo else None,
             daily={str(d * DAY): daily[d] for d in range(int(lo // DAY), int((hi - 0.001) // DAY) + 1)} if stamps else {},
         )
     return dict(metrics=metrics, seconds=dict(times))

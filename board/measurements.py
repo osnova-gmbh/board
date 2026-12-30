@@ -3,15 +3,18 @@
 import json
 import math
 import queue
+import re
 import threading
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from . import generations, pricing, quality
+from . import engines
 
 Row = dict[str, Any]
 DAY = 86400
@@ -214,6 +217,16 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
         return
     try:
         from . import tokenstats, usage
+
+        def allocation(row: Row, use: dict[str, Row] | None) -> Row:
+            engine = str(row.get("engine") or "")
+            sources = {usage.price_source(engine, model, component) for model, component in (use or {}).items()}
+            parts = usage.price_parts(row, use)
+            fallback = sum(value for source, value in parts.items() if source in usage.FALLBACK_PRICES)
+            amount = None if sources & (usage.FALLBACK_PRICES | {"unpriced", "partial"}) else usage.known_price(parts)
+            return dict(usd=amount, basis="api" if amount is not None else "subscription_unpriced", engine=engine,
+                        priceSource=" + ".join(sorted(sources or parts.keys())), fallbackUSD=fallback if sources & usage.FALLBACK_PRICES else None,
+                        usageStatus="unreported" if usage.codex_unreported(row) or (not use and amount is None) else "reported")
         runs, _ = usage.load()
         resolved = usage.resolve_own_runs(runs)
         for rid, r in runs.items():
@@ -225,36 +238,10 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
             if r_at is None or r_at > at + 60:
                 continue
             _, use = resolved.get(rid, (None, None))
-            usd: float | None = None
-            price_source = "usage-ledger"
-            if use:
-                # A Codex or Antigravity model with no price of its own (a resumed Codex run's empty model key) is
-                # priced at the engine's default model, so one such run no longer blanks the cohort's cost.
-                priced_vals: list[float] = []
-                has_unpriced = False
-                for m, u in use.items():
-                    if isinstance(u.get("usd"), (int, float)):
-                        priced_vals.append(float(u["usd"]))
-                    elif any(u.get(k) for k in ("in", "cw", "out", "cr")):
-                        est, how = pricing.estimate_for(str(r.get("engine") or ""), str(m), *(int(u.get(k) or 0) for k in ("in", "cw", "out", "cr")))
-                        if est is None:
-                            has_unpriced = True
-                        else:
-                            priced_vals.append(est)
-                            if how == pricing.FALLBACK_SOURCE:
-                                price_source = "usage-ledger+" + how
-                if priced_vals and not has_unpriced:
-                    usd = round(sum(priced_vals), 6)
-            elif isinstance(r.get("spend"), (int, float)):
-                usd = round(float(r["spend"]), 6)
-            elif r.get("engine") == "pi" and isinstance(r.get("cost"), (int, float)):
-                usd = round(float(r["cost"]), 6)
-            priced = usd is not None
             emit_idempotent(
                 "allocation", f"{eid}:run:{rid}", min(r_at, at), "usage-ledger",
                 repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"run:{rid}", weight=1.0,
-                usd=usd, basis="api" if priced else "subscription_unpriced",
-                priceSource=price_source if priced else "", engine=str(r.get("engine") or ""),
+                **allocation(r, use),
             )
         _, _, uses = tokenstats._ledger()
         for idx, c in enumerate(uses):
@@ -267,15 +254,10 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
             if c_at > at + 60:
                 continue
             cid = str(c.get("callId") or f"helper-{idx}")
-            c_spend = c.get("spend")
-            c_usd = round(float(c_spend), 6) if isinstance(c_spend, (int, float)) else None
-            priced = c_usd is not None
             emit_idempotent(
                 "allocation", f"{eid}:call:{cid}", min(c_at, at), "usage-ledger",
                 repo=repo_l, pr=pr, thread=thread, episodeId=ep, callId=f"call:{cid}", weight=1.0,
-                usd=c_usd,
-                basis="api" if priced else "subscription_unpriced",
-                priceSource="usage-ledger" if priced else "", engine=str(c.get("engine") or ""),
+                **allocation(c, c.get("use")),
             )
     except Exception:
         global lost
@@ -293,8 +275,12 @@ def unique(rows: list[Row]) -> list[Row]:
         ):
             continue
         key = r["metric"], r["eventId"]
-        if key not in latest or latest[key]["observedAt"] < r["observedAt"]:
-            latest[key] = r
+        # Observations are appended in order, and two writes can share a clock tick.
+        if key not in latest or latest[key]["observedAt"] <= r["observedAt"]:
+            previous = latest.get(key)
+            latest[key] = {**r, "at": min(previous["at"], r["at"])} if previous and r["metric"] == "green" else r
+        elif r["metric"] == "green" and r["at"] < latest[key]["at"]:
+            latest[key] = {**latest[key], "at": r["at"]}
     return sorted(latest.values(), key=lambda r: r["at"])
 
 
@@ -308,6 +294,473 @@ def union(spans: Iterable[tuple[float, float]]) -> float:
         total += max(0, b - max(a, end))
         end = max(end, b)
     return total
+
+
+_CYCLE_STAGES = {
+    "requestToReceived": ("requestedAt", "receivedAt"),
+    "receivedToStart": ("receivedAt", "firstStartedAt"),
+    "requestToStart": ("requestedAt", "firstStartedAt"),
+    "queueWait": ("enqueuedAt", "firstStartedAt"),
+    "startToFirstPr": ("firstStartedAt", "firstPrAt"),
+    "startToLastPr": ("firstStartedAt", "lastPrAt"),
+    "firstToLastPr": ("firstPrAt", "lastPrAt"),
+    "lastPrToOutcome": ("lastPrAt", "terminalAt"),
+    "endToEnd": ("requestedAt", "terminalAt"),
+    "requestToFirstMerge": ("requestedAt", "firstMergedAt"),
+    "requestToFinalMerge": ("requestedAt", "mergedAt"),
+    "requestToPrClose": ("requestedAt", "prClosedAt"),
+    "requestToAcceptance": ("requestedAt", "acceptedAt"),
+    "mergeToAcceptance": ("mergedAt", "acceptedAt"),
+}
+_CYCLE_TIERS = ("ultrafast", "priority", "normal")
+_TOKEN_COMPONENTS = {"freshInput": "in", "cacheWrites": "cw", "output": "out", "cacheReads": "cr", "reasoning": "re"}
+_RUN_STRATA = ("engine", "model", "effort", "where")
+_CYCLE_FILTERS = ("tier", "size", "engine", "model", "effort", "where", "kind", "outcome")
+_CENSORED_FIELDS = {
+    "process-started": ("firstStartedAt",), "enqueued": ("enqueuedAt",),
+    "pr-created": ("firstPrAt", "lastPrAt"), "pr-merged": ("firstMergedAt", "mergedAt", "terminalAt"),
+    "pr-closed": ("prClosedAt", "terminalAt"), "closed": ("terminalAt",), "rejected": ("terminalAt",),
+    "accepted": ("acceptedAt",),
+}
+
+
+def _distribution(values: list[float], total: int, *, invalid: int = 0) -> Row:
+    return {"n": len(values), "unreported": total - len(values), "invalid": invalid,
+            "median": median(values) if values else None, "p90": percentile(values, 0.9),
+            "status": "measured" if values else "not measured"}
+
+
+def _cycle_stages(threads: list[Row], endpoint: str | None = None) -> dict[str, Row]:
+    from .status import lifecycle_timestamp
+
+    result = {}
+    for name, (start, end) in _CYCLE_STAGES.items():
+        if endpoint and name != endpoint:
+            continue
+        values = []
+        invalid = pending = censored = 0
+        for t in threads:
+            a, b = lifecycle_timestamp(t.get(start)), lifecycle_timestamp(t.get(end))
+            if a is not None and b is not None:
+                if b < a:
+                    invalid += 1
+                else:
+                    values.append((b - a) / 60)
+            elif a is not None and b is None and end in t.get("censoredFields", ()):
+                censored += 1
+            elif a is not None and b is None and t["outcome"] == "open":
+                pending += 1
+        result[name] = {**_distribution(values, len(threads), invalid=invalid), "pending": pending,
+                        "censored": censored, "missing": len(threads) - len(values) - invalid - pending - censored,
+                        "sufficientForDistribution": len(values) > 1}
+    return result
+
+
+def _cycle_rows(paths: Iterable[Path], coverage: Row) -> Iterable[Row]:
+    for path in paths:
+        # A concurrent append can leave a partial last line. An offline snapshot uses the same reader.
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    row = None
+                if isinstance(row, dict):
+                    yield row
+                else:
+                    coverage["invalidLines"] += 1
+
+
+def _cycle_outcome(thread: Row) -> tuple[str, Any]:
+    outcome = thread.get("outcome")
+    if outcome is None:
+        pr = thread.get("pr") or {}
+        if pr.get("verified") is True and pr.get("state") == "MERGED":
+            # Older bindings may have used poll time as mergedAt.
+            return "merged", None
+        if thread.get("status") == "done" or (pr.get("verified") is True and pr.get("state") == "CLOSED"):
+            return "closed", None
+        return "open", None
+    if outcome == "open" and thread.get("status") == "done":
+        # Closed by a path that recorded no end time: the end is unreported, not open.
+        return "closed", None
+    fields = {"merged": "mergedAt", "rejected": "rejectedAt", "closed": "prClosedAt"}
+    return outcome, thread.get(fields.get(outcome, "")) or (thread.get("closedAt") if outcome == "closed" else None)
+
+
+def _cycle_episodes(bodies: list[tuple[str, str]], events: list[Row], as_of: float | None) -> dict[tuple[str, str], Row]:
+    """Reduce only explicit, episode-linked times. Old rows remain valid without the event table."""
+    threads = {tid: json.loads(body) for tid, body in bodies}
+    current = {tid: t.get("episodeId") or tid for tid, t in threads.items()}
+    episodes: dict[tuple[str, str], Row] = {}
+    for tid, t in threads.items():
+        episode = current[tid]
+        if episode == tid:
+            episodes[tid, episode] = dict(t)
+        else:
+            # The legacy thread object may still have the original request/start
+            # even after a reopen. Use episode evidence for subsequent cycles.
+            episodes[tid, episode] = {"uuid": t.get("uuid")}
+    grouped: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    for event in events:
+        if event["display_id"] in threads:
+            grouped[event["display_id"], event["episode_id"]].append(event)
+    for (tid, episode), facts in grouped.items():
+        t = episodes.setdefault((tid, episode), {"uuid": threads[tid].get("uuid")})
+        valid = [e for e in facts if as_of is None or (e["occurred_at"] or e["observed_at"]) <= as_of]
+        if as_of is not None:
+            t["censoredFields"] = {field for e in facts if (e["occurred_at"] or e["observed_at"]) > as_of
+                                   for field in _CENSORED_FIELDS.get(e["kind"], ())}
+        request = min((e for e in valid if e["kind"] == "requested"), key=lambda e: e["occurred_at"], default=None)
+        if request:
+            for kind in ("requested", "received", "scheduled", "released", "enqueued"):
+                times = [e["occurred_at"] for e in valid if e["kind"] == kind and e["message_id"] == request["message_id"]]
+                if times:
+                    t[kind + "At"] = min(times)
+        starts = [e["occurred_at"] for e in valid if e["kind"] == "process-started"
+                  and json.loads(e["evidence_json"]).get("kind") == "work"]
+        if starts:
+            t["firstStartedAt"] = min(starts)
+        for kind in ("accepted", "closed", "rejected"):
+            times = [e["occurred_at"] for e in valid if e["kind"] == kind]
+            if times:
+                t[kind + "At"] = max(times)
+        prs: dict[str, Row] = defaultdict(dict)
+        for e in valid:
+            if (ref := e["pr_ref"]) is None:
+                continue
+            stamp = e["occurred_at"]
+            state = json.loads(e["evidence_json"]).get("state")
+            pr = prs[ref]
+            phase = ""
+            if e["kind"] == "pr-created":
+                pr["createdAt"] = stamp
+            elif e["kind"] == "pr-merged":
+                pr["mergedAt"] = stamp
+            elif e["kind"] == "pr-closed":
+                pr["closedAt"] = stamp
+                phase = "CLOSED"
+            elif e["kind"] in ("pr-reopened", "pr-reopen-observed"):
+                phase = "OPEN"
+            elif e["kind"] == "pr-observed":
+                phase = state
+            phase_at = stamp or e["observed_at"]
+            if phase and phase_at >= pr.get("phaseAt", 0):
+                pr.update(state=phase, phaseAt=phase_at)
+        if prs:
+            dates = [p["createdAt"] for p in prs.values() if p.get("createdAt") is not None]
+            if len(dates) == len(prs):
+                t["firstPrAt"], t["lastPrAt"] = min(dates), max(dates)
+            if merges := [p["mergedAt"] for p in prs.values() if p.get("mergedAt")]:
+                t["firstMergedAt"] = min(merges)
+            latest = max(prs.values(), key=lambda p: p.get("createdAt", 0)) if len(prs) == 1 or len(dates) == len(prs) else {}
+            t.update(mergedAt=latest.get("mergedAt"), prClosedAt=latest.get("closedAt") if latest.get("state") == "CLOSED" else None)
+            t["outcome"] = ("merged" if latest.get("mergedAt") or latest.get("state") == "MERGED" else
+                            "rejected" if t.get("rejectedAt") else
+                            "closed" if t.get("closedAt") or latest.get("state") == "CLOSED" else "open")
+        elif episode != tid or episode != current[tid]:
+            t["outcome"] = "rejected" if t.get("rejectedAt") else "closed" if t.get("closedAt") else "open"
+    for (tid, episode), t in episodes.items():
+        owner = threads[tid]
+        t["cycleKind"] = "orchestrator" if tid == "ORCH" else owner.get("kind") or "work"
+        t["episodeOpenedAt"] = owner.get("created") if episode == tid else next(
+            (e["occurred_at"] for e in grouped.get((tid, episode), ()) if e["kind"] == "reopened"), None)
+        # A current, unstarted thread can still be grouped by its explicit triage.
+        if episode == current[tid]:
+            for size_field in ("size", "sizeEstimate"):
+                if size_field in owner:
+                    t[size_field] = owner[size_field]
+    return episodes
+
+
+def _saved_requested_tier(folder: Path, run: Row, run_id: str) -> str:
+    """Only a launch's own saved configuration can fill a historical tier gap."""
+    tid = run.get("thread")
+    if run.get("engine") != engines.CODEX or run.get("where") != "local" or not isinstance(tid, str):
+        return ""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", tid) or not re.fullmatch(r"[0-9a-f]{8}", run_id):
+        return ""
+    try:
+        cfg = json.loads((folder / "runs" / f"{tid}-{run_id}" / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    tier = cfg.get("tier") if isinstance(cfg, dict) and "tier" in cfg else None
+    return "normal" if tier == "" else str(tier) if tier in _CYCLE_TIERS else ""
+
+
+def _burn_rates(samples: list[tuple[float, float, float]], total: int) -> Row:
+    active = sum((b - a) / 60 for a, b, _ in samples)
+    wall = union((a, b) for a, b, _ in samples) / 60
+    tokens = sum(t for _, _, t in samples)
+    rates = [t * 60 / (b - a) for a, b, t in samples]
+    return {"tokens": tokens if samples else None, "activeMinutes": active if samples else None,
+            "wallMinutes": wall if samples else None,
+            "pooledTokensPerMinute": tokens / active if active else None,
+            "pooledMinutesPerMillionTokens": active * 1_000_000 / tokens if tokens else None,
+            "parallelThroughputTokensPerMinute": tokens / wall if wall else None,
+            "parallelThroughputMinutesPerMillionTokens": wall * 1_000_000 / tokens if tokens else None,
+            "tokensPerMinute": _distribution(rates, total),
+            "minutesPerMillionTokens": _distribution([1_000_000 / r for r in rates if r > 0], total)}
+
+
+def _run_burn(runs: list[Row], own: dict[str, tuple[float | None, Any]]) -> Row:
+    from .status import lifecycle_timestamp
+
+    samples: list[tuple[float, float, float]] = []
+    with_reads: list[tuple[float, float, float]] = []
+    components: dict[str, list[float]] = {name: [] for name in _TOKEN_COMPONENTS}
+    exclusions: Counter[str] = Counter()
+    outcomes: Counter[str] = Counter()
+    measured_threads = set()
+    completions = 0
+    for run in runs:
+        start, end = lifecycle_timestamp(run.get("at")), lifecycle_timestamp(run.get("end"))
+        completions += end is not None
+        tokens, use = own[run["runId"]]
+        if end is None:
+            exclusions["endUnreported"] += 1
+        elif start is None or start >= end:
+            exclusions["invalidDuration"] += 1
+        elif tokens is None or not number(tokens):
+            exclusions["tokensUnreported"] += 1
+        else:
+            samples.append((start, end, tokens))
+            measured_threads.add(run["thread"])
+            outcomes[run.get("outcome") or "unreported"] += 1
+            reported = {}
+            for name, key in _TOKEN_COMPONENTS.items():
+                if use and all(isinstance(part, dict) and number(part.get(key)) for part in use.values()):
+                    reported[name] = sum(part[key] for part in use.values())
+                    components[name].append(reported[name])
+            if "cacheReads" in reported:
+                with_reads.append((start, end, tokens + reported["cacheReads"]))
+    total = len(runs)
+    return {"starts": total, "completions": completions, "measuredRuns": len(samples),
+            "threads": len({r["thread"] for r in runs}), "measuredThreads": len(measured_threads),
+            "exclusions": dict(exclusions), "outcomes": dict(outcomes),
+            "components": {name: {"tokens": sum(values) if values else None, "n": len(values),
+                                  "unreported": total - len(values)}
+                           for name, values in components.items()},
+            **_burn_rates(samples, total), "includingCacheReads": _burn_rates(with_reads, total)}
+
+
+def _burn_strata(runs: list[Row], own: dict[str, tuple[float | None, Any]]) -> list[Row]:
+    groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
+    for run in runs:
+        groups[tuple(str(run.get(field) or "unreported") for field in _RUN_STRATA)].append(run)
+    return [{**dict(zip(_RUN_STRATA, key, strict=True)), "burn": _run_burn(rows, own)}
+            for key, rows in sorted(groups.items())]
+
+
+def cycle_times(folder: Path, query: dict[str, list[str]] | None = None, database: Path | None = None) -> Row:
+    """Reduce a read-only SQLite snapshot and the two ledgers. Durations use minutes.
+
+    ``database`` overrides ``folder / "board.db"``, for example with a private copy.
+    Optional UTC from/to bounds select threads by request time, inclusive/exclusive.
+    A cycle has a tier only when all its measured launch facts agree. Burn cohorts
+    use the individual run's requested tier and triaged size, including failed runs.
+    """
+    from . import store, threads, usage
+    from .db import SqliteBoardStore
+    from .status import lifecycle_decision_source, lifecycle_timestamp
+
+    query = query or {}
+    bounds = []
+    for bound in ("from", "to", "asOf"):
+        raw = query.get(bound, [])
+        at = lifecycle_timestamp(raw[0]) if len(raw) == 1 else None
+        if bound in query and at is None:
+            raise ValueError(f"{bound} must be an ISO 8601 timestamp with a time zone")
+        bounds.append(at)
+    lo, hi, as_of = bounds
+    if lo is not None and hi is not None and lo >= hi:
+        raise ValueError("from must precede to")
+    endpoint = query["endpoint"][0] if query.get("endpoint") else None
+    tier_source = (query.get("tierSource") or ["requested"])[0]
+    if endpoint is not None and endpoint not in _CYCLE_STAGES:
+        raise ValueError("unknown cycle endpoint")
+    if tier_source not in ("requested", "served"):
+        raise ValueError("tierSource must be requested or served")
+    filters = {field: list(dict.fromkeys(query[field])) for field in _CYCLE_FILTERS if query.get(field)}
+    permitted = {"tier": {*_CYCLE_TIERS, "unreported", "mixed"},
+                 "size": {*threads.SIZES, *(f"estimated-{size}" for size in threads.SIZES), "unreported", "mixed"},
+                 "kind": {"work", "orchestrator", "review", "probe", "compact"},
+                 "outcome": {"open", "closed", "merged", "rejected", "unreported"}}
+    for field, values in permitted.items():
+        if set(filters.get(field, ())) - values:
+            raise ValueError(f"unknown {field}")
+    kinds = filters.get("kind", ["work"])
+    reconcile = query.get("reconcile") == ["true"]
+    snapshot = SqliteBoardStore.lifecycle_snapshot(database or folder / "board.db", reconcile=reconcile)
+    if snapshot is None:
+        raise OSError("board.db unavailable")
+    bodies, lifecycle_events, reconciliation = snapshot
+    work: dict[tuple[str, str], Row] = {}
+    all_episodes = _cycle_episodes(bodies, lifecycle_events, as_of)
+    # Episode boundaries attribute legacy ledger decisions that carry no episode link.
+    openings: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for (tid, episode), t in all_episodes.items():
+        opened = float("-inf") if episode == tid else lifecycle_timestamp(t.get("episodeOpenedAt"))
+        if opened is not None:
+            openings[tid].append((opened, episode))
+    for episode_key, t in all_episodes.items():
+        if t["cycleKind"] not in kinds:
+            continue
+        at = lifecycle_timestamp(t.get("requestedAt"))
+        if (lo is not None and (at is None or at < lo)) or (hi is not None and (at is None or at >= hi)):
+            continue
+        t["outcome"], t["terminalAt"] = _cycle_outcome(t)
+        if as_of is not None:
+            if t["outcome"] != "open" and t["terminalAt"] is None:
+                t["outcome"] = "unreported"
+            opened = lifecycle_timestamp(t.get("episodeOpenedAt"))
+            if (at is not None and at > as_of) or (opened is not None and opened > as_of):
+                continue
+            for field in {field for pair in _CYCLE_STAGES.values() for field in pair}:
+                stamp = lifecycle_timestamp(t.get(field))
+                if stamp is not None and stamp > as_of:
+                    t[field] = None
+                    t.setdefault("censoredFields", set()).add(field)
+                    if field == "terminalAt":
+                        t["outcome"] = "open"
+        if "outcome" in filters and t["outcome"] not in filters["outcome"]:
+            continue
+        work[episode_key] = t
+
+    ledger_path = folder / "usage.jsonl"
+    decision_paths = store.log_files(folder)
+    coverage = {"usageLedger": ledger_path.is_file(), "decisionLedger": bool(decision_paths), "invalidLines": 0}
+    ledger: dict[str, Row] = {}
+    started = set()
+    if coverage["usageLedger"]:
+        for row in _cycle_rows([ledger_path], coverage):
+            when = lifecycle_timestamp(row.get("end") or row.get("at"))
+            if as_of is not None and when is not None and when > as_of:
+                continue
+            if isinstance(row.get("run"), str) and usage.merge_row(ledger, row) and row.get("ev") == "start":
+                started.add(row["run"])
+    own = usage.resolve_own_runs(ledger)
+    run_groups: dict[tuple[str, str, str, bool], list[Row]] = defaultdict(list)
+    thread_runs: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    exclusions: Counter[str] = Counter()
+    for rid in sorted(started):
+        run = ledger[rid]
+        ledger_tid = run.get("thread")
+        run_tid = run.get("threadDisplayId") or ("ORCH" if ledger_tid == "ORCH_intake" else ledger_tid)
+        if not isinstance(run_tid, str):
+            continue
+        ep = run.get("episodeId")
+        launch_episode = run_tid, str(ep if ep and ep != ledger_tid else run_tid)
+        matched = work.get(launch_episode)
+        if run.get("kind") not in kinds:
+            continue
+        if not matched or (run.get("threadUuid") and run["threadUuid"] != matched.get("uuid")):
+            exclusions["outsideSelectedThreads"] += 1
+            continue
+        if tier_source == "requested":
+            tier = run.get("serviceTier") or run.get("service_tier") or _saved_requested_tier(folder, run, rid)
+        else:
+            tier = run.get("servedServiceTier") or run.get("served_service_tier")
+        tier = tier if tier in _CYCLE_TIERS else "unreported"
+        size = run.get("size")
+        size = (size if run.get("sizeSource") == "triage" else f"estimated-{size}") if size in threads.SIZES else "unreported"
+        run = dict(run, runId=rid, thread=run_tid, cycleTier=tier, cycleSize=size)
+        thread_runs[launch_episode].append(run)
+        if ("tier" in filters and tier not in filters["tier"]) or ("size" in filters and size not in filters["size"]):
+            exclusions["filteredLaunch"] += 1
+        elif any(field in filters and (run.get(field) or "unreported") not in filters[field] for field in _RUN_STRATA):
+            exclusions["filteredLaunch"] += 1
+        else:
+            run_groups[tier, size, run["kind"], launch_episode[1] != run_tid].append(run)
+
+    thread_groups: dict[tuple[str, str, str, bool], list[Row]] = defaultdict(list)
+    selected: dict[tuple[str, str], Row] = {}
+    for (tid, episode), t in work.items():
+        launches = thread_runs[tid, episode]
+        tiers = {r["cycleTier"] for r in launches}
+        tier = "unreported" if not tiers or "unreported" in tiers else "mixed" if len(tiers) > 1 else next(iter(tiers))
+        sizes = {r["cycleSize"] for r in launches}
+        size = next(iter(sizes)) if len(sizes) == 1 else "mixed" if sizes else (
+            str(t["size"]) if t.get("size") in threads.SIZES else
+            f"estimated-{t['sizeEstimate']}" if t.get("sizeEstimate") in threads.SIZES else "unreported")
+        if ("tier" in filters and tier not in filters["tier"]) or ("size" in filters and size not in filters["size"]):
+            continue
+        if any(field in filters and ({r.get(field) or "unreported" for r in launches} or {"unreported"}).difference(filters[field])
+               for field in _RUN_STRATA):
+            continue
+        selected[tid, episode] = t
+        t["cycleThread"] = tid
+        thread_groups[tier, size, t["cycleKind"], episode != tid].append(t)
+    # Explicit tier and complexity selections receive empty rows. The default only
+    # displays cohorts supported by launch or thread evidence.
+    if "tier" in filters and "size" in filters:
+        for tier in filters["tier"]:
+            for size in filters["size"]:
+                for kind in kinds:
+                    if not any(k[:3] == (tier, size, kind) for k in thread_groups.keys() | run_groups.keys()):
+                        thread_groups[tier, size, kind, False] = []
+    points: dict[str, dict[str, Row]] = {tid: {} for tid, _ in selected}
+    for (tid, episode), t in selected.items():
+        points[tid].update({k: p for k, p in (t.get("decisionPoints") or {}).items() if (p.get("episodeId") or tid) == episode})
+    for e in lifecycle_events:
+        if e["kind"] == "decided" and (e["display_id"], e["episode_id"]) in selected:
+            detail = json.loads(e["evidence_json"])
+            points[e["display_id"]][e["decision_id"]] = {"source": detail["source"], "at": e["occurred_at"]}
+    # A decision linked to one episode never counts toward another episode of the same thread.
+    claimed: dict[str, dict[str, str]] = defaultdict(dict)
+    for tid, body in bodies:
+        for key, point in (json.loads(body).get("decisionPoints") or {}).items():
+            if isinstance(point, dict):
+                claimed[tid][key] = str(point.get("episodeId") or tid)
+    for e in lifecycle_events:
+        if e["kind"] == "decided" and e["decision_id"]:
+            claimed[e["display_id"]].setdefault(e["decision_id"], e["episode_id"])
+    for index, row in enumerate(_cycle_rows(decision_paths, coverage)):
+        decision_tid = row.get("thread")
+        at = lifecycle_timestamp(row.get("at"))
+        if not (isinstance(decision_tid, str) and decision_tid in points and lifecycle_decision_source(row) and at is not None):
+            continue
+        key = row.get("pointId") or row.get("id") or f"ledger:{index}"
+        owner = claimed[decision_tid].get(key) or max(
+            (o for o in openings[decision_tid] if o[0] <= at), default=(None, decision_tid))[1]
+        if (decision_tid, owner) in selected:
+            points[decision_tid].setdefault(key, row)
+    decisions: Counter[str] = Counter()
+    for rows in points.values():
+        decisions.update(row["source"] for row in rows.values()
+                         if as_of is None or ((at := lifecycle_timestamp(row.get("at"))) is not None and at <= as_of))
+
+    if reconcile:
+        quality_path = folder / "quality.jsonl"
+        quality_counts = Counter(row["metric"] for row in _cycle_rows([quality_path] if quality_path.is_file() else [], coverage)
+                                 if row.get("metric") in ("pr", "merge", "prClosed"))
+        projected = {(e["run_id"], e["kind"]): e["occurred_at"] for e in lifecycle_events if e["run_id"]}
+        reconciliation.update(
+            events=dict(Counter(e["kind"] for e in lifecycle_events)),
+            runStarts=len(started),
+            runEnds=sum("end" in ledger[r] for r in started),
+            runStartsWithoutEvent=sum((r, "process-started") not in projected for r in started),
+            runTimestampConflicts=sum(
+                projected[r, kind] != lifecycle_timestamp(ledger[r].get(field))
+                for r in started for kind, field in (("process-started", "at"), ("ended", "end"))
+                if (r, kind) in projected and field in ledger[r]
+            ),
+            deliveryObservations=dict(quality_counts),
+        )
+    return {
+        "version": 1, "from": lo, "to": hi, "asOf": as_of, "durationUnit": "minutes", "tierSource": tier_source,
+        "filters": {**filters, "kind": kinds}, "exclusions": dict(exclusions),
+        "tokenBasis": "run-owned tokens excluding cache reads", "coverage": coverage,
+        "threads": len({tid for tid, _ in selected}), "episodes": len(selected),
+        "outcomes": dict(Counter(t["outcome"] for t in selected.values())),
+        "decisionPoints": dict(decisions), "stages": _cycle_stages(list(selected.values()), endpoint),
+        "groups": [{"serviceTier": key[0], "complexity": key[1], "kind": key[2], "reopened": key[3],
+                    "threads": len({t["cycleThread"] for t in thread_groups[key]}), "episodes": len(thread_groups[key]),
+                    "stages": _cycle_stages(thread_groups[key], endpoint),
+                    "burn": _run_burn(run_groups[key], own), "strata": _burn_strata(run_groups[key], own)}
+                   for key in sorted(thread_groups.keys() | run_groups.keys())],
+        **({"reconciliation": reconciliation} if reconcile else {}),
+    }
 
 
 def metric(lo: float, hi: float, unit: str, source: str, n: float, value: float | None, numerator: float | None = None, denominator: float | None = None, missing: float = 0, **extra: Any) -> Row:
@@ -394,11 +847,8 @@ def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
 def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merges: dict[tuple[str, int], Row],
                  now: float) -> dict[str, Any]:
     mature = {k: r for k, r in merges.items() if r["at"] + DAY <= now}
-    # A merge the board recorded itself carries no "hotfixThrough" at all: nothing writes one later, so it was watched
-    # the whole time since the merge. An imported merge has the key (possibly empty) and states how far it was observed.
     covered = {k: r for k, r in mature.items()
-               if "hotfixThrough" not in r
-               or (number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY)}
+               if number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY}
     hit = {
         (r["repo"], r["pr"])
         for r in rows
@@ -415,6 +865,14 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     priced_allocs = 0
     unpriced_allocs = 0
     subscription_runs = 0
+    fallback = 0.0
+    clean_known = 0.0
+
+    def valid(r: Row) -> bool:
+        return (bool(r.get("callId")) and number(r.get("usd")) and number(r.get("weight")) and r["weight"] > 0
+                and math.isclose(weights[r["callId"]], 1) and r.get("basis") == "api" and bool(r.get("priceSource"))
+                and "fallback" not in r["priceSource"] and pricing.FALLBACK_SOURCE not in r["priceSource"]
+                and (r.get("engine") != engines.CODEX or r["priceSource"] != "usage-ledger"))
     for k, m in mature.items():
         lines = [r for r in costs if (r.get("repo"), r.get("pr")) == k and r["at"] <= m["at"]]
         if not lines or not m.get("allocationComplete"):
@@ -422,26 +880,25 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
         seen = set()
         for r in lines:
             call = r.get("callId")
+            if number(r.get("fallbackUSD")):
+                fallback += r["fallbackUSD"]
+            elif number(r.get("usd")) and r.get("engine") == engines.CODEX and (
+                    r.get("priceSource") == "usage-ledger" or pricing.FALLBACK_SOURCE in (r.get("priceSource") or "")):
+                fallback += r["usd"]
             if r.get("basis") == "subscription_unpriced":
                 subscription_runs += 1
                 unpriced_allocs += 1
                 missing += 1
                 continue
-            if (
-                not call
-                or call in seen
-                or not number(r.get("usd"))
-                or not number(r.get("weight"))
-                or weights[call] > 1
-                or r.get("basis") != "api"
-                or not r.get("priceSource")
-            ):
+            if call in seen or not valid(r):
                 unpriced_allocs += 1
                 missing += 1
                 continue
             seen.add(call)
             priced_allocs += 1
             known += r["usd"] * r["weight"]
+            if k in covered and k not in hit:
+                clean_known += r["usd"] * r["weight"]
     # Also compute known USD across ALL merges in window (including <24h pending merges) so live 24h merges stay visible.
     known_all = 0.0
     for k, m in merges.items():
@@ -450,7 +907,7 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
             if (r.get("repo"), r.get("pr")) != k or r["at"] > m["at"]:
                 continue
             call = r.get("callId")
-            if call and call not in seen_all and number(r.get("usd")) and number(r.get("weight")) and weights[call] <= 1 and r.get("basis") == "api" and r.get("priceSource"):
+            if call not in seen_all and valid(r):
                 seen_all.add(call)
                 known_all += r["usd"] * r["weight"]
     return {
@@ -460,6 +917,8 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
         "clean": clean,
         "known": round(known, 6),
         "knownAll": round(known_all, 6),
+        "fallback": round(fallback, 6),
+        "cleanKnown": round(clean_known, 6),
         "missing": missing,
         "pricedAllocations": priced_allocs,
         "unpricedAllocations": unpriced_allocs,
@@ -501,6 +960,9 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row
     mature = cohort["mature"]
     extra: dict[str, Any] = {
         "knownUSD": known,
+        "fallbackUSD": cohort["fallback"],
+        "knownUSDCleanMerges": cohort["cleanKnown"],
+        "knownCleanWorkCostPerCleanMerge": round(cohort["cleanKnown"] / clean, 4) if clean else None,
         "knownUSDAllMerges": cohort["knownAll"],
         "knownCostPerCleanMergedPR": round(known / clean, 4) if clean and known > 0 else None,
         "knownCostPerMergedPR": round(cohort["knownAll"] / len(merges), 4) if merges and cohort["knownAll"] > 0 else None,
