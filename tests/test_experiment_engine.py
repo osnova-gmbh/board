@@ -829,6 +829,542 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
         self.assertIn("OK", done.stdout)
 
+    # --- live E2E bug fixes: concurrency, teardown, env scrub/fixture, cookie auth, YAML 1.2, pre-canary budget ---
+
+    def test_yaml12_unquoted_off_on_arm_keys_and_scalars_stay_strings(self) -> None:
+        from board.experiments import spec as exp_spec
+
+        text = "\n".join([
+            "id: E-004",
+            "title: Unquoted off and on arms stay strings",
+            "hypothesis: Compaction on reduces cost by at least twenty percent over off",
+            "factor: {setting: compaction}",
+            "arms:",
+            "  off: {compaction: {mode: off, claude_use_cli_flag: false}}",
+            "  on: {compaction: {mode: on, claude_use_cli_flag: true}}",
+            "workload: {tasks: synthetic, rev: 1, repeats: 2, task_count: 10}",
+            "primary: cost per accepted thread",
+            "rule: adopt if better",
+            "budget: {usd: 10, window_share: 0.1, gh_calls: 0, boards: 2, hours: 1}",
+        ])
+        spec_path = self.tmp / "off-on.yaml"
+        spec_path.write_text(text, encoding="utf-8")
+        loaded = load_spec(spec_path)
+        self.assertEqual(list(loaded.arms.keys()), ["off", "on"])
+        self.assertEqual(loaded.arms["off"]["compaction"]["mode"], "off")
+        self.assertEqual(loaded.arms["on"]["compaction"]["mode"], "on")
+        self.assertIs(loaded.arms["off"]["compaction"]["claude_use_cli_flag"], False)
+        self.assertIs(loaded.arms["on"]["compaction"]["claude_use_cli_flag"], True)
+        self.assertEqual(validate_spec(loaded), [])
+
+        # Zero-dependency fallback parser matches YAML 1.2 semantics too.
+        subset = exp_spec._parse_yaml_subset(text)
+        self.assertEqual(list(subset["arms"].keys()), ["off", "on"])
+        self.assertEqual(subset["arms"]["off"]["compaction"]["mode"], "off")
+        self.assertIs(subset["arms"]["off"]["compaction"]["claude_use_cli_flag"], False)
+        self.assertIs(subset["arms"]["on"]["compaction"]["claude_use_cli_flag"], True)
+
+    def test_build_env_scrubs_parent_agent_session_vars_before_arm_knobs(self) -> None:
+        parent_env = {
+            "CLAUDE_CODE_SESSION_ID": "sess-123",
+            "CLAUDE_CODE_MESSAGING_TOKEN": "tok-abc",
+            "CLAUDECODE": "1",
+            "CLAUDE_CODE_ENTRYPOINT": "cli",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "999999",
+            "ANTHROPIC_SESSION_ID": "anth-sess",
+            "ANTHROPIC_API_KEY": "keep-api-key",
+            "CODEX_THREAD_ID": "codex-t1",
+            "CODEX_SESSION_ID": "codex-s1",
+            "AGY_SESSION_ID": "agy-s1",
+            "BOARD_AGENT_RUN": "T99",
+            "KEEP_ME": "yes",
+        }
+        e004 = load_spec(ROOT / "docs" / "experiments" / "E-004" / "spec.yaml")
+        env = exp_fleet._build_env(
+            name="E-004-boundary-0",
+            exp_id="E-004",
+            arm="boundary",
+            port=7910,
+            data_dir=self.tmp / "scrub-data",
+            settings_file=self.tmp / "s.json",
+            policy_file=self.tmp / "p.json",
+            authority_file=self.tmp / "a.md",
+            use_fixture=True,
+            fake_gh_env={},
+            arm_cfg=e004.arms["boundary"],
+            base_env=parent_env,
+        )
+        for leaked in (
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "ANTHROPIC_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "AGY_SESSION_ID",
+            "BOARD_AGENT_RUN",
+        ):
+            self.assertNotIn(leaked, env, f"parent var {leaked} leaked into fleet board env")
+        # Arm experiment knobs are re-applied after scrubbing; unrelated keys stay intact.
+        self.assertEqual(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "400000")
+        self.assertEqual(env["BOARD_COMPACTION_MODE"], "boundary")
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "keep-api-key")
+        self.assertEqual(env["KEEP_ME"], "yes")
+        # Fixture-only boards fail closed on non-fixture engine CLIs.
+        self.assertTrue(env["BOARD_CLAUDE"].endswith(".cmd"))
+        self.assertTrue(env["BOARD_PI"].endswith(".cmd"))
+        self.assertTrue(env["BOARD_AGY"].endswith(".cmd"))
+        self.assertEqual(env["BOARD_AUTO_PROVISION_CODEX_CLOUD"], "0")
+
+    def test_fixture_only_enforcement_blocks_claude_briefs_in_fleet_and_runner(self) -> None:
+        # Fleet send_http blocks briefs requesting real engines or cloud on fixture boards.
+        fixture_entry = {"name": "AA-001-control-0", "port": 7999, "use_fixture": True}
+        with self.assertRaises(exp_fleet.ExpFleetError) as cm:
+            exp_fleet.send_http(fixture_entry, "/api/threads/new", {"engine": "claude", "first_message": "hi"})
+        self.assertIn("fixture-only", str(cm.exception))
+        with self.assertRaises(exp_fleet.ExpFleetError):
+            exp_fleet.send_http(fixture_entry, "/api/threads/new", {"brief": {"engine": "codex"}, "first_message": "hi"})
+        with self.assertRaises(exp_fleet.ExpFleetError):
+            exp_fleet.send_http(fixture_entry, "/api/threads/new", {"cloud": True, "first_message": "hi"})
+
+        # Runner blocks non-fixture task briefs under $0 cap or BOARD_FIXTURE_AGENT=1 before any probe runs.
+        aa_spec = load_spec(ROOT / "docs" / "experiments" / "AA-001" / "spec.yaml")
+        probes = 0
+        execs = 0
+
+        def probe(_a: str, _c: dict, _e: Turn1Expectation) -> Turn1Receipt:
+            nonlocal probes
+            probes += 1
+            return Turn1Receipt(ok=True, terminal_seen=True)
+
+        def executor(_t: dict, _a: str, _c: dict) -> dict:
+            nonlocal execs
+            execs += 1
+            return {"passed": True, "cost_usd": 0.0}
+
+        res = runner.run_paired_tasks(
+            aa_spec,
+            [{"id": "t1", "engine": "claude"}],
+            executor=executor,
+            probe=probe,
+            ledger_path=self.ledger,
+            evidence_dir=self.evidence,
+        )
+        self.assertEqual(res.verdict, "invalid")
+        self.assertIn("fixture-only", res.reason)
+        self.assertEqual(probes, 0)
+        self.assertEqual(execs, 0)
+
+        # Also enforced under BOARD_FIXTURE_AGENT=1 even on a non-zero budget spec.
+        paid_spec = self._small_spec(2, usd=50.0)
+        with mock.patch.dict(os.environ, {"BOARD_FIXTURE_AGENT": "1"}, clear=False):
+            res2 = runner.run_paired_tasks(
+                paid_spec,
+                [{"id": "t1", "brief": {"engine": "claude"}}],
+                executor=executor,
+                probe=probe,
+                ledger_path=self.ledger,
+                evidence_dir=self.evidence,
+            )
+        self.assertEqual(res2.verdict, "invalid")
+        self.assertIn("fixture-only", res2.reason)
+        self.assertEqual(probes, 0)
+        self.assertEqual(execs, 0)
+
+        # CLI refuses --real-engine when spec has $0 USD cap.
+        fleet_cli = ROOT / "scripts" / "exp_fleet.py"
+        aa_path = ROOT / "docs" / "experiments" / "AA-001" / "spec.yaml"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(self.tmp / "fx-home"), "up", str(aa_path), "--real-engine"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("--real-engine is forbidden", proc.stderr)
+
+    def test_send_http_acquires_session_cookie_and_falls_back_to_relay(self) -> None:
+        import http.server
+        import threading
+
+        seen: list[dict[str, str]] = []
+        token = "sess-tok-12345"
+
+        class CookieServer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                port = self.server.server_address[1]
+                self.send_response(303)
+                self.send_header("Set-Cookie", f"board_session_{port}={token}; HttpOnly; SameSite=Strict; Path=/")
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                port = self.server.server_address[1]
+                cookie = self.headers.get("Cookie") or ""
+                origin = self.headers.get("Origin") or ""
+                size = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(size).decode("utf-8")
+                seen.append({"path": self.path, "cookie": cookie, "origin": origin, "body": raw})
+                if f"board_session_{port}={token}" not in cookie or origin != f"http://127.0.0.1:{port}":
+                    out = json.dumps({"error": "forbidden"}).encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
+                out = json.dumps({"ok": True, "echo": json.loads(raw)}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), CookieServer)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            entry = {"name": "E-900-a-0", "port": port, "use_fixture": True}
+            resp = exp_fleet.send_http(entry, "/api/stop-all", {"force": True})
+            self.assertTrue(resp["ok"])
+            self.assertEqual(resp["echo"], {"force": True})
+            self.assertEqual(seen[-1]["origin"], f"http://127.0.0.1:{port}")
+            self.assertIn(f"board_session_{port}={token}", seen[-1]["cookie"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # Relay auth fallback when GET / refuses cookie handoff.
+        relay_seen: list[str] = []
+        data_dir = self.tmp / "relay-data"
+        (data_dir / "runtime").mkdir(parents=True)
+        (data_dir / "runtime" / "relay-key").write_text("a" * 64, encoding="utf-8")
+
+        class RelayServer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                size = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(size)
+                hdr = self.headers.get("X-Board-Relay") or ""
+                relay_seen.append(hdr)
+                code = 200 if hdr.startswith("v1.exp-fleet.") else 403
+                out = json.dumps({"ok": code == 200}).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        srv2 = http.server.HTTPServer(("127.0.0.1", 0), RelayServer)
+        port2 = srv2.server_address[1]
+        th2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+        th2.start()
+        try:
+            entry2 = {"name": "E-900-b-0", "port": port2, "data_dir": str(data_dir), "use_fixture": False}
+            resp2 = exp_fleet.send_http(entry2, "/api/status", {"thread": "T1", "status": "done"})
+            self.assertTrue(resp2["ok"])
+            self.assertTrue(relay_seen and relay_seen[-1].startswith("v1.exp-fleet."))
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
+
+    def test_concurrent_exp_fleet_up_has_no_port_collisions_or_lost_entries(self) -> None:
+        repo = self._fake_repo("conc-repo")
+        home = self.tmp / "conc-home"
+        fleet_cli = ROOT / "scripts" / "exp_fleet.py"
+        specs: list[pathlib.Path] = []
+        for idx in range(4):
+            sp = self.tmp / f"conc-{idx}.yaml"
+            sp.write_text(
+                "\n".join([
+                    f"id: E-91{idx}",
+                    f"title: Concurrent launch test {idx}",
+                    "hypothesis: Four concurrent fleet launches preserve every entry without port clashes",
+                    "factor: {setting: effort}",
+                    "arms:",
+                    "  off: {effort: low}",
+                    "  on: {effort: high}",
+                    "workload: {tasks: synthetic, rev: 1, repeats: 1, task_count: 2}",
+                    "case_study: true",
+                    "primary: pass rate",
+                    "rule: adopt if better",
+                    "budget: {usd: 0, window_share: 0.0, gh_calls: 0, boards: 4, hours: 1}",
+                ]),
+                encoding="utf-8",
+            )
+            specs.append(sp)
+
+        procs = [
+            subprocess.Popen(
+                [
+                    sys.executable, "-I", str(fleet_cli),
+                    "--fleet-home", str(home),
+                    "--repo-root", str(repo),
+                    "up", str(sp),
+                    "--real-gh",
+                    "--port-start", "7940",
+                    "--port-end", "7979",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for sp in specs
+        ]
+        try:
+            outputs = [p.communicate(timeout=45) for p in procs]
+            for i, (proc, (out, err)) in enumerate(zip(procs, outputs, strict=True)):
+                self.assertEqual(proc.returncode, 0, f"concurrent up #{i} failed:\nstdout={out}\nstderr={err}")
+            reg = exp_fleet.load_registry(home)
+            boards = reg["boards"]
+            self.assertEqual(len(boards), 8, f"expected 8 registered boards, got {sorted(boards)}")
+            ports = [int(b["port"]) for b in boards.values()]
+            self.assertEqual(len(set(ports)), 8, f"duplicate ports allocated: {ports}")
+            for name, entry in boards.items():
+                self.assertTrue(exp_fleet._pid_alive(int(entry["pid"])), f"board {name} not alive")
+                self.assertNotIn("reserved", entry)
+            self.assertEqual(list(home.glob("fleet.json.*.tmp")), [])
+            self.assertTrue((home / "fleet.json.lock").is_file())
+        finally:
+            exp_fleet.down(home)
+
+    @unittest.skipUnless(os.name == "posix", "distinct POSIX session/process groups")
+    def test_fleet_down_calls_stop_all_and_kills_detached_descendants_and_db_pids(self) -> None:
+        import sqlite3
+
+        stop_all_marker = self.tmp / "stop_all_called.json"
+        runner_pid_file = self.tmp / "runner.pid"
+        grandchild_pid_file = self.tmp / "grandchild.pid"
+        repo = self.tmp / "orphan-repo"
+        repo.mkdir()
+        runner_script = repo / "fake_runner.py"
+        runner_script.write_text(
+            "import pathlib, subprocess, sys, time\n"
+            "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+            f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid), encoding='utf-8')\n"
+            "time.sleep(120)\n",
+            encoding="utf-8",
+        )
+        (repo / "server.py").write_text(
+            "import http.server, json, os, pathlib, subprocess, sys\n"
+            "TOKEN = 'exp-secret-tok'\n"
+            "PORT = int(os.environ['BOARD_PORT'])\n"
+            f"runner = subprocess.Popen([sys.executable, {str(runner_script)!r}], start_new_session=True)\n"
+            f"pathlib.Path({str(runner_pid_file)!r}).write_text(str(runner.pid), encoding='utf-8')\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        if self.path == '/api/health':\n"
+            "            body = json.dumps({'ok': True, 'running': 'fake'}).encode()\n"
+            "            self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()\n"
+            "            self.wfile.write(body)\n"
+            "            return\n"
+            "        self.send_response(303)\n"
+            "        self.send_header('Set-Cookie', f'board_session_{PORT}={TOKEN}; HttpOnly; SameSite=Strict; Path=/')\n"
+            "        self.send_header('Location', '/')\n"
+            "        self.send_header('Content-Length', '0')\n"
+            "        self.end_headers()\n"
+            "    def do_POST(self):\n"
+            "        size = int(self.headers.get('Content-Length') or 0)\n"
+            "        raw = self.rfile.read(size).decode('utf-8')\n"
+            "        cookie = self.headers.get('Cookie') or ''\n"
+            "        origin = self.headers.get('Origin') or ''\n"
+            "        if f'board_session_{PORT}={TOKEN}' not in cookie or origin != f'http://127.0.0.1:{PORT}':\n"
+            "            out = b'{\"error\":\"forbidden\"}'\n"
+            "            self.send_response(403); self.send_header('Content-Length', str(len(out))); self.end_headers()\n"
+            "            self.wfile.write(out); return\n"
+            f"        pathlib.Path({str(stop_all_marker)!r}).write_text(json.dumps({{'path': self.path, 'body': json.loads(raw)}}), encoding='utf-8')\n"
+            "        out = b'{\"ok\": true, \"stopped\": [\"T1\"]}'\n"
+            "        self.send_response(200); self.send_header('Content-Length', str(len(out))); self.end_headers()\n"
+            "        self.wfile.write(out)\n"
+            "    def log_message(self, *a): pass\n"
+            "http.server.HTTPServer(('127.0.0.1', PORT), H).serve_forever()\n",
+            encoding="utf-8",
+        )
+
+        home = self.tmp / "orphan-home"
+        boards = exp_fleet.up(
+            exp_id="E-920", arms={"a": {}}, fleet_home=home, repo_root=repo, use_fake_gh=False,
+            port_start=7980, port_end=7989,
+        )
+        server_pid = int(boards[0]["pid"])
+        data_dir = pathlib.Path(boards[0]["data_dir"])
+        # Spawn an independent detached orphan process and record its PID in the arm's board.db.
+        db_orphan = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"],
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 10.0
+            while (not runner_pid_file.is_file() or not grandchild_pid_file.is_file()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            runner_pid = int(runner_pid_file.read_text(encoding="utf-8"))
+            grandchild_pid = int(grandchild_pid_file.read_text(encoding="utf-8"))
+            self.assertNotEqual(os.getpgid(runner_pid), os.getpgid(server_pid))
+            self.assertNotEqual(os.getpgid(grandchild_pid), os.getpgid(server_pid))
+
+            db_path = data_dir / "board.db"
+            con = sqlite3.connect(str(db_path))
+            try:
+                con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, body_json TEXT NOT NULL)")
+                ident = exp_fleet._pid_identity(db_orphan.pid)
+                body = {"pid": db_orphan.pid, "run": "running"}
+                if ident:
+                    body["pidStarted"] = int(ident)
+                con.execute("INSERT INTO threads (id, body_json) VALUES (?, ?)", ("T9", json.dumps(body)))
+                con.commit()
+            finally:
+                con.close()
+
+            exp_fleet.down(home, exp_id="E-920")
+
+            self.assertTrue(stop_all_marker.is_file(), "down did not call authenticated POST /api/stop-all")
+            recorded = json.loads(stop_all_marker.read_text(encoding="utf-8"))
+            self.assertEqual(recorded["path"], "/api/stop-all")
+            self.assertEqual(recorded["body"], {"force": True})
+
+            end = time.monotonic() + 10.0
+            pids = (server_pid, runner_pid, grandchild_pid, db_orphan.pid)
+            while any(exp_fleet._pid_alive(p) for p in pids) and time.monotonic() < end:
+                db_orphan.poll()
+                time.sleep(0.05)
+            db_orphan.poll()
+            for label, p in zip(("server", "runner", "grandchild", "db_orphan"), pids, strict=True):
+                self.assertFalse(exp_fleet._pid_alive(p), f"{label} pid {p} survived exp_fleet.down")
+        finally:
+            if db_orphan.poll() is None:
+                db_orphan.kill()
+                db_orphan.wait(timeout=5)
+
+    def test_budget_cap_checked_before_canary_probes_and_copies_must_be_at_least_one(self) -> None:
+        # 1. Pre-canary budget check prevents probes and tasks when cap is already violated.
+        spec = self._small_spec(2, boards=1)  # 2 arms > boards cap 1
+        probes = 0
+        execs = 0
+
+        def probe(_a: str, _c: dict, _e: Turn1Expectation) -> Turn1Receipt:
+            nonlocal probes
+            probes += 1
+            return Turn1Receipt(ok=True, terminal_seen=True)
+
+        def executor(_t: dict, _a: str, _c: dict) -> dict:
+            nonlocal execs
+            execs += 1
+            return {"passed": True, "cost_usd": 0.0}
+
+        res = runner.run_paired_tasks(
+            spec,
+            [{"id": "t1"}, {"id": "t2"}],
+            executor=executor,
+            probe=probe,
+            ledger_path=self.ledger,
+            evidence_dir=self.evidence,
+        )
+        self.assertEqual(probes, 0)
+        self.assertEqual(execs, 0)
+        self.assertEqual(res.verdict, "inconclusive")
+        self.assertIn("budget cap hit: boards", res.reason)
+
+        # Also check pre-canary window_share cap.
+        spec_ws = self._small_spec(2, window_share=0.10)
+        res_ws = runner.run_paired_tasks(
+            spec_ws,
+            [{"id": "t1"}],
+            executor=executor,
+            probe=probe,
+            ledger_path=self.ledger,
+            evidence_dir=self.evidence,
+            window_share_fn=lambda: 0.25,
+        )
+        self.assertEqual(probes, 0)
+        self.assertEqual(execs, 0)
+        self.assertIn("budget cap hit: window_share", res_ws.reason)
+
+        # 2. --copies <= 0 rejected with clear error in CLI and Python API.
+        with self.assertRaises(exp_fleet.ExpFleetError) as cm:
+            exp_fleet.up(exp_id="E-930", arms={"a": {}}, fleet_home=self.tmp / "c0", repo_root=ROOT, copies=0)
+        self.assertIn("copies must be >= 1", str(cm.exception))
+
+        fleet_cli = ROOT / "scripts" / "exp_fleet.py"
+        spec_path = ROOT / "docs" / "experiments" / "E-002" / "spec.yaml"
+        for bad_copies in ("0", "-2"):
+            proc = subprocess.run(
+                [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(self.tmp / "c-cli"), "up", str(spec_path), "--copies", bad_copies],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("copies must be >= 1", proc.stderr)
+
+    def test_live_fixture_board_send_http_auth_and_blocks_claude_engine(self) -> None:
+        import http.client
+
+        home = self.tmp / "live-fx-home"
+        fleet_cli = ROOT / "scripts" / "exp_fleet.py"
+        boards = exp_fleet.up(
+            exp_id="E-940",
+            arms={"off": {"compaction": {"mode": "off"}}},
+            fleet_home=home,
+            repo_root=ROOT,
+            use_fixture=True,
+            use_fake_gh=True,
+            port_start=7990,
+            port_end=7999,
+        )
+        try:
+            entry = boards[0]
+            self.assertEqual(entry["name"], "E-940-off-0")
+            # Authenticated CLI `exp_fleet.py send` succeeds on cookie-protected /api/stop-all (no HTTP 403).
+            proc = subprocess.run(
+                [
+                    sys.executable, "-I", str(fleet_cli),
+                    "--fleet-home", str(home),
+                    "send", entry["name"], "/api/stop-all", '{"force": true}',
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            body = json.loads(proc.stdout)
+            self.assertTrue(body.get("ok"), body)
+
+            # Even bypassing send_http(), the launched fixture board itself rejects engine="claude" with HTTP 400.
+            port = int(entry["port"])
+            cookie = exp_fleet._acquire_session_cookie(port)
+            self.assertTrue(cookie.startswith(f"board_session_{port}="), cookie)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                payload = json.dumps({
+                    "title": "Blocked claude brief",
+                    "first_message": "Try running claude on a fixture arm",
+                    "engine": "claude",
+                    "size": "tiny",
+                    "cloud": False,
+                }).encode("utf-8")
+                conn.request(
+                    "POST",
+                    "/api/threads/new",
+                    body=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Origin": f"http://127.0.0.1:{port}",
+                        "Cookie": cookie,
+                    },
+                )
+                resp = conn.getresponse()
+                raw = resp.read(65536).decode("utf-8", errors="replace")
+                self.assertEqual(resp.status, 400, f"expected fixture board to reject engine=claude, got {resp.status}: {raw}")
+                self.assertIn("claude", raw.lower())
+            finally:
+                conn.close()
+        finally:
+            exp_fleet.down(home, exp_id="E-940")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -252,17 +252,24 @@ def normalize_method_list(values: Any) -> list[str]:
     return out
 
 
+def _strip_path_params(path: str) -> str:
+    """Strip RFC 3986 path parameters (``;...``) from every path segment."""
+    return "/".join(seg.split(";", 1)[0] for seg in path.split("/"))
+
+
 def normalize_request_path(path: str) -> str:
-    """Decode and canonicalize an HTTP request path, rejecting traversal, backslashes, and control bytes."""
+    """Decode and canonicalize an HTTP request path, stripping RFC 3986 segment parameters
+    and rejecting traversal, backslashes, and control bytes."""
     raw = str(path or "/")
     if any(c in raw for c in ("\r", "\n", "\0", "\\")):
         raise ResourceValidationError("path contains forbidden control or backslash characters")
-    if ".." in raw.split("/"):
+    if ".." in _strip_path_params(raw).split("/"):
         raise ResourceValidationError("path contains forbidden traversal segments")
     decoded = unquote(raw)
     if any(c in decoded for c in ("\r", "\n", "\0", "\\")):
         raise ResourceValidationError("path contains forbidden control or backslash characters")
-    if ".." in decoded.split("/"):
+    stripped = _strip_path_params(decoded)
+    if ".." in stripped.split("/"):
         raise ResourceValidationError("path contains forbidden traversal segments")
     # Reject multi-encoded traversal, backslash, or control-byte smuggling as well.
     probe = decoded
@@ -271,9 +278,9 @@ def normalize_request_path(path: str) -> str:
         if nxt == probe:
             break
         probe = nxt
-        if any(c in probe for c in ("\r", "\n", "\0", "\\")) or ".." in probe.split("/"):
+        if any(c in probe for c in ("\r", "\n", "\0", "\\")) or ".." in _strip_path_params(probe).split("/"):
             raise ResourceValidationError("path contains forbidden encoded traversal segments")
-    norm = posixpath.normpath(decoded or "/")
+    norm = posixpath.normpath(stripped or "/")
     while norm.startswith("//"):
         norm = norm[1:]
     if not norm.startswith("/"):
@@ -742,16 +749,16 @@ def _rule_matches(
     conditions = rule.get("conditions") or {}
     if isinstance(conditions, dict):
         envs = conditions.get("environments")
-        if isinstance(envs, list) and envs and environment_class and environment_class not in envs:
+        if isinstance(envs, list) and envs and (not environment_class or environment_class not in envs):
             return False
         hosts = conditions.get("allowed_hosts")
-        if isinstance(hosts, list) and hosts and host and not host_matches_allowlist(host, hosts, scheme=scheme or None):
+        if isinstance(hosts, list) and hosts and (not host or not host_matches_allowlist(host, hosts, scheme=scheme or None)):
             return False
         methods = conditions.get("allowed_methods")
-        if isinstance(methods, list) and methods and method and method.upper() not in methods:
+        if isinstance(methods, list) and methods and (not method or method.upper() not in methods):
             return False
         paths = conditions.get("allowed_paths")
-        if isinstance(paths, list) and paths and path and not _path_matches_patterns(path, paths):
+        if isinstance(paths, list) and paths and (not path or not _path_matches_patterns(path, paths)):
             return False
         max_spend = conditions.get("max_spend_eur")
         if max_spend is not None and proposed_spend_eur > float(max_spend):

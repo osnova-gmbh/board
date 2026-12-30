@@ -35,7 +35,7 @@ from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
 import zlib
 
-from . import db, fleet_secrets, resources
+from . import config, db, fleet_secrets, resources, store
 
 REDACTED = fleet_secrets.REDACTED
 DEFAULT_CACHE_TTL_S = 300.0
@@ -1184,3 +1184,70 @@ class KeyholeServer:
 
     def __exit__(self, *_exc: object) -> None:
         self.stop()
+
+
+# ---- Opt-in lifecycle: board/app.py starts it at startup and stops it before a restart ------------------------------
+# board-settings.json: "keyhole": {"enabled": false, "port": 0, "host": "127.0.0.1", "socket_path": ""}.
+# Off (the default, or any setting that is not the JSON value true) opens no socket and creates no folder or file.
+
+_active_server: KeyholeServer | None = None
+_active_lock = threading.Lock()
+
+
+def _keyhole_settings() -> dict[str, Any]:
+    raw = config.setting("keyhole", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def enabled() -> bool:
+    return _keyhole_settings().get("enabled") is True
+
+
+def default_socket_path() -> Path:
+    return config.DATA / "runtime" / "keyhole.sock"
+
+
+def start_if_enabled() -> KeyholeServer | None:
+    """Called once from board/app.py at startup. Does nothing (no socket, no folder) unless "keyhole.enabled" is true.
+    Listens on a Unix socket (mode 0600 in a 0700 folder, <DATA>/runtime/keyhole.sock) where the platform has one, or
+    on loopback TCP when "keyhole.port" is set or there is no Unix socket. A start that fails is logged, never raised."""
+    global _active_server
+    cfg = _keyhole_settings()
+    if cfg.get("enabled") is not True:
+        return None
+    with _active_lock:
+        if _active_server is not None:
+            return _active_server
+        try:
+            repo = store.board_store()
+            if not isinstance(repo, db.SqliteBoardStore):
+                return None
+            port = cfg.get("port")
+            port = port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 else 0
+            audit = config.DATA / "runtime" / "keyhole-audit.jsonl"
+            proxy = KeyholeProxy(repo, SecretResolver(), audit_log_path=audit)
+            if port or _ThreadingUnixKeyholeServer is None:
+                host = str(cfg.get("host") or "127.0.0.1")
+                server = KeyholeServer(proxy, host=host, port=port)
+            else:
+                custom = str(cfg.get("socket_path") or "").strip()
+                server = KeyholeServer(proxy, unix_socket_path=Path(custom) if custom else default_socket_path())
+            _active_server = server.start()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("keyhole: not started: %s: %s", type(exc).__name__, exc)
+            return None
+        return _active_server
+
+
+def stop_active() -> None:
+    """Stop the server start_if_enabled started (its socket file goes with it); a no-op when none runs."""
+    global _active_server
+    with _active_lock:
+        server, _active_server = _active_server, None
+    if server is not None:
+        server.stop()
+
+
+def active_server() -> KeyholeServer | None:
+    with _active_lock:
+        return _active_server
