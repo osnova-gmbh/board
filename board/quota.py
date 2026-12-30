@@ -2210,6 +2210,11 @@ def view() -> dict[str, Any]:
             "resetScheduleProblem": reset_schedule.problem(settings, agents.ENGINES), **cycling_view(now, settings, parked)}
 
 
+def snapshot() -> dict[str, Any]:
+    """Live quota snapshot used by supervisor handover preview, checks, and watch hooks."""
+    return view()
+
+
 def cycling_view(now: float, settings: dict[str, Any], parked: int) -> dict[str, Any]:
     """GET /api/quota's build-pool part: the pool's levels, whether it is spent, the work parked for a reset, the
     soonest build reset and the supervisor reserve."""
