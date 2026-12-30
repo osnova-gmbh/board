@@ -68,6 +68,11 @@ class ReviewDelivery(PolicyDecisionBoard):
         state = self.until(self.snapshot, lambda s: bool(s["threads"][tid].get("reviewDone")))
         return tid, state
 
+    def review_result(self):
+        """The review-result decision: logged after reviewDone is saved, so awaited, never read at once."""
+        rows = self.until(self.decisions, lambda ds: any(d["decision"] == "review-result" for d in ds))
+        return next(d for d in rows if d["decision"] == "review-result")
+
     def stop_and_verify(self, tid):
         before = self.snapshot()["threads"][tid]
         if before.get('run') == 'running':
@@ -98,7 +103,7 @@ class ReviewDelivery(PolicyDecisionBoard):
         self.assertEqual(fix["thread"], "T5")
         self.assertIn("keep the time zone in the date parser", fix["text"])
         self.assertNotIn("reviewOk", state["threads"]["T5"])
-        result = next(d for d in self.decisions() if d["decision"] == "review-result")
+        result = self.review_result()
         self.assertEqual((result["passed"], result["must_count"], result["should_count"], result["failed"]), (False, 1, 0, False))
         calls = self.until(lambda: self.records(self.calls), lambda rows: sum(r["kind"] == "run" for r in rows) == 2)
         self.assertEqual(sum(r["kind"] == "run" for r in calls), 2)
@@ -140,13 +145,13 @@ class ReviewDelivery(PolicyDecisionBoard):
         self.assertEqual(state["threads"][tid]["status"], "done")
         self.assertFalse(any(m.get("reviewFix") == tid for m in state["messages"]))
         self.assertEqual(sum(r["kind"] == "run" for r in self.records(self.calls)), 1)
-        result = next(d for d in self.decisions() if d["decision"] == "review-result")
+        result = self.review_result()
         self.assertEqual((result["passed"], result["must_count"], result["failed"]), (True, 0, False))
 
     def test_a_reply_in_the_retired_verdict_format_is_no_verdict_and_starts_no_fix(self):
         """Only the final VERDICT block can authorize a pass or a fix; the retired MUST FIX / SHOULD FIX lines cannot."""
         tid, _ = self.finish_review("The retry loop never ends when the server is down.\nVERDICT: concerns\nMUST FIX: the retry loop\nSHOULD FIX: nothing")
-        result = next(d for d in self.decisions() if d["decision"] == "review-result")
+        result = self.review_result()
         self.assertEqual((result["passed"], result["must_count"], result["failed"]), (False, 0, True))
         # A review without a verdict hands the next step to the orchestrator, which decides on its own thread after
         # reviewDone is saved. Its decision is awaited, never raced: the seeded decider continues with the thread's
