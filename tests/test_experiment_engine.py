@@ -1138,7 +1138,7 @@ class ExperimentEngineTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "distinct POSIX session/process groups")
     def test_fleet_down_calls_stop_all_and_kills_detached_descendants_and_db_pids(self) -> None:
-        import sqlite3
+        from board import db as board_db
 
         stop_all_marker = self.tmp / "stop_all_called.json"
         runner_pid_file = self.tmp / "runner.pid"
@@ -1201,6 +1201,10 @@ class ExperimentEngineTests(unittest.TestCase):
             [sys.executable, "-c", "import time; time.sleep(120)"],
             start_new_session=True,
         )
+        db_watcher = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"],
+            start_new_session=True,
+        )
         try:
             deadline = time.monotonic() + 10.0
             while (not runner_pid_file.is_file() or not grandchild_pid_file.is_file()) and time.monotonic() < deadline:
@@ -1210,18 +1214,20 @@ class ExperimentEngineTests(unittest.TestCase):
             self.assertNotEqual(os.getpgid(runner_pid), os.getpgid(server_pid))
             self.assertNotEqual(os.getpgid(grandchild_pid), os.getpgid(server_pid))
 
-            db_path = data_dir / "board.db"
-            con = sqlite3.connect(str(db_path))
-            try:
-                con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, body_json TEXT NOT NULL)")
-                ident = exp_fleet._pid_identity(db_orphan.pid)
-                body = {"pid": db_orphan.pid, "run": "running"}
-                if ident:
-                    body["pidStarted"] = int(ident)
-                con.execute("INSERT INTO threads (id, body_json) VALUES (?, ?)", ("T9", json.dumps(body)))
-                con.commit()
-            finally:
-                con.close()
+            # A real arm's board.db has the full store schema: write it through the store, never with raw SQL.
+            store = board_db.SqliteBoardStore(data_dir / "board.db")
+            ident = exp_fleet._pid_identity(db_orphan.pid)
+            body: dict[str, object] = {"pid": db_orphan.pid, "run": "running"}
+            if ident:
+                body["pidStarted"] = int(ident)
+            store.write_state({"threads": {"T9": body}, "messages": [], "permissions": []})
+            # A live watcher recorded in an active run is a root too.
+            watcher_record: dict[str, object] = {"provider": "codex", "watcher_pid": db_watcher.pid}
+            watcher_ident = exp_fleet._pid_identity(db_watcher.pid)
+            if watcher_ident:
+                watcher_record["watcher_started"] = watcher_ident
+            store.claim_cloud_guard("T9", "h9", "R1", "r1", "M1", "m1", watcher_record)
+            self.assertEqual(sorted(exp_fleet._db_live_pids(boards[0])), sorted([db_orphan.pid, db_watcher.pid]))
 
             exp_fleet.down(home, exp_id="E-920")
 
@@ -1231,17 +1237,20 @@ class ExperimentEngineTests(unittest.TestCase):
             self.assertEqual(recorded["body"], {"force": True})
 
             end = time.monotonic() + 10.0
-            pids = (server_pid, runner_pid, grandchild_pid, db_orphan.pid)
+            pids = (server_pid, runner_pid, grandchild_pid, db_orphan.pid, db_watcher.pid)
             while any(exp_fleet._pid_alive(p) for p in pids) and time.monotonic() < end:
                 db_orphan.poll()
+                db_watcher.poll()
                 time.sleep(0.05)
             db_orphan.poll()
-            for label, p in zip(("server", "runner", "grandchild", "db_orphan"), pids, strict=True):
+            db_watcher.poll()
+            for label, p in zip(("server", "runner", "grandchild", "db_orphan", "db_watcher"), pids, strict=True):
                 self.assertFalse(exp_fleet._pid_alive(p), f"{label} pid {p} survived exp_fleet.down")
         finally:
-            if db_orphan.poll() is None:
-                db_orphan.kill()
-                db_orphan.wait(timeout=5)
+            for proc in (db_orphan, db_watcher):
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
     def test_budget_cap_checked_before_canary_probes_and_copies_must_be_at_least_one(self) -> None:
         # 1. Pre-canary budget check prevents probes and tasks when cap is already violated.

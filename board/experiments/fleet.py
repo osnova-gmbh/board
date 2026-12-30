@@ -18,7 +18,6 @@ import secrets
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -32,7 +31,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-from .. import compaction, config
+from .. import compaction, config, db
 
 DEFAULT_PORT_START = 7900
 DEFAULT_PORT_END = 7999
@@ -828,32 +827,25 @@ def _db_live_pids(entry: dict[str, Any]) -> list[int]:
         seen.add(raw_pid)
         found.append(raw_pid)
 
-    con: sqlite3.Connection | None = None
+    # All SQL stays in board/db.py: thread bodies are read read-only, active runs through the store adapter.
+    def _json_dict(raw: Any) -> dict[str, Any]:
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    for _display_id, body_json in db.SqliteBoardStore.read_thread_bodies_readonly(db_path) or []:
+        body = _json_dict(body_json)
+        _maybe_add(body.get("pid"), body.get("pidStarted"))
     try:
-        con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-        tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "threads" in tables:
-            for (body_json,) in con.execute("SELECT body_json FROM threads"):
-                try:
-                    body = json.loads(body_json)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(body, dict):
-                    _maybe_add(body.get("pid"), body.get("pidStarted"))
-        if "runs" in tables:
-            for (payload_json,) in con.execute("SELECT payload_json FROM runs WHERE state = 'active'"):
-                try:
-                    payload = json.loads(payload_json)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(payload, dict):
-                    _maybe_add(payload.get("pid"), payload.get("pidStarted"))
-                    _maybe_add(payload.get("watcher_pid"), payload.get("watcher_started"))
-    except (OSError, sqlite3.Error):
-        return found
-    finally:
-        if con is not None:
-            con.close()
+        active_runs = db.SqliteBoardStore(db_path).list_active_cloud_guards(limit=1000)
+    except (OSError, ValueError, db.sqlite3.Error):
+        active_runs = []
+    for run in active_runs:
+        payload = _json_dict(run.get("payload_json"))
+        _maybe_add(payload.get("pid"), payload.get("pidStarted"))
+        _maybe_add(payload.get("watcher_pid"), payload.get("watcher_started"))
     return found
 
 
