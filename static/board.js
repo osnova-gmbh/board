@@ -1228,6 +1228,201 @@
   // the list never moves under the mouse: while the pointer is over it, rows keep their order (new threads go to the
   // bottom); it re-sorts by activity once the pointer leaves (reported on 4 Dec: the list moved under the pointer)
   let listOrder=[], listHover=false;
+  // ---- fleet canvas (owner-approved Option A+B hybrid): the left panel stays the fixed Supervisor anchor; right of it the
+  // canvas shows the list (the table, unchanged), fractal tiles (A: root 4x on the left, 2x active/alert, 1x quiet leaves to
+  // the right), vertical orchestrator chat columns that collapse sideways into slim rails, or both (split). a tile, a
+  // column's thread or result card opens the right-side inspection drawer (B); the Supervisor panel never moves.
+  const FC_VIEW_KEY="board.canvas", FC_RAIL_KEY="board.canvas.rails", FC_VIEWS=["list","tiles","columns","split"];
+  const fc={view:"list",rails:new Set(),orchs:[],orchAt:0,orchSig:"",orchBusy:false,orchMissing:false,
+    ins:{open:false,kind:"",id:"",cards:null,cardsFor:"",note:"",err:"",busy:false}};
+  try{ const v=localStorage.getItem(FC_VIEW_KEY); if(FC_VIEWS.includes(v)) fc.view=v; }catch(_){}
+  try{ const r=JSON.parse(localStorage.getItem(FC_RAIL_KEY)||"[]"); if(Array.isArray(r)) fc.rails=new Set(r.filter(x=>typeof x==="string").slice(0,32)); }catch(_){}
+  // a thread's quiet status tone: green carries "fine" with no word; amber wants you; terracotta is stopped or failing
+  const fcTone=t=>{ if(!t) return "ok";
+    if(t.outage||t.run==="error"||t.run==="failed"||t.status==="error"||(t.limit&&t.limit.rest==="outage")) return "err";
+    const tab=tabOf(t); return tab==="need"||tab==="paused"?"warn":"ok"; };
+  const fcName=(t,n=60)=>{ const s=String(displayTitle(t)||t.id||"").replace(/\s+/g," ").trim(); return s.length>n?s.slice(0,n-1).replace(/\s+\S*$/,"")+"…":s; };
+  const fcDot=tone=>`<i class="fc-dot fc-${tone==="err"?"err":tone==="warn"?"warn":"ok"}" aria-hidden="true"></i>`;
+  const fcActiveOrchs=()=>fc.orchs.filter(o=>o&&o.orch_id&&o.orch_id!=="base"&&o.role!=="base"&&o.status!=="retired");
+  async function fcLoadOrchs(force=false){
+    if(fc.orchBusy||fc.orchMissing||(!force&&Date.now()-fc.orchAt<10000)) return;
+    fc.orchBusy=true;
+    try{ const r=await fetchWithin("/api/orchestrators",{cache:"no-store"},10000);
+      if(r.status===404){ fc.orchMissing=true; fc.orchs=[]; }
+      else if(r.ok){ const j=await r.json().catch(()=>({})); fc.orchs=Array.isArray(j.orchestrators)?j.orchestrators:[]; }
+      fc.orchAt=Date.now();
+    }catch(_){} finally{ fc.orchBusy=false; }
+    fcRender();
+  }
+  // the tiles: ORCH is the 4x root; active scoped orchestrators and threads that need you are 2x; the rest are 1x leaves.
+  // done and archived threads stay in the list, not the canvas
+  function fcTiles(){
+    const list=Object.values(S.threads||{}).filter(t=>t&&t.id);
+    const orch=list.find(isOrch), out={four:[],two:[],one:[]};
+    const open_=list.filter(t=>!isOrch(t)&&t.status!=="done"&&tabOf(t)!=="done");
+    if(orch) out.four.push({kind:"thread",id:orch.id,tone:fcTone(orch),name:"supervisor orch",badge:String(list.filter(t=>!isOrch(t)&&busy(t)).length||""),dots:open_.slice(0,48).map(fcTone)});
+    for(const o of fcActiveOrchs()){ const p=o.progress&&typeof o.progress==="object"?o.progress:null;
+      out.two.push({kind:"orch",id:String(o.orch_id),tone:o.status==="active"?"ok":"warn",name:String(o.summary||o.orch_id),badge:p?`${p.finished||0}/${p.total||0}`:"",dots:(Array.isArray(o.scope_thread_ids)?o.scope_thread_ids:[]).slice(0,24).map(tid=>fcTone(S.threads[tid]))}); }
+    const rest=list.filter(t=>!isOrch(t)&&t.status!=="done"&&tabOf(t)!=="done")
+      .sort((a,b)=>((tabOf(a)==="need")===(tabOf(b)==="need")?0:tabOf(a)==="need"?-1:1)||(lastAct[b.id]||0)-(lastAct[a.id]||0)||a.id.localeCompare(b.id));
+    for(const t of rest){ const tone=fcTone(t), tile={kind:"thread",id:t.id,tone,name:fcName(t),badge:tone==="warn"&&tabOf(t)==="need"?"you":""};
+      if((tone!=="ok")&&out.two.length<6) out.two.push(tile); else if(out.one.length<24) out.one.push(tile); }
+    return out;
+  }
+  function fcTile(x,size){
+    const sel_=fc.ins.open&&fc.ins.kind===x.kind&&fc.ins.id===x.id;
+    return `<button type="button" class="fc-tile fc-${size}" data-fc-tile="${esc(x.id)}" data-fc-kind="${esc(x.kind)}" data-tone="${esc(x.tone)}" aria-pressed="${sel_?"true":"false"}" title="${esc(x.id+" · "+x.name)}">`
+      +`<span class="fc-tile-h">${fcDot(x.tone)}<b>${esc(x.id)}</b>${x.badge?`<span class="fc-badge">${esc(x.badge)}</span>`:""}</span>`
+      +(size==="x1"?"":`<span class="fc-tile-n">${esc(x.name)}</span>`)
+      +(Array.isArray(x.dots)&&x.dots.length?`<span class="fc-matrix" aria-hidden="true">${x.dots.map(fcDot).join("")}</span>`:"")+`</button>`;
+  }
+  function fcTilesHtml(){
+    const t=fcTiles();
+    if(!t.four.length&&!t.two.length&&!t.one.length) return `<div class="fc-tiles" id="fc-tiles"><p class="fc-empty">no boards or threads yet</p></div>`;
+    return `<div class="fc-tiles" id="fc-tiles" aria-label="fleet tiles">`
+      +`<div class="fc-band fc-band4">${t.four.map(x=>fcTile(x,"x4")).join("")}</div>`
+      +(t.two.length?`<div class="fc-band fc-band2">${t.two.map(x=>fcTile(x,"x2")).join("")}</div>`:"")
+      +(t.one.length?`<div class="fc-band fc-band1">${t.one.map(x=>fcTile(x,"x1")).join("")}</div>`:"")+`</div>`;
+  }
+  // a message as one calm line (no streaming details): the answer's first sentence, or what was asked
+  const fcLine=m=>{ const s=String((m&&(m.answer||m.text))||"").replace(/\s+/g," ").trim(); return s.length>220?s.slice(0,219).replace(/\s+\S*$/,"")+"…":s; };
+  function fcColumns(){
+    const cols=[], orch=Object.values(S.threads||{}).find(isOrch);
+    if(orch) cols.push({id:"base",title:"base orch",tone:fcTone(orch),kind:"base"});
+    for(const o of fcActiveOrchs()) cols.push({id:String(o.orch_id),title:String(o.orch_id),tone:o.status==="active"?"ok":"warn",kind:"scoped",o});
+    if(typeof fleet==="object"&&fleet&&(fleet.role==="master"||fleet.role==="hybrid")&&Array.isArray(fleet.nodes))
+      for(const n of fleet.nodes.slice(0,4)) cols.push({id:"peer:"+String(n.board),title:"peer "+String(n.board),tone:n.healthy?"ok":"err",kind:"peer",n});
+    return cols;
+  }
+  function fcColBody(c){
+    if(c.kind==="base"){
+      const msgs=threadMsgs("ORCH").filter(m=>!m.compact).slice(-6);
+      return msgs.length?msgs.map(m=>`<p class="fc-msg${m.by==="you"?" fc-you":""}">${esc(fcLine(m))}</p>`).join(""):`<p class="fc-empty">quiet</p>`;
+    }
+    if(c.kind==="scoped"){
+      const scope=Array.isArray(c.o.scope_thread_ids)?c.o.scope_thread_ids:[];
+      return (c.o.summary?`<p class="fc-msg">${esc(c.o.summary)}</p>`:"")
+        +scope.map(tid=>{ const t=S.threads[tid]; return `<button type="button" class="fc-chip" data-fc-tile="${esc(tid)}" data-fc-kind="thread">${fcDot(fcTone(t))}<b>${esc(tid)}</b><span>${esc(t?fcName(t,40):"")}</span></button>`; }).join("");
+    }
+    const rows=(fleet.threads||[]).filter(r=>String(r.board)===String(c.n.board)).slice(0,8);
+    return rows.length?rows.map(r=>`<p class="fc-msg"><b>${esc(r.thread)}</b> ${esc(r.title||"")}</p>`).join(""):`<p class="fc-empty">quiet</p>`;
+  }
+  function fcColumnsHtml(){
+    const cols=fcColumns();
+    if(!cols.length) return `<div class="fc-cols" id="fc-cols"><p class="fc-empty">no orchestrators yet</p></div>`;
+    return `<div class="fc-cols" id="fc-cols" aria-label="orchestrator chat columns">`+cols.map(c=>{ const rail=fc.rails.has(c.id);
+      return `<section class="fc-col${rail?" fc-rail":""}" data-fc-col="${esc(c.id)}" aria-label="${esc(c.title)}">`
+        +`<header class="fc-col-h">${fcDot(c.tone)}<b class="fc-col-t">${esc(c.title)}</b>`
+        +`<button type="button" class="fc-col-x" data-fc-collapse="${esc(c.id)}" aria-expanded="${rail?"false":"true"}" aria-label="${esc((rail?"expand ":"collapse ")+c.title)}" title="${rail?"expand":"collapse"}">${rail?"›":"‹"}</button></header>`
+        +(rail?"":`<div class="fc-col-b">${fcColBody(c)}</div>`)+`</section>`; }).join("")+`</div>`;
+  }
+  function fcSyncSwitch(){
+    document.querySelectorAll("button[data-canvas]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.canvas===fc.view)));
+    document.body.dataset.fleetCanvas=fc.view;
+  }
+  function fcRender(){
+    const box=$("fleet-canvas"); if(!box) return;
+    fcSyncSwitch();
+    const on=fc.view!=="list";
+    box.hidden=!on;
+    if(on){
+      const html=(fc.view==="tiles"||fc.view==="split"?fcTilesHtml():"")+(fc.view==="columns"||fc.view==="split"?fcColumnsHtml():"");
+      if(box.dataset.drawn!==html){ const sc=[...box.querySelectorAll(".fc-col-b")].map(e=>e.scrollTop); box.innerHTML=html; box.dataset.drawn=html;
+        box.querySelectorAll(".fc-col-b").forEach((e,i)=>{ if(sc[i]!=null) e.scrollTop=sc[i]; }); }
+      // a thread moving into or out of a scoped orchestrator asks for the orchestrators again at once
+      const sig=Object.values(S.threads||{}).map(t=>t&&t.orchId?t.id+":"+t.orchId:"").filter(Boolean).sort().join(",");
+      if(connected) fcLoadOrchs(sig!==fc.orchSig); fc.orchSig=sig;
+    }else if(box.innerHTML){ box.innerHTML=""; box.dataset.drawn=""; }
+    fcRenderInspect();
+  }
+  setInterval(()=>{ if(fc.view!=="list"&&connected&&!document.hidden) fcLoadOrchs(false); },15000);
+  function fcSetView(v){ if(!FC_VIEWS.includes(v)) return; fc.view=v; try{ localStorage.setItem(FC_VIEW_KEY,v); }catch(_){} if(v!=="list") fcLoadOrchs(true); fcRender(); }
+  function fcToggleRail(id){ if(fc.rails.has(id)) fc.rails.delete(id); else fc.rails.add(id);
+    try{ localStorage.setItem(FC_RAIL_KEY,JSON.stringify([...fc.rails])); }catch(_){} fcRender(); }
+  // ---- the inspection drawer (Option B)
+  function fcInspectHtml(){
+    const s=fc.ins;
+    const head=(tone,title,sub)=>`<header class="fc-ins-h">${fcDot(tone)}<b>${esc(title)}</b><button type="button" class="fc-ins-x" id="fc-ins-close" aria-label="close inspection" title="close">✕</button></header>`+(sub?`<p class="fc-ins-sub">${esc(sub)}</p>`:"");
+    if(s.kind==="orch"){
+      const o=fc.orchs.find(x=>String(x.orch_id)===s.id);
+      if(!o) return head("warn",s.id,"no longer reported");
+      const scope=Array.isArray(o.scope_thread_ids)?o.scope_thread_ids:[], p=o.progress&&typeof o.progress==="object"?o.progress:null;
+      return head(o.status==="active"?"ok":"warn",String(o.orch_id),String(o.summary||""))
+        +`<div class="fc-ins-meta">${esc(o.role||"batch")}${p?" · "+esc(`${p.finished||0}/${p.total||0} done`):""}${o.pending_event_count?" · "+esc(o.pending_event_count)+" pending":""}</div>`
+        +`<div class="fc-ins-list">${scope.map(tid=>{ const t=S.threads[tid]; return `<button type="button" class="fc-chip" data-fc-tile="${esc(tid)}" data-fc-kind="thread">${fcDot(fcTone(t))}<b>${esc(tid)}</b><span>${esc(t?fcName(t,40):"")}</span></button>`; }).join("")}</div>`;
+    }
+    const t=S.threads[s.id];
+    if(!t) return head("warn",s.id,"not on this board");
+    const tab=tabOf(t), msgs=threadMsgs(t.id).filter(m=>!m.compact).slice(-5);
+    const cards=Array.isArray(s.cards)&&s.cardsFor===t.id?s.cards:null;
+    const cardHtml=isOrch(t)?"":cards==null?`<p class="fc-empty">${s.busy?"loading cards…":""}</p>`:cards.length?cards.map(c=>{
+      const st=String(c.status||"open"), open=st==="open", arts=Array.isArray(c.artifacts)?c.artifacts:[];
+      const links=arts.map(a=>{ const href=safeUri(a.ref||a.url||"",false), lbl=esc(a.label||a.kind||"artifact"); return href?`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`:`<span>${lbl}</span>`; }).join(" · ");
+      return `<div class="fc-card" data-fc-card="${esc(c.card_id)}"><b>${esc(c.title||"result card")}</b>${c.summary?`<p>${esc(c.summary)}</p>`:""}${links?`<div class="fc-ins-meta">${links}</div>`:""}`
+        +(open?`<div class="fc-row"><button type="button" class="fc-btn fc-primary" data-fc-settle="${esc(c.card_id)}" data-fc-status="settled">settle</button><button type="button" class="fc-btn" data-fc-settle="${esc(c.card_id)}" data-fc-status="dismissed">dismiss</button></div>`:`<div class="fc-ins-meta">${esc(st)}</div>`)+`</div>`; }).join(""):"";
+    return head(fcTone(t),t.id,fcName(t,140))
+      +`<div class="fc-ins-meta">${esc(LABEL[tab]||tab)}${t.engine?" · "+esc(t.engine):""}</div>`
+      +(t.goal?`<p class="fc-ins-goal">${esc(String(t.goal).slice(0,400))}</p>`:"")
+      +`<div class="fc-ins-feed">${msgs.map(m=>`<p class="fc-msg${m.by==="you"?" fc-you":""}">${esc(fcLine(m))}</p>`).join("")||`<p class="fc-empty">quiet</p>`}</div>`
+      +(cardHtml?`<div class="fc-ins-cards">${cardHtml}</div>`:"")
+      +(s.err?`<p class="fc-ins-err">${esc(s.err)}</p>`:"")+(s.note?`<p class="fc-ins-note">${esc(s.note)}</p>`:"")
+      +`<form class="fc-steer" id="fc-steer"><label class="fc-sr" for="fc-steer-msg">steer ${esc(t.id)}</label><textarea id="fc-steer-msg" rows="2" placeholder="steer ${esc(t.id)}" autocomplete="off"></textarea>`
+      +`<div class="fc-row"><button type="submit" class="fc-btn fc-primary">send</button><button type="button" class="fc-btn" data-fc-open="${esc(t.id)}">open in supervisor</button></div></form>`;
+  }
+  function fcRenderInspect(){
+    const dr=$("fc-inspect"); if(!dr) return;
+    dr.hidden=!fc.ins.open; document.body.classList.toggle("fc-inspecting",fc.ins.open);
+    if(!fc.ins.open){ if(dr.innerHTML) dr.innerHTML=""; dr.dataset.drawn=""; return; }
+    const html=fcInspectHtml();
+    if(dr.dataset.drawn===html) return;
+    const ta=$("fc-steer-msg"), keep=ta?ta.value:"", focused=document.activeElement===ta;
+    dr.innerHTML=html; dr.dataset.drawn=html;
+    const nta=$("fc-steer-msg"); if(nta&&keep){ nta.value=keep; } if(nta&&focused) nta.focus({preventScroll:true});
+  }
+  async function fcLoadCards(tid){
+    fc.ins={...fc.ins,busy:true}; fcRenderInspect();
+    try{ const r=await fetchWithin("/api/threads/"+encodeURIComponent(tid)+"/cards",{cache:"no-store"},10000);
+      const j=await r.json().catch(()=>({}));
+      if(fc.ins.id!==tid) return;
+      fc.ins={...fc.ins,busy:false,cards:r.ok&&Array.isArray(j.cards)?j.cards:[],cardsFor:tid,err:r.ok||r.status===404?"":(j.error||("HTTP "+r.status))};
+    }catch(e){ if(fc.ins.id===tid) fc.ins={...fc.ins,busy:false,cards:[],cardsFor:tid,err:e.message||String(e)}; }
+    fcRenderInspect();
+  }
+  function fcInspect(kind,id){
+    if(fc.ins.open&&fc.ins.kind===kind&&fc.ins.id===id){ fcClose(); return; }
+    fc.ins={open:true,kind,id,cards:null,cardsFor:"",note:"",err:"",busy:false};
+    const t=kind==="thread"?S.threads[id]:null;
+    if(t&&t.lazyStub) hydrateThread(id);
+    fcRender();
+    if(t&&!isOrch(t)) fcLoadCards(id);
+    const x=$("fc-ins-close"); if(x) x.focus({preventScroll:true});
+  }
+  function fcClose(){ fc.ins={open:false,kind:"",id:"",cards:null,cardsFor:"",note:"",err:"",busy:false}; fcRender(); }
+  async function fcSteer(){
+    const ta=$("fc-steer-msg"), tid=fc.ins.id; if(!ta||!tid) return;
+    const text=ta.value.trim(); if(!text){ ta.focus(); return; }
+    const request_id=crypto.getRandomValues(new Uint32Array(4)).join("-");
+    try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",request_id});
+      applySent(tid,j); ta.value=""; fc.ins={...fc.ins,note:j.steered?"sent into the running turn.":"sent.",err:""}; render();
+    }catch(e){ fc.ins={...fc.ins,err:e.message||String(e)}; fcRenderInspect(); }
+  }
+  async function fcSettle(cid,st){
+    const tid=fc.ins.id;
+    try{ await post("/api/cards/"+encodeURIComponent(cid)+"/settle",{action_id:st==="dismissed"?"dismiss":"settle",status:st},15000);
+      fc.ins={...fc.ins,note:st==="dismissed"?"dismissed.":"settled.",err:""}; await fcLoadCards(tid);
+    }catch(e){ fc.ins={...fc.ins,err:"settle failed: "+(e.message||String(e))}; fcRenderInspect(); }
+  }
+  document.addEventListener("click",e=>{
+    const v=e.target.closest("button[data-canvas]"); if(v){ fcSetView(v.dataset.canvas); return; }
+    const c=e.target.closest("[data-fc-collapse]"); if(c){ fcToggleRail(c.dataset.fcCollapse); return; }
+    const tl=e.target.closest("[data-fc-tile]"); if(tl){ fcInspect(tl.dataset.fcKind==="orch"?"orch":"thread",tl.dataset.fcTile); return; }
+    if(e.target.closest("#fc-ins-close")){ fcClose(); return; }
+    const op=e.target.closest("[data-fc-open]"); if(op){ if(S.threads[op.dataset.fcOpen]){ selectThread(op.dataset.fcOpen); revealPhonePanel("smooth"); } return; }
+    const st=e.target.closest("[data-fc-settle]"); if(st){ st.disabled=true; fcSettle(st.dataset.fcSettle,st.dataset.fcStatus); }
+  });
+  document.addEventListener("submit",e=>{ if(e.target.id==="fc-steer"){ e.preventDefault(); fcSteer(); } });
+  document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&fc.ins.open&&!document.querySelector("dialog[open]")){ fcClose(); }
+    if(e.key==="Enter"&&!e.shiftKey&&e.target&&e.target.id==="fc-steer-msg"){ e.preventDefault(); fcSteer(); } });
   function render(){ const act={}, key={}, msgAt={};
     for(const x of (S.messages||[])){ let mx=msgAt[x.thread]||0; for(const k of ["at","startedAt","answeredAt"]){ const v=Date.parse(x[k]); if(v>mx) mx=v; } if(mx) msgAt[x.thread]=mx; }
     Object.values(S.threads).forEach(t=>{ const v=Math.max(Date.parse(t.updated)||0, Date.parse(t.lastOutputAt)||0, msgAt[t.id]||0); act[t.id]=v; key[t.id]=v; }); lastAct=act;
@@ -1238,6 +1433,7 @@
     listOrder=threads.map(t=>t.id);
     renderTable(); renderPanel(); renderTray(); tick();
     scrRender();   // the screens view, when it is the one shown
+    if(typeof fcRender==="function") fcRender();   // the fleet canvas (tiles / columns) and the inspection drawer, when shown
     renderTo(S.threads[sel]); }
   // a mouse over the list holds its order; leaving it lets the list catch up
   { const list=$("rows").closest("table");
@@ -3036,7 +3232,7 @@
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub";
+  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub,.fc-tile-n,.fc-col-t,.fc-tile-h b,.fc-chip span";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
