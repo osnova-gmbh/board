@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 import pathlib
+import re
 import runpy
 import socket
 import subprocess
@@ -1044,7 +1045,9 @@ class ExperimentEngineTests(unittest.TestCase):
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
         try:
-            entry = {"name": "E-900-a-0", "port": port, "use_fixture": True}
+            # The test HTTP server runs in this process: the entry names it as the launched board's process.
+            me = {"pid": os.getpid(), "identity": exp_fleet._pid_identity(os.getpid())}
+            entry = {"name": "E-900-a-0", "port": port, "use_fixture": True, **me}
             resp = exp_fleet.send_http(entry, "/api/stop-all", {"force": True})
             self.assertTrue(resp["ok"])
             self.assertEqual(resp["echo"], {"force": True})
@@ -1086,7 +1089,7 @@ class ExperimentEngineTests(unittest.TestCase):
         th2 = threading.Thread(target=srv2.serve_forever, daemon=True)
         th2.start()
         try:
-            entry2 = {"name": "E-900-b-0", "port": port2, "data_dir": str(data_dir), "use_fixture": False}
+            entry2 = {"name": "E-900-b-0", "port": port2, "data_dir": str(data_dir), "use_fixture": False, **me}
             resp2 = exp_fleet.send_http(entry2, "/api/status", {"thread": "T1", "status": "done"})
             self.assertTrue(resp2["ok"])
             self.assertTrue(relay_seen and relay_seen[-1].startswith("v1.exp-fleet."))
@@ -1260,6 +1263,191 @@ class ExperimentEngineTests(unittest.TestCase):
             if db_orphan.poll() is None:
                 db_orphan.kill()
                 db_orphan.wait(timeout=5)
+
+    def test_db_pids_and_server_need_a_verified_start_time_also_on_windows(self) -> None:
+        from board import db as board_db
+
+        data_dir = self.tmp / "verify-data"
+        data_dir.mkdir()
+        store = board_db.SqliteBoardStore(data_dir / "board.db")
+        store.write_state({"threads": {
+            "T1": {"pid": 4101, "pidStarted": 111},   # start time matches below: ours
+            "T2": {"pid": 4102, "pidStarted": 222},   # recycled: the live 4102 started at another time
+            "T3": {"pid": 4103},                      # no recorded start time: unverifiable
+            "T4": {"pid": 4104, "pidStarted": 444},   # start time unreadable now (protected process)
+        }, "messages": [], "permissions": []})
+        live_started = {4101: 111, 4102: 999, 4103: 333, 4104: None}
+        entry = {"name": "E-950-a-0", "data_dir": str(data_dir), "pid": 4101, "identity": "111"}
+        for platform in ("linux", "win32"):
+            with self.subTest(platform=platform), \
+                    mock.patch.object(exp_fleet.sys, "platform", platform), \
+                    mock.patch.object(exp_fleet.peers, "started", side_effect=lambda p: live_started.get(p)), \
+                    mock.patch.object(exp_fleet, "_pid_alive", return_value=True):
+                self.assertEqual(exp_fleet._db_live_pids(entry), [4101])
+                self.assertTrue(exp_fleet._same_process(entry))
+                self.assertFalse(exp_fleet._same_process({**entry, "identity": ""}))       # unrecorded: fail closed
+                self.assertFalse(exp_fleet._same_process({**entry, "pid": 4102, "identity": "222"}))  # recycled
+        # On Windows a recycled server pid and recycled database pids are never handed to taskkill.
+        recycled = {"name": "E-950-a-0", "data_dir": str(data_dir), "pid": 4102, "identity": "222", "port": 0}
+        with mock.patch.object(exp_fleet.sys, "platform", "win32"), \
+                mock.patch.object(exp_fleet.peers, "started", side_effect=lambda p: live_started.get(p)), \
+                mock.patch.object(exp_fleet, "_pid_alive", return_value=True), \
+                mock.patch.object(exp_fleet.subprocess, "run") as run:
+            exp_fleet._stop_entry(recycled)
+        run.assert_not_called()
+        # Dead server: only the verified database pid reaches taskkill.
+        dead_server = {**recycled, "pid": 4999}
+        with mock.patch.object(exp_fleet.sys, "platform", "win32"), \
+                mock.patch.object(exp_fleet.peers, "started", side_effect=lambda p: live_started.get(p)), \
+                mock.patch.object(exp_fleet, "_pid_alive", side_effect=lambda p: p != 4999), \
+                mock.patch.object(exp_fleet.subprocess, "run") as run:
+            exp_fleet._stop_entry(dead_server)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [["taskkill", "/PID", "4101", "/T", "/F"]])
+
+    def test_fixture_arm_settings_and_inherited_fixture_command_cannot_reach_a_real_engine(self) -> None:
+        base = self._small_spec(2)
+        calls = {"probe": 0, "exec": 0}
+
+        def probe(_a: str, _c: dict, _e: Turn1Expectation) -> Turn1Receipt:
+            calls["probe"] += 1
+            return Turn1Receipt(ok=True, terminal_seen=True)
+
+        def executor(_t: dict, _a: str, _c: dict) -> dict:
+            calls["exec"] += 1
+            return {"passed": True, "cost_usd": 0.0}
+
+        def run(spec, *, fixture_only: bool | None = False):
+            return runner.run_paired_tasks(
+                spec, [{"id": "t0"}, {"id": "t1"}], executor=executor, probe=probe,
+                ledger_path=self.ledger, evidence_dir=self.evidence, fixture_only=fixture_only,
+            )
+
+        arms = list(base.arms.items())
+        (a0, c0), (a1, c1) = arms[0], arms[1]
+        conflicting = dataclasses.replace(base, budget={**base.budget, "usd": 5.0}, arms={
+            a0: {**c0, "fixture_agent": {"enabled": True}, "engine": "claude"},
+            a1: {**c1, "fixture_agent": {"enabled": True}, "engine": "claude"}})
+        res = run(conflicting)
+        self.assertEqual(res.verdict, "invalid")
+        self.assertIn("engine 'claude'", res.reason)
+        override = dataclasses.replace(base, budget={**base.budget, "usd": 5.0}, arms={
+            a0: {**c0, "fixture_agent": {"enabled": True, "cmd": "/usr/bin/real-agent"}},
+            a1: {**c1, "fixture_agent": {"enabled": True, "cmd": "/usr/bin/real-agent"}}})
+        self.assertIn("command override", run(override).reason)
+        workload = dataclasses.replace(base, budget={**base.budget, "usd": 5.0},
+                                       workload={**base.workload, "engine": "claude"},
+                                       arms={a0: {**c0, "engine": "fixture-agent"}, a1: {**c1, "engine": "fixture-agent"}})
+        self.assertIn("workload of a fixture arm", run(workload).reason)
+        with mock.patch.dict(os.environ, {"BOARD_FIXTURE_AGENT_CMD": "/usr/bin/real-agent"}):
+            self.assertIn("BOARD_FIXTURE_AGENT_CMD", run(base, fixture_only=True).reason)
+        self.assertEqual(calls, {"probe": 0, "exec": 0})
+        # The fleet never hands an inherited fixture command override to a fixture board.
+        env = exp_fleet._build_env(
+            name="E-951-a-0", exp_id="E-951", arm="a", port=7950, data_dir=self.tmp / "d",
+            settings_file=self.tmp / "s.json", policy_file=self.tmp / "p.json", authority_file=self.tmp / "a.md",
+            use_fixture=True, fake_gh_env={}, arm_cfg={},
+            base_env={"BOARD_FIXTURE_AGENT_CMD": "/usr/bin/real-agent", "PATH": "/bin"},
+        )
+        self.assertNotIn("BOARD_FIXTURE_AGENT_CMD", env)
+
+    def test_send_http_refuses_reserved_stale_unverified_and_unauthenticated_boards(self) -> None:
+        me = {"pid": os.getpid(), "identity": exp_fleet._pid_identity(os.getpid())}
+        self.assertTrue(me["identity"] or os.name == "nt" or not sys.platform.startswith("linux"))
+        cases = {
+            "reserved": {"name": "E-952-a-0", "port": 7952, "reserved": True, "reserved_pid": os.getpid(), "pid": 0},
+            "no launched process": {"name": "E-952-a-0", "port": 7952, "pid": 0},
+            "not running": {"name": "E-952-a-0", "port": 7952, "pid": 2 ** 22 + 12345, "identity": "1"},
+            "not the process": {"name": "E-952-a-0", "port": 7952, "pid": os.getpid(), "identity": "1"},
+        }
+        for word, entry in cases.items():
+            with self.subTest(word), self.assertRaises(exp_fleet.ExpFleetError) as cm:
+                exp_fleet.send_http(entry, "/api/stop-all", {"force": True})
+            self.assertIn(word, str(cm.exception))
+        # A verified board that hands out no cookie and has no relay key: refuse instead of sending unauthenticated.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            free_port = sock.getsockname()[1]
+        with self.assertRaises(exp_fleet.ExpFleetError) as cm:
+            exp_fleet.send_http({"name": "E-952-a-0", "port": free_port, **me}, "/api/stop-all", {"force": True})
+        self.assertIn("no session cookie or relay key", str(cm.exception))
+
+    def test_arm_names_must_be_safe_directory_names_and_removal_stays_in_the_fleet_home(self) -> None:
+        home = self.tmp / "names-home"
+        for bad in ("../escape", "a/b", "..", ".hidden", "a\\b", ""):
+            with self.subTest(arm=bad), self.assertRaises(exp_fleet.ExpFleetError):
+                exp_fleet.up(exp_id="E-953", arms={bad: {}}, fleet_home=home, repo_root=self.tmp, wait_ready=False)
+        with self.assertRaises(exp_fleet.ExpFleetError):
+            exp_fleet.up(exp_id="../E-953", arms={"a": {}}, fleet_home=home, repo_root=self.tmp, wait_ready=False)
+        self.assertFalse((self.tmp / "escape-0").exists())
+        spec = self._small_spec(12)
+        _arm0, cfg0 = next(iter(spec.arms.items()))
+        bad_spec = dataclasses.replace(spec, arms={**spec.arms, "../x": dict(cfg0)})
+        self.assertTrue(any("arm name '../x'" in e for e in validate_spec(bad_spec)))
+        # A registry entry naming a worktree outside the fleet home is never removed.
+        outside = self.tmp / "outside" / "worktree"
+        outside.mkdir(parents=True)
+        (outside / "keep.txt").write_text("x", encoding="utf-8")
+        home.mkdir(exist_ok=True)
+        exp_fleet._remove_worktree(self.tmp, outside, home)
+        self.assertTrue((outside / "keep.txt").is_file())
+        inside = home / "E-953" / "a-0" / "worktree"
+        inside.mkdir(parents=True)
+        exp_fleet._remove_worktree(self.tmp, inside, home)
+        self.assertFalse(inside.exists())
+
+    def test_cancelled_or_replaced_reservation_is_never_published_or_rolled_back_by_its_old_launch(self) -> None:
+        repo = self._fake_repo("resv-repo")
+        home = self.tmp / "resv-home"
+        name = "E-954-a-0"
+        replacement = {"name": name, "port": 7999, "pid": 0, "exp": "E-954", "arm": "a", "reserved": True,
+                       "reserved_pid": os.getpid(), "reservation": "other-launch", "started": 1.0}
+        real_build_env = exp_fleet._build_env
+        started_pids: list[int] = []
+        real_popen = exp_fleet.subprocess.Popen
+
+        def replace_slot_then_build(**kw):
+            # While this launch starts its board, another launch takes the slot over.
+            with exp_fleet._registry_lock(home):
+                reg = exp_fleet.load_registry(home)
+                reg["boards"][name] = dict(replacement)
+                exp_fleet.save_registry(home, reg)
+            return real_build_env(**kw)
+
+        def popen(*a, **kw):
+            proc = real_popen(*a, **kw)
+            started_pids.append(proc.pid)
+            return proc
+
+        with mock.patch.object(exp_fleet, "_build_env", side_effect=replace_slot_then_build), \
+                mock.patch.object(exp_fleet.subprocess, "Popen", side_effect=popen):
+            with self.assertRaises(exp_fleet.ExpFleetError) as cm:
+                exp_fleet.up(exp_id="E-954", arms={"a": {}}, fleet_home=home, repo_root=repo,
+                             use_fake_gh=False, wait_ready=False, port_start=7960, port_end=7969)
+        self.assertIn("no longer reserved by this launch", str(cm.exception))
+        # The other launch's slot survives the failed launch's rollback; its own board was stopped.
+        self.assertEqual(exp_fleet.load_registry(home)["boards"].get(name), replacement)
+        self.assertTrue(started_pids)
+        end = time.monotonic() + 10.0
+        while any(exp_fleet._pid_alive(p) for p in started_pids) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(any(exp_fleet._pid_alive(p) for p in started_pids))
+        # A late rollback by a cancelled launch touches only slots it still owns.
+        exp_fleet._rollback(home, [name], "cancelled-launch")
+        self.assertEqual(exp_fleet.load_registry(home)["boards"].get(name), replacement)
+        exp_fleet._rollback(home, [name], "other-launch")
+        self.assertNotIn(name, exp_fleet.load_registry(home)["boards"])
+
+    def test_nonfinite_budget_caps_are_rejected(self) -> None:
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            for key in ("usd", "window_share", "gh_calls", "boards", "hours"):
+                with self.subTest(key=key, value=bad):
+                    spec = dataclasses.replace(self._small_spec(12), budget={**self._small_spec(12).budget, key: bad})
+                    self.assertTrue(any(f"budget cap {key!r} must be a finite number" in e for e in validate_spec(spec)))
+        path = self.tmp / "nan.yaml"
+        src = (ROOT / "docs" / "experiments" / "E-002" / "spec.yaml").read_text(encoding="utf-8")
+        path.write_text(re.sub(r"usd: [0-9.]+", "usd: .nan", src, count=1), encoding="utf-8")
+        loaded = load_spec(path)
+        self.assertTrue(any("must be a finite number" in e for e in validate_spec(loaded)))
 
     def test_budget_cap_checked_before_canary_probes_and_copies_must_be_at_least_one(self) -> None:
         # 1. Pre-canary budget check prevents probes and tasks when cap is already violated.

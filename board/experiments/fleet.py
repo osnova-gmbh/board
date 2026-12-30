@@ -14,6 +14,7 @@ import http.cookies
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import signal
@@ -31,7 +32,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-from .. import compaction, config, db
+from .. import compaction, config, db, peers
 
 DEFAULT_PORT_START = 7900
 DEFAULT_PORT_END = 7999
@@ -310,6 +311,8 @@ def _build_env(
         }
     )
     if use_fixture:
+        # An inherited fixture-command override could point the "fixture" agent at a real engine CLI: never inherit it.
+        env.pop("BOARD_FIXTURE_AGENT_CMD", None)
         env.setdefault("BOARD_FIXTURE_DECIDER_MODE", "stub")
         env.setdefault("BOARD_FIXTURE_TURNS", "1")
         # Fail closed on non-fixture engine CLIs inside fixture-only fleet boards.
@@ -371,7 +374,28 @@ def _create_worktree(repo_root: pathlib.Path, wt_dir: pathlib.Path, sha: str) ->
     )
 
 
-def _remove_worktree(repo_root: pathlib.Path, wt_dir: pathlib.Path) -> None:
+_SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _safe_component(value: str, what: str) -> str:
+    """A name used as one directory under the fleet home: letters, digits, '_', '.', '-'; no separator, no '..'."""
+    if not isinstance(value, str) or not _SAFE_COMPONENT.match(value) or ".." in value:
+        raise ExpFleetError(f"{what} {value!r} is not a safe name (use letters, digits, '_', '.', '-')")
+    return value
+
+
+def _contained(path: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return path.resolve() != root.resolve()
+
+
+def _remove_worktree(repo_root: pathlib.Path, wt_dir: pathlib.Path, fleet_home: pathlib.Path) -> None:
+    # Only ever remove a fleet-made worktree: <fleet_home>/<exp>/<arm>-<n>/worktree, never a path a registry names elsewhere.
+    if wt_dir.name != "worktree" or not _contained(wt_dir, fleet_home):
+        return
     if not wt_dir.exists():
         return
     subprocess.run(
@@ -409,6 +433,11 @@ def up(
     """Launch isolated Board instances for each arm and record them in fleet.json."""
     if copies < 1:
         raise ExpFleetError(f"copies must be >= 1 (got {copies})")
+    _safe_component(exp_id, "experiment id")
+    for arm_name in arms:
+        _safe_component(arm_name, "arm name")
+    # Every launch owns its reserved slots by this id: rollback and publishing touch only entries that still carry it.
+    reservation = uuid.uuid4().hex
 
     plan: list[tuple[str, str, dict[str, Any], int, int]] = []
     with _registry_lock(fleet_home):
@@ -438,6 +467,7 @@ def up(
                 "use_fixture": use_fixture,
                 "reserved": True,
                 "reserved_pid": os.getpid(),
+                "reservation": reservation,
                 "started": now,
             }
         save_registry(fleet_home, reg)
@@ -448,30 +478,34 @@ def up(
         _launch_all(
             plan=plan, launched=launched, exp_id=exp_id, fleet_home=fleet_home,
             repo_root=repo_root, base_sha=base_sha, use_fixture=use_fixture, use_fake_gh=use_fake_gh,
-            use_worktree=use_worktree, base_settings=base_settings, wait_ready=wait_ready,
+            use_worktree=use_worktree, base_settings=base_settings, wait_ready=wait_ready, reservation=reservation,
         )
     except BaseException:
         # A later arm failed: stop the arms already started and clear reservations under the registry lock.
-        _rollback(fleet_home, reserved_names)
+        _rollback(fleet_home, reserved_names, reservation)
         raise
     return launched
 
 
-def _rollback(fleet_home: pathlib.Path, names: list[str]) -> None:
+def _rollback(fleet_home: pathlib.Path, names: list[str], reservation: str) -> None:
+    """Stop and drop the slots this launch still owns; a slot another launch has taken over since is left alone."""
     if not names:
         return
     with _registry_lock(fleet_home):
         reg = load_registry(fleet_home)
-        to_stop = [reg["boards"][name] for name in names if name in reg["boards"]]
+        to_stop = [reg["boards"][name] for name in names
+                   if name in reg["boards"] and reg["boards"][name].get("reservation") == reservation]
     for entry in to_stop:
         _stop_entry(entry)
         wt, root = entry.get("worktree") or "", entry.get("repo_root") or ""
         if wt and root:
-            _remove_worktree(pathlib.Path(root), pathlib.Path(wt))
+            _remove_worktree(pathlib.Path(root), pathlib.Path(wt), fleet_home)
     with _registry_lock(fleet_home):
         reg = load_registry(fleet_home)
         for name in names:
-            reg["boards"].pop(name, None)
+            cur = reg["boards"].get(name)
+            if cur is not None and cur.get("reservation") == reservation:
+                reg["boards"].pop(name, None)
         save_registry(fleet_home, reg)
 
 
@@ -488,9 +522,12 @@ def _launch_all(
     use_worktree: bool,
     base_settings: dict[str, Any] | None,
     wait_ready: bool,
+    reservation: str,
 ) -> None:
     for arm_name, name, arm_cfg, idx, port in plan:
         inst_dir = fleet_home / exp_id / f"{arm_name}-{idx}"
+        if not _contained(inst_dir, fleet_home):
+            raise ExpFleetError(f"instance directory {inst_dir} escapes the fleet home {fleet_home}")
         data_dir = inst_dir / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
         board_cwd = repo_root
@@ -569,19 +606,28 @@ def _launch_all(
             "use_fixture": use_fixture,
             "started": time.time(),
             "identity": _pid_identity(proc.pid),
+            "reservation": reservation,
         }
-        launched.append(entry)
         with _registry_lock(fleet_home):
             reg = load_registry(fleet_home)
-            reg["boards"][name] = entry
-            save_registry(fleet_home, reg)
+            cur = reg["boards"].get(name)
+            owned = cur is not None and cur.get("reservation") == reservation
+            if owned:
+                reg["boards"][name] = entry
+                save_registry(fleet_home, reg)
+        if not owned:
+            # The slot was cancelled or taken over by another launch while this board started: stop it, publish nothing.
+            _stop_entry(entry)
+            raise ExpFleetError(f"fleet slot {name!r} is no longer reserved by this launch (cancelled or replaced)")
+        launched.append(entry)
         if wait_ready:
             health = _wait_health(port)
             entry["running_commit"] = str(health.get("running") or "")
             with _registry_lock(fleet_home):
                 reg = load_registry(fleet_home)
-                if name in reg["boards"]:
-                    reg["boards"][name]["running_commit"] = entry["running_commit"]
+                cur = reg["boards"].get(name)
+                if cur is not None and cur.get("reservation") == reservation:
+                    cur["running_commit"] = entry["running_commit"]
                     save_registry(fleet_home, reg)
 
 
@@ -595,21 +641,27 @@ def _proc_stat(pid: int) -> list[str] | None:
 
 
 def _pid_identity(pid: int) -> str:
-    """Start time of the process: a recycled pid has a different one. Empty where /proc is unavailable."""
-    stat = _proc_stat(pid)
-    return stat[19] if stat and len(stat) > 19 else ""
+    """Start time of the process as board.peers.started reads it (Linux: clock ticks since boot, Windows: a FILETIME),
+    so a recycled pid has a different one. Empty where it cannot be read: such a process is never signalled."""
+    if pid <= 0:
+        return ""
+    got = peers.started(pid)
+    return str(got) if got is not None else ""
 
 
 def _same_process(entry: dict[str, Any]) -> bool:
-    """True unless the recorded pid now belongs to a different process than the one the fleet launched."""
+    """True only when the recorded pid still belongs to the process the fleet launched: its start time was recorded at
+    launch and reads the same now. An unrecorded or unreadable start time fails closed (nothing is signalled)."""
     want = str(entry.get("identity") or "")
     pid = int(entry.get("pid") or 0)
-    return not want or _pid_identity(pid) == want
+    return bool(want) and _pid_identity(pid) == want
 
 
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if pid == os.getpid():
+        return True
     stat = _proc_stat(pid)
     if stat is not None and stat and stat[0] == "Z":
         return False  # exited, not yet reaped
@@ -704,6 +756,29 @@ def _check_fixture_payload(board_entry: dict[str, Any], payload: dict[str, Any])
             )
 
 
+def _launched_board_port(board_entry: dict[str, Any]) -> int:
+    """The loopback port of a board this fleet launched and that still runs as the same process; else refuse.
+
+    A reserved slot (launch not finished), a stale entry (its server ended) or one whose pid now belongs to another
+    process (no recorded start time, or a different one) is rejected, so a request never reaches whatever else may be
+    listening on that port now."""
+    name = board_entry.get("name")
+    if board_entry.get("reserved"):
+        raise ExpFleetError(f"fleet board {name!r} is still being launched (reserved): refusing to send")
+    try:
+        port = int(board_entry.get("port") or 0)
+        pid = int(board_entry.get("pid") or 0)
+    except (TypeError, ValueError):
+        raise ExpFleetError(f"fleet board {name!r} has a malformed registry entry") from None
+    if not 0 < port < 65536 or pid <= 0:
+        raise ExpFleetError(f"fleet board {name!r} has no launched process and port")
+    if not _pid_alive(pid):
+        raise ExpFleetError(f"fleet board {name!r} is not running (stale entry, pid {pid})")
+    if not _same_process(board_entry):
+        raise ExpFleetError(f"fleet board {name!r}: pid {pid} is not the process the fleet launched (unverified)")
+    return port
+
+
 def _post_json(
     port: int, path: str, body_bytes: bytes, headers: dict[str, str], *, timeout_s: float
 ) -> tuple[int, str]:
@@ -720,7 +795,7 @@ def _post_json(
 def send_http(board_entry: dict[str, Any], path: str, payload: dict[str, Any], *, timeout_s: float = 15.0) -> dict[str, Any]:
     """Send an authenticated JSON POST to a fleet board's loopback HTTP API."""
     _check_fixture_payload(board_entry, payload)
-    port = int(board_entry["port"])
+    port = _launched_board_port(board_entry)
     origin = f"http://127.0.0.1:{port}"
     body_bytes = json.dumps(payload).encode("utf-8")
     headers: dict[str, str] = {"Content-Type": "application/json", "Origin": origin}
@@ -731,8 +806,12 @@ def send_http(board_entry: dict[str, Any], path: str, payload: dict[str, Any], *
         used_cookie = True
     else:
         relay_hdr = _relay_auth_header(board_entry, "POST", path, body_bytes)
-        if relay_hdr:
-            headers[_RELAY_HEADER] = relay_hdr
+        if not relay_hdr:
+            # Fail closed: never send an unauthenticated request to a fleet board.
+            raise ExpFleetError(
+                f"no session cookie or relay key for fleet board {board_entry.get('name')!r}: refusing to send {path}"
+            )
+        headers[_RELAY_HEADER] = relay_hdr
     status_code, raw = _post_json(port, path, body_bytes, headers, timeout_s=timeout_s)
     if status_code == 403 and used_cookie:
         relay_hdr = _relay_auth_header(board_entry, "POST", path, body_bytes)
@@ -786,7 +865,7 @@ def down(fleet_home: pathlib.Path, exp_id: str = "", *, remove_worktrees: bool =
         wt = entry.get("worktree") or ""
         root = entry.get("repo_root") or ""
         if remove_worktrees and wt and root:
-            _remove_worktree(pathlib.Path(root), pathlib.Path(wt))
+            _remove_worktree(pathlib.Path(root), pathlib.Path(wt), fleet_home)
         stopped.append(name)
     with _registry_lock(fleet_home):
         reg = load_registry(fleet_home)
@@ -821,8 +900,10 @@ def _db_live_pids(entry: dict[str, Any]) -> list[int]:
             return
         if not _pid_alive(raw_pid):
             return
+        # Only a pid whose recorded start time matches the live process now is ours: a missing or unreadable start
+        # time, or a different one (the number was recycled), is skipped rather than signalled.
         ident = _pid_identity(raw_pid)
-        if raw_started not in (None, "") and ident and str(raw_started) != ident:
+        if raw_started in (None, "") or isinstance(raw_started, bool) or not ident or str(raw_started) != ident:
             return
         seen.add(raw_pid)
         found.append(raw_pid)
@@ -949,7 +1030,7 @@ def _stop_entry(entry: dict[str, Any]) -> None:
         if not _pid_alive(p):
             return False
         want = identities.get(p, "")
-        return not want or _pid_identity(p) == want
+        return bool(want) and _pid_identity(p) == want
 
     def _signal_targets(pids: list[int], pgids: set[int], sig: int) -> None:
         for pgid in pgids:
