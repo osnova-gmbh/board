@@ -21,7 +21,7 @@ from typing import Any
 from collections.abc import Callable
 from . import actor, db, filelinks, resources, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
-from . import local_worktree
+from . import local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
@@ -483,6 +483,91 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _attach_target(self, thread_id: str, session: str, engine: str, cwd: str) -> dict[str, Any]:
+        """The descriptor (board/session_attach.py) of a Board thread's session, or of a session by engine and id.
+        Raises KeyError (no such thread or session) or ValueError (a bad id or engine)."""
+        t: dict[str, Any] = {}
+        if thread_id:
+            with store.lock:
+                found = store.state["threads"].get(thread_id)
+                t = dict(found) if isinstance(found, dict) else {}
+            if not t:
+                raise KeyError(thread_id)
+            session = session or str(t.get("ccid") or "")
+            engine = engine or str(t.get("engine") or CLAUDE)
+            cwd = cwd or str(t.get("cwd") or "")
+            if not session:
+                raise KeyError("this thread has no session yet")
+        if not session:
+            raise ValueError("name a thread or a session")
+        engine = engine or CLAUDE
+        if not thread_id:
+            with store.lock:
+                for tid, found in store.state["threads"].items():
+                    if isinstance(found, dict) and str(found.get("ccid") or "").lower() == session.lower() and (found.get("engine") or CLAUDE) == engine:
+                        t, thread_id = dict(found), tid
+                        break
+        desc = session_attach.attach_descriptor(engine, session, cwd, thread=t, runs_dir=config.DATA / "runs")
+        desc["thread"] = thread_id
+        return desc
+
+    def _session_attach_get(self, url: Any) -> None:
+        from urllib.parse import parse_qs
+        pq = parse_qs(url.query)
+
+        def one(name: str) -> str:
+            return (pq.get(name) or [""])[0].strip()
+        thread_id, session = one("thread"), one("session")
+        if not thread_id and not session:
+            with store.lock:
+                rows = [{"thread": tid, "engine": str(t.get("engine") or CLAUDE), "session": str(t.get("ccid") or ""),
+                         "run": t.get("run") or "", "live": bool(t.get("pid") and t.get("run") == "running")}
+                        for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("ccid")]
+            return self._json(200, {"sessions": rows})
+        try:
+            desc = self._attach_target(thread_id, session, one("engine"), one("cwd"))
+            lines = max(1, min(500, int(one("lines") or 50)))
+            start = int(one("start")) if one("start") else None
+        except KeyError as e:
+            return self._json(404, {"error": f"unknown thread or session: {e.args[0] if e.args else ''}"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        follow, nxt = desc.get("follow") or "", 0
+        evs: list[dict[str, Any]] = []
+        if follow:
+            try:
+                size = pathlib.Path(follow).stat().st_size
+                begin = max(0, size - 256 * 1024) if start is None else max(0, start)
+                evs, nxt = session_attach.tail_session_events(follow, begin)
+            except OSError:
+                evs, nxt = [], 0
+        # the file paths stay on this PC: the page needs what to do, not where the files are
+        public = {k: v for k, v in desc.items() if k not in ("follow", "steer_dir", "stop_file")}
+        return self._json(200, {**public, "following": bool(follow), "events": evs[-lines:], "next": nxt})
+
+    def _session_attach_steer(self, body: dict[str, Any]) -> None:
+        text = body.get("text")
+        thread_id, session = body.get("thread"), body.get("session")
+        if not isinstance(text, str) or not text.strip():
+            return self._json(400, {"error": "text must be a non-empty string"})
+        if not all(isinstance(v, (str, type(None))) for v in (thread_id, session, body.get("engine"), body.get("cwd"))):
+            return self._json(400, {"error": "thread, session, engine and cwd must be strings"})
+        try:
+            desc = self._attach_target(str(thread_id or "").strip(), str(session or "").strip(),
+                                       str(body.get("engine") or "").strip(), str(body.get("cwd") or "").strip())
+        except KeyError as e:
+            return self._json(404, {"error": f"unknown thread or session: {e.args[0] if e.args else ''}"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        if desc.get("send") != "steer":
+            return self._json(409, {"error": f"this session cannot take a live message (send: {desc.get('send')})",
+                                    "send": desc.get("send"), "live": desc.get("live"), "resume": desc.get("resume")})
+        try:
+            mid = session_attach.hand_to_runner(desc["steer_dir"], text)
+        except (OSError, ValueError) as e:
+            return self._json(409, {"error": f"the run no longer takes messages: {type(e).__name__}"})
+        return self._json(200, {"ok": True, "id": mid, "send": "steer", "thread": desc.get("thread", "")})
 
     def _signed_in(self) -> bool:
         """The request carries the board's session cookie: it comes from the user's signed-in browser."""
@@ -1042,6 +1127,9 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't inspect storage: {type(e).__name__}"})
             self._json(200, report)
+        elif url.path == "/api/session-attach":
+            # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
+            return self._session_attach_get(url)
         elif url.path == "/api/plugins":
             from . import plugins
             pq = parse_qs(url.query)
@@ -2111,6 +2199,18 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"plugin toggle failed: {type(e).__name__}"})
             return self._json(200, {"ok": True, "plugin": info})
+        if self.path == "/api/plugins/reload":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            try:
+                return self._json(200, {"ok": True, **plugins.reload()})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin reload failed: {type(e).__name__}"})
+        if self.path == "/api/session-attach/steer":
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            return self._session_attach_steer(body)
         if self.path == "/api/plugins/action":
             from . import plugins
             pid = body.get("id")
