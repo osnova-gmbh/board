@@ -3822,15 +3822,55 @@ class SqliteBoardStore:
                 raise RuntimeError(f"supervisor_handover row {row_id} vanished after write")
             return self._supervisor_handover_row(saved)
 
+    def import_supervisor_handover_if_absent(
+        self,
+        state: Mapping[str, Any],
+        row_id: str = "current",
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically import a legacy handover lock only if no SQLite row exists.
+
+        Returns (True, imported_lock) when inserted, or (False, existing_lock) when a
+        SQLite row already exists, never overwriting a concurrent acquisition.
+        """
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if existing is not None:
+                return False, self._supervisor_handover_row(existing)
+            con.execute(
+                "INSERT OR IGNORE INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after import")
+            return True, self._supervisor_handover_row(saved)
+
     def acquire_supervisor_handover_lock(
         self,
         state: Mapping[str, Any],
         *,
         now_epoch: float,
         row_id: str = "current",
+        legacy_state: Mapping[str, Any] | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Atomically acquire the supervisor handover lock inside BEGIN IMMEDIATE.
 
+        When no SQLite row exists and ``legacy_state`` carries an active lock
+        (``next_allowed_at > now_epoch``), atomically imports that legacy lock
+        without overwriting any concurrent SQLite row and returns (False, legacy_lock).
         Returns (True, saved_lock) when acquired, or (False, existing_lock) when an active
         lock with next_allowed_at > now_epoch is already held.
         """
@@ -3842,6 +3882,25 @@ class SqliteBoardStore:
                 "FROM supervisor_handover WHERE id=?",
                 (str(row_id),),
             ).fetchone()
+            if existing is None and legacy_state:
+                legacy_until = occurrence_time(legacy_state.get("next_allowed_at"))
+                if legacy_until is not None and now_epoch < legacy_until:
+                    legacy_params = self._supervisor_handover_params(legacy_state, row_id)
+                    con.execute(
+                        "INSERT OR IGNORE INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "remaining_pct, reason, brief, payload_json, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        legacy_params,
+                    )
+                    saved_legacy = con.execute(
+                        "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "remaining_pct, reason, brief, payload_json, updated_at "
+                        "FROM supervisor_handover WHERE id=?",
+                        (str(row_id),),
+                    ).fetchone()
+                    if saved_legacy is None:
+                        raise RuntimeError(f"supervisor_handover row {row_id} vanished after legacy import")
+                    return False, self._supervisor_handover_row(saved_legacy)
             if existing is not None:
                 existing_dict = self._supervisor_handover_row(existing)
                 until = occurrence_time(existing_dict.get("next_allowed_at"))

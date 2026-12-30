@@ -415,8 +415,11 @@ def _write_json_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str,
     return path
 
 
-def read_db_lock_state(db_store: Any, data_dir: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Read lock state from SQLite board.db, falling back to legacy JSON (and migrating it) if empty."""
+def migrate_legacy_lock_state(
+    db_store: Any,
+    data_dir: str | os.PathLike[str] | None,
+) -> dict[str, Any]:
+    """Atomically import legacy JSON lock state into SQLite only if SQLite state remains absent."""
     if db_store is not None and hasattr(db_store, "read_supervisor_handover"):
         state = db_store.read_supervisor_handover()
         if isinstance(state, dict) and state:
@@ -424,13 +427,33 @@ def read_db_lock_state(db_store: Any, data_dir: str | os.PathLike[str] | None = 
     if data_dir is not None:
         legacy = _read_json_lock_state(data_dir)
         if legacy:
-            if db_store is not None and hasattr(db_store, "write_supervisor_handover"):
+            if db_store is not None and hasattr(db_store, "import_supervisor_handover_if_absent"):
                 try:
-                    migrated = db_store.write_supervisor_handover(legacy)
-                    if isinstance(migrated, dict) and migrated:
-                        return migrated
+                    _, current = db_store.import_supervisor_handover_if_absent(legacy)
+                    if isinstance(current, dict) and current:
+                        return current
                 except OSError:
                     pass
+            return legacy
+    return {}
+
+
+def read_db_lock_state(
+    db_store: Any,
+    data_dir: str | os.PathLike[str] | None = None,
+    *,
+    migrate: bool = False,
+) -> dict[str, Any]:
+    """Read lock state from SQLite board.db, falling back to legacy JSON without mutating by default."""
+    if migrate:
+        return migrate_legacy_lock_state(db_store, data_dir)
+    if db_store is not None and hasattr(db_store, "read_supervisor_handover"):
+        state = db_store.read_supervisor_handover()
+        if isinstance(state, dict) and state:
+            return state
+    if data_dir is not None:
+        legacy = _read_json_lock_state(data_dir)
+        if legacy:
             return legacy
     return {}
 
@@ -450,18 +473,19 @@ def try_acquire_lock(
     now: Now = None,
     data_dir: str | os.PathLike[str] | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    """Atomically acquire the SQLite handover lock, migrating any active legacy JSON lock first."""
+    """Atomically acquire the SQLite handover lock, importing any active legacy JSON lock only if SQLite is absent."""
     secs = _epoch(now)
-    if data_dir is not None and hasattr(db_store, "read_supervisor_handover"):
-        if not db_store.read_supervisor_handover():
-            legacy = _read_json_lock_state(data_dir)
-            if legacy and lock_active(legacy, secs) is not None:
-                try:
-                    db_store.acquire_supervisor_handover_lock(legacy, now_epoch=0.0)
-                except OSError:
-                    return False, legacy
+    legacy: dict[str, Any] | None = None
+    if data_dir is not None:
+        raw_legacy = _read_json_lock_state(data_dir)
+        if raw_legacy:
+            legacy = raw_legacy
     candidate = record_handover(decision, settings, secs, brief=brief)
-    acquired, lock = db_store.acquire_supervisor_handover_lock(candidate, now_epoch=secs)
+    acquired, lock = db_store.acquire_supervisor_handover_lock(
+        candidate,
+        now_epoch=secs,
+        legacy_state=legacy,
+    )
     return bool(acquired), dict(lock)
 
 
