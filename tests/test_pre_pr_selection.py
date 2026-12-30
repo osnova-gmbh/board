@@ -478,7 +478,8 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
 
     # 5. server.py / board/skills.py / board/engines/cloud.py do not trigger bare-word or ambiguous filename collisions.
     res_server = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["server.py"], diff="")
-    assert len(res_server.test_files) < 10
+    assert "tests/test_plugins_standard_e2e.py" in res_server.test_files
+    assert len(res_server.test_files) <= 15
     res_skills = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/skills.py"], diff="")
     assert "tests/test_skill_loading.py" in res_skills.test_files
     assert len(res_skills.test_files) <= 5

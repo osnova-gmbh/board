@@ -51,11 +51,29 @@ class HandoverDecision:
         return asdict(self)
 
 
+_QUOTA_KEYS = ("weekly", "week", "7d", "5h", "five_hour", "remaining_pct")
+_WEEKLY_TOKENS = ("week", "7d", "seven_day", "10080")
+_SHORT_TOKENS = ("5h", "five_hour", "300m")
+
+
 # ---------------------------------------------------------------- settings
 
 def _continuity(settings: Mapping[str, Any] | None) -> Mapping[str, Any]:
     c = (settings or {}).get("continuity")
     return c if isinstance(c, Mapping) else {}
+
+
+def _handover_section(settings: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    sec = (settings or {}).get("supervisor_handover")
+    if isinstance(sec, Mapping):
+        return sec
+    c_sec = _continuity(settings).get("supervisor_handover")
+    return c_sec if isinstance(c_sec, Mapping) else {}
+
+
+def handover_enabled(settings: Mapping[str, Any] | None) -> bool:
+    """Opt-in gate for automatic watch-loop handovers (supervisor_handover.enabled; default False)."""
+    return _handover_section(settings).get("enabled") is True
 
 
 def _engines(value: Any) -> list[str]:
@@ -80,6 +98,9 @@ def supervisor_order(settings: Mapping[str, Any] | None) -> list[str]:
     found = _engines(c.get("supervisor_order"))
     if found:
         return found
+    found = _engines(_handover_section(settings).get("order"))
+    if found:
+        return found
     if isinstance(order, (list, tuple)):
         return _engines(order)
     if isinstance(order, Mapping):
@@ -94,10 +115,19 @@ def _finite_float(value: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _number(settings: Mapping[str, Any] | None, key: str, default: float) -> float:
-    for source in (_continuity(settings), settings or {}):
-        if key in source:
-            raw = source[key]
+def _number(settings: Mapping[str, Any] | None, key: str, default: float, *, section_key: str = "") -> float:
+    sources: list[tuple[Mapping[str, Any], str]] = [
+        (_continuity(settings), key),
+        (settings or {}, key),
+    ]
+    sec = _handover_section(settings)
+    if sec:
+        sources.append((sec, key))
+        if section_key:
+            sources.append((sec, section_key))
+    for source, lookup in sources:
+        if lookup in source:
+            raw = source[lookup]
             if isinstance(raw, bool):
                 return default
             try:
@@ -109,13 +139,45 @@ def _number(settings: Mapping[str, Any] | None, key: str, default: float) -> flo
 
 
 def handover_threshold_pct(settings: Mapping[str, Any] | None) -> float:
-    value = _number(settings, "supervisor_handover_pct", DEFAULT_THRESHOLD_PCT)
+    value = _number(settings, "supervisor_handover_pct", DEFAULT_THRESHOLD_PCT, section_key="threshold_pct")
     return min(MAX_THRESHOLD_PCT, max(0.0, value))
 
 
 def handover_lock_hours(settings: Mapping[str, Any] | None) -> float:
-    value = _number(settings, "supervisor_handover_lock_hours", DEFAULT_LOCK_HOURS)
+    value = _number(settings, "supervisor_handover_lock_hours", DEFAULT_LOCK_HOURS, section_key="lock_hours")
     return max(0.0, value)
+
+
+def handover_config(settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Effective supervisor handover configuration summary."""
+    return {
+        "enabled": handover_enabled(settings),
+        "threshold_pct": handover_threshold_pct(settings),
+        "lock_hours": handover_lock_hours(settings),
+        "order": supervisor_order(settings),
+    }
+
+
+def resolve_active_engine(
+    settings: Mapping[str, Any] | None,
+    *,
+    explicit: str = "",
+    default_engine: str = "",
+) -> str:
+    """Resolve the active supervisor engine from explicit override, settings, default_engine, or supervisor order."""
+    candidates: list[Any] = [
+        explicit,
+        _handover_section(settings).get("active_engine"),
+        _continuity(settings).get("supervisor_engine"),
+        default_engine,
+    ]
+    order = supervisor_order(settings)
+    if order:
+        candidates.append(order[0])
+    for cand in candidates:
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip().lower()
+    return ""
 
 
 # ---------------------------------------------------------------- time and quota helpers
@@ -158,15 +220,19 @@ def remaining_of(reading: Any) -> float | None:
     if isinstance(reading, (int, float)):
         return _finite_float(reading)
     if isinstance(reading, Mapping):
-        for key in ("weekly", "week", "7d", "5h", "five_hour", "remaining_pct"):
-            val = _finite_float(reading.get(key))
-            if val is not None:
-                return val
+        for key in _QUOTA_KEYS:
+            if key not in reading or reading[key] is None:
+                continue
+            return _finite_float(reading[key])
     return None
 
 
 def _health(entry: Any) -> tuple[bool, float | None]:
-    """(available, remaining %) of an available_engines entry: a bool, a finite number, or a dict."""
+    """(available, remaining %) of an available_engines entry: a bool, a finite number, or a dict.
+
+    Non-finite (NaN/inf/-inf) or boolean quota values inside a dict are treated identically to
+    bare non-finite readings: unavailable, never a healthy target.
+    """
     if isinstance(entry, bool):
         return entry, None
     if isinstance(entry, (int, float)):
@@ -176,9 +242,71 @@ def _health(entry: Any) -> tuple[bool, float | None]:
         up = entry.get("available", entry.get("healthy", True))
         if entry.get("exhausted") or entry.get("out"):
             up = False
-        quota = entry.get("remaining_pct", entry.get("quota"))
-        return bool(up), remaining_of(quota if quota is not None else entry)
+        if not up:
+            return False, None
+        quota_raw = entry.get("remaining_pct")
+        if quota_raw is None:
+            quota_raw = entry.get("quota")
+        if quota_raw is not None:
+            parsed = remaining_of(quota_raw)
+            return (True, parsed) if parsed is not None else (False, None)
+        if any(entry.get(key) is not None for key in _QUOTA_KEYS):
+            parsed = remaining_of(entry)
+            return (True, parsed) if parsed is not None else (False, None)
+        return True, None
     return False, None
+
+
+def quotas_from_snapshot(snapshot: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Convert a live quota.snapshot() payload into available_engines health/remaining entries."""
+    accounts = (snapshot or {}).get("accounts")
+    if not isinstance(accounts, Mapping):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for acc, info in accounts.items():
+        name = str(acc).strip().lower()
+        if not name or not isinstance(info, Mapping):
+            continue
+        level = str(info.get("level") or "").strip().lower()
+        is_out = level == "out" or bool(info.get("out")) or bool(info.get("exhausted"))
+        weekly_rems: list[float] = []
+        short_rems: list[float] = []
+        all_rems: list[float] = []
+        windows = info.get("windows")
+        if isinstance(windows, Mapping):
+            for wname, winfo in windows.items():
+                if not isinstance(winfo, Mapping):
+                    continue
+                used = _finite_float(winfo.get("used"))
+                if used is None:
+                    continue
+                rem = max(0.0, min(100.0, 100.0 - used))
+                all_rems.append(rem)
+                wkey = str(wname).lower()
+                if any(tok in wkey for tok in _WEEKLY_TOKENS):
+                    weekly_rems.append(rem)
+                elif any(tok in wkey for tok in _SHORT_TOKENS):
+                    short_rems.append(rem)
+        rem_pct: float | None = None
+        if weekly_rems:
+            rem_pct = min(weekly_rems)
+        elif short_rems:
+            rem_pct = min(short_rems)
+        elif all_rems:
+            rem_pct = min(all_rems)
+        else:
+            fallback = _finite_float(info.get("unusedPct"))
+            if fallback is None:
+                fallback = _finite_float(info.get("remaining_pct"))
+            if fallback is not None:
+                rem_pct = max(0.0, min(100.0, fallback))
+        entry: dict[str, Any] = {"available": not is_out}
+        if is_out:
+            entry["exhausted"] = True
+        if rem_pct is not None:
+            entry["remaining_pct"] = round(rem_pct, 4)
+        out[name] = entry
+    return out
 
 
 # ---------------------------------------------------------------- decision
@@ -204,7 +332,7 @@ def evaluate_handover(active_engine: str, remaining_pct: Any, settings: Mapping[
 
     if threshold <= 0.0:
         return no("handover is off (threshold 0%)")
-    if remaining is None or not math.isfinite(remaining):
+    if remaining is None:
         return no("no quota reading for the active supervisor engine")
     if remaining > threshold:
         return no(f"{remaining:g}% remaining is above the {threshold:g}% threshold")
@@ -225,7 +353,7 @@ def evaluate_handover(active_engine: str, remaining_pct: Any, settings: Mapping[
         if not up:
             skipped.append(f"{engine} unavailable")
             continue
-        if quota is not None and (not math.isfinite(quota) or quota <= threshold):
+        if quota is not None and quota <= threshold:
             skipped.append(f"{engine} at {quota:g}%")
             continue
         why = f"{active} at {remaining:g}% remaining (threshold {threshold:g}%): hand over to {engine}"
@@ -237,16 +365,22 @@ def evaluate_handover(active_engine: str, remaining_pct: Any, settings: Mapping[
 
 
 def record_handover(decision: HandoverDecision, settings: Mapping[str, Any] | None = None,
-                    now: Now = None) -> dict[str, Any]:
+                    now: Now = None, *, brief: str = "") -> dict[str, Any]:
     """The lock state to persist once a handover fired."""
     secs = _epoch(now)
-    return {
-        "last_fired_at": _iso(secs),
+    stamp = _iso(secs)
+    state: dict[str, Any] = {
+        "last_fired_at": stamp,
+        "last_triggered_at": stamp,
         "from_engine": decision.from_engine,
         "to_engine": decision.to_engine,
         "remaining_pct": decision.remaining_pct,
+        "reason": decision.reason,
         "next_allowed_at": _iso(secs + handover_lock_hours(settings) * 3600.0),
     }
+    if brief:
+        state["brief"] = brief
+    return state
 
 
 # ---------------------------------------------------------------- persisted lock state
@@ -255,8 +389,7 @@ def state_path(data_dir: str | os.PathLike[str]) -> pathlib.Path:
     return pathlib.Path(data_dir) / STATE_FILE
 
 
-def read_lock_state(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
-    """The lock state, or {} when the file is missing or unreadable."""
+def _read_json_lock_state(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
     try:
         value = json.loads(state_path(data_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -264,8 +397,7 @@ def read_lock_state(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def write_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str, Any]) -> pathlib.Path:
-    """Write the lock state atomically (a temporary file in the same folder, then a replace)."""
+def _write_json_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str, Any]) -> pathlib.Path:
     path = state_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".supervisor-handover-", suffix=".tmp", dir=str(path.parent))
@@ -280,6 +412,105 @@ def write_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str, Any])
         except OSError:
             pass
         raise
+    return path
+
+
+def migrate_legacy_lock_state(
+    db_store: Any,
+    data_dir: str | os.PathLike[str] | None,
+) -> dict[str, Any]:
+    """Atomically import legacy JSON lock state into SQLite only if SQLite state remains absent."""
+    if db_store is not None and hasattr(db_store, "read_supervisor_handover"):
+        state = db_store.read_supervisor_handover()
+        if isinstance(state, dict) and state:
+            return state
+    if data_dir is not None:
+        legacy = _read_json_lock_state(data_dir)
+        if legacy:
+            if db_store is not None and hasattr(db_store, "import_supervisor_handover_if_absent"):
+                try:
+                    _, current = db_store.import_supervisor_handover_if_absent(legacy)
+                    if isinstance(current, dict) and current:
+                        return current
+                except OSError:
+                    pass
+            return legacy
+    return {}
+
+
+def read_db_lock_state(
+    db_store: Any,
+    data_dir: str | os.PathLike[str] | None = None,
+    *,
+    migrate: bool = False,
+) -> dict[str, Any]:
+    """Read lock state from SQLite board.db, falling back to legacy JSON without mutating by default."""
+    if migrate:
+        return migrate_legacy_lock_state(db_store, data_dir)
+    if db_store is not None and hasattr(db_store, "read_supervisor_handover"):
+        state = db_store.read_supervisor_handover()
+        if isinstance(state, dict) and state:
+            return state
+    if data_dir is not None:
+        legacy = _read_json_lock_state(data_dir)
+        if legacy:
+            return legacy
+    return {}
+
+
+def write_db_lock_state(db_store: Any, state: Mapping[str, Any]) -> dict[str, Any]:
+    """Persist lock state directly into SQLite board.db."""
+    saved = db_store.write_supervisor_handover(state)
+    return dict(saved) if isinstance(saved, Mapping) else dict(state)
+
+
+def try_acquire_lock(
+    db_store: Any,
+    decision: HandoverDecision,
+    settings: Mapping[str, Any] | None = None,
+    *,
+    brief: str = "",
+    now: Now = None,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Atomically acquire the SQLite handover lock, importing any active legacy JSON lock only if SQLite is absent."""
+    secs = _epoch(now)
+    legacy: dict[str, Any] | None = None
+    if data_dir is not None:
+        raw_legacy = _read_json_lock_state(data_dir)
+        if raw_legacy:
+            legacy = raw_legacy
+    candidate = record_handover(decision, settings, secs, brief=brief)
+    acquired, lock = db_store.acquire_supervisor_handover_lock(
+        candidate,
+        now_epoch=secs,
+        legacy_state=legacy,
+    )
+    return bool(acquired), dict(lock)
+
+
+def read_lock_state(data_dir: str | os.PathLike[str], *, db_store: Any = None) -> dict[str, Any]:
+    """The lock state from SQLite board.db (when present) or legacy JSON, or {} when missing/unreadable."""
+    if db_store is not None:
+        return read_db_lock_state(db_store, data_dir)
+    db_path = pathlib.Path(data_dir) / "board.db"
+    if db_path.is_file():
+        from .db import SqliteBoardStore
+        return read_db_lock_state(SqliteBoardStore(db_path), data_dir)
+    return _read_json_lock_state(data_dir)
+
+
+def write_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str, Any], *, db_store: Any = None) -> pathlib.Path:
+    """Persist lock state: writes SQLite when db_store is supplied, or atomic legacy JSON (mirroring to existing board.db)."""
+    if db_store is not None:
+        write_db_lock_state(db_store, state)
+        db_path = getattr(db_store, "path", None)
+        return pathlib.Path(db_path) if db_path is not None else state_path(data_dir)
+    path = _write_json_lock_state(data_dir, state)
+    db_path = pathlib.Path(data_dir) / "board.db"
+    if db_path.is_file():
+        from .db import SqliteBoardStore
+        SqliteBoardStore(db_path).write_supervisor_handover(state)
     return path
 
 

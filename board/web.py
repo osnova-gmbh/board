@@ -25,7 +25,7 @@ from . import local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -198,6 +198,8 @@ RELAY_ACTIONS = frozenset({
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
+    "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
+    "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
 })
 
 
@@ -1214,6 +1216,10 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "tier must be 0, 1, or 2"})
             inc_cf = (pq.get("include_counterfactuals") or ["1"])[0].lower() not in ("0", "false", "no")
             self._json(200, super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf))
+        elif url.path == "/api/supervisor/handover":
+            pq = parse_qs(url.query)
+            engine = (pq.get("engine") or [""])[0].strip()
+            self._json(200, orch.supervisor_handover_status(engine=engine))
         elif (cards_match := _THREAD_CARDS_RE.match(url.path)) is not None:
             from urllib.parse import unquote
             tid = _code(unquote(cards_match.group(1)))
@@ -1670,7 +1676,16 @@ class H(BaseHTTPRequestHandler):
         if not held:
             return self._json(409, {"error": "no message from another board waits in this thread"})
         store.save_and_push()
-        runs.start_run(tid, held[0])
+        first = held[0]
+
+        def _launch() -> None:
+            try:
+                runs.start_run(tid, first)
+            except Exception as exc:
+                store.log_decision({"thread": tid, "decision": "federation-run-start-failed", "source": "board",
+                                    "message": textrules.short(f"{type(exc).__name__}: {exc}", 200)})
+
+        threading.Thread(target=_launch, daemon=True, name=f"federation-run-{tid}").start()
         return self._json(200, {"ok": True, "released": len(held)})
 
     def _place(self, body):
@@ -3044,18 +3059,16 @@ class H(BaseHTTPRequestHandler):
                             gave = []
                         else:
                             # I1 grant-side hardening & taint flow parity with decisions.py:
-                            # orchestrator /api/send go-aheads must intersect with explicit agent asks and
-                            # never grant tainted high-impact classes without prior user approval.
-                            if "classes" in body:
-                                raw_cls = body.get("classes")
-                                if isinstance(raw_cls, list):
-                                    proposed_cls = [c for c in raw_cls if isinstance(c, str) and c in policy.BY_ID]
-                                elif isinstance(raw_cls, str):
-                                    proposed_cls = policy.known(raw_cls)
-                                else:
-                                    proposed_cls = []
+                            # orchestrator /api/send go-aheads must come strictly from explicit structured
+                            # "classes" intersected with explicit agent asks — never from loose prose fallback —
+                            # and never grant tainted high-impact classes without prior user approval.
+                            raw_cls = body.get("classes")
+                            if isinstance(raw_cls, list):
+                                proposed_cls = [c for c in raw_cls if isinstance(c, str) and c in policy.BY_ID]
+                            elif isinstance(raw_cls, str):
+                                proposed_cls = policy.known(raw_cls)
                             else:
-                                proposed_cls = useronly.go_ahead_classes(text)
+                                proposed_cls = []
                             agent_asks = decisions.agent_asked_classes(tid, before)
                             named = [c for c in proposed_cls if c in agent_asks]
                             have_now = grants.for_next(before)
@@ -3880,6 +3893,72 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, **res})
+        if self.path in ("/api/supervisor/handover/check", "/api/supervisor/handover/trigger"):
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor controls supervisor handover"})
+            raw_settings = body.get("settings")
+            if raw_settings is not None and not isinstance(raw_settings, dict):
+                return self._json(400, {"error": "settings must be an object"})
+            raw_quotas = body.get("quotas") if "quotas" in body else body.get("available_engines")
+            if raw_quotas is not None and not isinstance(raw_quotas, dict):
+                return self._json(400, {"error": "quotas must be an object"})
+            raw_engine = body.get("engine") if "engine" in body else body.get("active_engine")
+            if raw_engine is not None and not isinstance(raw_engine, str):
+                return self._json(400, {"error": "engine must be a string"})
+            engine_arg = (raw_engine or "").strip()
+            rem_arg = body["remaining_pct"] if "remaining_pct" in body else orch._UNSET
+            if self.path == "/api/supervisor/handover/check":
+                raw_lock = body.get("lock_state") if "lock_state" in body else body.get("lock")
+                if raw_lock is not None and not isinstance(raw_lock, dict):
+                    return self._json(400, {"error": "lock_state must be an object"})
+                raw_now = body.get("now")
+                now_arg: Any = None
+                if raw_now is not None:
+                    if isinstance(raw_now, bool):
+                        return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
+                    if isinstance(raw_now, (int, float)):
+                        import math as _math
+                        if not _math.isfinite(float(raw_now)):
+                            return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
+                        now_arg = float(raw_now)
+                    elif isinstance(raw_now, str):
+                        from . import supervisor_handover as _sh
+                        parsed_now = _sh._parse(raw_now)
+                        if parsed_now is None:
+                            return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
+                        now_arg = parsed_now
+                    else:
+                        return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
+                lock_arg = raw_lock if raw_lock is not None else orch._UNSET
+                res = orch.supervisor_handover_check(
+                    settings=raw_settings,
+                    engine=engine_arg,
+                    quotas=raw_quotas,
+                    remaining_pct=rem_arg,
+                    lock_state=lock_arg,
+                    now=now_arg,
+                )
+                return self._json(200, res)
+            raw_gen = body.get("generation")
+            if raw_gen is not None and (isinstance(raw_gen, bool) or not isinstance(raw_gen, int)):
+                return self._json(400, {"error": "generation must be an integer"})
+            for list_field in ("open_threads", "open_prs", "directives", "next_actions"):
+                val = body.get(list_field)
+                if val is not None and not isinstance(val, list):
+                    return self._json(400, {"error": f"{list_field} must be a list"})
+            code, res = orch.supervisor_handover_trigger(
+                settings=raw_settings,
+                engine=engine_arg,
+                quotas=raw_quotas,
+                remaining_pct=rem_arg,
+                actor=self._creator(),
+                generation=raw_gen,
+                open_threads=body.get("open_threads"),
+                open_prs=body.get("open_prs"),
+                directives=body.get("directives"),
+                next_actions=body.get("next_actions"),
+            )
+            return self._json(code, res)
         if (settle_match := _CARD_SETTLE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor settles result cards"})

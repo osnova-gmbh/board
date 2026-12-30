@@ -5,7 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -489,6 +489,20 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS result_cards_thread_created ON result_cards(thread_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS result_cards_status_created ON result_cards(status, created_at DESC)",
     )
+    # Persisted supervisor handover lock state (board/supervisor_handover.py): additive table, zero schema version bump.
+    _SUPERVISOR_HANDOVER_DDL = (
+        """CREATE TABLE IF NOT EXISTS supervisor_handover (
+            id TEXT PRIMARY KEY,
+            last_triggered_at TEXT NOT NULL DEFAULT '',
+            next_allowed_at TEXT NOT NULL DEFAULT '',
+            from_engine TEXT NOT NULL DEFAULT '',
+            to_engine TEXT NOT NULL DEFAULT '',
+            remaining_pct REAL,
+            reason TEXT NOT NULL DEFAULT '',
+            brief TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT '')""",
+    )
     _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
     _LIFECYCLE_DDL = (
         """CREATE TABLE IF NOT EXISTS lifecycle_events (
@@ -626,7 +640,8 @@ class SqliteBoardStore:
             for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
                                ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL), ("resources", self._RESOURCES_DDL),
                                ("policy_rules", self._POLICY_RULES_DDL), ("resource_grants", self._RESOURCE_GRANTS_DDL),
-                               ("result_cards", self._RESULT_CARDS_DDL)):
+                               ("result_cards", self._RESULT_CARDS_DDL),
+                               ("supervisor_handover", self._SUPERVISOR_HANDOVER_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
                     try:
@@ -953,15 +968,52 @@ class SqliteBoardStore:
                 )
             con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
+    @staticmethod
+    def _is_startup_backfill_only(existing_body_json: str, new_body_json: str, code: str, uid: str) -> bool:
+        """True when new_body_json differs from existing_body_json solely by adding missing startup defaults."""
+        if existing_body_json == new_body_json:
+            return True
+        try:
+            prior = json.loads(existing_body_json)
+            current = json.loads(new_body_json)
+        except ValueError:
+            return False
+        if not isinstance(prior, dict) or not isinstance(current, dict):
+            return False
+        defaults: dict[str, Any] = {
+            "displayId": code,
+            "uuid": uid,
+            "mode": "default",
+            "allowed": [],
+            "runner": False,
+        }
+        backfilled = dict(prior)
+        for key, val in defaults.items():
+            if key not in backfilled and key in current and current[key] == val:
+                backfilled[key] = val
+        return canonical(backfilled) == new_body_json
+
     def _put_thread(self, con, code, item, ids, *, force=False):
         uid = ids[code]
         if item.get("uuid", uid) != uid or item.get("displayId", code) != code:
             raise ValueError("Thread identity mismatch")
         body = canonical(thread_ids.links(item, ids))
+        stamp = utc_stamp(item.get("updatedAt") or item.get("updated"))
+        if not force:
+            existing = con.execute("SELECT body_json FROM threads WHERE display_id=?", (code,)).fetchone()
+            if existing is not None:
+                if existing[0] == body:
+                    return
+                if self._is_startup_backfill_only(str(existing[0]), body, code, uid):
+                    con.execute(
+                        "UPDATE threads SET status=?, updated_at=?, body_json=? WHERE display_id=?",
+                        (item.get("status"), stamp, body, code),
+                    )
+                    return
         con.execute("INSERT INTO threads (id, display_id, rev, status, updated_at, body_json) VALUES (?, ?, 1, ?, ?, ?) "
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
-                    (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+                    (uid, code, item.get("status"), stamp, body, force))
 
     @staticmethod
     def _insert_lifecycle(con, source, uid, code, episode, kind, at, *, observed=None, message=None, run=None,
@@ -3036,10 +3088,17 @@ class SqliteBoardStore:
                 body["id"] = thread_id
                 body["status"] = status_val
                 body.setdefault("title", "")
+                if "where" in body and not isinstance(body["where"], str):
+                    body["where"] = ""
                 body["updatedAt"] = stamp
                 body["createdByFederation"] = principal_id
                 ids = self._ids(con)
-                ids.setdefault(thread_id, thread_ids.identity())
+                uid = ids.setdefault(thread_id, thread_ids.identity())
+                body["displayId"] = thread_id
+                body["uuid"] = uid
+                body.setdefault("mode", "default")
+                body.setdefault("allowed", [])
+                body.setdefault("runner", False)
                 self._put_thread(con, thread_id, body, ids)
                 new_rev = int(con.execute("SELECT rev FROM threads WHERE display_id=?", (thread_id,)).fetchone()[0])
                 summary = thread_rollup_summary(thread_id, body, board_id=board_id, rev=new_rev)
@@ -3642,6 +3701,236 @@ class SqliteBoardStore:
             if updated is None:
                 raise RuntimeError(f"result card {card_id} vanished after settle")
             return self._result_card_row(updated), True
+
+    @staticmethod
+    def _supervisor_handover_row(row: tuple[Any, ...]) -> dict[str, Any]:
+        raw_payload = row[8] or "{}"
+        try:
+            parsed = json.loads(raw_payload)
+        except ValueError:
+            parsed = {}
+        out: dict[str, Any] = dict(parsed) if isinstance(parsed, dict) else {}
+        last_triggered = str(row[1] or out.get("last_triggered_at") or out.get("last_fired_at") or "")
+        next_allowed = str(row[2] or out.get("next_allowed_at") or "")
+        from_engine = str(row[3] or out.get("from_engine") or "")
+        to_engine = str(row[4] or out.get("to_engine") or "")
+        raw_rem = row[5]
+        remaining_pct: float | None = None
+        if raw_rem is not None and not isinstance(raw_rem, bool):
+            try:
+                val = float(raw_rem)
+                if math.isfinite(val):
+                    remaining_pct = val
+            except (TypeError, ValueError):
+                remaining_pct = None
+        reason = str(row[6] or out.get("reason") or "")
+        brief = str(row[7] or out.get("brief") or "")
+        updated_at = str(row[9] or out.get("updated_at") or "")
+        out.update({
+            "last_triggered_at": last_triggered,
+            "last_fired_at": last_triggered,
+            "next_allowed_at": next_allowed,
+            "from_engine": from_engine,
+            "to_engine": to_engine,
+            "remaining_pct": remaining_pct,
+            "reason": reason,
+            "brief": brief,
+        })
+        if updated_at:
+            out["updated_at"] = updated_at
+        return out
+
+    @staticmethod
+    def _supervisor_handover_params(state: Mapping[str, Any], row_id: str) -> tuple[Any, ...]:
+        last_triggered = str(state.get("last_triggered_at") or state.get("last_fired_at") or "")
+        next_allowed = str(state.get("next_allowed_at") or "")
+        from_engine = str(state.get("from_engine") or "")
+        to_engine = str(state.get("to_engine") or "")
+        raw_rem = state.get("remaining_pct")
+        remaining_pct: float | None = None
+        if raw_rem is not None and not isinstance(raw_rem, bool) and isinstance(raw_rem, (int, float)):
+            val = float(raw_rem)
+            if math.isfinite(val):
+                remaining_pct = val
+        reason = str(state.get("reason") or "")
+        brief = str(state.get("brief") or "")
+        updated_at = utc_stamp(state.get("updated_at") or last_triggered or None)
+        clean_payload: dict[str, Any] = {}
+        for k, v in state.items():
+            key = str(k)
+            if isinstance(v, float) and not math.isfinite(v):
+                continue
+            clean_payload[key] = v
+        clean_payload.update({
+            "last_triggered_at": last_triggered,
+            "last_fired_at": last_triggered,
+            "next_allowed_at": next_allowed,
+            "from_engine": from_engine,
+            "to_engine": to_engine,
+            "remaining_pct": remaining_pct,
+            "reason": reason,
+            "brief": brief,
+            "updated_at": updated_at,
+        })
+        payload_json = canonical(clean_payload)
+        return (
+            str(row_id),
+            last_triggered,
+            next_allowed,
+            from_engine,
+            to_engine,
+            remaining_pct,
+            reason,
+            brief,
+            payload_json,
+            updated_at,
+        )
+
+    def read_supervisor_handover(self, row_id: str = "current") -> dict[str, Any]:
+        """Read persisted supervisor handover lock state, or {} when absent."""
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            return self._supervisor_handover_row(row) if row is not None else {}
+
+    def write_supervisor_handover(self, state: Mapping[str, Any], row_id: str = "current") -> dict[str, Any]:
+        """Atomically persist supervisor handover lock state in SQLite."""
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            con.execute(
+                "INSERT INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "last_triggered_at=excluded.last_triggered_at, next_allowed_at=excluded.next_allowed_at, "
+                "from_engine=excluded.from_engine, to_engine=excluded.to_engine, "
+                "remaining_pct=excluded.remaining_pct, reason=excluded.reason, brief=excluded.brief, "
+                "payload_json=excluded.payload_json, updated_at=excluded.updated_at",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after write")
+            return self._supervisor_handover_row(saved)
+
+    def import_supervisor_handover_if_absent(
+        self,
+        state: Mapping[str, Any],
+        row_id: str = "current",
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically import a legacy handover lock only if no SQLite row exists.
+
+        Returns (True, imported_lock) when inserted, or (False, existing_lock) when a
+        SQLite row already exists, never overwriting a concurrent acquisition.
+        """
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if existing is not None:
+                return False, self._supervisor_handover_row(existing)
+            con.execute(
+                "INSERT OR IGNORE INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after import")
+            return True, self._supervisor_handover_row(saved)
+
+    def acquire_supervisor_handover_lock(
+        self,
+        state: Mapping[str, Any],
+        *,
+        now_epoch: float,
+        row_id: str = "current",
+        legacy_state: Mapping[str, Any] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically acquire the supervisor handover lock inside BEGIN IMMEDIATE.
+
+        When no SQLite row exists and ``legacy_state`` carries an active lock
+        (``next_allowed_at > now_epoch``), atomically imports that legacy lock
+        without overwriting any concurrent SQLite row and returns (False, legacy_lock).
+        Returns (True, saved_lock) when acquired, or (False, existing_lock) when an active
+        lock with next_allowed_at > now_epoch is already held.
+        """
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if existing is None and legacy_state:
+                legacy_until = occurrence_time(legacy_state.get("next_allowed_at"))
+                if legacy_until is not None and now_epoch < legacy_until:
+                    legacy_params = self._supervisor_handover_params(legacy_state, row_id)
+                    con.execute(
+                        "INSERT OR IGNORE INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "remaining_pct, reason, brief, payload_json, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        legacy_params,
+                    )
+                    saved_legacy = con.execute(
+                        "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "remaining_pct, reason, brief, payload_json, updated_at "
+                        "FROM supervisor_handover WHERE id=?",
+                        (str(row_id),),
+                    ).fetchone()
+                    if saved_legacy is None:
+                        raise RuntimeError(f"supervisor_handover row {row_id} vanished after legacy import")
+                    return False, self._supervisor_handover_row(saved_legacy)
+            if existing is not None:
+                existing_dict = self._supervisor_handover_row(existing)
+                until = occurrence_time(existing_dict.get("next_allowed_at"))
+                if until is not None and now_epoch < until:
+                    return False, existing_dict
+            con.execute(
+                "INSERT INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "last_triggered_at=excluded.last_triggered_at, next_allowed_at=excluded.next_allowed_at, "
+                "from_engine=excluded.from_engine, to_engine=excluded.to_engine, "
+                "remaining_pct=excluded.remaining_pct, reason=excluded.reason, brief=excluded.brief, "
+                "payload_json=excluded.payload_json, updated_at=excluded.updated_at",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after acquire")
+            return True, self._supervisor_handover_row(saved)
+
+    def clear_supervisor_handover(self, row_id: str = "current") -> None:
+        """Delete persisted supervisor handover lock state."""
+        with self._transaction() as con:
+            con.execute("DELETE FROM supervisor_handover WHERE id=?", (str(row_id),))
 
     @staticmethod
     def read_recorded_pid_records(db_path: Path) -> list[tuple[Any, Any]]:

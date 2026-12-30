@@ -696,9 +696,21 @@ class GuardrailsHTTPTests(unittest.TestCase):
         self.assertEqual(st, 200, out)
         self.assertNotIn("orch", store.state["threads"]["T1"].get("goAheads") or {})
 
-        # 4. Same explicit agent ask on a CLEAN thread -> ORCH /api/send grants merge-pr
+        # 4a. Same explicit agent ask on a CLEAN thread, prose WITHOUT "classes" -> MUST NOT grant merge-pr (strict I1)
         with store.lock:
             store.state["threads"]["T1"].pop("sessionTaint", None)
+            store.state["messages"] = [m for m in store.state["messages"] if m.get("state") == "answered"]
+        st, out = self._post(
+            "/api/send",
+            {"thread": "T1", "text": "Merge PR #12 into main now."},
+            as_orch=True,
+        )
+        self.assertEqual(st, 200, out)
+        self.assertNotIn("orch", store.state["threads"]["T1"].get("goAheads") or {})
+        self.assertNotIn("classes", out["message"])
+
+        # 4b. Same explicit agent ask on a CLEAN thread WITH explicit structured "classes" -> ORCH /api/send grants merge-pr
+        with store.lock:
             store.state["messages"] = [m for m in store.state["messages"] if m.get("state") == "answered"]
         st, out = self._post(
             "/api/send",
