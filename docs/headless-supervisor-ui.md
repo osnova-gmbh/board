@@ -17,14 +17,15 @@ bundle. "Run" means a command was started and its result checked.
 | Session on disk | `~/.claude/projects/<folder slug>/<id>.jsonl` (seen) | `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, `archived_sessions/` once archived (seen) | `~/.gemini/antigravity/conversations/<id>.db`, one SQLite file per conversation (seen) | `~/.pi/agent/sessions/--<folder slug>--/<time>_<id>.jsonl` (seen) |
 | Running writer recorded in | `~/.claude/sessions/<pid>.json` (`sessionId`, `pid`, `status`) (seen) | OS lock on `~/.codex/thread-writer-locks/<id>.lock` (seen) | `agy conversations list`, column STATUS idle/running (run) | nothing |
 | (a) Desktop app opens a **finished** headless session | yes: `claude://resume?session=<uuid>` imports the CLI session into the Code tab (seen in the app's link handler: "importing CLI session") | yes: `codex://threads/<uuid>` (seen in the app's link handler); the app reads the same `~/.codex` store as the CLI | no: the app's only link is `antigravity://open?prompt=...`, which starts a new conversation (seen). `agy --conversation <id>` in a terminal, or `agy --hub` for agy's own web interface | no desktop app. `pi --session <id>` in a terminal |
-| (b) ... while the headless process **still runs** | no: the app checks the CLI's registry and refuses a session whose writer is running; it waits about 5 seconds for it to exit, then gives up (seen) | not as a second writer: a second process fails with "failed to acquire thread writer lock" (seen in the CLI). But `codex queue --thread <id> --message <text>` hands a message to the running thread (seen in `--help`) | no: resume once the status is idle | no lock, so nothing stops a second writer, but two writers would branch the same file: wait for the end |
+| (b) ... while the headless process **still runs** | not safely: the app refuses only sessions listed in the CLI's registry of running sessions, and a headless `claude -p` run is not listed. Run: the link imported a session 3 s into a 21 s headless turn, and the app started its own process on it, so two processes wrote the same session. Stop or finish the headless run first | not as a second writer: a second process fails with "failed to acquire thread writer lock" (seen in the CLI). `codex queue --thread <id> --message <text>` stores a message in the thread (run): a running `codex exec` ended its turn without answering it, and the next `codex exec resume <id>` answered it | no: resume once the status is idle | no lock, so nothing stops a second writer, but two writers would branch the same file: wait for the end |
 | (c) Hand-off command | `claude --resume <id>` from the session's folder; `--fork-session` for a copy that leaves the original alone | `codex resume <id>`; `codex fork <id>` for a copy | `agy --conversation <id>` | `pi --session <id>`; `pi --fork <id>` for a copy |
 | Pitfalls | the app must be signed in to the same account and organisation (another one asks before it takes the session over); the CLI finds a session only from its own folder; `--no-session-persistence` runs are never saved | a lock file that exists is not necessarily held (stale ones stay); a CLI signed in with an API key and an app signed in with an account list different threads | the conversation is not a transcript: follow Board's run log for it | `--session` looks under the current folder's sessions first |
 
 What this means for the morning: once a headless run has **ended**, Claude and Codex sessions open in their
 desktop apps with one link, and all four continue in a terminal with one command. While it **still runs**, no
-desktop app takes it over. The only live window is one that talks to the process that already owns the session:
-Board's own runner (all four engines), or `codex queue` for a Codex thread.
+desktop app is a safe window: Claude Desktop would open it anyway and write to it alongside the headless run. The
+only live window is one that talks to the process that already owns the session: Board's own runner (all four
+engines). `codex queue` can leave a Codex thread a message for its next turn.
 
 ## The Board window: attach to a live run
 
@@ -59,5 +60,18 @@ process, half-written lines, and the whole live path with Board's real steer run
 (Board's zero-cost stand-in CLI): the descriptor sees the live run, a follow-up goes in through the steer folder,
 and the tailed log shows it taken (`board.steered ok`) and answered in the same process.
 
-Not tested here: opening the desktop links in the desktop apps, and `codex queue` against a live Codex thread.
-Both start real sessions on a real account.
+## Live checks
+
+Run once by hand against the real CLIs and apps on a workstation (they need real accounts, so they are not part of
+the test suite):
+
+| Check | Result |
+|---|---|
+| Real transcripts of all kinds on disk | Claude (a live session: `send=wait`), Codex (an 8.8 MB rollout, read to its end) and Pi sessions found by id and read as timeline events |
+| Claude: headless `claude -p --session-id`, attach, `claude --resume` follow-up | attach found the transcript from the folder slug (`send=resume`); the follow-up answered in the same conversation; tailing from the saved offset returned only the new turn |
+| `claude://resume?session=<id>` on a finished headless session | the app log shows "Imported CLI session <id> as Desktop session local_<id>" |
+| The same link while a headless run is mid-turn | imported as well (see the table above) |
+| `codex exec`, attach, `codex://threads/<id>` | attach read the rollout (`send=resume`); the link started Codex Desktop and it connected to its local host; whether the window showed the thread was not confirmed |
+| `codex queue` into a running `codex exec` | stored, answered at the next `codex exec resume` |
+| `pi -p`, then `pi --session <id> -p` | the follow-up answered in the same session; the module found the file by its folder slug |
+| `agy -p`, then `agy --conversation <id> -p` | the follow-up answered in the same conversation; the module reports no transcript for it (`follow` empty) |
