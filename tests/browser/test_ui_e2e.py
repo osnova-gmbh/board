@@ -3990,10 +3990,25 @@ def test_screens_and_snooze_times_are_24h_local_once(tmp_path, width, locale):
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), phase
             # the id button stays inside the card instead of being clipped at its edge
             ident = page.locator(f'.scr-id[data-scr-open="{long_id}"]')
-            box = ident.bounding_box()
-            card_box = ident.locator("xpath=ancestor::*[contains(@class,'scr-top')][1]/..").bounding_box()
+            expect(ident).to_be_visible()
+            # A live redraw must not land between measuring the button and its card.
+            geometry = page.wait_for_function("""tid => {
+                const button = [...document.querySelectorAll('.scr-id')].find(el => el.dataset.scrOpen === tid);
+                if (!button) return null;
+                const card = button.closest('.scr-top').parentElement;
+                const boxes = [button, card].map(element => {
+                    const box = element.getBoundingClientRect();
+                    return element.isConnected && box.width > 0 && box.height > 0
+                        && getComputedStyle(element).visibility === 'visible' ? box.toJSON() : null;
+                });
+                return boxes.every(Boolean) ? boxes : null;
+            }""", arg=long_id)
+            box, card_box = geometry.json_value()
+            geometry.dispose()
             assert box and card_box and box["x"] + box["width"] <= card_box["x"] + card_box["width"] + 1, (box, card_box)
+            assert box["width"] > 0 and box["height"] > 0, box
             OUT.mkdir(parents=True, exist_ok=True)
+            page.locator(".brand").scroll_into_view_if_needed()
             page.screenshot(path=OUT / f"screens-times-{locale}-{width}-{phase}.png")
         # the snooze control states its time on the 24-hour clock
         page.locator('[data-f="all"]').click()
