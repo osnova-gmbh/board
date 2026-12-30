@@ -22,13 +22,13 @@ import datetime as _dt
 import json
 import os
 import pathlib
-import re
 import threading
 import time
 from contextlib import contextmanager, suppress
 from typing import Any
 from collections.abc import Iterable, Iterator, Mapping
 
+from .engines import limits as _limits
 from .engines.caps import AGY, ANTIGRAVITY, CLAUDE, CODEX
 
 PACIFIC = "America/Los_Angeles"
@@ -36,8 +36,8 @@ FILE_NAME = "agy-vm-usage.json"
 HISTORY_DAYS = 14
 POLICIES = ("auto", "local_agy", "cloud_fallback", "park")
 TARGETS = ("cloud_agy", "local_agy", "cloud_fallback", "park_until_reset", "retry_after_cooldown")
-DAILY, CONCURRENT = "daily_compute", "concurrent_env"
-CONCURRENT_COOLDOWN_S = 10 * 60        # a running-environment refusal holds this long, then a launch is tried again
+DAILY, CONCURRENT = _limits.VM_DAILY, _limits.VM_CONCURRENT
+CONCURRENT_COOLDOWN_S = _limits.VM_CONCURRENT_SECS       # a running-environment refusal holds this long, then a launch is tried again
 DEFAULT_FALLBACKS = (CLAUDE, CODEX)
 DEFAULT_LOCAL_MIN_FREE_MB = 4096
 SETTINGS_KEY = "agy_cloud_vm"          # board-settings.json: {"vm_daily_limit", "overflow_policy", "fallbacks", "local_min_free_mb"}
@@ -46,23 +46,6 @@ LOCK_WAIT_S = 5.0
 LOCK_STALE_S = 30.0
 
 _lock = threading.Lock()
-
-# A VM term next to a daily/allowance limit. Token windows (5h, weekly, tokens, rate limits) carry no VM term.
-_VM = r"(?:cloud[- ]?vms?|vms?|virtual[- ]machines?|remote[- ]?sandbox(?:es)?|sandbox(?:es)?|compute)"
-_LIMIT = r"(?:limit|quota|allowance|cap)"
-_DAILY = r"(?:daily|per[- ]day|today|24[- ]?h(?:ours?)?)"
-_VM_PATTERNS = [
-    re.compile(rf"\b{_DAILY}\b[^.\n]{{0,80}}\b{_VM}\b[^.\n]{{0,80}}\b{_LIMIT}", re.I),
-    re.compile(rf"\b{_VM}\b[^.\n]{{0,80}}\b{_DAILY}\b[^.\n]{{0,80}}\b{_LIMIT}", re.I),
-    re.compile(rf"\b{_VM}\b[^.\n]{{0,40}}\b(?:time|hours?|minutes?|usage)\b[^.\n]{{0,20}}\ballowance\b", re.I),
-    re.compile(rf"\b{_VM}\b[^.\n]{{0,60}}\b{_LIMIT}\b[^.\n]{{0,60}}\b(?:reached|exceeded|exhausted|used up)\b[^.\n]{{0,60}}\b{_DAILY}\b", re.I),
-]
-_CONCURRENT = re.compile(
-    r"running[- ]environments?[- ]limit|\b(?:concurrent|simultaneous|parallel)\b[^.\n]{0,40}\b(?:environments?|vms?|sandbox(?:es)?)\b"
-    r"[^.\n]{0,40}\b(?:limit|cap|quota)|\btoo many (?:running|active|concurrent) (?:environments|vms|sandboxes|remote agents)", re.I)
-_TOKEN_WORDS = re.compile(r"\btokens?\b|\b5[- ]?h(?:our)?s?\b|\bweekly\b|\brate[- ]?limit", re.I)
-_STRONG_VM = re.compile(r"\b(?:cloud[- ]?vms?|vms?|virtual[- ]machines?|remote[- ]?sandbox(?:es)?)\b", re.I)
-
 
 # ---- the Pacific day ----------------------------------------------------------------------------------------------------
 
@@ -85,10 +68,7 @@ def pacific_day(now: float | None = None) -> str:
 
 def next_reset(now: float | None = None) -> float:
     """Epoch seconds of the next 00:00 America/Los_Angeles. US clocks change at 02:00, so midnight always exists once."""
-    tz = _tz()
-    local = _dt.datetime.fromtimestamp(_now(now), tz)
-    midnight = _dt.datetime.combine(local.date() + _dt.timedelta(days=1), _dt.time(0), tzinfo=tz)
-    return midnight.timestamp()
+    return _limits.next_pacific_midnight(_now(now))
 
 
 def iso(epoch: float) -> str:
@@ -249,15 +229,9 @@ def record_concurrent_hit(error: str = "", now: float | None = None, path: str |
 
 def classify_vm_limit(text: str) -> str:
     """daily_compute (remote sandbox / daily compute / VM time allowance), concurrent_env (the running-environment
-    cap) or "" (anything else, token quota included)."""
-    if not text:
-        return ""
-    s = str(text)
-    if _CONCURRENT.search(s):
-        return CONCURRENT
-    if not any(p.search(s) for p in _VM_PATTERNS):
-        return ""
-    return "" if _TOKEN_WORDS.search(s) and not _STRONG_VM.search(s) else DAILY
+    cap) or "" (anything else, token quota included). The wording lives in engines/wording.py, so the account-level
+    recognition (engines/limits.classify) sees the same VM limits and leaves the account in."""
+    return _limits.vm_limit_kind(text)
 
 
 def is_vm_limit_error(text: str) -> bool:

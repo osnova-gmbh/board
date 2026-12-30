@@ -386,6 +386,88 @@ class RunnerHitsTheLimit(unittest.TestCase):
             antigravity_cloud.plan_run(Ctx())        # type: ignore[arg-type]
 
 
+VM_RUNNER_ERRORS = [
+    # what antigravity_cloud_runner reports at the end of a run on each VM limit: the CLI's line plus its own note
+    "the run ended with an error: Antigravity cloud VM daily limit: RESOURCE_EXHAUSTED: You have used your daily cloud VM "
+    "allowance. (daily cloud VM limit hit after 3 launches on Pacific day 2026-12-29; no new Antigravity cloud VM launches "
+    "until 2026-12-30T08:00:00Z)",
+    "the run ended with an error: Antigravity cloud running-environment limit: resource_exhausted: Antigravity Remote "
+    "Agents reached its running-environment limit (running-environment cap: finished or cancelled Antigravity environments "
+    "count until they are cleaned up; new cloud launches wait until 2026-12-29T22:10:00Z or overflow)",
+]
+
+
+class VmLimitLeavesTheAccountIn(unittest.TestCase):
+    """26-30 Dec on Main: a cloud VM daily-limit ending carried RESOURCE_EXHAUSTED, was read as the antigravity
+    account's usage limit and marked the whole account out, so local Antigravity runs were blocked too while
+    gemini-weekly still had 64% left. A VM limit belongs to the cloud VM lane (agyCloudVm) only."""
+
+    def setUp(self):
+        from board import continuity, store
+        self.continuity, self.store = continuity, store
+        settings = config.SETTINGS_FILE
+        settings.write_text(json.dumps({"continuity": {"enabled": True, "order": {"work": ["antigravity", "claude"]}}}),
+                            encoding="utf-8")
+        self.addCleanup(settings.unlink)
+        with store.lock:
+            saved = {k: store.state.get(k) for k in ("threads", "messages", "accounts", "quota")}
+            store.state["threads"], store.state["messages"], store.state["accounts"] = {}, [], {}
+        self.addCleanup(lambda: store.state.update(saved))
+
+    def test_recognition_gives_a_thread_scoped_signal_never_an_account_limit(self):
+        from board.engines import limits
+        for text in VM_RUNNER_ERRORS + VM_ERRORS + CONCURRENT_ERRORS:
+            for engine in ("antigravity", "cloud:antigravity", "antigravity-cloud"):
+                with self.subTest(text=text, engine=engine):
+                    sig = self.continuity.classify(engine, text)
+                    self.assertEqual((sig.get("scope"), sig.get("kind")), (self.continuity.THREAD_SCOPE, "capacity"))
+                    self.assertIn(sig["vmLimit"], ("daily_compute", "concurrent_env"))
+        daily = limits.vm_signal("antigravity", VM_RUNNER_ERRORS[0], now=at("2026-12-29T22:00:00"))
+        self.assertEqual(daily["until"], "2026-12-30T08:00:00Z")
+        cap = limits.vm_signal("antigravity", VM_RUNNER_ERRORS[1], now=at("2026-12-29T22:00:00"))
+        self.assertEqual(cap["until"], "2026-12-29T22:10:00Z")
+        # the account's own token notices still are the account's
+        for text in ("Individual quota reached. Please upgrade your subscription", "You have exhausted your quota",
+                     "RESOURCE_EXHAUSTED: quota exceeded for quota metric generate_content"):
+            with self.subTest(text=text):
+                sig = self.continuity.classify("antigravity", text)
+                self.assertIn(sig.get("kind"), ("limit", "quota"))
+                self.assertNotIn("scope", sig)
+        self.assertEqual(self.continuity.classify("claude", VM_RUNNER_ERRORS[1]), {})   # another account's text
+
+    def failover(self, text: str) -> dict:
+        tid = "T9"
+        msg = {"id": "m9", "thread": tid, "state": "failed", "text": "do the work", "from": "user", "at": self.store.now()}
+        thread = {"id": tid, "title": "cloud work", "engine": "antigravity", "run": "idle", "status": "working",
+                  "cwd": str(TMP), "cloud": True, "cloudProvider": "antigravity", "kind": "work"}
+        with self.store.lock:
+            self.store.state["threads"][tid] = thread
+            self.store.state["messages"].append(msg)
+            sig = self.continuity.classify("cloud:antigravity", text)
+            self.continuity.failover(tid, thread, msg, sig)
+        return sig
+
+    def test_a_vm_limit_ending_never_marks_the_antigravity_account_out(self):
+        from board import quota
+        for text in VM_RUNNER_ERRORS:
+            with self.subTest(text=text[:60]):
+                sig = self.failover(text)
+                self.assertEqual(sig["scope"], self.continuity.THREAD_SCOPE)
+                with self.store.lock:
+                    self.assertFalse(self.continuity.is_out("antigravity"))
+                    self.assertNotIn("antigravity", self.store.state.get("accounts") or {})
+                accounts = quota.view()["accounts"]
+                self.assertNotEqual((accounts.get("antigravity") or {}).get("level"), "out")
+        # with the account in and the host safe, the VM lane's overflow is local Antigravity
+        d = vm.decide_overflow({"launches": 3, "limitHit": True}, host=SAFE, fallbacks=["claude"])
+        self.assertEqual((d["target"], d["engine"]), ("local_agy", "antigravity"))
+
+    def test_a_real_account_notice_still_marks_it_out(self):
+        self.failover("Individual quota reached. Please upgrade your subscription")
+        with self.store.lock:
+            self.assertTrue(self.continuity.is_out("antigravity"))
+
+
 class QuotaApi(unittest.TestCase):
     def test_live_quota_payload_carries_the_cloud_vm_state_apart_from_token_windows(self):
         from http.server import ThreadingHTTPServer

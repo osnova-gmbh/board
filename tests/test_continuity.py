@@ -1779,16 +1779,17 @@ class OtherEndings(Checked):
 
     decisions = FallbackBudget.decisions
 
-    def test_antigravitys_environment_cap_moves_the_thread_and_puts_antigravity_out_for_a_while(self):
+    def test_antigravitys_environment_cap_moves_the_thread_and_leaves_the_account_in(self):
+        # the cap belongs to the cloud VM lane (board/agy_vm_limit.py), not the account: local Antigravity runs and the
+        # account's token quota stay usable (30 Dec: a VM limit had put the whole account out, local runs too)
         self.cfg["order"]["work"] = ["antigravity", "claude"]
         self.t["engine"] = "antigravity"
         msg = self.message()
         self.run_ends(msg, CAPACITY)
         self.assertEqual(self.t["engine"], "claude")
         self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
-        self.assertTrue(continuity.is_out("antigravity"))
-        until = store.ts(store.state["accounts"][continuity.account("antigravity")]["until"])
-        self.assertLess(until - time.time(), 16 * 60)      # environments free up: tried again soon, not in hours
+        self.assertFalse(continuity.is_out("antigravity"))
+        self.assertNotIn(continuity.account("antigravity"), store.state.get("accounts") or {})
         self.assertNotIn("rest", self.decisions())
 
     def round_msg(self):

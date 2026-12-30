@@ -152,7 +152,7 @@ class OtherEnding(Base):
         self.missing.add("codex")
         self.ends([json.dumps({"type": "result", "result": "Antigravity Remote Agents reached its running-environment limit"})])
         self.assert_retried()
-        self.assertTrue(continuity.is_out("antigravity"))
+        self.assertFalse(continuity.is_out("antigravity"))       # the cloud VM lane's cap, never the account's
 
     def test_a_crash_with_no_output_starts_again_on_claude(self):
         self.ends_after_a_crash()
