@@ -214,6 +214,7 @@ def watched(now_s: float | None = None) -> dict[str, dict[str, Any]]:
     """Only open/recent work selects repositories. Older answers can still identify a PR owner."""
     cutoff = (time.time() if now_s is None else now_s) - 86400 * pr_sweep.threshold("pr_recent_days", 7)
     with store.lock:
+        scope_threads = {tid: dict(t) for tid, t in store.state["threads"].items()}
         rows = [(tid, str(t.get("cwd") or ""), t.get("status") == "done", t.get("adoptedPr"),
                  t.get("updated") or t.get("created"), tuple(t.get("cloudRepos") or ()))
                 for tid, t in store.state["threads"].items()
@@ -276,8 +277,12 @@ def watched(now_s: float | None = None) -> dict[str, dict[str, Any]]:
             repo, _, number = adopted.partition("#")
             if repo in out and number.isdigit():
                 out[repo]["prs"][int(number)] = tid
+        if not prs.get(tid):
+            continue
+        from . import pr_scope
+        task_scope = pr_scope.of(tid, scope_threads[tid])
         for repo, num in prs.get(tid, []):
-            if repo in out:
+            if repo in out and f"{repo}#{num}" not in task_scope.excluded:
                 out[repo]["prs"].setdefault(num, tid)
     return out
 

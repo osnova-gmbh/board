@@ -987,6 +987,16 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't inspect storage: {type(e).__name__}"})
             self._json(200, report)
+        elif url.path == "/api/plugins":
+            from . import plugins
+            pq = parse_qs(url.query)
+            pid = (pq.get("id") or [""])[0].strip() or None
+            try:
+                return self._json(200, plugins.view(plugin_id=pid))
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid}"})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't inspect plugins: {type(e).__name__}"})
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -1986,6 +1996,45 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
+        if self.path == "/api/plugins/toggle":
+            from . import plugins
+            pid = body.get("id")
+            enabled = body.get("enabled")
+            if not isinstance(pid, str) or not pid.strip():
+                return self._json(400, {"error": "id must be a non-empty plugin id"})
+            if not isinstance(enabled, bool):
+                return self._json(400, {"error": "enabled must be a boolean"})
+            try:
+                info = plugins.set_enabled(pid.strip(), enabled)
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin toggle failed: {type(e).__name__}"})
+            return self._json(200, {"ok": True, "plugin": info})
+        if self.path == "/api/plugins/action":
+            from . import plugins
+            pid = body.get("id")
+            action = body.get("action")
+            params = body.get("params")
+            if not isinstance(pid, str) or not pid.strip():
+                return self._json(400, {"error": "id must be a non-empty plugin id"})
+            if not isinstance(action, str) or not action.strip():
+                return self._json(400, {"error": "action must be a non-empty string"})
+            if params is not None and not isinstance(params, dict):
+                return self._json(400, {"error": "params must be a JSON object"})
+            try:
+                result = plugins.run_action(pid.strip(), action.strip(), params or {})
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin action failed: {type(e).__name__}"})
+            return self._json(200, {"ok": True, "pluginId": pid.strip(), "action": action.strip(), "result": result})
         if self.path == "/api/decision-preset":
             before = policy.signature()
             why = runsettings.apply_decision_preset(body.get("preset"))

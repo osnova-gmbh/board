@@ -302,6 +302,13 @@ def bind_pr(
         return None
 
     ref = f"{repo_norm}#{pr_num}"
+    # A cached, measured exclusion may be used under store.lock; no GitHub or
+    # git I/O here. An expired or missing measurement keeps the usual behavior.
+    from . import pr_scope
+    tid = str(t.get("id") or "")
+    if tid and ref in pr_scope.cached_exclusions(tid, t):
+        existing_pr = t.get("pr")
+        return existing_pr if isinstance(existing_pr, dict) else None
     state_norm = str(state or "").strip().upper()
     if state_norm not in ("OPEN", "MERGED", "CLOSED"):
         state_norm = ""

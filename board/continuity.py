@@ -859,6 +859,15 @@ def model_before(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool
     return True
 
 
+def vm_parked(sig: dict[str, Any]) -> bool:
+    """An Antigravity cloud VM limit (daily_compute or concurrent_env) while the operator's overflow policy is park:
+    the thread waits for the reset or cooldown on its own engine and is never moved to another engine."""
+    if not isinstance(sig, dict) or not sig.get("vmLimit"):
+        return False
+    from . import agy_vm_limit
+    return agy_vm_limit.operator_settings()["overflow_policy"] == "park"
+
+
 def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              available_cloud: frozenset[str] | set[str] | None = None) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
@@ -884,6 +893,8 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
         return False
     if sig["kind"] in KINDS and msg.get("state") not in ("failed", "answered", "stopped") and comeback.awaited(engine_of(t)):
         return False                       # before a start, on an old mark: the probe answers first whether it still holds
+    if vm_parked(sig):
+        return False                       # overflow policy park: a VM limit is waited out, even with failover on
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
     if sig["kind"] not in ("observation", *THREAD_KINDS) and sig.get("scope") != THREAD_SCOPE:  # a lost session or a given-up handoff is the thread's
