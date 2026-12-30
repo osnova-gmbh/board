@@ -194,7 +194,7 @@ def _may_lift(h: dict[str, Any] | None, by: str) -> bool:
     return not (h and h.get("by") == "user" and by != "user")
 
 
-def stop(ids: list[str], why: str, by: str) -> dict[str, str]:
+def stop(ids: list[str], why: str, by: str, *, force: bool = False) -> dict[str, str]:
     out = {}
     for tid in ids:
         with store.lock:
@@ -202,7 +202,7 @@ def stop(ids: list[str], why: str, by: str) -> dict[str, str]:
         if done:
             out[tid] = "done"
             continue
-        got = stop_one(tid, why, by)
+        got = stop_one(tid, why, by, force=True) if force else stop_one(tid, why, by)
         out[tid] = "stopped" if got["stopped"] else "held"
         _log(tid, "stop", by, out[tid], dropped=got["dropped"])
     return out

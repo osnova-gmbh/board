@@ -386,5 +386,139 @@ class LegacyHeldMigrationAndStopsUnificationTests(unittest.TestCase):
         self.assertEqual(store.state["threads"]["T_API"]["run"], "idle")
 
 
+class ForceStopConsistencyHTTPTests(unittest.TestCase):
+    def setUp(self):
+        import http.client
+        import json
+        import threading
+        import time
+        from http.server import ThreadingHTTPServer
+
+        self._http_client = http.client
+        self._json = json
+        self.procs_to_clean: list[subprocess.Popen] = []
+        with store.lock:
+            store.state.clear()
+            store.state.update({
+                "threads": {
+                    "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "run": "idle", "driver": "board"},
+                },
+                "messages": [],
+                "permissions": [],
+                "batches": {},
+                "alwaysAllowed": {},
+            })
+            store.procs.clear()
+            store._db = db.SqliteBoardStore(TMP / f"force-stop-http-{time.time_ns()}.db")
+        store.save_and_push()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        self.port = self.httpd.server_address[1]
+        self.server_thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self.server_thread.start()
+        self.addCleanup(self._teardown)
+
+    def _teardown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.server_thread.join(timeout=3)
+        for p in self.procs_to_clean:
+            try:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+            except OSError:
+                pass
+        store.procs.clear()
+
+    def _spawn_sleeper(self) -> subprocess.Popen:
+        p = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.procs_to_clean.append(p)
+        return p
+
+    def _post(self, path: str, body: dict) -> tuple[int, dict]:
+        conn = self._http_client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {
+            "Host": f"127.0.0.1:{config.PORT}",
+            "Origin": f"http://127.0.0.1:{config.PORT}",
+            "Cookie": f"{web.COOKIE}={config.SESSION}",
+            "Content-Type": "application/json",
+        }
+        try:
+            conn.request("POST", path, self._json.dumps(body).encode("utf-8"), headers)
+            resp = conn.getresponse()
+            return resp.status, self._json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    def test_stop_all_and_control_forward_force_flag_to_kill_real_runner_processes(self):
+        p_all = self._spawn_sleeper()
+        p_ctrl = self._spawn_sleeper()
+        sf_all = TMP / "stop-all-force.stop"
+        sf_ctrl = TMP / "control-force.stop"
+        sf_all.unlink(missing_ok=True)
+        sf_ctrl.unlink(missing_ok=True)
+        with store.lock:
+            store.state["threads"]["T_SA"] = {
+                "id": "T_SA", "title": "stop-all target", "cwd": str(TMP), "driver": "board",
+                "status": "working", "run": "running", "pid": p_all.pid, "runner": True, "stopFile": str(sf_all),
+            }
+            store.state["threads"]["T_CTRL"] = {
+                "id": "T_CTRL", "title": "control target", "cwd": str(TMP), "driver": "board",
+                "status": "working", "run": "running", "pid": p_ctrl.pid, "runner": True, "stopFile": str(sf_ctrl),
+            }
+            store.state["messages"] = [
+                {"id": "m-sa", "thread": "T_SA", "state": "running", "text": "work", "at": PAST},
+                {"id": "m-ctrl", "thread": "T_CTRL", "state": "running", "text": "work", "at": PAST},
+            ]
+            store.procs["T_SA"] = p_all
+            store.procs["T_CTRL"] = p_ctrl
+        store.save_and_push()
+
+        with mock.patch.object(runs.threading, "Timer") as timer_cls:
+            st, res = self._post("/api/stop-all", {"threads": ["T_SA"], "force": True})
+            self.assertEqual((st, res.get("ok")), (200, True))
+            self.assertEqual(res.get("stopped"), ["T_SA"])
+            timer_cls.assert_not_called()
+        p_all.wait(timeout=5)
+        self.assertIsNotNone(p_all.poll(), "/api/stop-all force=True must kill runner immediately")
+        self.assertEqual(store.state["threads"]["T_SA"]["run"], "idle")
+        self.assertTrue((store.state["threads"]["T_SA"].get("hold") or {}).get("stop"))
+
+        with mock.patch.object(runs.threading, "Timer") as timer_cls:
+            st2, res2 = self._post("/api/control", {"op": "stop", "threads": ["T_CTRL"], "why": "force halt", "force": True})
+            self.assertEqual((st2, res2.get("ok")), (200, True))
+            self.assertEqual(res2.get("threads"), {"T_CTRL": "stopped"})
+            timer_cls.assert_not_called()
+        p_ctrl.wait(timeout=5)
+        self.assertIsNotNone(p_ctrl.poll(), "/api/control op=stop force=True must kill runner immediately")
+        self.assertEqual(store.state["threads"]["T_CTRL"]["run"], "idle")
+        self.assertTrue((store.state["threads"]["T_CTRL"].get("hold") or {}).get("stop"))
+
+    def test_threadcontrol_stop_forwards_force_flag(self):
+        p_tc = self._spawn_sleeper()
+        sf_tc = TMP / "tc-force.stop"
+        sf_tc.unlink(missing_ok=True)
+        with store.lock:
+            store.state["threads"]["T_TC"] = {
+                "id": "T_TC", "title": "tc target", "cwd": str(TMP), "driver": "board",
+                "status": "working", "run": "running", "pid": p_tc.pid, "runner": True, "stopFile": str(sf_tc),
+            }
+            store.state["messages"] = [
+                {"id": "m-tc", "thread": "T_TC", "state": "running", "text": "work", "at": PAST},
+            ]
+            store.procs["T_TC"] = p_tc
+        with mock.patch.object(runs.threading, "Timer") as timer_cls:
+            out = threadcontrol.stop(["T_TC"], "halt now", "user", force=True)
+            timer_cls.assert_not_called()
+        self.assertEqual(out, {"T_TC": "stopped"})
+        p_tc.wait(timeout=5)
+        self.assertIsNotNone(p_tc.poll())
+        self.assertEqual(store.state["threads"]["T_TC"]["run"], "idle")
+
+
 if __name__ == "__main__":
     unittest.main()

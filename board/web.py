@@ -25,7 +25,7 @@ from . import local_worktree
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -1546,7 +1546,7 @@ class H(BaseHTTPRequestHandler):
         if op in ("stop", "hold") and not why:
             return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
         if op == "stop":
-            outcomes = threadcontrol.stop(ids, why, by)
+            outcomes = threadcontrol.stop(ids, why, by, force=bool(body.get("force")))
         elif op == "hold":
             outcomes = threadcontrol.hold(ids, why, by)
         elif op == "release":
@@ -2487,8 +2487,10 @@ class H(BaseHTTPRequestHandler):
                     t.setdefault("oldCcids", []).append(t["ccid"])
                 t.update(ccid="", done="", left="", needs="", now="", options=[], complete=False, updated=store.now())
                 t.pop("parked", None)
+                t.pop("codex_sid", None)
                 t.pop("pi_sid", None)            # a Pi thread starts a fresh session (the old one stays in Pi's folder)
                 t.pop("agy_sid", None)           # so does an Antigravity thread (agy keeps the old conversation)
+                taint.clear_taint(t)
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/accept-done":
@@ -2907,8 +2909,43 @@ class H(BaseHTTPRequestHandler):
                             # to its own thread are no go-ahead for anything: only the orchestrator's run gives one
                             gave = []
                         else:
-                            # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
-                            gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
+                            # I1 grant-side hardening & taint flow parity with decisions.py:
+                            # orchestrator /api/send go-aheads must intersect with explicit agent asks and
+                            # never grant tainted high-impact classes without prior user approval.
+                            if "classes" in body:
+                                raw_cls = body.get("classes")
+                                if isinstance(raw_cls, list):
+                                    proposed_cls = [c for c in raw_cls if isinstance(c, str) and c in policy.BY_ID]
+                                elif isinstance(raw_cls, str):
+                                    proposed_cls = policy.known(raw_cls)
+                                else:
+                                    proposed_cls = []
+                            else:
+                                proposed_cls = useronly.go_ahead_classes(text)
+                            agent_asks = decisions.agent_asked_classes(tid, before)
+                            named = [c for c in proposed_cls if c in agent_asks]
+                            have_now = grants.for_next(before)
+                            downgraded = set(taint.downgrade_for_classes(before, named, have=have_now))
+                            if not downgraded and named:
+                                last_msg = next(
+                                    (m for m in reversed(store.state["messages"])
+                                     if m["thread"] == tid and m.get("state") == "answered" and not m.get("review")),
+                                    None,
+                                )
+                                last_taint = taint.run_taint(before, last_msg) if last_msg is not None else None
+                                cur_sess = taint.session_key(before)
+                                if last_taint and (
+                                    not last_taint.get("session")
+                                    or not cur_sess
+                                    or last_taint.get("session") == cur_sess
+                                ):
+                                    downgraded.update(
+                                        c for c in named
+                                        if c in taint.HIGH_IMPACT_CLASSES and c in policy.BY_ID and have_now.get(c) != "user"
+                                    )
+                            if downgraded:
+                                named = [c for c in named if c not in downgraded]
+                            gave = grants.orchestrator_sent(t, msg["id"], named)
                         if gave:
                             msg["classes"] = gave
                     if body.get("by") == "you" and msg["principal"] == "user" and not msg.get("review"):
@@ -3278,7 +3315,7 @@ class H(BaseHTTPRequestHandler):
                 if len(cards) > 1:
                     return self._json(409, {"error": "several cards wait: name one by its id",
                                             "cards": [{"id": r["id"], "step": permissions.step_text(r, 200)} for r in cards]})
-                card, t_copy = cards[0], dict(t)
+                card, t_copy = cards[0], copy.deepcopy(t)
                 card_copy = json.loads(json.dumps(card))
             may, why = permissions.orchestrator_may_answer(t_copy, card_copy)
             if not may:
@@ -3461,31 +3498,20 @@ class H(BaseHTTPRequestHandler):
                         stop_tab = status.board_tab(t, store.state["messages"], store.state["permissions"])
                         stop_skipped[tid] = (f"it moved to the {_TAB_WORDS.get(stop_tab, stop_tab)} tab before the "
                                              "click, so it was not stopped")
+            force = bool(body.get("force"))
+            why = "stopped from Working tab" if wanted_set is not None else "you stopped every agent (stop all agents)"
             for tid in running:
-                runs.stop_run(tid)
+                self._stop_thread(tid, why, "user", force=force)
             # stop means stop: what waits in work-thread queues doesn't start once the runs end (11 Dec: after "stop all
             # agents" three threads ran again at once). Held with stop: stopped work moves into the Paused tab.
             # ORCH is never placed on a blocking hold: drop its queued non-user board events/rounds and clear any stale
             # hold so typed user messages always wake ORCH immediately.
-            why = "stopped from Working tab" if wanted_set is not None else "you stopped every agent (stop all agents)"
-            with store.lock:
-                for tid in running:
-                    t = store.state["threads"].get(tid)
-                    if t is None:
-                        continue
-                    if tid == "ORCH":
-                        self._lift_hold(tid, t)
-                        holds.drop_queued_non_user(tid, reason="stop-all")
-                        continue
-                    if t.get("status") == "done":
-                        continue
-                    runs._clear_stop_loops(t)
-                    if not holds.hold_of(t):
-                        holds.put(tid, t, why, "user", stop=True)
-                        holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
-                    if tid not in store.procs and t.get("run") == "running":
-                        t["run"] = "idle"
-                        t["status"] = "need"
+            if "ORCH" in running:
+                with store.lock:
+                    orch_t = store.state["threads"].get("ORCH")
+                    if orch_t is not None:
+                        self._lift_hold("ORCH", orch_t)
+                        holds.drop_queued_non_user("ORCH", reason="stop-all")
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running, "skipped": stop_skipped})
         if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume held threads (user-held and system-held)

@@ -45,7 +45,7 @@ import hashlib
 import re
 import time
 from typing import Any
-from . import policy, store, textrules, useronly
+from . import policy, store, taint, textrules, useronly
 from .shapes import Message, Thread
 
 YES = re.compile(r"(?i)^\W*(yes|yep|yeah|ok(ay)?|approved?|agreed|confirmed?|go(\s+ahead)?|do\s+(it|that|so|both|all)|proceed|"
@@ -260,6 +260,14 @@ def approve_held(t: Thread, text: str, by: str, at: str | None = None) -> tuple[
     step = _asked_text(t)
     yes = _answers_step(text, step) or (is_supervisor(by) and _supervisor_yes(text, asked))
     alone = alone_for(by, asked, step)
+    if not is_supervisor(by):
+        non_flagged = [c for c in asked if c != FLAGGED]
+        if target.get("taintDowngraded"):
+            alone = list(dict.fromkeys([*alone, *non_flagged]))
+        else:
+            tainted = taint.downgrade_for_classes(t, non_flagged, have=for_next(t))
+            if tainted:
+                alone = list(dict.fromkeys([*alone, *tainted]))
     if not yes and not (alone and _yes_to_asked(text, asked)):
         return [], []
     if alone:

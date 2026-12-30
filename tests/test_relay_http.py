@@ -34,6 +34,8 @@ class RelayHTTP(RelayBoard):
             seed['threads']['T5'].update(options=[{'label': 'ok', 'text': 'ok'}], needs='which one?')
         if self._testMethodName == 'test_orchestrator_receives_real_relay_provenance':
             seed['threads']['ORCH'].pop('hold', None)
+        if self._testMethodName == 'test_orchestrators_own_words_grant_only_orchestrator_authority':
+            seed['threads']['T5']['asked'] = 'merge PR #12 into main'
         if self._testMethodName in CLOUD_STOP_CASES:
             for tid in ('T5', 'T6'):
                 seed['threads'][tid].pop('hold', None)
