@@ -3024,6 +3024,8 @@ def _kill_posix_tree(root: int) -> bool:
     """SIGKILL a runner and everything under it. A runner's child CLI owns its own session (steer_runner
     start_new_session), so killing the runner's group alone would orphan it: kill each descendant's group and pid
     first, then the runner, then sweep once more for anything that raced the first pass. Never our own group."""
+    if sys.platform == "win32":
+        return False
     mine, my_pid = os.getpgrp(), os.getpid()
     try:
         root_group = os.getpgid(root)
