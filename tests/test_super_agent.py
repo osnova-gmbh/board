@@ -177,7 +177,8 @@ class TestSuperAgent(unittest.TestCase):
         with store.lock:
             store.state["orchEvents"]["pending"] = [
                 {"thread": "T03", "decision": "rest", "line": "T03 rests", "at": 1.0, "level": "normal"}]
-        total = lambda: store.state["superAgent"]["noiseFilteredTotal"]  # noqa: E731
+        def total():
+            return store.state["superAgent"]["noiseFilteredTotal"]
         super_agent.tick()
         first = total()
         self.assertGreaterEqual(first, 1)

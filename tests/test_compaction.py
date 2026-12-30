@@ -535,6 +535,10 @@ class RunsIntegrationTests(unittest.TestCase):
         store.state["messages"].clear()
         self.assertEqual(runs.auto_compact_due(now_s=now + 1), ["T8"])
         self.assertNotIn("pendingBoundaryCompact", store.state["threads"]["T8"])
+        proc = self.spawned[-1][1]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5))
+        proc.worker.join(5)
 
     def test_threads_being_started_or_reserved_are_not_compacted(self):
         now = time.time()

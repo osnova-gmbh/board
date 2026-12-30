@@ -229,6 +229,7 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(code_set, 200)
         self.assertEqual([c["card_id"] for c in set_data["cards"]], [c2["card_id"]])
         code_sup, sup_data, _ = _post.request("/api/threads/T01/cards?status=superseded")
+        self.assertEqual(code_sup, 200)
         self.assertEqual([c["card_id"] for c in sup_data["cards"]], [c1["card_id"]])
 
         # Unknown card_id -> 404.
