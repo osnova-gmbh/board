@@ -25,8 +25,12 @@ jobs:
   tests:
     if: github.event_name != 'workflow_dispatch' || !inputs.sweep_performance
     name: tests (windows-latest)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: windows-latest
-    # Full suites already take 26+ minutes; retain a bound with room for runner variance.
+    # One third of the files per runner: the whole suite on one runner outgrew 60 minutes.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -36,13 +40,13 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: nightly-windows
       - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results.xml -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 3 --windows-full --run -- -n auto --dist loadfile --no-loadscope-reorder -v --tb=short --durations=20 --junitxml=windows-results-${{ matrix.shard }}.xml -p no:cacheprovider
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-full-suite-results
-          path: windows-results.xml
+          name: windows-full-suite-results-${{ matrix.shard }}
+          path: windows-results-${{ matrix.shard }}.xml
           if-no-files-found: warn
           retention-days: 14
 
