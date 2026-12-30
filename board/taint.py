@@ -21,7 +21,7 @@ from typing import Any
 import urllib.parse
 
 from . import policy, textrules, useronly
-from .engines import events
+from .engines import caps, events
 
 HIGH_IMPACT_CLASSES: frozenset[str] = frozenset({
     "production",
@@ -83,10 +83,10 @@ _SESSION_FIELDS: tuple[str, ...] = (
     "cloudSession",
 )
 _ENGINE_SID_FIELD: dict[str, str] = {
-    "claude": "ccid",
-    "codex": "codex_sid",
-    "pi": "pi_sid",
-    "antigravity": "agy_sid",
+    caps.CLAUDE: "ccid",
+    caps.CODEX: "codex_sid",
+    caps.PI: "pi_sid",
+    caps.ANTIGRAVITY: "agy_sid",
     "fixture": "fixture_sid",
 }
 
