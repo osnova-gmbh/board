@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import os
 import pathlib
 import tempfile
@@ -86,14 +87,24 @@ def supervisor_order(settings: Mapping[str, Any] | None) -> list[str]:
     return []
 
 
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    return val if math.isfinite(val) else None
+
+
 def _number(settings: Mapping[str, Any] | None, key: str, default: float) -> float:
     for source in (_continuity(settings), settings or {}):
         if key in source:
+            raw = source[key]
+            if isinstance(raw, bool):
+                return default
             try:
-                value = float(source[key])
+                value = float(raw)
             except (TypeError, ValueError):
                 return default
-            return value if value == value else default          # NaN -> default
+            return value if math.isfinite(value) else default
     return default
 
 
@@ -124,8 +135,11 @@ def _iso(secs: float) -> str:
 
 
 def _parse(stamp: Any) -> float | None:
-    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
-        return float(stamp)
+    finite = _finite_float(stamp)
+    if finite is not None:
+        return finite
+    if isinstance(stamp, (int, float, bool)):
+        return None
     if not isinstance(stamp, str) or not stamp.strip():
         return None
     try:
@@ -138,25 +152,26 @@ def _parse(stamp: Any) -> float | None:
 
 
 def remaining_of(reading: Any) -> float | None:
-    """A quota reading as one percentage: a number, or a dict whose "weekly" value counts (else "5h"/"five_hour")."""
+    """A quota reading as one percentage: a finite number, or a dict whose "weekly" value counts (else "5h"/"five_hour")."""
     if isinstance(reading, bool):
         return None
     if isinstance(reading, (int, float)):
-        return float(reading)
+        return _finite_float(reading)
     if isinstance(reading, Mapping):
         for key in ("weekly", "week", "7d", "5h", "five_hour", "remaining_pct"):
-            value = reading.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return float(value)
+            val = _finite_float(reading.get(key))
+            if val is not None:
+                return val
     return None
 
 
 def _health(entry: Any) -> tuple[bool, float | None]:
-    """(available, remaining %) of an available_engines entry: a bool, a number, or a dict."""
+    """(available, remaining %) of an available_engines entry: a bool, a finite number, or a dict."""
     if isinstance(entry, bool):
         return entry, None
     if isinstance(entry, (int, float)):
-        return True, float(entry)
+        val = _finite_float(entry)
+        return (True, val) if val is not None else (False, None)
     if isinstance(entry, Mapping):
         up = entry.get("available", entry.get("healthy", True))
         if entry.get("exhausted") or entry.get("out"):
@@ -189,7 +204,7 @@ def evaluate_handover(active_engine: str, remaining_pct: Any, settings: Mapping[
 
     if threshold <= 0.0:
         return no("handover is off (threshold 0%)")
-    if remaining is None:
+    if remaining is None or not math.isfinite(remaining):
         return no("no quota reading for the active supervisor engine")
     if remaining > threshold:
         return no(f"{remaining:g}% remaining is above the {threshold:g}% threshold")
@@ -210,7 +225,7 @@ def evaluate_handover(active_engine: str, remaining_pct: Any, settings: Mapping[
         if not up:
             skipped.append(f"{engine} unavailable")
             continue
-        if quota is not None and quota <= threshold:
+        if quota is not None and (not math.isfinite(quota) or quota <= threshold):
             skipped.append(f"{engine} at {quota:g}%")
             continue
         why = f"{active} at {remaining:g}% remaining (threshold {threshold:g}%): hand over to {engine}"

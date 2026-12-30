@@ -14,23 +14,26 @@ import base64
 from collections.abc import Callable, Mapping
 import dataclasses
 import datetime
-import fnmatch
+import errno
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import ipaddress
 import json
 import logging
+import math
 import os
 from pathlib import Path
-import posixpath
 import socket
 import socketserver
 import ssl
+import stat
 import sys
 import threading
 import time
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
+import zlib
 
 from . import db, fleet_secrets, resources
 
@@ -39,6 +42,8 @@ DEFAULT_CACHE_TTL_S = 300.0
 DEFAULT_UPSTREAM_TIMEOUT_S = 30.0
 MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
 MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024
+
+_UMASK_LOCK = threading.Lock()
 
 _HOP_BY_HOP_HEADERS = frozenset({
     "connection",
@@ -51,6 +56,7 @@ _HOP_BY_HOP_HEADERS = frozenset({
     "upgrade",
 })
 _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
+    "accept-encoding",
     "authorization",
     "host",
     "x-keyhole-lease",
@@ -60,6 +66,75 @@ _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "authorization",
     "proxy-authorization",
 })
+
+
+class _UpstreamResponseTooLarge(Exception):
+    """Raised when an upstream response exceeds the configured byte limit (raw or decompressed)."""
+
+
+class _UpstreamEncodingError(Exception):
+    """Raised when an upstream Content-Encoding cannot be safely decoded for secret redaction."""
+
+
+def _decompress_stream(data: bytes, wbits: int, max_bytes: int, *, multi_member: bool = False) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    remaining_in = data
+    while remaining_in:
+        budget = max_bytes - total
+        decomp = zlib.decompressobj(wbits)
+        part = decomp.decompress(remaining_in, budget + 1)
+        total += len(part)
+        if total > max_bytes or decomp.unconsumed_tail:
+            raise _UpstreamResponseTooLarge("decompressed upstream response exceeded size limit")
+        chunks.append(part)
+        tail = decomp.flush(max_bytes - total + 1)
+        total += len(tail)
+        if total > max_bytes:
+            raise _UpstreamResponseTooLarge("decompressed upstream response exceeded size limit")
+        chunks.append(tail)
+        if not decomp.eof:
+            raise _UpstreamEncodingError("truncated compressed upstream response")
+        if multi_member and decomp.unused_data:
+            remaining_in = decomp.unused_data
+        else:
+            break
+    return b"".join(chunks)
+
+
+def _decode_response_body(raw_body: bytes, encoding_headers: list[str], max_bytes: int) -> tuple[bytes, bool]:
+    """Decompress gzip/deflate upstream responses with a strict size cap so redaction cannot be bypassed."""
+    tokens: list[str] = []
+    for hdr in encoding_headers:
+        for tok in hdr.split(","):
+            name = tok.strip().lower()
+            if name and name != "identity":
+                tokens.append(name)
+    if not tokens:
+        return raw_body, False
+    if not raw_body:
+        for enc in tokens:
+            if enc not in ("gzip", "x-gzip", "deflate"):
+                raise _UpstreamEncodingError(f"unsupported Content-Encoding: {enc}")
+        return raw_body, True
+    body = raw_body
+    for enc in reversed(tokens):
+        if enc in ("gzip", "x-gzip"):
+            try:
+                body = _decompress_stream(body, 16 + zlib.MAX_WBITS, max_bytes, multi_member=True)
+            except zlib.error as exc:
+                raise _UpstreamEncodingError(f"invalid gzip upstream response: {type(exc).__name__}") from None
+        elif enc == "deflate":
+            try:
+                body = _decompress_stream(body, zlib.MAX_WBITS, max_bytes)
+            except zlib.error:
+                try:
+                    body = _decompress_stream(body, -zlib.MAX_WBITS, max_bytes)
+                except zlib.error as exc:
+                    raise _UpstreamEncodingError(f"invalid deflate upstream response: {type(exc).__name__}") from None
+        else:
+            raise _UpstreamEncodingError(f"unsupported Content-Encoding: {enc}")
+    return body, True
 
 
 class SecretResolutionError(Exception):
@@ -212,16 +287,36 @@ class SecretResolver:
 
     def _get_file(self, raw_path: str) -> fleet_secrets.Secret:
         path = Path(raw_path)
-        if path.is_symlink():
-            raise SecretResolutionError("file:// secret_ref refuses symlinks")
+        for candidate in (path, *path.parents):
+            if candidate.is_symlink():
+                raise SecretResolutionError("file:// secret_ref refuses symlinks")
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = -1
         try:
-            if not path.is_file():
+            fd = os.open(str(path), flags)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
                 raise SecretResolutionError("file:// secret_ref does not point to a regular file")
-            text = path.read_text(encoding="utf-8").strip()
+            with os.fdopen(fd, "r", encoding="utf-8") as fh:
+                fd = -1
+                text = fh.read().strip()
         except SecretResolutionError:
             raise
         except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise SecretResolutionError("file:// secret_ref refuses symlinks") from None
             raise SecretResolutionError(f"cannot read file:// secret_ref ({type(exc).__name__})") from None
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         if not text:
             raise SecretResolutionError("file:// secret_ref is empty")
         return fleet_secrets.Secret(text)
@@ -237,6 +332,16 @@ class ProxyResponse:
     redactions: int = 0
 
 
+def _is_loopback_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".").strip("[]")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _host_key(hostname: str, port: int | None, scheme: str) -> tuple[str, str]:
     """Return (host_only, host_with_port) normalized forms for allowlist matching."""
     host = hostname.lower().rstrip(".")
@@ -248,14 +353,8 @@ def _host_key(hostname: str, port: int | None, scheme: str) -> tuple[str, str]:
 
 
 def _host_in_allowlist(hostname: str, port: int | None, scheme: str, allowlist: set[str]) -> bool:
-    host_only, host_port = _host_key(hostname, port, scheme)
-    default_port = 443 if scheme == "https" else 80
-    effective_port = default_port if port is None else port
-    if host_port in allowlist:
-        return True
-    if effective_port == default_port and host_only in allowlist:
-        return True
-    return False
+    _, host_port = _host_key(hostname, port, scheme)
+    return resources.host_matches_allowlist(host_port, allowlist, scheme=scheme)
 
 
 def _resource_allowlist(resource: dict[str, Any]) -> set[str]:
@@ -263,10 +362,44 @@ def _resource_allowlist(resource: dict[str, Any]) -> set[str]:
     if not allowed and resource.get("uri"):
         parsed = urlparse(str(resource["uri"]))
         if parsed.scheme in ("http", "https") and parsed.hostname:
-            host_only, host_port = _host_key(parsed.hostname, parsed.port, parsed.scheme)
-            default_port = 443 if parsed.scheme == "https" else 80
-            allowed.add(host_only if (parsed.port in (None, default_port)) else host_port)
+            _, host_port = _host_key(parsed.hostname, parsed.port, parsed.scheme)
+            allowed.add(host_port)
     return allowed
+
+
+def _validate_scheme_and_uri_constraints(
+    scheme: str,
+    hostname: str,
+    port: int,
+    resource: dict[str, Any],
+    *,
+    allow_insecure_http: bool,
+) -> tuple[str, str] | None:
+    """Enforce HTTPS-by-default for non-loopback targets and preserve resource['uri'] scheme & port constraints."""
+    raw_uri = str(resource.get("uri") or "").strip()
+    if raw_uri:
+        parsed_uri = urlparse(raw_uri)
+        uri_scheme = parsed_uri.scheme.lower()
+        uri_host = (parsed_uri.hostname or "").lower().rstrip(".")
+        if uri_scheme in ("http", "https") and uri_host:
+            uri_port = parsed_uri.port if parsed_uri.port is not None else (443 if uri_scheme == "https" else 80)
+            if uri_scheme == "https" and scheme != "https":
+                return "insecure_scheme", "resource requires https; cleartext http is forbidden"
+            if hostname == uri_host:
+                if scheme != uri_scheme:
+                    return "scheme_mismatch", f"target scheme {scheme} does not match resource uri scheme {uri_scheme}"
+                if port != uri_port:
+                    explicit_hosts = {resources.normalize_host(h) for h in (resource.get("allowed_hosts") or [])}
+                    _, target_host_port = _host_key(hostname, port, scheme)
+                    if target_host_port not in explicit_hosts:
+                        return "port_mismatch", f"target port {port} does not match resource uri port {uri_port}"
+    if scheme != "https":
+        meta_raw = resource.get("meta")
+        meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+        http_opted_in = allow_insecure_http or (meta.get("allow_insecure_http") is True)
+        if not (_is_loopback_host(hostname) or http_opted_in):
+            return "insecure_scheme", "cleartext http is forbidden for non-loopback targets; use https"
+    return None
 
 
 def _is_expired(expires_at: str | None) -> bool:
@@ -284,24 +417,11 @@ def _is_expired(expires_at: str | None) -> bool:
 def _path_allowed(path: str, patterns: list[str]) -> bool:
     if not patterns:
         return True
-    decoded = unquote(path or "/")
-    if ".." in decoded.split("/") or "\\" in decoded or "\0" in decoded:
-        return False
-    norm = posixpath.normpath(decoded)
-    if not norm.startswith("/"):
-        norm = "/" + norm
-    for pat in patterns:
-        if pat == "*" or pat == "/*":
-            return True
-        if fnmatch.fnmatch(norm, pat):
-            return True
-        if pat.endswith("/*") and (norm == pat[:-2] or norm.startswith(pat[:-1])):
-            return True
-    return False
+    return resources._path_matches_patterns(path, patterns)
 
 
 def _validate_target_url(target_url: str) -> tuple[str, str, int, str, str]:
-    """Validate and parse an upstream target URL. Returns (scheme, hostname, port, path, path_with_query)."""
+    """Validate and parse an upstream target URL. Returns (scheme, hostname, port, normalized_path, path_with_query)."""
     raw = str(target_url or "").strip()
     if not raw or any(c in raw for c in ("\r", "\n", "\0")):
         raise ValueError("missing or malformed target URL")
@@ -317,12 +437,16 @@ def _validate_target_url(target_url: str) -> tuple[str, str, int, str, str]:
     if not hostname:
         raise ValueError("target URL missing hostname")
     port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
-    path = parsed.path or "/"
-    decoded_path = unquote(path)
-    if ".." in decoded_path.split("/") or "\\" in decoded_path or "\0" in decoded_path:
-        raise ValueError("target URL path contains forbidden traversal segments")
-    path_with_query = f"{path}?{parsed.query}" if parsed.query else path
-    return scheme, hostname, port, path, path_with_query
+    raw_path = parsed.path or "/"
+    try:
+        norm_path = resources.normalize_request_path(raw_path)
+    except resources.ResourceValidationError as exc:
+        raise ValueError(str(exc)) from None
+    decoded_raw = unquote(raw_path)
+    forward_path = f"{norm_path}/" if (decoded_raw.endswith("/") and norm_path != "/") else norm_path
+    quoted_path = quote(forward_path, safe="/:@!$&'()*+,;=-._~")
+    path_with_query = f"{quoted_path}?{parsed.query}" if parsed.query else quoted_path
+    return scheme, hostname, port, norm_path, path_with_query
 
 
 class KeyholeProxy:
@@ -337,6 +461,7 @@ class KeyholeProxy:
         upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S,
         ssl_context: ssl.SSLContext | None = None,
         require_explicit_policy: bool = False,
+        allow_insecure_http: bool = False,
     ) -> None:
         self.store = store
         self.resolver = resolver or SecretResolver()
@@ -344,6 +469,7 @@ class KeyholeProxy:
         self.upstream_timeout_s = max(0.5, float(upstream_timeout_s))
         self.ssl_context = ssl_context
         self.require_explicit_policy = require_explicit_policy
+        self.allow_insecure_http = bool(allow_insecure_http)
         self._audit_lock = threading.Lock()
 
     def _audit(
@@ -527,6 +653,29 @@ class KeyholeProxy:
             )
             return self._json_error(403, "insufficient_capability", "grant does not authorize Keyhole proxy access")
 
+        budget_cap = grant.get("budget_cap_eur")
+        if budget_cap is not None:
+            try:
+                cap_val = float(budget_cap)
+                spent_val = float(grant.get("spent_eur") or 0.0)
+            except (TypeError, ValueError):
+                cap_val = -1.0
+                spent_val = 0.0
+            if not math.isfinite(cap_val) or not math.isfinite(spent_val) or spent_val >= cap_val:
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host="",
+                    method=upper_method,
+                    path_template=request_path.split("?", 1)[0],
+                    decision="deny",
+                    deny_reason="grant_budget_exhausted",
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                )
+                return self._json_error(403, "grant_budget_exhausted", "grant budget cap has been reached")
+
         # 2. Load and validate resource.
         resource = self.store.get_resource(resource_id)
         if resource is None or resource.get("status") != "active":
@@ -655,6 +804,30 @@ class KeyholeProxy:
             )
             return self._json_error(403, "host_not_allowlisted", f"upstream host {host_port} is not allowlisted")
 
+        # 4b. Fail-closed TLS / resource URI scheme & port enforcement.
+        scheme_violation = _validate_scheme_and_uri_constraints(
+            scheme,
+            hostname,
+            port,
+            resource,
+            allow_insecure_http=self.allow_insecure_http,
+        )
+        if scheme_violation is not None:
+            v_code, v_msg = scheme_violation
+            self._audit(
+                req_id=req_id,
+                principal_id=principal_id,
+                grant_id=grant_id,
+                resource_id=resource_id,
+                target_host=host_port,
+                method=upper_method,
+                path_template=target_path,
+                decision="deny",
+                deny_reason=v_code,
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+            return self._json_error(403, v_code, v_msg)
+
         # 5. Grant method & path restrictions.
         allowed_methods = list(grant.get("allowed_methods") or [])
         if allowed_methods and upper_method not in allowed_methods:
@@ -695,6 +868,7 @@ class KeyholeProxy:
             resource=resource,
             principal_id=principal_id,
             host=host_port,
+            scheme=scheme,
             method=upper_method,
             path=target_path,
             default_allow=not self.require_explicit_policy,
@@ -751,6 +925,7 @@ class KeyholeProxy:
             if kl in _STRIP_REQUEST_HEADERS or kl == inject_header.lower():
                 continue
             outbound_headers[k] = v
+        outbound_headers["Accept-Encoding"] = "identity"
         outbound_headers[inject_header] = f"{inject_prefix}{secret.reveal()}"
 
         # 8. Forward request to upstream (redirects are NEVER followed by http.client).
@@ -782,12 +957,61 @@ class KeyholeProxy:
                     redactor=redactor,
                 )
                 return self._json_error(502, "upstream_response_too_large", "upstream response exceeded size limit")
-            scrubbed_body, body_redactions = redactor.scrub_bytes(raw_body)
+            resp_headers = resp.getheaders()
+            encoding_headers = [hv for hk, hv in resp_headers if hk.lower() == "content-encoding"]
+            stripped_encoding = False
+            decoded_body = raw_body
+            if upper_method != "HEAD" and encoding_headers:
+                try:
+                    decoded_body, stripped_encoding = _decode_response_body(
+                        raw_body, encoding_headers, MAX_RESPONSE_BODY_BYTES
+                    )
+                except _UpstreamResponseTooLarge:
+                    self._audit(
+                        req_id=req_id,
+                        principal_id=principal_id,
+                        grant_id=grant_id,
+                        resource_id=resource_id,
+                        target_host=host_port,
+                        method=upper_method,
+                        path_template=target_path,
+                        decision="error",
+                        deny_reason="upstream_response_too_large",
+                        policy_rule_id=decision.rule_id,
+                        upstream_status=resp.status,
+                        latency_ms=(time.perf_counter() - started) * 1000,
+                        redactor=redactor,
+                    )
+                    return self._json_error(
+                        502, "upstream_response_too_large", "decompressed upstream response exceeded size limit"
+                    )
+                except _UpstreamEncodingError as exc:
+                    self._audit(
+                        req_id=req_id,
+                        principal_id=principal_id,
+                        grant_id=grant_id,
+                        resource_id=resource_id,
+                        target_host=host_port,
+                        method=upper_method,
+                        path_template=target_path,
+                        decision="error",
+                        deny_reason=f"upstream_encoding_error: {exc}",
+                        policy_rule_id=decision.rule_id,
+                        upstream_status=resp.status,
+                        latency_ms=(time.perf_counter() - started) * 1000,
+                        redactor=redactor,
+                    )
+                    return self._json_error(
+                        502, "upstream_encoding_error", "upstream response encoding could not be safely decoded"
+                    )
+            scrubbed_body, body_redactions = redactor.scrub_bytes(decoded_body)
             total_redactions = body_redactions
             clean_headers: list[tuple[str, str]] = []
-            for hk, hv in resp.getheaders():
+            for hk, hv in resp_headers:
                 hkl = hk.lower()
                 if hkl in _STRIP_RESPONSE_HEADERS or hkl == "content-length":
+                    continue
+                if stripped_encoding and hkl == "content-encoding":
                     continue
                 clean_val, h_redactions = redactor.scrub_text(hv)
                 total_redactions += h_redactions
@@ -909,13 +1133,21 @@ class KeyholeServer:
         if unix_socket_path is not None:
             if _ThreadingUnixKeyholeServer is None:
                 raise OSError("AF_UNIX HTTP server is not supported on this platform")
-            unix_socket_path.parent.mkdir(parents=True, exist_ok=True)
+            unix_socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(unix_socket_path.parent, 0o700)
             unix_socket_path.unlink(missing_ok=True)
-            self._server: Any = _ThreadingUnixKeyholeServer(str(unix_socket_path), handler)
+            with _UMASK_LOCK:
+                old_umask = os.umask(0o177)
+                try:
+                    self._server: Any = _ThreadingUnixKeyholeServer(str(unix_socket_path), handler)
+                finally:
+                    os.umask(old_umask)
             try:
                 os.chmod(unix_socket_path, 0o600)
             except OSError:
-                pass
+                self._server.server_close()
+                unix_socket_path.unlink(missing_ok=True)
+                raise
         else:
             if host not in ("127.0.0.1", "::1", "localhost"):
                 raise ValueError("Keyhole TCP server must bind to a loopback address only")
@@ -938,7 +1170,8 @@ class KeyholeServer:
         return self
 
     def stop(self) -> None:
-        self._server.shutdown()
+        if self._thread is not None:
+            self._server.shutdown()
         self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)

@@ -6,6 +6,7 @@ resource grants store only SHA-256 digests of opaque lease tokens.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import dataclasses
 import datetime
 import fnmatch
@@ -15,7 +16,7 @@ import posixpath
 import re
 import secrets
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from . import db
 
@@ -173,6 +174,52 @@ def normalize_host(raw: str) -> str:
     return f"{host_fmt}:{port}" if port is not None else host_fmt
 
 
+def _split_host_port(normalized_host: str) -> tuple[str, int | None]:
+    """Split a normalized host or host:port into ``(host_fmt, port_or_none)``."""
+    parsed = urlparse(f"http://{normalized_host}")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    host_fmt = f"[{host}]" if ":" in host else host
+    return host_fmt, parsed.port
+
+
+def host_matches_allowlist(
+    host: str,
+    allowlist: Iterable[str],
+    *,
+    scheme: str | None = None,
+) -> bool:
+    """Match a target host (with optional :port) against normalized host/host:port entries.
+
+    Bare hostnames in ``allowlist`` match the same host with its default port (443 for https,
+    80 for http, or 443/80 when ``scheme`` is unspecified) as well as a bare target host.
+    """
+    try:
+        t_host, t_port = _split_host_port(normalize_host(host))
+    except ResourceValidationError:
+        return False
+    sch = (scheme or "").strip().lower()
+    if sch == "https":
+        default_ports: tuple[int, ...] = (443,)
+    elif sch == "http":
+        default_ports = (80,)
+    else:
+        default_ports = (443, 80)
+    for raw_entry in allowlist:
+        try:
+            e_host, e_port = _split_host_port(normalize_host(str(raw_entry)))
+        except ResourceValidationError:
+            continue
+        if e_host != t_host:
+            continue
+        if e_port == t_port:
+            return True
+        if e_port is None and (t_port is None or t_port in default_ports):
+            return True
+        if t_port is None and e_port in default_ports:
+            return True
+    return False
+
+
 def normalize_host_list(values: Any) -> list[str]:
     if values is None:
         return []
@@ -203,6 +250,35 @@ def normalize_method_list(values: Any) -> list[str]:
             seen.add(m)
             out.append(m)
     return out
+
+
+def normalize_request_path(path: str) -> str:
+    """Decode and canonicalize an HTTP request path, rejecting traversal, backslashes, and control bytes."""
+    raw = str(path or "/")
+    if any(c in raw for c in ("\r", "\n", "\0", "\\")):
+        raise ResourceValidationError("path contains forbidden control or backslash characters")
+    if ".." in raw.split("/"):
+        raise ResourceValidationError("path contains forbidden traversal segments")
+    decoded = unquote(raw)
+    if any(c in decoded for c in ("\r", "\n", "\0", "\\")):
+        raise ResourceValidationError("path contains forbidden control or backslash characters")
+    if ".." in decoded.split("/"):
+        raise ResourceValidationError("path contains forbidden traversal segments")
+    # Reject multi-encoded traversal, backslash, or control-byte smuggling as well.
+    probe = decoded
+    for _ in range(3):
+        nxt = unquote(probe)
+        if nxt == probe:
+            break
+        probe = nxt
+        if any(c in probe for c in ("\r", "\n", "\0", "\\")) or ".." in probe.split("/"):
+            raise ResourceValidationError("path contains forbidden encoded traversal segments")
+    norm = posixpath.normpath(decoded or "/")
+    while norm.startswith("//"):
+        norm = norm[1:]
+    if not norm.startswith("/"):
+        norm = "/" + norm
+    return norm
 
 
 def normalize_path_list(values: Any) -> list[str]:
@@ -603,9 +679,10 @@ def _action_matches(rule_action: str, action: str) -> bool:
 
 
 def _path_matches_patterns(path: str, patterns: list[str]) -> bool:
-    norm = posixpath.normpath(path or "/")
-    if not norm.startswith("/"):
-        norm = "/" + norm
+    try:
+        norm = normalize_request_path(path or "/")
+    except ResourceValidationError:
+        return False
     for pat in patterns:
         if pat == "*" or pat == "/*":
             return True
@@ -627,6 +704,7 @@ def _rule_matches(
     repo: str,
     batch: str,
     host: str,
+    scheme: str = "",
     method: str,
     path: str,
     proposed_spend_eur: float,
@@ -667,7 +745,7 @@ def _rule_matches(
         if isinstance(envs, list) and envs and environment_class and environment_class not in envs:
             return False
         hosts = conditions.get("allowed_hosts")
-        if isinstance(hosts, list) and hosts and host and host not in hosts:
+        if isinstance(hosts, list) and hosts and host and not host_matches_allowlist(host, hosts, scheme=scheme or None):
             return False
         methods = conditions.get("allowed_methods")
         if isinstance(methods, list) and methods and method and method.upper() not in methods:
@@ -697,6 +775,7 @@ def evaluate_policy(
     repo: str = "",
     batch: str = "",
     host: str = "",
+    scheme: str = "",
     method: str = "",
     path: str = "",
     proposed_spend_eur: float = 0.0,
@@ -707,6 +786,17 @@ def evaluate_policy(
     env = environment_class or (str(resource.get("environment_class") or "") if resource else "")
     owner = owner_scope or (str(resource.get("owner_scope") or "") if resource else "")
     norm_host = normalize_host(host) if host else ""
+    norm_path = ""
+    if path:
+        try:
+            norm_path = normalize_request_path(path)
+        except ResourceValidationError as exc:
+            return PolicyDecision(
+                allowed=False,
+                effect="deny",
+                rule_id="invalid_path",
+                reason=str(exc),
+            )
     spend = float(proposed_spend_eur or 0.0)
 
     if resource is not None and resource.get("monthly_budget_eur") is not None:
@@ -734,8 +824,9 @@ def evaluate_policy(
             repo=repo,
             batch=batch,
             host=norm_host,
+            scheme=scheme,
             method=method,
-            path=path,
+            path=norm_path,
             proposed_spend_eur=spend,
         )
     ]

@@ -452,7 +452,7 @@ class PluginRegistry:
         action: str,
         params: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Dispatch an explicit user-initiated action to a registered plugin."""
+        """Dispatch an explicit user-initiated action to an enabled registered plugin."""
         with self._lock:
             rec = self._records.get(plugin_id)
             if rec is None:
@@ -461,6 +461,8 @@ class PluginRegistry:
         clean_action = str(action or "").strip()
         if not clean_action:
             raise ValueError("action is required")
+        if not self.is_enabled(plugin_id):
+            raise RuntimeError(f"plugin {plugin_id} is disabled")
         ctx = self._ctx(plugin_id)
         return plugin.handle_action(ctx, clean_action, dict(params or {}))
 
