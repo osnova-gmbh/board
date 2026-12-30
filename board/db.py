@@ -968,15 +968,52 @@ class SqliteBoardStore:
                 )
             con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
+    @staticmethod
+    def _is_startup_backfill_only(existing_body_json: str, new_body_json: str, code: str, uid: str) -> bool:
+        """True when new_body_json differs from existing_body_json solely by adding missing startup defaults."""
+        if existing_body_json == new_body_json:
+            return True
+        try:
+            prior = json.loads(existing_body_json)
+            current = json.loads(new_body_json)
+        except ValueError:
+            return False
+        if not isinstance(prior, dict) or not isinstance(current, dict):
+            return False
+        defaults: dict[str, Any] = {
+            "displayId": code,
+            "uuid": uid,
+            "mode": "default",
+            "allowed": [],
+            "runner": False,
+        }
+        backfilled = dict(prior)
+        for key, val in defaults.items():
+            if key not in backfilled and key in current and current[key] == val:
+                backfilled[key] = val
+        return canonical(backfilled) == new_body_json
+
     def _put_thread(self, con, code, item, ids, *, force=False):
         uid = ids[code]
         if item.get("uuid", uid) != uid or item.get("displayId", code) != code:
             raise ValueError("Thread identity mismatch")
         body = canonical(thread_ids.links(item, ids))
+        stamp = utc_stamp(item.get("updatedAt") or item.get("updated"))
+        if not force:
+            existing = con.execute("SELECT body_json FROM threads WHERE display_id=?", (code,)).fetchone()
+            if existing is not None:
+                if existing[0] == body:
+                    return
+                if self._is_startup_backfill_only(str(existing[0]), body, code, uid):
+                    con.execute(
+                        "UPDATE threads SET status=?, updated_at=?, body_json=? WHERE display_id=?",
+                        (item.get("status"), stamp, body, code),
+                    )
+                    return
         con.execute("INSERT INTO threads (id, display_id, rev, status, updated_at, body_json) VALUES (?, ?, 1, ?, ?, ?) "
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
-                    (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+                    (uid, code, item.get("status"), stamp, body, force))
 
     @staticmethod
     def _insert_lifecycle(con, source, uid, code, episode, kind, at, *, observed=None, message=None, run=None,
@@ -3051,10 +3088,17 @@ class SqliteBoardStore:
                 body["id"] = thread_id
                 body["status"] = status_val
                 body.setdefault("title", "")
+                if "where" in body and not isinstance(body["where"], str):
+                    body["where"] = ""
                 body["updatedAt"] = stamp
                 body["createdByFederation"] = principal_id
                 ids = self._ids(con)
-                ids.setdefault(thread_id, thread_ids.identity())
+                uid = ids.setdefault(thread_id, thread_ids.identity())
+                body["displayId"] = thread_id
+                body["uuid"] = uid
+                body.setdefault("mode", "default")
+                body.setdefault("allowed", [])
+                body.setdefault("runner", False)
                 self._put_thread(con, thread_id, body, ids)
                 new_rev = int(con.execute("SELECT rev FROM threads WHERE display_id=?", (thread_id,)).fetchone()[0])
                 summary = thread_rollup_summary(thread_id, body, board_id=board_id, rev=new_rev)

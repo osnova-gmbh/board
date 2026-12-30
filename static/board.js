@@ -533,7 +533,7 @@
   // how old this board's copy of it is; nothing here starts, answers or moves them
   const fleetTab=st=>st==="done"?"done":st==="working"||st==="running"?"working":st==="paused"?"paused":"need";
   const ageText=s=>s==null?"never mirrored":s<60?`mirror ${Math.round(s)} s old`:s<3600?`mirror ${Math.round(s/60)} min old`:`mirror ${Math.round(s/3600)} h old`;
-  function fleetRows(){ if(fleet.role!=="master") return "";
+  function fleetRows(){ if(fleet.role!=="master"&&fleet.role!=="hybrid") return "";
     return fleet.threads.filter(r=>filter==="all"||fleetTab(r.status)===filter).map(r=>{ const tab=fleetTab(r.status);
       return `<tr data-remote="${esc(r.board+"/"+r.thread)}" tabindex="0">
       <td><div class="row-id">${esc(r.thread)}</div></td>
@@ -543,7 +543,7 @@
       <td><span class="number">${r.updated_at?esc(since(Date.parse(r.updated_at))):""}</span></td></tr>`; }).join(""); }
   function fleetOptions(){ const box=$("nt-runs"); if(!box) return;
     box.querySelectorAll("option[data-node]").forEach(o=>o.remove());
-    if(fleet.role!=="master") return;
+    if(fleet.role!=="master"&&fleet.role!=="hybrid") return;
     fleet.nodes.forEach(n=>{ const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
       o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
   async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
