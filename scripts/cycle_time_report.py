@@ -4,7 +4,7 @@ Pass a snapshot directory containing board.db, usage.jsonl and decisions.jsonl
 (including rotated decision logs, when available). Optional inputs from the same
 directory: runs/<thread>-<run>/run.json fills a launch's requested tier when its
 usage row has none, and quality.jsonl feeds --reconcile. No inputs are modified:
-board.db (and its board.db-wal, if present) is read from a private temporary copy,
+board.db is read from a private temporary copy made with SQLite's backup API (WAL included, never torn),
 so a read-only snapshot works and no SQLite side files appear beside it. Take the
 snapshot with SQLite's backup command rather than copying a database in use.
 
@@ -18,10 +18,11 @@ report; a mismatch is printed to stderr and exits with status 3. Bad input exits
 """
 
 import argparse
+import contextlib
 import json
 import math
 import os
-import shutil
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -124,6 +125,32 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
+def snapshot_db(live_db: Path, copy_db: Path) -> None:
+    """Copy board.db through SQLite's backup API, so a database in use is never read torn (WAL included). A reader of
+    a WAL database may create its -wal and -shm: remove the ones this run made. A folder that cannot be written has no
+    writer; with no WAL to miss it is read immutable instead."""
+    if not live_db.is_file():
+        return
+    sides = [live_db.with_name("board.db-wal"), live_db.with_name("board.db-shm")]
+    made = [side for side in sides if not side.exists()]
+    try:
+        for flags in ("mode=ro", "immutable=1"):
+            if flags == "immutable=1" and sides[0].exists() and sides[0].stat().st_size:
+                break
+            try:
+                with (contextlib.closing(sqlite3.connect(f"file:{live_db.as_posix()}?{flags}", uri=True)) as live,
+                      contextlib.closing(sqlite3.connect(copy_db)) as copy):
+                    live.backup(copy)
+                return
+            except sqlite3.Error as exc:
+                error = exc
+                copy_db.unlink(missing_ok=True)
+        raise OSError("board.db unavailable") from error
+    finally:
+        for side in made:
+            side.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="directory containing the snapshot")
@@ -155,9 +182,7 @@ def main() -> None:
 
             private = Path(scratch) / "snapshot"
             private.mkdir()
-            for name in ("board.db", "board.db-wal"):
-                if (args.data / name).is_file():
-                    shutil.copyfile(args.data / name, private / name)
+            snapshot_db(args.data / "board.db", private / "board.db")
             if args.by_engine:
                 from board import engines
 

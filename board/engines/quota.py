@@ -152,6 +152,8 @@ def agy_samples(data: Any) -> list[dict[str, Any]]:
 
 def burn_rate(used: float, old: float, age: float, red: float) -> dict[str, float]:
     """Two readings of one window period `age` seconds apart: percent per hour, and while it fills the minutes to Red."""
+    if age <= 0:
+        return {}
     rate = (used - old) * 3600 / age
     out = {"pctPerHour": round(rate, 3)}
     if rate > 0:

@@ -987,6 +987,55 @@ class AgyCliHistoryCleanup(unittest.TestCase):
         for keep in survivors:
             self.assertTrue(keep.exists() or keep.is_symlink(), f"must preserve {keep}")
 
+    def test_agy_cli_nested_credentials_preserved_at_every_depth(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        brain_dir = agy_root / "brain"
+        cache_dir = agy_root / "cache"
+        brain_dir.mkdir(parents=True)
+        cache_dir.mkdir(parents=True)
+        cases = {
+            "refresh_token.json": brain_dir / "a1111111-1111-2222-3333-444444444444" / "sub" / "deep",
+            "id_ed25519": brain_dir / "b2222222-1111-2222-3333-444444444444" / "ssh",
+            "oauth_creds.json": cache_dir / "session-old" / "x" / "y" / "z",
+            "id_rsa": cache_dir / "session-rsa" / "keys",
+            "client.pem": cache_dir / "session-pem" / "tls",
+        }
+        keep: list[pathlib.Path] = []
+        tops: list[pathlib.Path] = []
+        for fname, folder in cases.items():
+            folder.mkdir(parents=True)
+            f = folder / fname
+            f.write_text("secret-material\n", encoding="utf-8")
+            keep.append(f)
+            top = folder
+            while top.parent not in (brain_dir, cache_dir):
+                top = top.parent
+            tops.append(top)
+            (top / "junk.bin").write_bytes(b"j" * 256)
+        for top in tops:
+            _age_tree(top, 60 * DAY)
+
+        pol = storage.storage_policy({"agy_cli_cleanup": True})
+        inv = storage.inventory(
+            repo_roots=[], scratch_dirs=[], cache_paths={}, include_global_caches=False,
+            agy_cli_dir=agy_root, categories=("agy_cli_history",),
+            pressure_override="critical", policy_override=pol,
+        )
+        for item in inv["categories"]["agy_cli_history"]["items"]:
+            if pathlib.Path(item["path"]) in tops:
+                self.assertFalse(item["eligible"], item)
+                self.assertEqual(item["reason"], "credential or auth file")
+        res = storage.prune(
+            dry_run=False, repo_roots=[], scratch_dirs=[], cache_paths={},
+            include_global_caches=False, agy_cli_dir=agy_root,
+            categories=("agy_cli_history",), pressure_override="critical", policy_override=pol,
+        )
+        self.assertEqual(res["removed"], [])
+        for f in keep:
+            self.assertTrue(f.exists(), f"must preserve {f}")
+        for top in tops:
+            self.assertTrue((top / "junk.bin").exists())
+
     def test_agy_cli_recheck_blocks_newly_active_thread_and_opt_out(self) -> None:
         agy_root = self.work / ".gemini" / "antigravity-cli"
         conv_dir = agy_root / "conversations"

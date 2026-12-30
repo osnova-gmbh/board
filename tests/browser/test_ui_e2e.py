@@ -99,7 +99,7 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
         (data / "settings.json").write_text(json.dumps({"ci_watch": False, "settle_routine": False, **(settings or {})}), encoding="utf-8")
     if reset or not (data / "policy.json").exists():
         (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
-    log = data / "stderr.log"
+    log = data / f"stderr-{port}-{time.monotonic_ns()}.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
             # Starting a process can take seconds on a busy or scanned machine; stop early only if the board dies.
@@ -122,6 +122,19 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
             else:
                 raise AssertionError(log.read_text())
             yield f"http://127.0.0.1:{port}", log
+        except BaseException as failure:
+            try:
+                with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as health_probe:
+                    health_probe.request("GET", "/api/health")
+                    health_reply = health_probe.getresponse()
+                    health_reply.read()
+                    health_status = str(health_reply.status)
+            except (OSError, HTTPException) as unavailable:
+                health_status = f"{type(unavailable).__name__}: {unavailable}"
+            err.flush()
+            failure.add_note(f"Isolated server at failure: exit={proc.poll()!r}; health={health_status}; "
+                             f"stderr={log.read_text(errors='replace')!r}")
+            raise
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -1036,6 +1049,8 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                                           record_video_dir=OUT / "projection-videos")
                 page = ctx.new_page()
                 page.goto("/", wait_until="domcontentloaded")
+                # Wait for the real event stream, not just parsed HTML, before the separate API client connects.
+                expect(page.locator("#live")).to_have_class(re.compile(r"\bon\b"))
                 response = page.request.get("/api/state")
                 assert response.status == 200
                 state = response.json()
@@ -1069,7 +1084,8 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 page.locator('[data-f="waiting"]').click()
                 expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
-                page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
+                capture(page, [], f"projection-{viewport_width}-restart-{restart}.png",
+                        "waiting" if viewport_width == 1440 else "waiting mobile")
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
         browser.close()

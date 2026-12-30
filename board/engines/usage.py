@@ -31,6 +31,7 @@ usage_usd = pricing.usage_usd
 _usd_by_model = pricing.usd_by_model
 price_source = pricing.price_source
 known_price = pricing.known_price
+_n = pricing.count
 
 
 def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None, *, claude_exe: str = "") -> dict[str, str]:
@@ -147,15 +148,15 @@ def codex_reported(sid: str, find: Callable[[str], str] | None = None) -> dict[s
 
 
 def _use_row(model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None) -> dict[str, Any]:
-    return {"model": model, "in": int(n_in), "cw": int(n_cw), "out": int(n_out), "cr": int(n_cr), "usd": usd}
+    return {"model": model, "in": _n(n_in), "cw": _n(n_cw), "out": _n(n_out), "cr": _n(n_cr), "usd": usd}
 
 
 def _reasoning(u: dict[str, Any]) -> int:
     """Reasoning/thought tokens a usage dict reports, under the names Codex and Antigravity use. They are part of the
     output count (reported apart, never added to it again)."""
     for k in ("reasoning_output_tokens", "reasoningOutputTokens", "reasoning_tokens", "thoughtTokens", "thinking_tokens"):
-        if isinstance(u.get(k), (int, float)):
-            return max(0, int(u[k]))
+        if isinstance(u.get(k), (int, float)) and not isinstance(u.get(k), bool):
+            return _n(u[k])
     return 0
 
 
@@ -211,6 +212,11 @@ class TokenCount:
 
     def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None, n_re: int = 0,
             *, single_call: bool = False) -> None:
+        n_in, n_cw, n_out, n_cr, n_re = _n(n_in), _n(n_cw), _n(n_out), _n(n_cr), _n(n_re)   # untrusted log numbers
+        if isinstance(usd, float) and not (usd == usd and 0 <= usd < float("inf")):
+            usd = None                                  # NaN, inf or negative dollars are no price
+        elif isinstance(usd, (int, float)) and usd < 0:
+            usd = None
         r = self.use.setdefault(model, _use_row(model, 0, 0, 0, 0, None))
         codex = self.engine() == CODEX
         if codex:
@@ -219,13 +225,13 @@ class TokenCount:
                                               (n_in, n_cw, n_out, n_cr), single_call=single_call)
             self.price_sources.setdefault(model, set()).add(source)
         elif usd is None:                              # a CLI that reports tokens but no dollars: the API-equivalent estimate
-            usd, _src = pricing.estimate_for(self.engine(), model, int(n_in), int(n_cw), int(n_out), int(n_cr))
+            usd, _src = pricing.estimate_for(self.engine(), model, n_in, n_cw, n_out, n_cr)
         if n_re:
-            r["re"] = r.get("re", 0) + int(n_re)
-        r["in"] += int(n_in)
-        r["cw"] += int(n_cw)
-        r["out"] += int(n_out)
-        r["cr"] += int(n_cr)
+            r["re"] = r.get("re", 0) + n_re
+        r["in"] += n_in
+        r["cw"] += n_cw
+        r["out"] += n_out
+        r["cr"] += n_cr
         if usd is not None:
             total = (r["usd"] or 0.0) + float(usd)
             r["usd"] = total if codex else round(total, 6)
@@ -243,10 +249,10 @@ class TokenCount:
                          v.get("outputTokens") or 0, v.get("cacheReadInputTokens") or 0, usage_usd(m, v))
 
     def _add_result_usage(self, u: dict[str, Any], model: str, *, claude_semantics: bool) -> bool:
-        raw_in = int(u.get("input_tokens") or 0)
-        cached = int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens") or 0)
-        cw = int(u.get("cache_creation_input_tokens") or u.get("cache_write_tokens") or 0)
-        out_tok = int(u.get("output_tokens") or 0) + int(u.get("thought_tokens") or u.get("thinking_tokens") or 0)
+        raw_in = _n(u.get("input_tokens"))
+        cached = _n(u.get("cache_read_input_tokens") or u.get("cache_read_tokens"))
+        cw = _n(u.get("cache_creation_input_tokens") or u.get("cache_write_tokens"))
+        out_tok = _n(u.get("output_tokens")) + _n(u.get("thought_tokens") or u.get("thinking_tokens"))
         if not any((raw_in, cached, cw, out_tok)):
             return False
         new_in = raw_in if (claude_semantics or cw > 0 or raw_in < cached) else max(0, raw_in - cached)
@@ -287,7 +293,7 @@ class TokenCount:
             n = 0
             for v in ev["modelUsage"].values():
                 if isinstance(v, dict):
-                    n += sum(int(v.get(k) or 0) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
+                    n += sum(_n(v.get(k)) for k in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
             self.claude = n
             self.last_cum = _usd_by_model(ev["modelUsage"])
             if isinstance(ev.get("model_usage_since_last_result"), dict):
@@ -333,15 +339,15 @@ class TokenCount:
             u = ev.get("usage") or turn.get("usage") or info.get("total_token_usage")
             if not isinstance(u, dict):
                 return
-            cached = int(u.get("cached_input_tokens") or u.get("cachedInputTokens") or 0)
-            new_in = max(0, int(u.get("input_tokens") or u.get("inputTokens") or 0) - cached)
-            out_tok = int(u.get("output_tokens") or u.get("outputTokens") or 0)
-            cw = int(u.get("cache_write_input_tokens") or u.get("cacheWriteInputTokens") or 0)
+            cached = _n(u.get("cached_input_tokens") or u.get("cachedInputTokens"))
+            new_in = max(0, _n(u.get("input_tokens") or u.get("inputTokens")) - cached)
+            out_tok = _n(u.get("output_tokens") or u.get("outputTokens"))
+            cw = _n(u.get("cache_write_input_tokens") or u.get("cacheWriteInputTokens"))
             if not any((new_in, cached, out_tok, cw)):
                 if self.engine() == CODEX and self.where == "cloud":
                     self.cloud_zero = True
                     return  # native Cloud uses an all-zero placeholder
-                if self.engine() != CODEX or self.use or not any(k in u for k in ("input_tokens", "inputTokens", "output_tokens", "outputTokens")):
+                if self.engine() != CODEX or self.use or not any(pricing.reported(u.get(k)) for k in ("input_tokens", "inputTokens", "output_tokens", "outputTokens")):
                     return  # an empty completion must not erase a preceding token_count
             self.session_id = str(ev.get("session") or self.session_id)
             if (self.resumed_codex or self.provider in (CODEX, ANTIGRAVITY)
@@ -421,15 +427,17 @@ class TokenCount:
                         elif u["priceSource"] == "list price":
                             u["priceModel"] = model
             return out
-        if self.engine() == CODEX and self.where == "cloud":
-            return {"usageStatus": "unreported", "usageReason": "cloud zero placeholder" if self.cloud_zero else "no token counters"}
+        if self.engine() == CODEX and (self.where == "cloud" or (self.claude is None and self.use_ok)):
+            # an identified Codex run with no usable counters says so, cloud or local
+            return {"usageStatus": "unreported",
+                    "usageReason": "cloud zero placeholder" if self.cloud_zero and self.where == "cloud" else "no token counters"}
         if self.claude is not None:
             return {"tokens": self.claude, "cum": True, **self.spend()}
         return {"tokens": self.turns, "cum": bool(self.codex_cum)} if self.turns else {}
 
 
 def _primary(use: dict[str, Any]) -> int:
-    return sum(int(u.get("in") or 0) + int(u.get("cw") or 0) + int(u.get("out") or 0)
+    return sum(_n(u.get("in")) + _n(u.get("cw")) + _n(u.get("out"))
                for u in use.values() if isinstance(u, dict))
 
 
@@ -444,14 +452,14 @@ def _difference(raw_use: dict[str, Any], prev_use: dict[str, Any], engine: str =
         if not pu and len(raw_use) == len(prev_use) == 1:
             pu = next(iter(prev_use.values()))
         row: dict[str, Any] = {
-            "in": max(0, int(u.get("in") or 0) - int(pu.get("in") or 0)),
-            "cw": max(0, int(u.get("cw") or 0) - int(pu.get("cw") or 0)),
-            "out": max(0, int(u.get("out") or 0) - int(pu.get("out") or 0)),
-            "cr": max(0, int(u.get("cr") or 0) - int(pu.get("cr") or 0)),
+            "in": max(0, _n(u.get("in")) - _n(pu.get("in"))),
+            "cw": max(0, _n(u.get("cw")) - _n(pu.get("cw"))),
+            "out": max(0, _n(u.get("out")) - _n(pu.get("out"))),
+            "cr": max(0, _n(u.get("cr")) - _n(pu.get("cr"))),
             "usd": None,
         }
         if u.get("re") or pu.get("re"):
-            row["re"] = max(0, int(u.get("re") or 0) - int(pu.get("re") or 0))
+            row["re"] = max(0, _n(u.get("re")) - _n(pu.get("re")))
         if pu and isinstance(u.get("usd"), (int, float)) and (not isinstance(pu.get("usd"), (int, float)) or m not in prev_use):
             if engine != CODEX:
                 row["usd"] = pricing.estimate_for(engine, m, row["in"], row["cw"], row["out"], row["cr"])[0]
@@ -597,7 +605,7 @@ def inspect_codex_log(path: pathlib.Path) -> tuple[bool, bool, bool, str]:
                     has_tc = True
                 elif t == "board.usage" and not ev.get("kind"):
                     has_bu = True
-                    prim = int(ev.get("in") or 0) + int(ev.get("cw") or 0) + int(ev.get("out") or 0)
+                    prim = _n(ev.get("in")) + _n(ev.get("cw")) + _n(ev.get("out"))
                     if prev_primary > 0 and prim < prev_primary * 0.2:
                         saw_drop = True
                     if saw_drop and prim >= 50_000_000:

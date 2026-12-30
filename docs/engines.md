@@ -256,9 +256,10 @@ making the test run and the board's cleanup remove read-only files.
 Phase A is finished: every step above is merged. Phase B copies the package into its own public repository. It changes
 no behaviour; it removes what must not leave this repository. Do the list in order and stop at the first failure.
 
-1. **Take only what stands alone.** The modules that load no board code at import: `base`, `caps`, `cloud`,
+1. **Take only what stands alone.** The modules that load no board code at import: `base`, `caps`,
    `cloudreceipts`, `codex_paths`, `events`, `gate`, `git`, `handover`, `host`, `limits`, `oneshot`, `pricing`, `quota`,
-   `text`, `usage`, `wording` (the list in `tests/test_engines_standalone_imports.py`). The drivers (`claude.py`,
+   `text`, `usage`, `wording` (the list in `tests/test_engines_standalone_imports.py`). `cloud.py` is not on it: it is the
+   board's cloud adapter and waits for `0.2.0`. The drivers (`claude.py`,
    `codex.py`, `pi.py`, `antigravity.py`, `antigravity_cloud.py`, `codex_cloud.py`, `fixture_agent.py`) still call
    `board.config` and `board.agents`; they stay here until that coupling is cut, or go with a thin adapter.
 2. **Cut the lazy board imports.** `base.BoardHost` and a few functions reach `board.config` inside a call. In the new

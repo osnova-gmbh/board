@@ -28,7 +28,8 @@ DAY = 86400
 GB = memjobs.GB
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull,
-           "GIT_CONFIG_SYSTEM": os.devnull}
+           "GIT_CONFIG_SYSTEM": os.devnull,
+           "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0"}  # no background gc
 CAN_LINK = hasattr(os, "symlink")
 LINKS_AGE = os.utime in os.supports_follow_symlinks
 
@@ -53,12 +54,26 @@ def age(path, days):
 
 
 def age_tree(path, days):
+    """Ages `path` and everything under it. A child that vanishes mid-walk (a transient git lock or temp file) is
+    skipped; `path` itself must exist, so a wrong root still fails loudly."""
     t = time.time() - days * DAY
-    for p in [path, *pathlib.Path(path).rglob("*")]:
-        if LINKS_AGE:
-            os.utime(p, (t, t), follow_symlinks=False)
-        elif not pathlib.Path(p).is_symlink():
-            os.utime(p, (t, t))
+    root = pathlib.Path(path)
+    os.lstat(root)                       # raises FileNotFoundError when the root itself is missing
+    children = []
+    try:
+        for p in root.rglob("*"):
+            children.append(p)
+    except FileNotFoundError:
+        pass                             # the tree changed under the walk: age what was listed
+    for p in [root, *children]:
+        try:
+            if LINKS_AGE:
+                os.utime(p, (t, t), follow_symlinks=False)
+            elif not pathlib.Path(p).is_symlink():
+                os.utime(p, (t, t))
+        except FileNotFoundError:
+            if p == root:
+                raise
 
 
 def snapshot(*roots):

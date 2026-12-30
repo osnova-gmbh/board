@@ -226,19 +226,28 @@ class PlanSession(unittest.TestCase):
         out = self.run_py("""
             from board import config, engines
             from board.engines.base import RunContext, SessionSpec, board_host, plan_session
+            from board.engines.base import BoardHost
             from board.engines.host import LocalHost
             t = {"id": "T9", "cwd": work}
             plan = engines.get(engines.CLAUDE).plan_run(RunContext("T9", t, {"id": "m", "text": "hi"}, "r9", "hi"))
-            plan2, _ = plan_session(engines.get(engines.PI), SessionSpec("x", work, read_only=False), LocalHost(),
+            plan2, _ = plan_session(engines.get(engines.PI), SessionSpec("x", work, read_only=False), BoardHost(),
                                     tid="T10", run_id="r10")
+            try:
+                plan_session(engines.get(engines.PI), SessionSpec("x", work, read_only=False), LocalHost(),
+                             tid="T13", run_id="r13")
+                local_host = "planned"
+            except TypeError as exc:
+                local_host = str(exc)
             ctx = RunContext("T11", {}, {}, "r11", "", host=board_host())
             print(json.dumps({"args": plan.args, "args2": plan2.args, "dir": str(ctx.run_dir()),
                               "data": str(config.DATA), "runners": str(config.RUNNERS),
-                              "refused": ctx.refused("x.cmd")}))
+                              "refused": ctx.refused("x.cmd"), "local": local_host}))
         """)
         data, runners = pathlib.Path(out["data"]), pathlib.Path(out["runners"])
         self.assertEqual(out["args"][1:], ["-I", str(runners / "steer_runner.py"), str(data / "runs" / "T9-r9" / "run.json")])
-        # a host that keeps no run folders of its own (LocalHost) plans into the board's, as before
+        # a host that keeps no run folders of its own (LocalHost) is refused, never planned into the board's silently
+        self.assertIn("not a RunHost", out["local"])
+        # the board's own host plans into the board's run folders
         self.assertEqual(out["args2"][1:], ["-I", str(runners / "steer_runner.py"), str(data / "runs" / "T10-r10" / "run.json")])
         self.assertEqual(out["dir"], str(data / "runs" / "T11-r11"))
         self.assertTrue(out["refused"])                            # the board refuses .cmd programs

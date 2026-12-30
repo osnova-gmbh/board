@@ -249,11 +249,32 @@ def unknown_until(now: float | None = None) -> str:
 session_lost = recognise.session_lost
 
 
+def _moves(t: Thread) -> list[dict[str, Any]]:
+    """The thread's failover records that are records: a hand-edited or half-written store may hold a non-list, or
+    entries that are not objects, and one of them must not stop the scans that read every thread."""
+    moves = t.get("failovers")
+    return [f for f in moves if isinstance(f, dict)] if isinstance(moves, list) else []
+
+
+def _moved(t: Thread) -> dict[str, Any]:
+    """The thread's movedFrom record ({} when it is missing or not an object)."""
+    moved = t.get("movedFrom")
+    return moved if isinstance(moved, dict) else {}
+
+
+def _record_move(t: Thread, move: dict[str, Any]) -> None:
+    """Appends a failover record; a failovers field that is not a list (a corrupt store) is replaced by one holding the
+    records that are still readable."""
+    if not isinstance(t.get("failovers"), list):
+        t["failovers"] = _moves(t)
+    t["failovers"].append(move)
+
+
 def reset_chain(t: Thread) -> None:
     """An explicit move starts a new pass for this thread. Keep branch history and shared account marks."""
     from . import retries
     now = store.now()
-    for move in t.get("failovers") or []:
+    for move in _moves(t):
         if not move.get("clearedAt"):
             move["clearedAt"] = now
     for field in ("movedFrom", "chainExhausted", "outageResumes", "failStreak", "handoverNote"):
@@ -265,7 +286,7 @@ def reset_chain(t: Thread) -> None:
 def chain_spent(t: Thread, kind: str) -> bool:
     """The thread already went once along the user's order for its kind within CHAIN_HOURS: no engine is left to try."""
     cut = _stamp(time.time() - CHAIN_HOURS * 3600)
-    recent = [f for f in t.get("failovers") or [] if not f.get("clearedAt") and str(f.get("at") or "") >= cut]
+    recent = [f for f in _moves(t) if not f.get("clearedAt") and str(f.get("at") or "") >= cut]
     return len(recent) >= max(1, len(order(kind)) - 1)
 
 
@@ -390,7 +411,7 @@ def clear(engine: str, *, started_gen: int | None = None, started_at: str | None
     now = store.now()
     changed = marked
     for t in store.state.get("threads", {}).values():
-        for f in t.get("failovers") or []:
+        for f in _moves(t):
             if f.get("clearedAt") or str(f.get("until") or "") <= now or account(str(f.get("from") or "")) != key:
                 continue
             if not marked and not confirmed:
@@ -499,7 +520,7 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`.
     Work and reviews skip a supervisor engine kept for supervision (quota.reserved), unless it is the last one left
     and continuity.supervisor_allow_work_fallback lets build work onto it."""
-    out = plan.out_accounts(t.get("failovers") or [], store.now(), account)
+    out = plan.out_accounts(_moves(t), store.now(), account)
     ro = agents.read_only(t)
 
     def usable(e: str) -> bool:
@@ -545,7 +566,7 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     When it is in: ''. Under the lock: callers pass pre-probed `available_cloud` for cloud threads. A supervisor engine
     kept for supervision is skipped for work and reviews as in next_engine."""
     now = now or store.now()
-    gone = plan.gone_until(t.get("failovers") or [], now, account)
+    gone = plan.gone_until(_moves(t), now, account)
     ro = agents.read_only(t)
 
     def usable(e: str) -> bool:
@@ -781,12 +802,9 @@ def _cloud_branch(tid: str, t: Thread) -> str:
         if isinstance(items, list):
             for item in reversed(items):
                 candidates.append(_pr_branch(item))
-    moved = t.get("movedFrom")
-    if isinstance(moved, dict):
-        candidates.append(_valid_branch(moved.get("branch")))
-    for f in reversed(t.get("failovers") or []):
-        if isinstance(f, dict):
-            candidates.append(_valid_branch(f.get("branch")))
+    candidates.append(_valid_branch(_moved(t).get("branch")))
+    for f in reversed(_moves(t)):
+        candidates.append(_valid_branch(f.get("branch")))
     picked = next((b for b in candidates if b), "")
     if picked:
         return picked
@@ -910,7 +928,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id"),
              **({"cloud": True} if to_cloud else {}),
              **({"wip": wip} if wip else {}), **({"branch": branch} if branch else {})}
-    t.setdefault("failovers", []).append(moved)
+    _record_move(t, moved)
     t["movedFrom"] = moved
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
@@ -989,8 +1007,8 @@ def return_due(now: str | None = None) -> list[str]:
     back: list[str] = []
     with store.lock:
         for tid, t in store.state["threads"].items():
-            m = t.get("movedFrom") or {}
-            if not m.get("from") or m.get("from") == "cloud" or m.get("cloud") or t.get("cloud") or t.get("engine") != m.get("to"):
+            m = _moved(t)
+            if not m.get("from") or not m.get("to") or m.get("from") == "cloud" or m.get("cloud") or t.get("cloud") or t.get("engine") != m.get("to"):
                 continue
             if tid != "ORCH" and settings().get("return") != "return":
                 continue
@@ -1011,8 +1029,7 @@ def return_due(now: str | None = None) -> list[str]:
             t["handoverNote"] = (f"(board: while {src} was out, {m['to']} worked on this thread. Its last answer: "
                                  + (" ".join((last.get("answer") or "").split())[-1500:] if last else "none") +
                                  " Check the files before you go on.)")
-            t.setdefault("failovers", []).append({"from": m["to"], "to": src, "why": "back after the reset",
-                                                  "kind": "return", "at": now})
+            _record_move(t, {"from": m["to"], "to": src, "why": "back after the reset", "kind": "return", "at": now})
             t.pop("movedFrom", None)
             t["now"] = f"back on {src} after its reset"
             store.log_decision({"thread": tid, "decision": "failback", "from": m["to"], "to": src, "source": "rule",
@@ -1114,7 +1131,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     moved = {"from": old, "to": new, "why": why, "kind": "rehome", "when": str(acc.get("when") or ""),
              "until": reset, "at": now, "msg": msg.get("id"), "note": note, **({"back": back} if back else {}),
              **({"cloud": True} if from_cloud else {}), **({"branch": branch} if branch else {})}
-    t.setdefault("failovers", []).append(moved)
+    _record_move(t, moved)
     t["movedFrom"] = moved
     store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
@@ -1193,14 +1210,15 @@ def rehome_due(now: str | None = None) -> list[str]:
 
 def row_note(t: Thread) -> str:
     """What the thread's row shows after a move: 'moved from claude to codex: usage limit'."""
-    return plan.row_note(t.get("movedFrom") or {})
+    m = _moved(t)
+    return plan.row_note({**m, "to": m.get("to") or "", "why": m.get("why") or ""})
 
 
 def count(state: dict[str, Any]) -> dict[str, int]:
     """Failovers per 'from>to', for the stats."""
     out: dict[str, int] = {}
     for t in (state.get("threads") or {}).values():
-        for f in t.get("failovers") or []:
+        for f in _moves(t) if isinstance(t, dict) else []:
             if f.get("kind") == "return":
                 continue
             k = f"{f.get('from')}>{f.get('to')}"

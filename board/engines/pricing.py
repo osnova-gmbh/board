@@ -30,6 +30,40 @@ CLAUDE_PRICES: dict[str, dict[str, float]] = {
 }
 
 
+def count(v: Any) -> int:
+    """A token counter read from untrusted JSON: a non-negative int. Booleans, NaN/inf, negatives, text that is not a
+    whole number and every other type are 0, never a crash and never a negative delta."""
+    if isinstance(v, bool):
+        return 0
+    if isinstance(v, int):
+        return max(0, v)
+    if isinstance(v, float):
+        return max(0, int(v)) if v == v and abs(v) != float("inf") else 0
+    if isinstance(v, str):
+        try:
+            return max(0, int(v.strip()))
+        except ValueError:
+            return 0
+    return 0
+
+
+def reported(v: Any) -> bool:
+    """Whether a counter is a real number a log reported (0 included): exactly what count() reads as itself, so never
+    null, a bool, NaN/inf, a negative or text that is not a whole number."""
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return v >= 0
+    if isinstance(v, float):
+        return v == v and 0 <= v < float("inf")
+    if isinstance(v, str):
+        try:
+            return int(v.strip()) >= 0
+        except ValueError:
+            return False
+    return False
+
+
 def estimate(model: str, n_in: int, n_cw: int, n_out: int, n_cr: int) -> float | None:
     """API-equivalent USD for fresh input, cache writes (priced as input), output and cache reads; None for an unpriced model.
     Reasoning/thought tokens are part of the output count and are not added again."""
@@ -37,19 +71,22 @@ def estimate(model: str, n_in: int, n_cw: int, n_out: int, n_cr: int) -> float |
     p = next((v for k, v in PRICES if k in m), None)
     if not p:
         return None
+    n_in, n_cw, n_out, n_cr = count(n_in), count(n_cw), count(n_out), count(n_cr)
     return round((n_in * p["in"] + n_cw * p["in"] + n_out * p["out"] + n_cr * p["cr"]) / 1e6, 6)
 
 
 def usage_usd(model: str, u: dict[str, Any]) -> float | None:
     """What one model's usage cost at API list prices: its own costUSD, else from its tokens and CLAUDE_PRICES."""
-    if isinstance(u.get("costUSD"), (int, float)):
-        return float(u["costUSD"])
+    cost = u.get("costUSD")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost == cost and 0 <= cost < float("inf"):
+        return float(cost)
     p = next((v for k, v in CLAUDE_PRICES.items() if k in str(model).lower()), None)
     if not p:
         return None
-    tok = lambda k: float(u.get(k) or 0)
-    w1h = tok("cacheCreationEphemeral1hInputTokens")
-    w5m = tok("cacheCreationInputTokens") - w1h
+    tok = lambda k: float(count(u.get(k)))
+    cw = tok("cacheCreationInputTokens")
+    w1h = min(tok("cacheCreationEphemeral1hInputTokens"), cw)   # the 1-hour share can never exceed all cache writes
+    w5m = cw - w1h
     return (tok("inputTokens") * p["in"] + tok("outputTokens") * p["out"] + tok("cacheReadInputTokens") * p["cache_read"]
             + w5m * p["in"] * 1.25 + w1h * p["in"] * 2) / 1e6
 
@@ -87,7 +124,8 @@ TIERS = {"normal", "priority", "ultrafast"}
 
 def codex_price(model: str, tier: str, at: float, counts: tuple[int, int, int, int], *, single_call: bool) -> tuple[float | None, str]:
     """API-equivalent comparison at the requested tier and observed per-call context."""
-    n_in, n_cw, n_out, n_cr = counts
+    n_in, n_cw, n_out, n_cr = (count(n) for n in counts)
+    counts = (n_in, n_cw, n_out, n_cr)
     if model in CODEX_GPT5 and tier == "normal":
         return estimate(model, *counts), "list price"
     if not model or (model == "gpt-5.5-codex" and tier in ("", "normal")):

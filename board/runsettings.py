@@ -490,7 +490,7 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
             if warn_item and crit_item:
                 w_val, _ = current(raw, warn_item)
                 c_val, _ = current(raw, crit_item)
-                if float(c_val) > float(w_val):
+                if float(w_val) > 0 and float(c_val) > float(w_val):
                     return "Low-disk critical threshold (GB) must be less than or equal to warning threshold"
         if s["key"] in ("storage.warn_pct_max_free_gb", "storage.critical_pct_max_free_gb"):
             warn_item = by_key("storage.warn_pct_max_free_gb")
