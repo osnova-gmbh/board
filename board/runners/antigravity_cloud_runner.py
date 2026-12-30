@@ -18,7 +18,6 @@ import uuid
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))  # started with -I: the board's folder, above board/runners/
-from board import agy_vm_limit
 from board.engines.base import json_line, kill_child_tree
 
 REMOTE = re.compile(r"Created conversation ([0-9a-f-]{36}) \(backend=BACKEND_TYPE_REMOTE_AICODE\)")
@@ -130,8 +129,8 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
                     "on this host to finish first-run setup (writes ~/.gemini/antigravity-cli/cache/onboarding.json), "
                     "then retry."
                 )
-            if agy_vm_limit.is_vm_limit_error(plain):
-                line = next((ln for ln in plain.splitlines() if agy_vm_limit.is_vm_limit_error(ln)), plain[-600:])
+            if vm_limit_text(plain):
+                line = next((ln for ln in plain.splitlines() if vm_limit_text(ln)), plain[-600:])
                 raise RuntimeError("Antigravity cloud VM daily limit: " + " ".join(line.split())[:600])
             if "resource_exhausted:" in buffer:
                 raise RuntimeError("Antigravity Remote Agents reached its running-environment limit; stop an unused cloud environment and retry.")
@@ -395,10 +394,17 @@ def run(cfg: dict[str, Any]) -> int:
         raise replaced from error
 
 
+def vm_limit_text(text: str) -> bool:
+    """board/agy_vm_limit.py's VM-limit signature, loaded when first needed: the runner imports no board module at start."""
+    from board import agy_vm_limit
+    return agy_vm_limit.is_vm_limit_error(text)
+
+
 def vm_launched(cfg: dict[str, Any]) -> None:
     """A verified remote session is a cloud VM launched today (board/agy_vm_limit.py counts it per Pacific day)."""
     if not cfg.get("vm_usage_file"):
         return
+    from board import agy_vm_limit
     try:
         agy_vm_limit.record_launch(path=cfg["vm_usage_file"])
     except (OSError, TimeoutError):
@@ -409,8 +415,9 @@ def vm_limit(cfg: dict[str, Any], error: RuntimeError) -> RuntimeError:
     """An error that is the daily cloud VM limit is recorded with the launch count it was hit at, and says when the
     allowance resets; any other error is returned unchanged."""
     text = str(error)
-    if not cfg.get("vm_usage_file") or not agy_vm_limit.is_vm_limit_error(text):
+    if not cfg.get("vm_usage_file") or not vm_limit_text(text):
         return error
+    from board import agy_vm_limit
     try:
         state = agy_vm_limit.record_limit_hit(text, path=cfg["vm_usage_file"])
     except (OSError, TimeoutError):
