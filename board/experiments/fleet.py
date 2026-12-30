@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 if sys.platform == "win32":
@@ -55,7 +55,12 @@ _SCRUB_ENV_PREFIXES = (
     "ANTHROPIC_SESSION",
     "CODEX_",
     "AGY_",
+    # Every inherited BOARD_* variable (BOARD_PI_GATE, BOARD_RUN_THREAD, BOARD_FIXTURE_AGENT_CMD, ...): a fleet board
+    # gets only the BOARD_* values _build_env sets explicitly below, plus the safe allowlist.
+    "BOARD_",
 )
+# Inherited BOARD_* variables a fleet board may keep: they only tune the test harness, never authority or engines.
+_KEEP_BOARD_ENV = frozenset({"BOARD_TEST_WORKERS"})
 _SCRUB_ENV_EXACT = frozenset(
     {
         "BOARD_SESSION",
@@ -258,8 +263,12 @@ def _arm_settings(
         merged["agents"] = _FIXTURE_ENGINE
         merged["default_where"] = "local"
         merged["continuity"] = {"enabled": False}
-        fx = merged.setdefault("fixture_agent", {})
+        if not isinstance(merged.get("fixture_agent"), dict):
+            merged["fixture_agent"] = {}
+        fx = merged["fixture_agent"]
         if isinstance(fx, dict):
+            fx.pop("cmd", None)
+            fx.pop("command", None)
             fx["enabled"] = True
             fx.setdefault("decider_mode", "stub")
             fx.setdefault("decision", "auto")
@@ -287,6 +296,9 @@ def _build_env(
     env: dict[str, str] = {}
     for key, val in raw_env.items():
         upper = key.upper()
+        if upper in _KEEP_BOARD_ENV:
+            env[key] = val
+            continue
         if upper in _SCRUB_ENV_EXACT or upper.startswith(_SCRUB_ENV_PREFIXES):
             continue
         env[key] = val
@@ -496,7 +508,7 @@ def _rollback(fleet_home: pathlib.Path, names: list[str], reservation: str) -> N
         to_stop = [reg["boards"][name] for name in names
                    if name in reg["boards"] and reg["boards"][name].get("reservation") == reservation]
     for entry in to_stop:
-        _stop_entry(entry)
+        _stop_entry(entry, fleet_home)
         wt, root = entry.get("worktree") or "", entry.get("repo_root") or ""
         if wt and root:
             _remove_worktree(pathlib.Path(root), pathlib.Path(wt), fleet_home)
@@ -617,7 +629,7 @@ def _launch_all(
                 save_registry(fleet_home, reg)
         if not owned:
             # The slot was cancelled or taken over by another launch while this board started: stop it, publish nothing.
-            _stop_entry(entry)
+            _stop_entry(entry, fleet_home)
             raise ExpFleetError(f"fleet slot {name!r} is no longer reserved by this launch (cancelled or replaced)")
         launched.append(entry)
         if wait_ready:
@@ -736,24 +748,61 @@ def _relay_auth_header(
     return f"v1.{via}.{stamp}.{nonce}.{sig}"
 
 
+def _fixture_weakening(src: dict[str, Any]) -> str:
+    """Why a payload (a brief or a settings change) would take a fixture-only board off the fixture agent, or ''."""
+    eng = str(src.get("engine") or "").strip().lower()
+    if eng and eng != _FIXTURE_ENGINE:
+        return f"non-fixture engine {eng!r}"
+    if src.get("cloud"):
+        return "cloud execution"
+    if "agents" in src and str(src.get("agents") or "").strip().lower() != _FIXTURE_ENGINE:
+        return f"agents {src.get('agents')!r}"
+    if "default_where" in src and str(src.get("default_where") or "").strip().lower() != "local":
+        return f"default_where {src.get('default_where')!r}"
+    cont = src.get("continuity")
+    if "continuity" in src and not (isinstance(cont, dict) and cont.get("enabled") is False) and cont is not False:
+        return "continuity (engine failover) enabled"
+    if "fixture_agent" in src:
+        fx = src.get("fixture_agent")
+        if not isinstance(fx, dict) or fx.get("enabled") is False:
+            return "a fixture_agent change that disables it"
+        if any(str(fx.get(k) or "").strip() for k in ("cmd", "command")):
+            return "a fixture_agent command override"
+    return ""
+
+
 def _check_fixture_payload(board_entry: dict[str, Any], payload: dict[str, Any]) -> None:
-    """Enforce fixture-only execution when targeting a fixture-mode fleet board."""
+    """Enforce fixture-only execution when targeting a fixture-mode fleet board: briefs and settings changes alike
+    (a POST /api/settings body is the settings themselves, so the same keys are checked at the top level)."""
     if not board_entry.get("use_fixture"):
         return
     sources: list[dict[str, Any]] = [payload]
-    nested = payload.get("brief")
-    if isinstance(nested, dict):
-        sources.append(nested)
+    for key in ("brief", "settings"):
+        nested = payload.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
     for src in sources:
-        eng = str(src.get("engine") or "").strip().lower()
-        if eng and eng != _FIXTURE_ENGINE:
-            raise ExpFleetError(
-                f"fixture-only board {board_entry.get('name')!r} refuses non-fixture engine {eng!r}"
-            )
-        if src.get("cloud"):
-            raise ExpFleetError(
-                f"fixture-only board {board_entry.get('name')!r} refuses cloud execution"
-            )
+        why = _fixture_weakening(src)
+        if why:
+            raise ExpFleetError(f"fixture-only board {board_entry.get('name')!r} refuses {why}")
+
+
+def _entry_data_dir(entry: dict[str, Any], fleet_home: pathlib.Path | None = None) -> pathlib.Path | None:
+    """The entry's data folder when it is a fleet-made one, else None (never read a relay key or board.db elsewhere):
+    not a production board-data folder, and inside the fleet home when that is known."""
+    raw = str(entry.get("data_dir") or "").strip()
+    if not raw:
+        return None
+    path = pathlib.Path(raw)
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    if any(part in _PRODUCTION_DATA_NAMES for part in resolved.parts):
+        return None
+    if fleet_home is not None and not _contained(resolved, fleet_home):
+        return None
+    return path
 
 
 def _launched_board_port(board_entry: dict[str, Any]) -> int:
@@ -772,6 +821,8 @@ def _launched_board_port(board_entry: dict[str, Any]) -> int:
         raise ExpFleetError(f"fleet board {name!r} has a malformed registry entry") from None
     if not 0 < port < 65536 or pid <= 0:
         raise ExpFleetError(f"fleet board {name!r} has no launched process and port")
+    if port in PRODUCTION_PORTS:
+        raise ExpFleetError(f"fleet board {name!r} names production port {port}: refusing to send")
     if not _pid_alive(pid):
         raise ExpFleetError(f"fleet board {name!r} is not running (stale entry, pid {pid})")
     if not _same_process(board_entry):
@@ -792,10 +843,14 @@ def _post_json(
         conn.close()
 
 
-def send_http(board_entry: dict[str, Any], path: str, payload: dict[str, Any], *, timeout_s: float = 15.0) -> dict[str, Any]:
+def send_http(
+    board_entry: dict[str, Any], path: str, payload: dict[str, Any], *, timeout_s: float = 15.0,
+    fleet_home: pathlib.Path | None = None,
+) -> dict[str, Any]:
     """Send an authenticated JSON POST to a fleet board's loopback HTTP API."""
     _check_fixture_payload(board_entry, payload)
     port = _launched_board_port(board_entry)
+    board_entry = {**board_entry, "data_dir": str(_entry_data_dir(board_entry, fleet_home) or "")}
     origin = f"http://127.0.0.1:{port}"
     body_bytes = json.dumps(payload).encode("utf-8")
     headers: dict[str, str] = {"Content-Type": "application/json", "Origin": origin}
@@ -861,7 +916,7 @@ def down(fleet_home: pathlib.Path, exp_id: str = "", *, remove_worktrees: bool =
         }
     stopped: list[str] = []
     for name, entry in targets.items():
-        _stop_entry(entry)
+        _stop_entry(entry, fleet_home)
         wt = entry.get("worktree") or ""
         root = entry.get("repo_root") or ""
         if remove_worktrees and wt and root:
@@ -883,12 +938,12 @@ def down(fleet_home: pathlib.Path, exp_id: str = "", *, remove_worktrees: bool =
     return stopped
 
 
-def _db_live_pids(entry: dict[str, Any]) -> list[int]:
+def _db_live_pids(entry: dict[str, Any], fleet_home: pathlib.Path | None = None) -> list[int]:
     """Read live runner/watcher PIDs persisted in an arm's board.db (threads and active runs)."""
-    data_dir = str(entry.get("data_dir") or "").strip()
-    if not data_dir:
+    data_dir = _entry_data_dir(entry, fleet_home)
+    if data_dir is None:
         return []
-    db_path = pathlib.Path(data_dir) / "board.db"
+    db_path = data_dir / "board.db"
     if not db_path.is_file():
         return []
     found: list[int] = []
@@ -972,7 +1027,20 @@ def _collect_descendants(roots: Iterable[int], table: dict[int, tuple[int, int]]
     return queue
 
 
-def _stop_entry(entry: dict[str, Any]) -> None:
+def _signalable_group(
+    pgid: int, pid_set: set[int], *, still_same: Callable[[int], bool], server_pgid: int, my_pgid: int
+) -> bool:
+    """May this process group be signalled? Only a group led by one of our verified, still-same targets, or the
+    launched server's own group once that server has exited (its children may remain in it). Never this process's
+    group, never a group whose live leader is unverified or foreign, never another group whose leader is gone."""
+    if pgid <= 1 or pgid == my_pgid:
+        return False
+    if pgid in pid_set and still_same(pgid):
+        return True
+    return pgid == server_pgid and pgid > 0 and not _pid_alive(pgid)
+
+
+def _stop_entry(entry: dict[str, Any], fleet_home: pathlib.Path | None = None) -> None:
     """Stop one launched board, its descendant tree/process groups, and any live PIDs in its board.db."""
     pid = int(entry.get("pid") or 0)
     server_alive = _pid_alive(pid)
@@ -982,7 +1050,7 @@ def _stop_entry(entry: dict[str, Any]) -> None:
     # 1. Ask the live server to stop all active runs before terminating it.
     if server_alive and entry.get("port"):
         try:
-            resp = send_http(entry, "/api/stop-all", {"force": True}, timeout_s=5.0)
+            resp = send_http(entry, "/api/stop-all", {"force": True}, timeout_s=5.0, fleet_home=fleet_home)
             if resp.get("stopped"):
                 time.sleep(0.2)
         except (ExpFleetError, OSError, http.client.HTTPException, ValueError):
@@ -992,7 +1060,7 @@ def _stop_entry(entry: dict[str, Any]) -> None:
     roots: list[int] = []
     if _pid_alive(pid) and _same_process(entry):
         roots.append(pid)
-    for db_pid in _db_live_pids(entry):
+    for db_pid in _db_live_pids(entry, fleet_home):
         if db_pid not in roots:
             roots.append(db_pid)
     if not roots:
@@ -1008,6 +1076,12 @@ def _stop_entry(entry: dict[str, Any]) -> None:
     all_pids = _collect_descendants(roots, table)
     identities: dict[int, str] = {p: _pid_identity(p) for p in all_pids}
     my_pgid = os.getpgrp()
+    # The launched server.py (verified above) leads its own process group: that group may still be signalled after the
+    # server itself exited, to reach children it left in it. Any other group only while its verified leader lives.
+    server_pgid = pid if pid in roots else 0
+
+    def _group_ok(pgid: int, pid_set: set[int]) -> bool:
+        return _signalable_group(pgid, pid_set, still_same=_still_same, server_pgid=server_pgid, my_pgid=my_pgid)
 
     def _safe_pgids(pids: list[int], proc_table: dict[int, tuple[int, int]]) -> set[int]:
         pid_set = set(pids)
@@ -1019,10 +1093,7 @@ def _stop_entry(entry: dict[str, Any]) -> None:
                     pgid = os.getpgid(p)
                 except OSError:
                     continue
-            if pgid <= 1 or pgid == my_pgid:
-                continue
-            # Signal a group only when its leader is one of our targets or already gone (never a foreign live group).
-            if pgid in pid_set or not _pid_alive(pgid):
+            if _group_ok(pgid, pid_set):
                 out.add(pgid)
         return out
 
@@ -1033,7 +1104,10 @@ def _stop_entry(entry: dict[str, Any]) -> None:
         return bool(want) and _pid_identity(p) == want
 
     def _signal_targets(pids: list[int], pgids: set[int], sig: int) -> None:
+        pid_set = set(pids)
         for pgid in pgids:
+            if not _group_ok(pgid, pid_set):        # re-verified right before the signal: the leader may have changed
+                continue
             try:
                 os.killpg(pgid, sig)
             except OSError:
@@ -1054,7 +1128,7 @@ def _stop_entry(entry: dict[str, Any]) -> None:
 
     # Re-scan any still-alive targets + board.db in case a child forked right before SIGTERM.
     alive_roots = [p for p in all_pids if _still_same(p)]
-    for db_pid in _db_live_pids(entry):
+    for db_pid in _db_live_pids(entry, fleet_home):
         if db_pid not in alive_roots:
             alive_roots.append(db_pid)
             identities.setdefault(db_pid, _pid_identity(db_pid))
