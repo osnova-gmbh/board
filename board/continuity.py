@@ -868,6 +868,44 @@ def vm_parked(sig: dict[str, Any]) -> bool:
     return agy_vm_limit.operator_settings()["overflow_policy"] == "park"
 
 
+DAILY_WHY = "daily cloud VM limit"
+
+
+def why_of(sig: dict[str, Any], default: str = "native history unavailable") -> str:
+    """The ground of a signal in plain words: the daily cloud VM limit and the running-environment cap share a kind."""
+    if sig.get("vmLimit") == "daily_compute":
+        return DAILY_WHY
+    return WHY.get(str(sig.get("kind")), default)
+
+
+def vm_hold(tid: str, t: Thread, msg: Message, sig: dict[str, Any], answer: str = "") -> None:
+    """A VM limit the thread waits out on its own engine: held until the signal's exact reset (daily_compute) or
+    cooldown end (concurrent_env), never retried every few minutes, never marking the antigravity account out.
+    Under the lock."""
+    from . import limits
+    msg["state"] = "failed"
+    if answer:
+        msg["answer"] = answer
+    msg.pop("account", None)
+    limits.hold(tid, t, msg, "run", when=str(sig.get("until") or ""))
+
+
+def vm_refused(tid: str, t: Thread, msg: Message, err: Any, *,
+               available_cloud: frozenset[str] | set[str] | None = None) -> bool:
+    """plan_run refused a new cloud VM (agy_vm_limit.AgyVmLimitError). cloud_fallback and local_agy decisions move the
+    thread on by its order (a thread in the cloud never goes to the local PC); otherwise, or when nothing takes it,
+    it is held until the reset or cooldown with the whole refusal text. True when it moved. Under the lock."""
+    d = err.decision
+    kind = recognise.VM_DAILY if d.get("limitKind") == recognise.VM_DAILY else recognise.VM_CONCURRENT
+    sig = {"engine": engines.ANTIGRAVITY, "kind": "capacity", "when": "", "scope": THREAD_SCOPE, "vmLimit": kind,
+           "until": recognise.stamp(float(d.get("resetEpoch") or 0))}
+    msg["state"], msg["answer"] = "failed", err.message
+    if d.get("target") in ("cloud_fallback", "local_agy") and failover(tid, t, msg, sig, available_cloud=available_cloud):
+        return True
+    vm_hold(tid, t, msg, sig)
+    return False
+
+
 def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              available_cloud: frozenset[str] | set[str] | None = None) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
@@ -904,7 +942,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
         exhaust(tid, t, msg, f"every engine in your {kind} order failed within {CHAIN_HOURS} h, the last with "
-                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or engines.CLAUDE}",
+                             f"{why_of(sig)} on {src_cloud or t.get('engine') or engines.CLAUDE}",
                 str(sig["kind"]))
         return False
     old = str(t.get("engine") or engines.CLAUDE)
@@ -920,7 +958,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     # paid/metered pi or local PC.
     if cloud_only and (new not in cloud.PROVIDERS or new == src_cloud):
         return False
-    why = "native history unavailable" if sig["kind"] == "observation" else WHY[str(sig["kind"])]
+    why = "native history unavailable" if sig["kind"] == "observation" else why_of(sig)
     t.pop("chainExhausted", None)
     wip = "" if from_cloud else wip_commit(tid, t, why)
     keep_named(t)

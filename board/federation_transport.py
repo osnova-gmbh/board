@@ -1,13 +1,14 @@
 """Pluggable transport carriers behind one RemoteTransport interface.
 
 Two carriers are supported out of the box:
-1. DirectHttpsTransport: Ed25519-signed direct HTTPS requests to /remote/v1/*
-   (e.g., over Tailscale or WireGuard; plaintext http:// is allowed only for loopback unless
-   explicitly opted in).
-2. CogitGatewayTransport: adapter for the cogit.core Go Messaging Gateway
-   (packages/agent-messaging A2A 1.0 API), wrapping end-to-end Ed25519-signed
-   Board envelopes (binding gateway operation, recipient, and idempotency key) and verifying
-   matching, peer-signed receipts so the gateway cannot forge or swap commands/acks.
+1. CogitGatewayTransport (carrier: "cogit_gateway" — primary VPS federation carrier):
+   adapter for the cogit.core Go Messaging Gateway (packages/agent-messaging A2A 1.0 API),
+   wrapping end-to-end Ed25519-signed Board envelopes (binding gateway operation, recipient,
+   and idempotency key) and verifying matching, peer-signed receipts so the gateway cannot
+   forge or swap commands/acks.
+2. DirectHttpsTransport (carrier: "direct" — backward-compatible local dev / direct Tailscale):
+   Ed25519-signed direct HTTPS requests to /remote/v1/* (plaintext http:// is allowed only for
+   loopback unless explicitly opted in).
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ from .db import canonical
 from .federation_crypto import HEADER, sign_envelope, sign_request, verify_receipt
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+PRIMARY_VPS_CARRIER = "cogit_gateway"
+DIRECT_CARRIER = "direct"
 
 
 class TransportError(OSError):
@@ -597,6 +600,37 @@ class CogitGatewayTransport:
             raise TransportError(f"gateway quota receipt invalid: {sig_err}", http_status=inner_http, retryable=False)
         digest = receipt.get("digest")
         return digest if isinstance(digest, dict) else receipt
+
+    def invoke_operation(
+        self,
+        target: PeerTarget,
+        *,
+        operation: str,
+        inner_envelope: dict[str, Any],
+        idempotency_key: str | None = None,
+        expires_at: str | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Invoke any signed Board gateway operation (including interactive/mobile operations) and verify the peer receipt."""
+        key = idempotency_key or f"{operation}-{target.board_id}-{uuid.uuid4().hex[:10]}"
+        status, data = self._send_gateway_message(
+            target,
+            operation=operation,
+            idempotency_key=key,
+            inner_envelope=inner_envelope,
+            expires_at=expires_at,
+        )
+        if status != 200:
+            return status, data
+        raw_receipt = data.get("receipt")
+        receipt: dict[str, Any] = raw_receipt if isinstance(raw_receipt, dict) else data
+        inner_http = int(data.get("recipient_http_status") or 200)
+        if inner_http == 200:
+            if str(receipt.get("board_id") or "") != target.board_id:
+                raise TransportError(f"gateway {operation} receipt board_id mismatch", http_status=inner_http, retryable=False)
+            ok_sig, sig_err = _verify_peer_response_signature(target, receipt)
+            if not ok_sig:
+                raise TransportError(f"gateway {operation} receipt invalid: {sig_err}", http_status=inner_http, retryable=False)
+        return inner_http, receipt
 
 
 class CompositeTransport:

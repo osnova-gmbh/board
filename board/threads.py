@@ -568,18 +568,177 @@ def recent_folders(limit: int = 15) -> list[str]:
     return out
 
 
-def default_folder() -> str:
-    """Where a new thread works when none is given: the most recent folder, else the board's setting, else the folder
-    above the board (or the current working folder when installed from a wheel)."""
-    recent = recent_folders(1)
-    if recent:
-        return recent[0]
+def configured_work_roots(*, existing_only: bool = True) -> list[str]:
+    """Configured host work roots from board-settings.json (codex_dirs and optional work_roots), deduplicated,
+    with existing directories ordered first and network/worktree paths excluded."""
+    raw: list[Any] = list(config.codex_dirs())
+    extra = config.setting("work_roots", [])
+    if isinstance(extra, list):
+        raw.extend(extra)
+    seen: set[str] = set()
+    existing: list[str] = []
+    missing: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        candidate = item.strip()
+        if not candidate or config.is_unc(candidate) or is_worktree_folder(candidate):
+            continue
+        key = _folder_key(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if pathlib.Path(candidate).is_dir():
+            existing.append(candidate)
+        elif not existing_only:
+            missing.append(candidate)
+    return existing if existing_only else [*existing, *missing]
+
+
+def _configured_default_folder() -> str:
     d = config.setting("default_folder", "")
     if isinstance(d, str) and d.strip() and not config.is_unc(d) and pathlib.Path(d.strip()).is_dir():
         return d.strip()
+    return ""
+
+
+def default_folder() -> str:
+    """Where a new thread works when none is given: the most recent folder, else the board's default_folder setting,
+    else the first existing configured work root, else the folder above the board (or the current working folder when
+    installed from a wheel)."""
+    recent = recent_folders(1)
+    if recent:
+        return recent[0]
+    configured_default = _configured_default_folder()
+    if configured_default:
+        return configured_default
+    roots = configured_work_roots(existing_only=True)
+    if roots:
+        return roots[0]
     if config.IS_PACKAGED_INSTALL:
         return str(_packaged_default_dir())
     return str(config.HERE.parent)
+
+
+def allowed_browse_roots() -> list[pathlib.Path]:
+    """Resolved existing host work roots permitted for scoped folder browsing (codex_dirs, work_roots, default_folder)."""
+    candidates = configured_work_roots(existing_only=True)
+    configured_default = _configured_default_folder()
+    if configured_default:
+        candidates.append(configured_default)
+    seen: set[str] = set()
+    roots: list[pathlib.Path] = []
+    for raw in candidates:
+        try:
+            resolved = pathlib.Path(raw).resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved.is_dir():
+            continue
+        key = _folder_key(str(resolved))
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+    return roots
+
+
+def _within_roots(path: pathlib.Path, roots: list[pathlib.Path]) -> bool:
+    for root in roots:
+        if path == root or path.is_relative_to(root):
+            return True
+    return False
+
+
+_BROWSE_SKIP_DIRS = frozenset({".git", ".worktrees", ".claude", "node_modules", "__pycache__"})
+_BROWSE_MAX_ENTRIES = 200
+
+
+def browse_folder(raw_path: str) -> dict[str, Any]:
+    """List immediate subdirectories of raw_path strictly within configured allowed host work roots.
+
+    Raises PermissionError for traversal or paths outside configured work roots (never revealing outside existence),
+    and ValueError for invalid, relative, UNC, or non-directory paths inside allowed roots.
+    """
+    cleaned = str(raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned or config.is_unc(cleaned):
+        raise ValueError("invalid browse path")
+    roots = allowed_browse_roots()
+    if not roots:
+        raise PermissionError("no allowed work roots configured for folder browsing")
+    raw_parts = pathlib.PureWindowsPath(cleaned).parts if "\\" in cleaned else pathlib.PurePosixPath(cleaned).parts
+    if ".." in raw_parts:
+        raise PermissionError("path traversal is not permitted")
+    candidate = pathlib.Path(cleaned)
+    if not candidate.is_absolute():
+        raise ValueError("browse path must be an absolute path")
+    try:
+        lex_resolved = candidate.resolve(strict=False)
+    except OSError as exc:
+        raise ValueError("invalid browse path") from exc
+    if not _within_roots(lex_resolved, roots):
+        raise PermissionError("browse path is outside configured allowed work roots")
+    try:
+        target = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("browse path does not exist") from exc
+    if not _within_roots(target, roots):
+        raise PermissionError("browse path escapes configured allowed work roots")
+    if not target.is_dir():
+        raise ValueError("browse path is not a directory")
+
+    entries: list[dict[str, str]] = []
+    try:
+        children = sorted(target.iterdir(), key=lambda p: p.name.casefold())
+    except OSError as exc:
+        raise ValueError(f"cannot list browse path: {type(exc).__name__}") from exc
+    for child in children:
+        if child.name in _BROWSE_SKIP_DIRS or child.name.startswith("."):
+            continue
+        try:
+            resolved_child = child.resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved_child.is_dir() or not _within_roots(resolved_child, roots):
+            continue
+        entries.append({"name": child.name, "path": str(resolved_child)})
+        if len(entries) >= _BROWSE_MAX_ENTRIES:
+            break
+
+    parent_path = target.parent
+    parent_str = str(parent_path) if parent_path != target and _within_roots(parent_path, roots) else None
+    return {
+        "roots": [str(r) for r in roots],
+        "browse": str(target),
+        "parent": parent_str,
+        "entries": entries,
+    }
+
+
+def folders_payload(*, browse: str | None = None, limit: int = 15) -> dict[str, Any]:
+    """Folder discovery payload for GET /api/folders and board.folders.list.
+
+    Combines recent thread folders with configured codex_dirs / work_roots (deduplicated, existing dirs first)
+    so fresh VPS boards with zero prior threads still return selectable host work folders alongside default.
+    """
+    recent = recent_folders(limit=limit)
+    configured = configured_work_roots(existing_only=True)
+    default = default_folder()
+    if configured:
+        seen: set[str] = set()
+        folders: list[str] = []
+        extra_default = [_configured_default_folder()] if _configured_default_folder() else []
+        for path in (*recent, *configured, *extra_default):
+            key = _folder_key(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            folders.append(path)
+    else:
+        folders = recent
+    out: dict[str, Any] = {"folders": folders, "default": default}
+    if browse is not None:
+        out.update(browse_folder(browse))
+    return out
 
 
 def dispatch_folder(cwd: str) -> tuple[str, str]:

@@ -32,9 +32,11 @@ _NON_PORTABLE_KNOBS = frozenset({
     "BOARD_CODEX",
     "BOARD_PI",
     "BOARD_AGY",
+    "BOARD_PI_GATE",
     "BOARD_FIXTURE_AGENT_CMD",
     "BOARD_FLEET_SSH",
 })
+_NON_PORTABLE_KNOB_PREFIXES = ("BOARD_RUN_",)
 _PORTABLE_ENV_KEYS = (
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
@@ -125,7 +127,7 @@ def _settings_hash() -> str:
 def _knobs() -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in sorted(os.environ.items()):
-        if k in _NON_PORTABLE_KNOBS:
+        if k in _NON_PORTABLE_KNOBS or k.startswith(_NON_PORTABLE_KNOB_PREFIXES):
             continue
         if (k.startswith("BOARD_") and not any(tok in k for tok in ("TOKEN", "SECRET", "KEY", "PASS", "DIR", "PATH", "HOME", "FILE"))) or k in _PORTABLE_ENV_KEYS:
             out[k] = v
