@@ -12,17 +12,25 @@ Per-plugin runtime state:
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import importlib.metadata
 import importlib.util
 import inspect
 import json
+import math
 import os
 import pathlib
 import re
+import shutil
+import stat
+import sys
 import tempfile
 import threading
 import time
+import types
+import uuid
+import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -32,13 +40,212 @@ from . import cleanup, config, events, store
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
-RESERVED_IDS = frozenset({LOCAL_DIR_SETTING})     # keys of the "plugins" settings that are no plugin
+RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
+BUILTIN_PLUGIN_IDS = frozenset({"storage-manager"})
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
+PLUGIN_MANIFEST_FILENAME = "plugin.json"
+SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+ENTRY_ATTR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ENTRY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+MAX_PLUGIN_ARCHIVE_BYTES = 50 * 1024 * 1024
+MAX_PLUGIN_ARCHIVE_FILES = 500
+_IGNORED_COPY_NAMES = frozenset({"__pycache__", ".git", ".DS_Store"})
 _SETTINGS_WRITE_LOCK = threading.Lock()
+_INSTALL_LOCK = threading.Lock()
 
 
 def valid_plugin_id(plugin_id: str) -> bool:
     return isinstance(plugin_id, str) and bool(PLUGIN_ID_RE.fullmatch(plugin_id)) and plugin_id not in RESERVED_IDS
+
+
+def _plugins_runtime_disabled() -> bool:
+    """True when background plugin execution is suppressed (test data dirs unless BOARD_PLUGINS=1, or BOARD_PLUGINS=0)."""
+    env = (os.environ.get("BOARD_PLUGINS") or "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return True
+    if env in ("1", "true", "yes", "on"):
+        return False
+    return cleanup.is_test_data()
+
+
+def _board_version() -> str:
+    try:
+        return importlib.metadata.version("board")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.1.0"
+
+
+def _parse_semver_core(version: str) -> tuple[int, int, int]:
+    match = SEMVER_RE.fullmatch(version)
+    if not match:
+        raise ValueError(f"invalid semver version: {version!r}")
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _check_min_board_version(min_version: str) -> None:
+    if not min_version:
+        return
+    required = _parse_semver_core(min_version)
+    current_str = _board_version()
+    match = SEMVER_RE.fullmatch(current_str)
+    current = (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else (0, 1, 0)
+    if current < required:
+        raise ValueError(f"plugin requires board >= {min_version}, current board version is {current_str}")
+
+
+def _validate_entry_spec(entry: Any) -> tuple[str, str]:
+    """Validate ``<rel_path.py>:<attribute>`` ensuring safe containment inside the plugin directory."""
+    if not isinstance(entry, str) or not entry.strip():
+        raise ValueError("manifest 'entry' must be a non-empty '<file.py>:<symbol>' string")
+    if "\0" in entry or "\\" in entry:
+        raise ValueError(f"manifest 'entry' contains illegal characters: {entry!r}")
+    if entry.count(":") != 1:
+        raise ValueError(f"manifest 'entry' must have the form '<relative_path.py>:<symbol>': {entry!r}")
+    mod_rel, attr = entry.split(":", 1)
+    if not mod_rel or mod_rel.startswith("/") or mod_rel.endswith("/") or "//" in mod_rel:
+        raise ValueError(f"manifest 'entry' module path must be a relative POSIX path: {entry!r}")
+    if not mod_rel.endswith(".py"):
+        raise ValueError(f"manifest 'entry' module path must end with '.py': {entry!r}")
+    segments = mod_rel.split("/")
+    for seg in segments:
+        if seg in ("", ".", "..") or not ENTRY_SEGMENT_RE.fullmatch(seg):
+            raise ValueError(f"manifest 'entry' contains unsafe path segment {seg!r}: {entry!r}")
+    if not ENTRY_ATTR_RE.fullmatch(attr) or attr.startswith("__"):
+        raise ValueError(f"manifest 'entry' symbol must be a valid public Python identifier: {attr!r}")
+    return mod_rel, attr
+
+
+def _validate_tag_list(raw: Any, field_name: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"manifest '{field_name}' must be a list of strings")
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not TAG_RE.fullmatch(item):
+            raise ValueError(f"manifest '{field_name}' contains invalid item: {item!r}")
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def validate_manifest(manifest_dict: Any, *, require_entry: bool = True) -> dict[str, Any]:
+    """Strictly validate a ``plugin.json`` manifest dictionary and return its normalized form.
+
+    Raises ``ValueError`` on missing required fields, invalid types, bad slugs/semver, or unsafe ``entry`` paths.
+    """
+    if not isinstance(manifest_dict, Mapping):
+        raise ValueError("plugin.json must contain a JSON object")
+
+    raw_id = manifest_dict.get("id")
+    if not isinstance(raw_id, str) or not valid_plugin_id(raw_id):
+        raise ValueError(f"manifest 'id' must be a lowercase slug (a-z, 0-9, -, _): {raw_id!r}")
+
+    raw_name = manifest_dict.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name.strip()) > 120:
+        raise ValueError("manifest 'name' must be a non-empty string (<= 120 chars)")
+
+    raw_version = manifest_dict.get("version")
+    if not isinstance(raw_version, str) or not SEMVER_RE.fullmatch(raw_version):
+        raise ValueError(f"manifest 'version' must be a valid semver string (e.g. '1.0.0'): {raw_version!r}")
+
+    raw_desc = manifest_dict.get("description")
+    if not isinstance(raw_desc, str) or not raw_desc.strip() or len(raw_desc.strip()) > 500:
+        raise ValueError("manifest 'description' must be a non-empty string (<= 500 chars)")
+
+    raw_entry = manifest_dict.get("entry")
+    norm_entry = ""
+    if require_entry or raw_entry is not None:
+        mod_rel, attr = _validate_entry_spec(raw_entry)
+        norm_entry = f"{mod_rel}:{attr}"
+
+    raw_min_ver = manifest_dict.get("min_board_version")
+    min_board_version = ""
+    if raw_min_ver is not None and raw_min_ver != "":
+        if not isinstance(raw_min_ver, str) or not SEMVER_RE.fullmatch(raw_min_ver):
+            raise ValueError(f"manifest 'min_board_version' must be a valid semver string: {raw_min_ver!r}")
+        min_board_version = raw_min_ver
+
+    raw_interval = manifest_dict.get("tick_interval_s", 60.0)
+    if isinstance(raw_interval, bool) or not isinstance(raw_interval, (int, float)):
+        raise ValueError("manifest 'tick_interval_s' must be a number >= 1.0")
+    tick_interval_s = float(raw_interval)
+    if not math.isfinite(tick_interval_s) or tick_interval_s < 1.0:
+        raise ValueError("manifest 'tick_interval_s' must be a finite number >= 1.0")
+
+    capabilities = _validate_tag_list(manifest_dict.get("capabilities"), "capabilities")
+    permissions = _validate_tag_list(manifest_dict.get("permissions"), "permissions")
+
+    raw_schema = manifest_dict.get("settings_schema")
+    settings_schema: dict[str, Any] | None = None
+    if raw_schema is not None:
+        if not isinstance(raw_schema, dict):
+            raise ValueError("manifest 'settings_schema' must be a JSON object")
+        try:
+            json.dumps(raw_schema)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"manifest 'settings_schema' must be JSON-serializable: {exc}") from exc
+        settings_schema = dict(raw_schema)
+
+    out: dict[str, Any] = {
+        "id": raw_id,
+        "name": raw_name.strip(),
+        "version": raw_version,
+        "description": raw_desc.strip(),
+        "tick_interval_s": tick_interval_s,
+        "capabilities": capabilities,
+        "permissions": permissions,
+        "min_board_version": min_board_version,
+        "settings_schema": settings_schema,
+    }
+    if norm_entry:
+        out["entry"] = norm_entry
+    return out
+
+
+def _is_link(path: pathlib.Path) -> bool:
+    """True when ``path`` is a symbolic link, Windows junction, or reparse point (False when absent; fail-closed on other errors)."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if bool(is_junction()):
+                return True
+        except OSError:
+            return True
+    return bool(os.name == "nt" and (getattr(st, "st_file_attributes", 0) & 0x400))
+
+
+def _resolve_contained(root: pathlib.Path, rel_posix: str) -> pathlib.Path:
+    """Resolve ``rel_posix`` strictly inside ``root``, rejecting symlinks/junctions at every step and traversal."""
+    if _is_link(root) or not root.is_dir():
+        raise ValueError("plugin directory must be a real directory, not a symbolic link")
+    real_root = root.resolve()
+    cur = root
+    for seg in rel_posix.split("/"):
+        if seg in ("", ".", ".."):
+            raise ValueError(f"unsafe relative path: {rel_posix!r}")
+        cur = cur / seg
+        if _is_link(cur):
+            raise ValueError(f"symbolic links are not allowed inside plugins: {rel_posix!r}")
+    real_target = cur.resolve()
+    if real_target == real_root or not real_target.is_relative_to(real_root):
+        raise ValueError(f"entry path escapes plugin directory: {rel_posix!r}")
+    if not real_target.is_file():
+        raise FileNotFoundError(f"plugin entry file not found: {rel_posix!r}")
+    return real_target
 
 
 @dataclass(frozen=True)
@@ -53,6 +260,9 @@ class PluginManifest:
     tick_interval_s: float = 60.0
     capabilities: tuple[str, ...] = ()
     source: str = "builtin"
+    min_board_version: str = ""
+    permissions: tuple[str, ...] = ()
+    settings_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not valid_plugin_id(self.id):
@@ -61,7 +271,7 @@ class PluginManifest:
             raise ValueError("tick_interval_s must be >= 1.0")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "name": self.name,
             "version": self.version,
@@ -71,6 +281,13 @@ class PluginManifest:
             "capabilities": list(self.capabilities),
             "source": self.source,
         }
+        if self.min_board_version:
+            out["minBoardVersion"] = self.min_board_version
+        if self.permissions:
+            out["permissions"] = list(self.permissions)
+        if self.settings_schema is not None:
+            out["settingsSchema"] = self.settings_schema
+        return out
 
 
 def _atomic_write_json(path: pathlib.Path, payload: Mapping[str, Any], *, indent: int = 1) -> None:
@@ -396,7 +613,7 @@ class PluginRegistry:
         Safe to attach directly to ``orch.WATCHES``: skips test boards and respects ``BOARD_PLUGINS=0`` unless
         ``force=True``. Never raises out of a single plugin failure.
         """
-        if not force and (cleanup.is_test_data() or os.environ.get("BOARD_PLUGINS") == "0"):
+        if not force and _plugins_runtime_disabled():
             return {"skipped": "disabled", "ticked": [], "errors": {}}
         ts = time.time() if now is None else now
         ticked: list[str] = []
@@ -544,14 +761,22 @@ class PluginRegistry:
         }
 
 
-# ---- discovery of external plugins -------------------------------------------------------------------------------------
-# Two sources, both beyond the built-ins: installed packages that declare an entry point in the "board.plugins" group,
-# and (opt-in) single files in <DATA>/plugins/ext/. Neither can break Board: whatever fails to load is reported in the
-# result's "errors" and skipped. A discovered plugin never starts by itself: its manifest is stored with
-# default_enabled False, so it runs only after the page's toggle (/api/plugins/toggle) saved enabled: true.
+# ---- discovery, loading, and installation of external plugins -------------------------------------------------------
+# Three external sources, all beyond the built-ins (zero .pth hacks, zero sys.path mutation):
+#   1. Installed Python packages / wheels declaring ``[project.entry-points."board.plugins"]``
+#   2. Standard drop-in directories ``<DATA>/plugins/<plugin-id>/plugin.json`` (auto-discovered, strictly validated)
+#   3. Legacy opt-in single files in ``<DATA>/plugins/ext/*.py`` (when ``plugins.discover_local_dir`` is true)
+# Neither can break Board: whatever fails validation or loading is reported in ``errors`` and skipped.
+# Every discovered or newly installed plugin starts disabled by default (``default_enabled=False``) until enabled.
 
-def local_plugins_dir() -> pathlib.Path:
-    return config.DATA / "plugins" / "ext"
+
+def plugins_dir(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    base = config.DATA if data_dir is None else pathlib.Path(data_dir)
+    return base / "plugins"
+
+
+def local_plugins_dir(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    return plugins_dir(data_dir) / "ext"
 
 
 def local_discovery_enabled() -> bool:
@@ -559,17 +784,174 @@ def local_discovery_enabled() -> bool:
     return isinstance(cfg, dict) and cfg.get(LOCAL_DIR_SETTING) is True
 
 
-def _adopt(obj: Any, source: str) -> BoardPlugin:
-    """An instance of the plugin an entry point or file offers (a plugin, a class, or a factory), checked and marked as
-    discovered: source set, default_enabled off."""
-    plugin = obj() if inspect.isclass(obj) or (callable(obj) and not hasattr(obj, "manifest")) else obj
-    manifest = getattr(plugin, "manifest", None)
-    if not isinstance(manifest, PluginManifest):
-        raise TypeError("plugin.manifest must be a PluginManifest")
+def _drop_plugin_modules(plugin_id: str, *, nonce: str = "") -> None:
+    safe_id = plugin_id.replace("-", "_")
+    prefix = f"_board_dropin_{safe_id}" + (f"_{nonce}" if nonce else "")
+    for name in [n for n in sys.modules if n == prefix or n.startswith(prefix + ".")]:
+        sys.modules.pop(name, None)
+
+
+def _load_entry_object(
+    plugin_id: str,
+    plugin_dir: pathlib.Path,
+    entry: str,
+    *,
+    nonce: str = "",
+) -> tuple[Any, list[str]]:
+    """Load ``<rel_path.py>:<symbol>`` from ``plugin_dir`` via ``spec_from_file_location`` without touching ``sys.path``."""
+    mod_rel, attr_name = _validate_entry_spec(entry)
+    entry_file = _resolve_contained(plugin_dir, mod_rel)
+    real_root = plugin_dir.resolve()
+
+    safe_id = plugin_id.replace("-", "_")
+    pkg_name = f"_board_dropin_{safe_id}" + (f"_{nonce}" if nonce else "")
+    _drop_plugin_modules(plugin_id, nonce=nonce)
+
+    added_modules: list[str] = []
+    try:
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(real_root)]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+        added_modules.append(pkg_name)
+
+        rel_parts = mod_rel.split("/")
+        cur_pkg = pkg_name
+        cur_dir = real_root
+        for subdir in rel_parts[:-1]:
+            cur_dir = cur_dir / subdir
+            cur_pkg = f"{cur_pkg}.{subdir.replace('-', '_')}"
+            sub_pkg = types.ModuleType(cur_pkg)
+            sub_pkg.__path__ = [str(cur_dir)]
+            sub_pkg.__package__ = cur_pkg
+            sys.modules[cur_pkg] = sub_pkg
+            added_modules.append(cur_pkg)
+
+        stem = pathlib.PurePosixPath(rel_parts[-1]).stem.replace("-", "_")
+        mod_name = f"{cur_pkg}.{stem}"
+        spec = importlib.util.spec_from_file_location(mod_name, entry_file)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot create module spec for {mod_rel!r}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module
+        added_modules.append(mod_name)
+        spec.loader.exec_module(module)
+        if not hasattr(module, attr_name):
+            raise AttributeError(f"module {mod_rel!r} does not define {attr_name!r}")
+        return getattr(module, attr_name), added_modules
+    except BaseException:
+        for name in reversed(added_modules):
+            sys.modules.pop(name, None)
+        raise
+
+
+def _instantiate_plugin(obj: Any, manifest: PluginManifest | None = None) -> Any:
+    if inspect.isclass(obj):
+        cls_factory: Any = obj
+        if manifest is not None:
+            try:
+                sig = inspect.signature(obj.__init__)
+                params = [
+                    p for p in list(sig.parameters.values())[1:]
+                    if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    and p.default is inspect.Parameter.empty
+                ]
+                if len(params) == 1:
+                    return cls_factory(manifest)
+            except (TypeError, ValueError):
+                pass
+        return cls_factory()
+    if callable(obj) and not hasattr(obj, "manifest"):
+        if manifest is not None:
+            try:
+                sig = inspect.signature(obj)
+                params = [
+                    p for p in sig.parameters.values()
+                    if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    and p.default is inspect.Parameter.empty
+                ]
+                if len(params) == 1:
+                    return obj(manifest)
+            except (TypeError, ValueError):
+                pass
+        return obj()
+    return obj
+
+
+def _adopt(obj: Any, source: str, *, manifest_data: Mapping[str, Any] | None = None) -> BoardPlugin:
+    """Validate and adopt a plugin offered by an entry point, manifest directory, or legacy local file.
+
+    Always forces ``source`` and ``default_enabled=False`` so discovered plugins never auto-start.
+    """
+    json_manifest: PluginManifest | None = None
+    if manifest_data is not None:
+        json_manifest = PluginManifest(
+            id=str(manifest_data["id"]),
+            name=str(manifest_data["name"]),
+            version=str(manifest_data["version"]),
+            description=str(manifest_data["description"]),
+            default_enabled=False,
+            tick_interval_s=float(manifest_data.get("tick_interval_s", 60.0)),
+            capabilities=tuple(manifest_data.get("capabilities") or ()),
+            source=source,
+            min_board_version=str(manifest_data.get("min_board_version") or ""),
+            permissions=tuple(manifest_data.get("permissions") or ()),
+            settings_schema=manifest_data.get("settings_schema"),
+        )
+
+    plugin = _instantiate_plugin(obj, json_manifest)
+    existing = getattr(plugin, "manifest", None)
+    if existing is None:
+        if json_manifest is None:
+            raise TypeError("plugin.manifest must be a PluginManifest")
+        plugin.manifest = json_manifest
+    else:
+        if not isinstance(existing, PluginManifest):
+            raise TypeError("plugin.manifest must be a PluginManifest")
+        if json_manifest is not None:
+            if existing.id != json_manifest.id:
+                raise ValueError(
+                    f"manifest id mismatch: plugin.json has {json_manifest.id!r}, plugin object has {existing.id!r}"
+                )
+            plugin.manifest = dataclasses.replace(
+                existing,
+                name=json_manifest.name,
+                version=json_manifest.version,
+                description=json_manifest.description,
+                tick_interval_s=json_manifest.tick_interval_s,
+                capabilities=json_manifest.capabilities or existing.capabilities,
+                min_board_version=json_manifest.min_board_version or existing.min_board_version,
+                permissions=json_manifest.permissions or existing.permissions,
+                settings_schema=(
+                    json_manifest.settings_schema
+                    if json_manifest.settings_schema is not None
+                    else existing.settings_schema
+                ),
+                source=source,
+                default_enabled=False,
+            )
+        else:
+            plugin.manifest = dataclasses.replace(existing, source=source, default_enabled=False)
+
     if not isinstance(plugin, BoardPlugin):
         raise TypeError("object does not implement the BoardPlugin methods")
-    plugin.manifest = dataclasses.replace(manifest, source=source, default_enabled=False)
     return plugin
+
+
+def _bundled_entry_point_manifest(loaded_obj: Any) -> dict[str, Any] | None:
+    """Optionally load and validate a ``plugin.json`` bundled beside an entry-point plugin's module."""
+    mod_name = getattr(loaded_obj, "__module__", None)
+    mod = sys.modules.get(mod_name) if isinstance(mod_name, str) else None
+    mod_file = getattr(mod, "__file__", None) if mod is not None else None
+    if not mod_file:
+        return None
+    candidate = pathlib.Path(mod_file).resolve().parent / PLUGIN_MANIFEST_FILENAME
+    if not candidate.exists() or _is_link(candidate) or not candidate.is_file():
+        return None
+    raw = json.loads(candidate.read_text(encoding="utf-8"))
+    validated = validate_manifest(raw, require_entry=False)
+    _check_min_board_version(validated["min_board_version"])
+    return validated
 
 
 def _entry_point_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
@@ -582,7 +964,9 @@ def _entry_point_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
     for ep in eps:
         label = f"entry-point:{ep.name}"
         try:
-            found.append(_adopt(ep.load(), "entry-point"))
+            loaded = ep.load()
+            bundled = _bundled_entry_point_manifest(loaded)
+            found.append(_adopt(loaded, "entry-point", manifest_data=bundled))
         except BaseException as exc:            # a broken plugin may even SystemExit while importing
             if isinstance(exc, KeyboardInterrupt):
                 raise
@@ -590,7 +974,86 @@ def _entry_point_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
     return found, errors
 
 
-def _local_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
+def _load_directory_plugin(
+    plugin_dir: pathlib.Path,
+    *,
+    expected_id: str | None = None,
+    nonce: str = "",
+) -> tuple[BoardPlugin, dict[str, Any], list[str]]:
+    """Validate ``plugin.json``, safely load its entry module, and return ``(plugin, manifest_dict, loaded_modules)``."""
+    if _is_link(plugin_dir) or not plugin_dir.is_dir():
+        raise ValueError("plugin folder is a symbolic link or not a directory")
+    manifest_path = plugin_dir / PLUGIN_MANIFEST_FILENAME
+    if _is_link(manifest_path):
+        raise ValueError("plugin.json must not be a symbolic link")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"missing {PLUGIN_MANIFEST_FILENAME}")
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"invalid JSON in {PLUGIN_MANIFEST_FILENAME}: {exc}") from exc
+    validated = validate_manifest(raw, require_entry=True)
+    if expected_id is not None and validated["id"] != expected_id:
+        raise ValueError(
+            f"manifest id {validated['id']!r} does not match plugin directory name {expected_id!r}"
+        )
+    _check_min_board_version(validated["min_board_version"])
+    offered, loaded_mods = _load_entry_object(validated["id"], plugin_dir, validated["entry"], nonce=nonce)
+    try:
+        plugin = _adopt(offered, "directory", manifest_data=validated)
+    except BaseException:
+        for name in reversed(loaded_mods):
+            sys.modules.pop(name, None)
+        raise
+    return plugin, validated, loaded_mods
+
+
+def _directory_plugins(data_root: pathlib.Path | None = None) -> tuple[list[BoardPlugin], dict[str, str]]:
+    """Auto-discover standard drop-in plugins at ``<DATA>/plugins/<plugin-id>/plugin.json``.
+
+    Strict validation (manifest schema, directory-id match, path containment, zero symlinks, zero ``sys.path`` edits).
+    Directories without ``plugin.json`` (such as built-in ``data.json`` folders or ``ext/``) are skipped quietly.
+    """
+    found: list[BoardPlugin] = []
+    errors: dict[str, str] = {}
+    root = plugins_dir(data_root)
+    try:
+        if not root.exists() and not root.is_symlink():
+            return [], {}
+        if _is_link(root):
+            return [], {f"dir:{root.name}": "plugin folder is a symbolic link"}
+        if not root.is_dir():
+            return [], {}
+        names = sorted(os.listdir(root))
+    except OSError as exc:
+        return [], {"dir": f"{type(exc).__name__}: {exc}"}
+
+    for name in names:
+        if name == "ext" or name.startswith("."):
+            continue
+        entry_dir = root / name
+        label = f"dir:{name}"
+        try:
+            if _is_link(entry_dir):
+                raise ValueError("symbolic links are not loaded")
+            if not entry_dir.is_dir():
+                continue
+            manifest_path = entry_dir / PLUGIN_MANIFEST_FILENAME
+            if not manifest_path.exists() and not manifest_path.is_symlink():
+                # Runtime data folder (e.g. storage-manager/data.json) without plugin.json
+                continue
+            if not valid_plugin_id(name):
+                raise ValueError(f"invalid plugin directory name: {name!r}")
+            plugin, _validated, _mods = _load_directory_plugin(entry_dir, expected_id=name)
+            found.append(plugin)
+        except BaseException as exc:
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            errors[label] = f"{type(exc).__name__}: {exc}"
+    return found, errors
+
+
+def _local_plugins(data_root: pathlib.Path | None = None) -> tuple[list[BoardPlugin], dict[str, str]]:
     """Plugins from <DATA>/plugins/ext/*.py, only when settings "plugins.discover_local_dir" is true. Symbolic links
     (the folder's or a file's), names outside LOCAL_FILE_RE and anything that resolves outside the folder are skipped.
     A file offers PLUGIN (an instance or class) or create_plugin() (a factory)."""
@@ -598,10 +1061,10 @@ def _local_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
         return [], {}
     found: list[BoardPlugin] = []
     errors: dict[str, str] = {}
-    root = local_plugins_dir()
+    root = local_plugins_dir(data_root)
     try:
-        if root.is_symlink() or not root.is_dir():
-            return [], ({f"local:{root.name}": "plugin folder is a symbolic link"} if root.is_symlink() else {})
+        if _is_link(root) or not root.is_dir():
+            return [], ({f"local:{root.name}": "plugin folder is a symbolic link"} if _is_link(root) else {})
         real_root = root.resolve()
         names = sorted(os.listdir(root))
     except OSError as exc:
@@ -614,7 +1077,7 @@ def _local_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
         try:
             if not LOCAL_FILE_RE.fullmatch(name):
                 raise ValueError("file name must be lowercase letters, digits, - or _")
-            if path.is_symlink():
+            if _is_link(path):
                 raise ValueError("symbolic links are not loaded")
             real = path.resolve()
             if real.parent != real_root or not real.is_file():
@@ -640,13 +1103,21 @@ _discover_lock = threading.Lock()
 
 
 def discover_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
-    """Register what the two sources offer (never replacing a plugin that is already registered). Returns
-    {"added": [ids], "errors": {source: why}}."""
+    """Discover and register external plugins (entry points, ``<DATA>/plugins/<id>/plugin.json``, and opt-in ``ext/``).
+
+    Never replaces an already-registered plugin. Returns ``{"added": [ids], "errors": {source: why}}``.
+    """
     target = REGISTRY if registry is None else registry
+    data_root = target._data_root
     added: list[str] = []
     errors: dict[str, str] = {}
     with _discover_lock:
-        for source in (_entry_point_plugins, _local_plugins):
+        sources = (
+            _entry_point_plugins,
+            lambda: _directory_plugins(data_root),
+            lambda: _local_plugins(data_root),
+        )
+        for source in sources:
             plugins_found, errs = source()
             errors.update(errs)
             for plugin in plugins_found:
@@ -663,21 +1134,354 @@ def discover_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
     return {"added": added, "errors": errors}
 
 
+def discover_plugins(registry: PluginRegistry | None = None) -> dict[str, Any]:
+    """Discover all external plugins (installed entry points and standard ``<DATA>/plugins/<id>/plugin.json``)."""
+    return discover_external(registry)
+
+
 def reload_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
-    """Forget the discovered plugins (stopping the running ones) and discover again, without a restart. Plugins that are
-    enabled in settings start again once found; built-ins stay as they are."""
+    """Forget discovered plugins (stopping running ones) and rediscover without restarting Board.
+
+    Plugins enabled in ``board-settings.json`` start again once found; built-ins stay untouched.
+    """
     target = REGISTRY if registry is None else registry
     with _discover_lock:
         with target._lock:
             old = sorted(target._external)
     for pid in old:
         target.unregister(pid)
+        _drop_plugin_modules(pid)
     found = discover_external(target)
     started: list[str] = []
-    if target is not REGISTRY or not (cleanup.is_test_data() or os.environ.get("BOARD_PLUGINS") == "0"):
+    if target is not REGISTRY or not _plugins_runtime_disabled():
         started = [pid for pid in target.start_enabled() if pid in found["added"]]
-    return {"removed": [pid for pid in old if pid not in found["added"]], "added": found["added"], "started": started,
-            "errors": found["errors"], "plugins": target.list_ids()}
+    return {
+        "removed": [pid for pid in old if pid not in found["added"]],
+        "added": found["added"],
+        "started": started,
+        "errors": found["errors"],
+        "plugins": target.list_ids(),
+    }
+
+
+def reload_plugins(registry: PluginRegistry | None = None) -> dict[str, Any]:
+    """Rediscover external plugins without restarting Board."""
+    return reload_external(registry)
+
+
+# ---- installation & removal of drop-in plugins ----------------------------------------------------------------------
+
+
+def _stage_directory_source(src_dir: pathlib.Path, stage_dir: pathlib.Path) -> None:
+    """Copy a local plugin directory into ``stage_dir``, rejecting symlinks, junctions, and special files."""
+    if _is_link(src_dir):
+        raise ValueError("source plugin directory must not be a symbolic link")
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"source plugin directory not found: {src_dir}")
+    real_src = src_dir.resolve()
+    total_bytes = 0
+    file_count = 0
+
+    def _copy_tree(cur_src: pathlib.Path, cur_dst: pathlib.Path) -> None:
+        nonlocal total_bytes, file_count
+        cur_dst.mkdir(parents=True, exist_ok=True)
+        for entry in sorted(os.listdir(cur_src)):
+            if entry in _IGNORED_COPY_NAMES or entry.endswith((".pyc", ".pyo")):
+                continue
+            sp = cur_src / entry
+            dp = cur_dst / entry
+            if _is_link(sp):
+                raise ValueError(f"symbolic links are not allowed in plugin sources: {entry!r}")
+            real_sp = sp.resolve()
+            if not real_sp.is_relative_to(real_src):
+                raise ValueError(f"source path escapes plugin directory: {entry!r}")
+            st = os.lstat(sp)
+            if stat.S_ISDIR(st.st_mode):
+                _copy_tree(sp, dp)
+            elif stat.S_ISREG(st.st_mode):
+                file_count += 1
+                if file_count > MAX_PLUGIN_ARCHIVE_FILES:
+                    raise ValueError(f"plugin exceeds maximum file count ({MAX_PLUGIN_ARCHIVE_FILES})")
+                total_bytes += st.st_size
+                if total_bytes > MAX_PLUGIN_ARCHIVE_BYTES:
+                    raise ValueError(f"plugin exceeds maximum size ({MAX_PLUGIN_ARCHIVE_BYTES} bytes)")
+                shutil.copyfile(sp, dp)
+            else:
+                raise ValueError(f"unsupported special file in plugin source: {entry!r}")
+
+    _copy_tree(src_dir, stage_dir)
+
+
+def _zip_entry_is_symlink_or_special(info: zipfile.ZipInfo) -> bool:
+    mode = (info.external_attr >> 16) & 0o170000
+    if mode == 0:
+        return False
+    return mode not in (stat.S_IFREG, stat.S_IFDIR)
+
+
+def _normalize_zip_rel_parts(filename: str) -> list[str]:
+    if "\0" in filename or "\\" in filename:
+        raise ValueError(f"archive entry contains illegal characters: {filename!r}")
+    if filename.startswith("/") or (len(filename) >= 2 and filename[1] == ":"):
+        raise ValueError(f"archive entry uses an absolute or drive-prefixed path: {filename!r}")
+    raw_parts = [p for p in filename.split("/") if p != ""]
+    for part in raw_parts:
+        if part in (".", "..") or ":" in part:
+            raise ValueError(f"archive entry attempts path traversal: {filename!r}")
+    return raw_parts
+
+
+def _stage_zip_source(zip_path: pathlib.Path, stage_dir: pathlib.Path) -> None:
+    """Safely inspect and extract a ``.zip`` plugin archive into ``stage_dir`` with zero zip-slip or symlinks."""
+    if _is_link(zip_path):
+        raise ValueError("source plugin archive must not be a symbolic link")
+    if not zip_path.is_file():
+        raise FileNotFoundError(f"source plugin archive not found: {zip_path}")
+    if not zipfile.is_zipfile(zip_path):
+        raise ValueError(f"source file is not a valid .zip archive: {zip_path.name}")
+
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    real_stage = stage_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        if not infos:
+            raise ValueError("plugin archive is empty")
+
+        parsed: list[tuple[zipfile.ZipInfo, list[str]]] = []
+        for info in infos:
+            if _zip_entry_is_symlink_or_special(info):
+                raise ValueError(f"archive contains forbidden symlink or special file: {info.filename!r}")
+            parts = _normalize_zip_rel_parts(info.filename)
+            if not parts:
+                continue
+            if any(p in _IGNORED_COPY_NAMES for p in parts) or parts[-1].endswith((".pyc", ".pyo")):
+                continue
+            parsed.append((info, parts))
+
+        if not parsed:
+            raise ValueError("plugin archive contains no installable files")
+
+        # Support either root-level plugin.json or a single top-level directory containing plugin.json.
+        top_names = {parts[0] for _info, parts in parsed}
+        has_root_manifest = any(parts == [PLUGIN_MANIFEST_FILENAME] and not info.is_dir() for info, parts in parsed)
+        strip_prefix = ""
+        if not has_root_manifest:
+            if len(top_names) == 1:
+                only_top = next(iter(top_names))
+                if any(parts == [only_top, PLUGIN_MANIFEST_FILENAME] and not info.is_dir() for info, parts in parsed):
+                    strip_prefix = only_top
+            if not strip_prefix:
+                raise ValueError(f"plugin archive must contain {PLUGIN_MANIFEST_FILENAME} at root or inside a single top-level folder")
+
+        total_bytes = 0
+        file_count = 0
+        for info, parts in parsed:
+            rel_parts = parts[1:] if strip_prefix else parts
+            if not rel_parts:
+                continue
+            dest = stage_dir.joinpath(*rel_parts)
+            real_dest = dest.resolve()
+            if real_dest == real_stage or not real_dest.is_relative_to(real_stage):
+                raise ValueError(f"archive entry escapes target directory: {info.filename!r}")
+            if info.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            file_count += 1
+            if file_count > MAX_PLUGIN_ARCHIVE_FILES:
+                raise ValueError(f"plugin archive exceeds maximum file count ({MAX_PLUGIN_ARCHIVE_FILES})")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src_fh, dest.open("wb") as dst_fh:
+                while True:
+                    chunk = src_fh.read(65536)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_PLUGIN_ARCHIVE_BYTES:
+                        raise ValueError(f"plugin archive exceeds maximum uncompressed size ({MAX_PLUGIN_ARCHIVE_BYTES} bytes)")
+                    dst_fh.write(chunk)
+
+
+def _is_builtin_id(plugin_id: str, registry: PluginRegistry | None = None) -> bool:
+    if plugin_id in BUILTIN_PLUGIN_IDS:
+        return True
+    if registry is not None:
+        existing = registry.get(plugin_id)
+        if existing is not None and existing.manifest.source == "builtin":
+            return True
+    return False
+
+
+def _resolve_target_registry(
+    data_dir: pathlib.Path | None,
+    registry: PluginRegistry | None,
+) -> tuple[pathlib.Path, PluginRegistry, bool]:
+    """Return ``(resolved_data_dir, target_registry, is_temporary_registry)``."""
+    if registry is not None:
+        base = pathlib.Path(data_dir) if data_dir is not None else (registry._data_root or config.DATA)
+        return base, registry, False
+    if data_dir is None:
+        ensure_builtins_registered()
+        return config.DATA, REGISTRY, False
+    base = pathlib.Path(data_dir)
+    if base.resolve() == config.DATA.resolve():
+        ensure_builtins_registered()
+        return base, REGISTRY, False
+    temp_reg = PluginRegistry(data_root=base)
+    ensure_builtins_registered(temp_reg)
+    return base, temp_reg, True
+
+
+def install_plugin(
+    source: str | os.PathLike[str],
+    *,
+    data_dir: pathlib.Path | None = None,
+    force: bool = False,
+    registry: PluginRegistry | None = None,
+) -> dict[str, Any]:
+    """Install a standard drop-in plugin from a local directory or ``.zip`` archive into ``<DATA>/plugins/<id>/``.
+
+    Validates ``plugin.json``, enforces safe containment (zero zip-slip/symlinks), verifies the entry loads cleanly,
+    refuses overwriting unless ``force=True``, reloads the registry, and keeps the plugin disabled by default.
+    """
+    src_str = os.fspath(source)
+    if not isinstance(src_str, str) or not src_str.strip() or "\0" in src_str:
+        raise ValueError("source path must be a non-empty path string")
+    if config.is_unc(src_str):
+        raise ValueError("UNC network paths are not permitted for plugin installation")
+    src_path = pathlib.Path(src_str)
+    if not src_path.exists():
+        raise FileNotFoundError(f"plugin source not found: {src_path}")
+
+    base_data, target_reg, is_temp = _resolve_target_registry(data_dir, registry)
+    root = plugins_dir(base_data)
+
+    with _INSTALL_LOCK:
+        if root.exists() or root.is_symlink():
+            if _is_link(root) or not root.is_dir():
+                raise ValueError("plugins directory must be a real directory, not a symbolic link")
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+
+        stage_parent = pathlib.Path(tempfile.mkdtemp(prefix=".install-", dir=str(root)))
+        stage_dir = stage_parent / "pkg"
+        nonce = uuid.uuid4().hex[:10]
+        try:
+            if src_path.is_dir():
+                _stage_directory_source(src_path, stage_dir)
+            elif src_path.is_file() and src_path.suffix.lower() == ".zip":
+                _stage_zip_source(src_path, stage_dir)
+            else:
+                raise ValueError("plugin source must be a directory or a .zip archive")
+
+            # Pre-flight validation: verify manifest, min_board_version, contained entry, and BoardPlugin contract.
+            _plug, validated, loaded_mods = _load_directory_plugin(stage_dir, nonce=nonce)
+            for mod_name in reversed(loaded_mods):
+                sys.modules.pop(mod_name, None)
+
+            pid = validated["id"]
+            if _is_builtin_id(pid, target_reg):
+                raise FileExistsError(f"cannot overwrite built-in plugin: {pid}")
+
+            dest = root / pid
+            if _is_link(dest):
+                raise ValueError(f"destination path is a symbolic link: {dest}")
+            already_installed = (dest / PLUGIN_MANIFEST_FILENAME).exists() or (
+                dest.exists() and any(p.name != "data.json" for p in dest.iterdir())
+            )
+            if already_installed and not force:
+                raise FileExistsError(f"plugin {pid!r} is already installed; pass force=True to overwrite")
+
+            # Stop and unload any existing instance before swapping files on disk.
+            if target_reg.get(pid) is not None:
+                target_reg.unregister(pid)
+                _drop_plugin_modules(pid)
+
+            preserved_data: bytes | None = None
+            existing_data_file = dest / "data.json"
+            if existing_data_file.is_file() and not _is_link(existing_data_file):
+                preserved_data = existing_data_file.read_bytes()
+
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.move(str(stage_dir), str(dest))
+            if preserved_data is not None and not (dest / "data.json").exists():
+                (dest / "data.json").write_bytes(preserved_data)
+        finally:
+            shutil.rmtree(stage_parent, ignore_errors=True)
+
+    reload_plugins(target_reg)
+    info = target_reg.describe_one(pid)
+    if not is_temp:
+        target_reg._ctx(pid).log_decision(
+            "plugin-install",
+            f"installed plugin {pid} ({validated['version']})",
+            plugin=pid,
+            version=validated["version"],
+            force=bool(force),
+        )
+    return {
+        "id": pid,
+        "manifest": validated,
+        "path": str(dest),
+        "plugin": info,
+    }
+
+
+def remove_plugin(
+    plugin_id: str,
+    *,
+    data_dir: pathlib.Path | None = None,
+    registry: PluginRegistry | None = None,
+) -> dict[str, Any]:
+    """Stop, unregister, and remove an installed drop-in plugin from ``<DATA>/plugins/<id>/``.
+
+    Refuses removing built-in plugins (such as ``storage-manager``) or Python entry-point packages.
+    """
+    if not valid_plugin_id(plugin_id):
+        raise ValueError(f"invalid plugin id: {plugin_id!r}")
+
+    base_data, target_reg, is_temp = _resolve_target_registry(data_dir, registry)
+    if _is_builtin_id(plugin_id, target_reg):
+        raise ValueError(f"cannot remove built-in plugin: {plugin_id}")
+
+    root = plugins_dir(base_data)
+    dest = root / plugin_id
+
+    with _INSTALL_LOCK:
+        if _is_link(root) or _is_link(dest):
+            raise ValueError("refusing to remove a symbolic link plugin path")
+        manifest_path = dest / PLUGIN_MANIFEST_FILENAME
+        if not manifest_path.is_file():
+            existing = target_reg.get(plugin_id)
+            if existing is not None and existing.manifest.source == "entry-point":
+                raise ValueError(
+                    f"plugin {plugin_id!r} is provided by an installed Python package; uninstall the package instead"
+                )
+            raise KeyError(plugin_id)
+
+        real_root = root.resolve()
+        real_dest = dest.resolve()
+        if real_dest.parent != real_root:
+            raise ValueError("plugin path escapes plugins directory")
+
+        target_reg.unregister(plugin_id)
+        _drop_plugin_modules(plugin_id)
+        shutil.rmtree(dest)
+
+    # Clear persisted enabled state if settings file already exists so a future reinstall starts disabled.
+    if config.SETTINGS_FILE.exists():
+        cfg = config.setting("plugins", {})
+        if isinstance(cfg, dict) and isinstance(cfg.get(plugin_id), dict) and cfg[plugin_id].get("enabled") is True:
+            _persist_plugin_enabled(plugin_id, False)
+
+    if not is_temp:
+        with contextlib.suppress(Exception):
+            target_reg._ctx(plugin_id).log_decision(
+                "plugin-remove",
+                f"removed plugin {plugin_id}",
+                plugin=plugin_id,
+            )
+    return {"id": plugin_id, "removed": True, "path": str(dest)}
 
 
 # ---- default module-level registry & builtin wiring -----------------------------------------------------------------
@@ -713,7 +1517,7 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
 def start_enabled(*, now: float | None = None) -> list[str]:
     """Ensure built-ins are registered and start all plugins enabled in ``board-settings.json``."""
     ensure_builtins_registered()
-    if cleanup.is_test_data() or os.environ.get("BOARD_PLUGINS") == "0":
+    if _plugins_runtime_disabled():
         return []
     return REGISTRY.start_enabled(now=now)
 
