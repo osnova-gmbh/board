@@ -122,7 +122,9 @@ def board_approves(event: dict, command: str) -> str:
     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
 
 
-CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm"}
+CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm",
+                # raw connections out: a silent verdict for one of these is a check that could not read it (nc -l -e ...)
+                "nc", "ncat", "netcat", "socat", "telnet"}
 
 
 CLI_WRAPPERS = {"env", "watch", "doas", "su", "runuser", "builtin"}
@@ -421,6 +423,36 @@ def orch_board_api_curl(policy: ModuleType, command: str, cwd: str) -> bool:
     return urls >= 1
 
 
+def policy_broken(policy: ModuleType) -> bool:
+    """policy.json does not hold as written (cut off, malformed, an unknown field): the policy reports problems,
+    whether it fell back to the closed policy (a cold cache) or kept the last valid one (a warm cache)."""
+    load = getattr(policy, "load", None)
+    if not callable(load):
+        return False                    # policy code without a file of its own (a stand-in): its verdict is all it says
+    pol = load()
+    return bool(pol.get("problems") or pol.get("suspended")) if isinstance(pol, dict) else True
+
+
+def outbound(policy: ModuleType, command: str) -> bool:
+    """The command opens a connection out of this PC that the policy's own classes did not catch: a netcat-like call
+    or Python code (python -c, a here-document) whose network use the policy reads as a send. A second reading of the
+    same rules, so a gap in the class table can't make an upload silent."""
+    if not all(hasattr(policy, name) for name in ("NETCAT", "_netcat", "_py_net", "_python_code", "load")):
+        return False                    # a stand-in without these readings: its verdict is all it says
+    pol = policy.load()
+    for piece in policy.pieces(command, "sh"):
+        words = policy._words(policy._bare(piece, wide=True))
+        if not words:
+            continue
+        if policy._prog(words) in policy.NETCAT:
+            if policy._netcat(words, pol):
+                return True
+        elif policy._py_net(policy._python_code(piece), pol):
+            return True
+    return any(policy.PY_PROG.match(policy._prog(policy._words(policy._bare(line, wide=True))) or "-")
+               and policy._py_net(body, pol) for line, body in policy._heredocs(command))
+
+
 def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
     """Existing clean local work and plain Docker reads need no fallback question."""
     try:
@@ -470,6 +502,11 @@ def decide(event: dict, expect: str = "") -> dict | None:
     else:
         cmd = str(command or "")
         verdict = policy.command_verdict(cmd, cwd)
+        if verdict.action in SILENT and policy_broken(policy):
+            # policy.json is broken (cut off, malformed): never silent, on a cold cache or a warm one
+            return failed("policy.json is not valid")
+        if verdict.action in SILENT and outbound(policy, cmd):
+            return failed("this command opens a connection out of this PC")
         if verdict.action in SILENT and sensitive_cli(policy, cmd) and not cli_understood(policy, cmd, cwd):
             return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
