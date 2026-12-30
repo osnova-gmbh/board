@@ -5,6 +5,11 @@
 # BOARD_PORT and BOARD_DATA work as on windows.
 cd "$(dirname "$0")" || exit 1
 
+# deterministic installs: exactly what uv.lock pins (a stale lock fails loudly here instead of drifting)
+if [ -f uv.lock ] && command -v uv >/dev/null 2>&1; then
+    uv sync --locked >/dev/null || echo "uv sync --locked failed: run it by hand and read why (is uv.lock out of date?)." >&2
+fi
+
 PY=
 if [ -x .venv/bin/python ] && .venv/bin/python -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
     PY=.venv/bin/python

@@ -1339,6 +1339,7 @@ def save_soon(tid: str | None = None) -> None:
 # reads on every decision (brakes, rests, the engine's prompt) comes from a per-thread index in memory, never from the
 # file: it was read whole, 3.7 MB, on every call.
 DECISIONS_LOG = config.DATA / "decisions.jsonl"
+DECISION_POINTS_KEEP = 200  # decisionPoints kept per thread in state, the db and the API (older ones live on in lifecycle_events)
 INDEX_KEEP = 400            # entries kept per thread in memory (the most any caller asks for)
 _dec_lock = threading.Lock()
 _index: dict[str, collections.deque[dict[str, Any]]] = {}
@@ -1498,11 +1499,15 @@ def log_decision(entry: dict[str, Any]) -> None:
         with lock:
             target = state["threads"].get(thread)
             if target:
-                target.setdefault("decisionPoints", {})[entry["pointId"]] = {
+                points = target.setdefault("decisionPoints", {})
+                points[entry["pointId"]] = {
                     "at": entry["at"], "source": point_source, "decision": entry["decision"],
                     "episodeId": target.get("episodeId") or thread,
                     **{key: entry[key] for key in ("requestedAt", "decidedAt", "appliedAt", "messageId") if entry.get(key) is not None},
                 }
+                # A rolling window: the lifecycle_events rows written when a point first appears keep the full record.
+                while len(points) > DECISION_POINTS_KEEP:
+                    del points[next(iter(points))]
                 if background:
                     _dirty.set()
 

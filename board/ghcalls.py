@@ -177,6 +177,24 @@ def _pin_key(caller: str, args: list[str], cwd: str | None, pin: dict[str, Any] 
     return (id(RUNNER), tuple(args), cwd or "", pin["repo"], pin["head"], pin["base"], pin["ci_state"])
 
 
+def _head_unmoved(caller: str, args: list[str], cwd: str | None, pin: dict[str, Any], timeout: float) -> bool:
+    """True when the PR head, read again after its diff was fetched, is still the pinned one. A push between the
+    earlier view and the diff makes the diff belong to another head: it is returned once, never kept under the pin."""
+    check = ["pr", "view", pin["number"], "--json", "headRefOid"]
+    for flag in ("-R", "--repo"):
+        if flag in args:
+            check += [flag, args[args.index(flag) + 1]]
+    _count(caller, kind_of(check))
+    rc, out, _err = RUNNER(check, cwd, timeout)
+    if rc != 0:
+        return False
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and str(parsed.get("headRefOid") or "").lower() == pin["head"]
+
+
 def kind_of(args: list[str]) -> str:
     """Which of GitHub's limits a gh command spends: pr view/list/checks ask GraphQL, run and api ask REST."""
     if args[:2] == ["api", "graphql"] or (args[:1] == ["pr"] and args[1:2] != ["diff"]):
@@ -290,7 +308,7 @@ def call_with_error(caller: str, args: list[str], *, cwd: str | None = None, tim
                 pin["confirmed"] = True
                 store_pin = True
         elif args[1] == "diff" and pin["confirmed"]:
-            store_pin = True
+            store_pin = _head_unmoved(caller, args, cwd, pin, timeout)
         if store_pin:
             now = CLOCK()
             with _lock:
