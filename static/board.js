@@ -1622,14 +1622,14 @@
       if(!spec){ pluginsState.installStatus="Enter a plugin path or package spec first."; renderPlugins(); return; }
       pluginsState.installBusy=true; pluginsState.installStatus="Installing…"; renderPlugins();
       try{
-        const r=await fetchWithin("/api/plugins/install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({spec,path:spec}),cache:"no-store"},SLOW_WAIT);
+        const r=await fetchWithin("/api/plugins/install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({source:spec,spec,path:spec}),cache:"no-store"},SLOW_WAIT);
         const j=await r.json().catch(()=>({}));
         if(r.status===404||r.status===405){
           pluginsState.installStatus="Install endpoint (/api/plugins/install) is not enabled on this server yet.";
         }else if(!r.ok){
           pluginsState.installStatus=j.error||("Install failed (HTTP "+r.status+")");
         }else{
-          pluginsState.installStatus=j.message||("Installed "+spec);
+          pluginsState.installStatus=j.message||("Installed "+(j.plugin?.name||j.id||spec));
           pluginsState.installDraft="";
           const curInp=$("plugin-install-spec"); if(curInp) curInp.value="";
           pluginsState.installBusy=false;
