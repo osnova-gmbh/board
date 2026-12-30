@@ -12,7 +12,7 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
 from . import retries
-from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, super_agent, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -338,6 +338,7 @@ def main() -> None:
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
+    multi_orch.ensure_base()                      # base orchestrator registry entry (1..N ORCHs)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
@@ -452,6 +453,8 @@ def main() -> None:
     orch.WATCHES.append(watchdog.tick)
     orch.WATCHES.append(cleanup.disk_pressure_tick)
     orch.WATCHES.append(plugins.tick)
+    orch.WATCHES.append(multi_orch.watch)          # auto-retire completed scoped batch orchestrators
+    orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly

@@ -2432,7 +2432,11 @@ def _read_run(
             else:
                 # its retries are used up: the orchestrator gets it as a board event, never "needs you"
                 limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))
+        t_card_snap = dict(t)
+        msg_card_snap = dict(msg)
     store.save_and_push()
+    from . import result_cards
+    result_cards.record_turn_card(tid, t_card_snap, msg_card_snap, summ)
     limits.flush_rest_events()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])

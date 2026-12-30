@@ -469,6 +469,25 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS resource_grants_principal ON resource_grants(principal_id, status)",
         "CREATE INDEX IF NOT EXISTS resource_grants_resource ON resource_grants(resource_id, status)",
     )
+    # Persisted per-turn Result Cards (board/result_cards.py): additive table, zero schema version bump.
+    _RESULT_CARDS_DDL = (
+        """CREATE TABLE IF NOT EXISTS result_cards (
+            card_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            artifacts_json TEXT NOT NULL DEFAULT '[]',
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            settled_at TEXT,
+            settlement_json TEXT)""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS result_cards_thread_turn ON result_cards(thread_id, turn_id)",
+        "CREATE INDEX IF NOT EXISTS result_cards_thread_created ON result_cards(thread_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS result_cards_status_created ON result_cards(status, created_at DESC)",
+    )
     _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
     _LIFECYCLE_DDL = (
         """CREATE TABLE IF NOT EXISTS lifecycle_events (
@@ -605,7 +624,8 @@ class SqliteBoardStore:
             # Like the runs table: added when missing, no schema version to bump.
             for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
                                ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL), ("resources", self._RESOURCES_DDL),
-                               ("policy_rules", self._POLICY_RULES_DDL), ("resource_grants", self._RESOURCE_GRANTS_DDL)):
+                               ("policy_rules", self._POLICY_RULES_DDL), ("resource_grants", self._RESOURCE_GRANTS_DDL),
+                               ("result_cards", self._RESULT_CARDS_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
                     try:
@@ -3441,6 +3461,156 @@ class SqliteBoardStore:
             messages = [json.loads(body) for (body,) in con.execute("SELECT body_json FROM messages ORDER BY seq")]
             permissions = [json.loads(body) for (body,) in con.execute("SELECT body_json FROM permissions ORDER BY seq")]
             return {"threads": threads, "messages": messages, "permissions": permissions}
+
+    @staticmethod
+    def _result_card_row(row: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "card_id": str(row[0]),
+            "thread_id": str(row[1]),
+            "turn_id": str(row[2]),
+            "kind": str(row[3]),
+            "title": str(row[4]),
+            "summary": str(row[5] or ""),
+            "status": str(row[6] or "open"),
+            "artifacts": json.loads(row[7]) if row[7] else [],
+            "actions": json.loads(row[8]) if row[8] else [],
+            "created_at": str(row[9] or ""),
+            "settled_at": str(row[10]) if row[10] else None,
+            "settlement": json.loads(row[11]) if row[11] else None,
+        }
+
+    def upsert_result_card(self, card: dict[str, Any]) -> dict[str, Any]:
+        """Insert a per-turn Result Card or enrich an existing card for (thread_id, turn_id) while preserving settlement."""
+        artifacts_json = canonical(card.get("artifacts") or [])
+        actions_json = canonical(card.get("actions") or [])
+        settlement_val = card.get("settlement")
+        settlement_json = canonical(settlement_val) if settlement_val is not None else None
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT card_id, status, created_at, settled_at, settlement_json "
+                "FROM result_cards WHERE thread_id=? AND turn_id=?",
+                (str(card["thread_id"]), str(card["turn_id"])),
+            ).fetchone()
+            if existing is not None:
+                card_id = str(existing[0])
+                status = str(existing[1])
+                created_at = str(existing[2])
+                settled_at = existing[3]
+                existing_settlement = existing[4]
+                if status == "open" and card.get("status") in ("settled", "superseded", "dismissed"):
+                    status = str(card["status"])
+                    settled_at = card.get("settled_at")
+                    existing_settlement = settlement_json
+                con.execute(
+                    "UPDATE result_cards SET kind=?, title=?, summary=?, status=?, artifacts_json=?, "
+                    "actions_json=?, settled_at=?, settlement_json=? WHERE card_id=?",
+                    (
+                        str(card["kind"]),
+                        str(card["title"]),
+                        str(card.get("summary") or ""),
+                        status,
+                        artifacts_json,
+                        actions_json,
+                        settled_at,
+                        existing_settlement,
+                        card_id,
+                    ),
+                )
+            else:
+                card_id = str(card["card_id"])
+                created_at = utc_stamp(card.get("created_at"))
+                con.execute(
+                    "INSERT INTO result_cards "
+                    "(card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                    "created_at, settled_at, settlement_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        card_id,
+                        str(card["thread_id"]),
+                        str(card["turn_id"]),
+                        str(card["kind"]),
+                        str(card["title"]),
+                        str(card.get("summary") or ""),
+                        str(card.get("status") or "open"),
+                        artifacts_json,
+                        actions_json,
+                        created_at,
+                        card.get("settled_at"),
+                        settlement_json,
+                    ),
+                )
+            row = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (card_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"result card {card_id} vanished after upsert")
+            return self._result_card_row(row)
+
+    def get_result_card(self, card_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (str(card_id),),
+            ).fetchone()
+            return self._result_card_row(row) if row is not None else None
+
+    def list_result_cards(
+        self,
+        *,
+        thread_id: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        bound = max(1, min(int(limit), 500))
+        tid_arg = str(thread_id) if thread_id is not None else None
+        status_arg = str(status) if status is not None else None
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards "
+                "WHERE (? IS NULL OR thread_id=?) AND (? IS NULL OR status=?) "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (tid_arg, tid_arg, status_arg, status_arg, bound),
+            ).fetchall()
+            return [self._result_card_row(r) for r in rows]
+
+    def settle_result_card(
+        self,
+        card_id: str,
+        *,
+        status: str,
+        settled_at: str,
+        settlement: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Atomically settle an open result card. Returns (card_dict, newly_settled).
+        If the card does not exist, returns (None, False).
+        If the card is already settled, returns (existing_card, False)."""
+        settlement_json = canonical(settlement)
+        stamp = utc_stamp(settled_at)
+        with self._transaction() as con:
+            row = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (str(card_id),),
+            ).fetchone()
+            if row is None:
+                return None, False
+            if str(row[6]) != "open":
+                return self._result_card_row(row), False
+            con.execute(
+                "UPDATE result_cards SET status=?, settled_at=?, settlement_json=? WHERE card_id=? AND status='open'",
+                (str(status), stamp, settlement_json, str(card_id)),
+            )
+            updated = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (str(card_id),),
+            ).fetchone()
+            if updated is None:
+                raise RuntimeError(f"result card {card_id} vanished after settle")
+            return self._result_card_row(updated), True
 
 
 def thread_rollup_summary(
