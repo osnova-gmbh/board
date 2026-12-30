@@ -80,6 +80,21 @@ class PinnedDiff(unittest.TestCase):
         self.assertEqual(self.diff_calls(), 2, "the stale diff was served again from the pin")
         self.assertEqual(again, f"diff cut from {NEW}\n")
 
+    def test_a_moved_head_diff_is_never_reused_inside_memo(self):
+        self.gh.push_during_diff = True
+        with self.pinned(), ghcalls.memo():
+            self.read()
+            self.gh.push_during_diff = False
+            again = self.read()
+        self.assertEqual(self.diff_calls(), 2, "the stale diff was served again from the memo")
+        self.assertEqual(again, f"diff cut from {NEW}\n")
+
+    def test_a_verified_diff_is_still_memoized_inside_memo(self):
+        with self.pinned(), ghcalls.memo():
+            self.read()
+            self.read()
+        self.assertEqual(self.diff_calls(), 1)
+
     def test_an_unreadable_recheck_keeps_nothing(self):
         self.gh.fail_recheck = True
         with self.pinned():
