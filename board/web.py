@@ -533,7 +533,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"error": f"unknown thread or session: {e.args[0] if e.args else ''}"})
         except ValueError as e:
             return self._json(400, {"error": str(e)})
-        follow, evs, nxt = desc.get("follow") or "", [], 0
+        follow, nxt = desc.get("follow") or "", 0
+        evs: list[dict[str, Any]] = []
         if follow:
             try:
                 size = pathlib.Path(follow).stat().st_size
