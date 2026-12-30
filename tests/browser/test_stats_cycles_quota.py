@@ -201,3 +201,28 @@ def test_empty_board_shows_not_measured_and_no_parked_work(tmp_path):
         section.scroll_into_view_if_needed()
         page.screenshot(path=OUT / "stats-cycles-quota-empty-phone.png", full_page=True, animations="disabled")
         browser.close()
+
+
+def test_cloud_vm_line_shows_the_daily_launches_the_measured_limit_and_where_work_goes(tmp_path):
+    from board import agy_vm_limit as vm
+    usage = tmp_path / vm.FILE_NAME
+    for _ in range(3):
+        vm.record_launch(path=usage)
+    vm.record_limit_hit("Failed to send message: daily remote sandbox compute limit reached", path=usage)
+    with server(tmp_path, settings={"agy_cloud_vm": {"overflow_policy": "park"}}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 390, "height": 844})
+        page.goto("/")
+        agy = page.request.get("/api/quota").json()["agyCloudVm"]
+        assert (agy["launches"], agy["limitHit"], agy["limitHitCount"], agy["overflowTarget"]) == (3, True, 3, "park_until_reset")
+        open_stats(page)
+        line = page.locator('[data-cy="quota"] .cy-vm')
+        expect(line).to_have_attribute("data-cy-vm", "park_until_reset")
+        expect(line).to_contain_text(f"Cloud VMs (Antigravity, Pacific day {agy['pacificDay']}): 3 launched")
+        expect(line).to_contain_text("limit hit at 3 launches")
+        expect(line).to_contain_text("new work: parked until reset")
+        expect(line).to_contain_text("resets " + agy["resetAt"][:16].replace("T", " ") + " UTC")
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        line.scroll_into_view_if_needed()
+        page.screenshot(path=OUT / "stats-quota-cloud-vms.png", full_page=False, animations="disabled")
+        browser.close()

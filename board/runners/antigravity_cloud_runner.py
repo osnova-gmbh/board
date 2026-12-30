@@ -129,6 +129,9 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
                     "on this host to finish first-run setup (writes ~/.gemini/antigravity-cli/cache/onboarding.json), "
                     "then retry."
                 )
+            if vm_limit_text(plain):
+                line = next((ln for ln in plain.splitlines() if vm_limit_text(ln)), plain[-600:])
+                raise RuntimeError("Antigravity cloud VM daily limit: " + " ".join(line.split())[:600])
             if "resource_exhausted:" in buffer:
                 raise RuntimeError("Antigravity Remote Agents reached its running-environment limit; stop an unused cloud environment and retry.")
             failure = re.search(r"Failed to send message:\s*([^\r\n\x1b]+)", buffer)
@@ -375,13 +378,54 @@ def run(cfg: dict[str, Any]) -> int:
     for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION"):
         env.pop(key, None)
     marker = ""
-    if not cfg.get("session"):
-        cfg["session"], marker = bootstrap(cfg, env)
-    if not re.fullmatch(r"[0-9a-f-]{36}", str(cfg["session"])):
-        raise ValueError("invalid Antigravity cloud conversation ID")
-    emit({"type": "board.cloud", "provider": PROVIDER, "session": cfg["session"], "url": "", "trigger": "",
-          "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False})
-    return turn(cfg, env, marker)
+    try:
+        if not cfg.get("session"):
+            cfg["session"], marker = bootstrap(cfg, env)
+            vm_launched(cfg)
+        if not re.fullmatch(r"[0-9a-f-]{36}", str(cfg["session"])):
+            raise ValueError("invalid Antigravity cloud conversation ID")
+        emit({"type": "board.cloud", "provider": PROVIDER, "session": cfg["session"], "url": "", "trigger": "",
+              "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False})
+        return turn(cfg, env, marker)
+    except RuntimeError as error:
+        replaced = vm_limit(cfg, error)
+        if replaced is error:
+            raise
+        raise replaced from error
+
+
+def vm_limit_text(text: str) -> bool:
+    """board/agy_vm_limit.py's VM-limit signature, loaded when first needed: the runner imports no board module at start."""
+    from board import agy_vm_limit
+    return agy_vm_limit.is_vm_limit_error(text)
+
+
+def vm_launched(cfg: dict[str, Any]) -> None:
+    """A verified remote session is a cloud VM launched today (board/agy_vm_limit.py counts it per Pacific day)."""
+    if not cfg.get("vm_usage_file"):
+        return
+    from board import agy_vm_limit
+    try:
+        agy_vm_limit.record_launch(path=cfg["vm_usage_file"])
+    except (OSError, TimeoutError):
+        pass                                    # the count is advisory; the run itself goes on
+
+
+def vm_limit(cfg: dict[str, Any], error: RuntimeError) -> RuntimeError:
+    """An error that is the daily cloud VM limit is recorded with the launch count it was hit at, and says when the
+    allowance resets; any other error is returned unchanged."""
+    text = str(error)
+    if not cfg.get("vm_usage_file") or not vm_limit_text(text):
+        return error
+    from board import agy_vm_limit
+    try:
+        state = agy_vm_limit.record_limit_hit(text, path=cfg["vm_usage_file"])
+    except (OSError, TimeoutError):
+        state = agy_vm_limit.load(path=cfg["vm_usage_file"])
+    emit({"type": "board.agy-vm-limit", "provider": PROVIDER, "pacificDay": state["pacificDay"],
+          "launches": state["launches"], "limitHitCount": state["limitHitCount"], "resetAt": state["resetAt"]})
+    return RuntimeError(f"{text} (daily cloud VM limit hit after {state['limitHitCount']} launches on Pacific day "
+                        f"{state['pacificDay']}; no new Antigravity cloud VM launches until {state['resetAt']})")
 
 
 def main() -> int:
