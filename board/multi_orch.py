@@ -294,7 +294,7 @@ def route_event_if_scoped(
 ) -> str | None:
     """If `tid` belongs to an active/draining scoped orchestrator, store the event in that orchestrator's
     private inbox and return its `orch_id` so the event never leaks into Base ORCH. Otherwise return None."""
-    if kind not in events.EVENT_WORDS:
+    if not events.is_valid_kind(kind):
         return None
     tid, line = events.resolve_target(tid, line)
     if tid == BASE_THREAD:

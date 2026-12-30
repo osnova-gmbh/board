@@ -2207,6 +2207,33 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, **plugins.reload()})
             except Exception as e:
                 return self._json(500, {"error": f"plugin reload failed: {type(e).__name__}"})
+        if self.path == "/api/plugins/install":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            source = body.get("source") if body.get("source") is not None else body.get("path")
+            force = body.get("force", False)
+            if not isinstance(source, str) or not source.strip() or "\0" in source:
+                return self._json(400, {"error": "source must be a non-empty local directory or .zip path"})
+            if not isinstance(force, bool):
+                return self._json(400, {"error": "force must be a boolean"})
+            try:
+                res = plugins.install_plugin(source.strip(), force=force)
+            except FileExistsError as e:
+                return self._json(409, {"error": str(e)})
+            except (FileNotFoundError, ValueError) as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin install failed: {type(e).__name__}"})
+            return self._json(200, {
+                "ok": True,
+                "id": res["id"],
+                "manifest": res["manifest"],
+                "plugin": res["plugin"],
+                "card": res["plugin"].get("card"),
+            })
         if self.path == "/api/session-attach/steer":
             if not self._authed:
                 return self._json(403, {"error": "only the board page may do this"})
