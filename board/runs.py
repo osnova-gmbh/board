@@ -16,7 +16,7 @@ import uuid
 from functools import wraps
 from typing import Any
 from . import retries
-from . import (agents, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, taint, textrules, usage)
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
 from . import federation_guard
@@ -126,6 +126,21 @@ def fail_start(tid, msg, why):
                 not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
+    store.save_and_push()
+    limits.flush_rest_events()
+    if moved:
+        start_run(tid, msg)
+
+
+def fail_start_vm_limit(tid, msg, err):
+    """A new Antigravity cloud VM must not launch (agy_vm_limit): the thread moves on by its order when the decision says
+    so, else it waits for the reset or cooldown with the whole refusal. Never the blind retry of fail_start."""
+    ready = cloud.available_providers() if continuity.enabled() else None
+    with store.lock:
+        t = store.state["threads"][tid]
+        if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
+            return
+        moved = continuity.vm_refused(tid, t, msg, err, available_cloud=ready)
     store.save_and_push()
     limits.flush_rest_events()
     if moved:
@@ -834,6 +849,8 @@ def _start_run(tid, msg):
                 if not preflight["ok"]:
                     raise RuntimeError(preflight["reason"])
             plan = engines.get(engines.CLOUD).plan_run(RunContext(tid, cloud_thread, msg, run_id, text, host=host))      # board/engines/cloud.py
+        except agy_vm_limit.AgyVmLimitError as e:
+            return fail_start_vm_limit(tid, msg, e)
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
@@ -2361,6 +2378,9 @@ def _read_run(
             pass                             # every engine failed on an outage: it waits for one to be back (continuity.wait_out)
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
+        elif account.get("vmLimit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review") \
+                and msg.get("state") == "failed":
+            continuity.vm_hold(tid, t, msg, account)    # a VM limit no failover took: held to its reset or cooldown, no retry_run
         elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not msg.get("skillReceipts") and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after

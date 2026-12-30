@@ -6,7 +6,6 @@ from typing import Any
 from . import config, store, textrules
 
 DETAIL_MAX = 6000            # the characters of an event's detail kept (a batch report of up to ~50 threads)
-PLUGIN_EVENT_RE = re.compile(r"^plugin:[a-z0-9][a-z0-9_-]{0,63}:[a-z0-9][a-z0-9_.:-]{0,63}$")
 EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you",
                "rest": "rests (a board event, nothing for the user: the board goes on by itself)",
                "handoff": "hands you an open item to do or route (a board event, not for the user)",
@@ -17,6 +16,18 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "pr-recovery": "PR repair needs judgement or exhausted its retries",
                "trunk-ejection": "PR ejected from Trunk Merge Queue (needs rebase/fix or a fresh thread)",
                "disk-pressure": "low disk space on board storage"}
+
+
+PLUGIN_KIND_RE = re.compile(r"^plugin:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+PLUGIN_EVENT_RE = PLUGIN_KIND_RE
+
+
+def known_kind(kind: str) -> bool:
+    """A built-in event word, or a plugin's own plugin:<id>:<kind> (safe characters, bounded length)."""
+    return kind in EVENT_WORDS or bool(PLUGIN_KIND_RE.fullmatch(kind))
+
+
+is_valid_kind = known_kind
 
 
 def event_settings() -> dict[str, Any]:
@@ -76,18 +87,13 @@ def resolve_target(tid: str, line: str) -> tuple[str, str]:
     return tid, line
 
 
-def is_valid_kind(kind: str) -> bool:
-    """True for built-in Board event kinds and strictly scoped ``plugin:<plugin-id>:<kind>`` events."""
-    return kind in EVENT_WORDS or bool(PLUGIN_EVENT_RE.fullmatch(kind))
-
-
 def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
                  detail: str = "", batch: str = "", *, respect_scope: bool = True) -> bool:
     """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
     detail: lines the board gathered for it (a finished batch's report), sent below the event lines.
     When respect_scope is True, threads owned by an active scoped batch orchestrator route to that orchestrator's
     inbox instead of Base ORCH."""
-    if not is_valid_kind(kind) or tid == "ORCH":
+    if not known_kind(kind) or tid == "ORCH":
         return False
     now_s = now_s or time.time()
     level = level or event_level(kind, "")

@@ -31,10 +31,11 @@ from collections.abc import Callable
 from typing import Any
 
 from .engines import events
-from .engines.caps import AGY, ANTIGRAVITY, CLAUDE, CODEX, PI
+from .engines.caps import AGY, ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
-ENGINES = (ANTIGRAVITY, CLAUDE, CODEX, PI)
+ENGINES = (ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI)
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+FIXTURE_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{5,63}$")   # the fixture engine's ids: <thread>-<hex>
 PI_ID_RE = re.compile(r"^[0-9a-fA-F-]{6,36}$")        # pi --session takes a full or partial id
 READ_LIMIT = 4 * 1024 * 1024                           # bytes read per call: a long transcript is followed in steps
 
@@ -43,6 +44,7 @@ LIVE = {
     CLAUDE: "after_exit",       # Claude Desktop imports even a session a headless `claude -p` still writes: stop it first
     CODEX: "queue",             # one writer per thread; `codex queue` stores a message the thread answers at its next turn
     ANTIGRAVITY: "after_exit",  # the desktop app has no conversation link; `agy --conversation` once the turn ended
+    FIXTURE: "after_exit",      # the zero-cost benchmark engine: one local process writes its session
     PI: "after_exit",           # no lock: a second writer would branch the same file, so wait for the run to end
 }
 
@@ -52,10 +54,10 @@ def check_session_id(engine: str, session_id: str) -> str:
     if engine not in ENGINES:
         raise ValueError(f"unknown engine: {engine!r}")
     sid = (session_id or "").strip()
-    ok = PI_ID_RE.match(sid) if engine == PI else UUID_RE.match(sid)
+    ok = (PI_ID_RE if engine == PI else FIXTURE_ID_RE if engine == FIXTURE else UUID_RE).match(sid)
     if not ok:
         raise ValueError(f"not a {engine} session id: {session_id!r}")
-    return sid.lower() if engine != PI else sid
+    return sid.lower() if engine not in (PI, FIXTURE) else sid
 
 
 def claude_project_slug(cwd: str) -> str:
@@ -110,6 +112,9 @@ def resume_target(engine: str, session_id: str, cwd: str = "") -> dict[str, Any]
                        "`agy conversations list` shows its status (idle or running); resume it once it is idle",
                        "`agy --hub` serves agy's own web interface on a local port and is the nearest thing to a "
                        "desktop window for a CLI conversation"])
+    elif engine == FIXTURE:
+        out.update(desktop_app="", cli=[FIXTURE, "--session", sid],
+                   pitfalls=["the fixture engine has no desktop app and no saved transcript: follow the Board run log"])
     else:
         out.update(desktop_app="", cli=[PI, "--session", sid], fork_cli=[PI, "--fork", sid],
                    pitfalls=[

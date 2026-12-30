@@ -208,9 +208,16 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         assert page.evaluate("window.__xss || 0") == 0
         assert cards_drawer.locator('a[href^="https://example.com/report"]').count() == 1
         assert cards_drawer.locator('a[href^="javascript:"]').count() == 0
-        with page.expect_response(lambda r: "/api/cards/rc-t42-xss-check/settle" in r.url and r.ok):
-            cards_drawer.locator('[data-settle-card="rc-t42-xss-check"]').first.click()
-        expect(cards_drawer).to_contain_text("settled")
+        # Card action button clearly states "Mark settled as:" and generic Settle logs action_id="settle".
+        act_btn = cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="approve_release"]')
+        expect(act_btn).to_have_text("Mark settled as: Approve")
+        generic_settle = cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="settle"]')
+        expect(generic_settle).to_have_text("Settle")
+        with page.expect_response(lambda r: "/api/cards/rc-t42-xss-check/settle" in r.url and r.ok) as settle_resp:
+            generic_settle.click()
+        settled_payload = settle_resp.value.json()
+        assert settled_payload["card"]["settlement"]["action_id"] == "settle", settled_payload
+        expect(cards_drawer).to_contain_text("settled (settle)")
 
         # Check done screen (T43) also has no emoji tofu boxes.
         page.locator('.tab[data-f="done"]').click()
@@ -239,10 +246,20 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         super_pill = page.locator("#supermode-pill")
         expect(super_pill).to_be_visible()
         expect(super_pill).to_have_text("super: shadow")
+        # Dismissing confirmation before shadow -> active keeps Super in shadow mode.
+        dismissed_dialogs: list[str] = []
+        page.once("dialog", lambda d: (dismissed_dialogs.append(d.message), d.dismiss()))
+        super_pill.click()
+        assert dismissed_dialogs and "active mode" in dismissed_dialogs[0]
+        expect(super_pill).to_have_text("super: shadow")
+        assert page.request.get("/api/super/feed").json()["mode"] == "shadow"
+        # Accepting confirmation switches shadow -> active.
+        page.once("dialog", lambda d: d.accept())
         with page.expect_response(lambda r: r.url.endswith("/api/super/mode") and r.ok):
             super_pill.click()
         expect(super_pill).to_have_text("super: active")
         expect(super_pill).to_have_attribute("aria-pressed", "true")
+        # Switching active -> shadow requires no confirmation dialog.
         with page.expect_response(lambda r: r.url.endswith("/api/super/mode") and r.ok):
             super_pill.click()
         expect(super_pill).to_have_text("super: shadow")
@@ -252,6 +269,12 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
             orch_btn.click()
         orch_drawer = page.locator("#panel-orch-drawer")
         expect(orch_drawer).to_be_visible()
+        # Verify Super feed displays human-readable title/message rather than bare kind.
+        feed_data = page.request.get("/api/super/feed?limit=4").json()
+        if feed_data.get("feed"):
+            first_item = feed_data["feed"][0]
+            if first_item.get("title"):
+                expect(orch_drawer).to_contain_text(first_item["title"])
         expect(orch_drawer.locator(f'[data-orch-row="{spawned_id}"]')).to_be_visible()
         retire_btn = orch_drawer.locator(f'[data-retire-orch="{spawned_id}"]')
         expect(retire_btn).to_be_visible()

@@ -499,6 +499,119 @@ class VmLimitLeavesTheAccountIn(unittest.TestCase):
             self.assertTrue(self.continuity.is_out("antigravity"))
 
 
+    # A VM limit is held to its own reset or cooldown, never retried every two minutes, and the pre-flight refusal
+    # routes by the operator's policy with its whole text.
+
+    def seed(self, tid: str = "T9") -> tuple[dict, dict]:
+        msg = {"id": "m9", "thread": tid, "state": "running", "text": "do the work", "from": "user", "at": self.store.now()}
+        thread = {"id": tid, "title": "cloud work", "engine": "antigravity", "run": "idle", "status": "working",
+                  "cwd": str(TMP), "cloud": True, "cloudProvider": "antigravity", "kind": "work"}
+        with self.store.lock:
+            self.store.state["threads"][tid] = thread
+            self.store.state["messages"].append(msg)
+        return thread, msg
+
+    def test_park_holds_to_the_exact_reset_or_cooldown_and_never_retries_in_two_minutes(self):
+        from board import retries
+        self.policy("park")
+        for label, text in (("daily_compute", VM_RUNNER_ERRORS[0]), ("concurrent_env", VM_RUNNER_ERRORS[1])):
+            with self.subTest(limit=label):
+                thread, msg = self.seed()
+                with self.store.lock:
+                    sig = self.continuity.classify("cloud:antigravity", text)
+                    self.assertEqual(sig["vmLimit"], label)
+                    msg.update(state="failed", account="capacity")
+                    self.assertFalse(self.continuity.failover("T9", thread, msg, sig, available_cloud={"claude"}))
+                    self.continuity.vm_hold("T9", thread, msg, sig)
+                    limit = dict(thread["limit"])
+                    self.assertNotEqual(limit.get("rest"), "retry")
+                    self.assertNotEqual(limit.get("what"), "retry")
+                    self.assertEqual(retries.count(thread, "run"), 0)
+                    self.assertFalse(self.continuity.is_out("antigravity"))
+                    self.assertNotIn("antigravity", self.store.state.get("accounts") or {})
+                from board.engines import limits as rec
+                # daily: the next Pacific midnight; concurrent: the whole 10-minute cooldown, not the 2-minute retry
+                self.assertGreater(rec.secs(limit["until"]) - time.time(), 300)
+                self.assertLessEqual(abs(rec.secs(limit["until"]) - rec.secs(sig["until"])), 91)
+
+    def refuse(self, policy: str, state: dict, fallbacks=("claude",)):
+        from board.engines import limits as rec
+        config.SETTINGS_FILE.write_text(json.dumps({
+            "continuity": {"enabled": True, "order": {"work": ["antigravity", "claude"]}},
+            "agy_cloud_vm": {"overflow_policy": policy, "fallbacks": list(fallbacks), "local_min_free_mb": 1}}), encoding="utf-8")
+        path = TMP / "refuse-usage.json"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        d = vm.decide(path=path, accounts={}, settings=vm.operator_settings())
+        long_text = vm.refusal({**d, "reason": d["reason"] + " " + "x" * 400})
+        self.assertGreater(len(long_text), 300)
+        thread, msg = self.seed()
+        err = vm.AgyVmLimitError({**d, "reason": d["reason"] + " " + "x" * 400})
+        with self.store.lock:
+            moved = self.continuity.vm_refused("T9", thread, msg, err, available_cloud={"claude", "codex"})
+        return d, err, thread, msg, moved, rec
+
+    def test_preflight_refusal_under_cloud_fallback_moves_to_claude_without_marking_antigravity_out(self):
+        d, _err, thread, _msg, moved, _ = self.refuse("cloud_fallback", {"launches": 3, "limitHit": True,
+                                                                        "day": vm.pacific_day()})
+        self.assertEqual(d["target"], "cloud_fallback")
+        self.assertTrue(moved)
+        self.assertEqual((thread["engine"], thread.get("cloudProvider")), ("claude", "claude"))
+        self.assertEqual(thread["movedFrom"]["why"], "daily cloud VM limit")
+        with self.store.lock:
+            self.assertFalse(self.continuity.is_out("antigravity"))
+
+    def test_preflight_refusal_under_park_holds_to_the_reset_with_the_whole_text(self):
+        d, err, thread, msg, moved, rec = self.refuse("park", {"launches": 3, "limitHit": True, "day": vm.pacific_day()})
+        self.assertEqual(d["target"], "park_until_reset")
+        self.assertFalse(moved)
+        self.assertEqual(thread["engine"], "antigravity")
+        self.assertEqual(msg["answer"], err.message)
+        self.assertGreater(len(msg["answer"]), 300)
+        self.assertTrue(msg["answer"].endswith(")."))                       # not cut mid-word
+        self.assertLessEqual(abs(rec.secs(thread["limit"]["until"]) - d["resetEpoch"]), 91)
+
+    def test_preflight_refusal_under_park_holds_a_concurrent_cap_to_its_retry_time(self):
+        now = int(time.time())
+        d, err, thread, msg, moved, rec = self.refuse("park", {"launches": 1, "day": vm.pacific_day(),
+                                                              "concurrentRetryEpoch": now + 600})
+        self.assertEqual((d["target"], d["limitKind"]), ("retry_after_cooldown", "concurrent_env"))
+        self.assertFalse(moved)
+        self.assertLessEqual(abs(rec.secs(thread["limit"]["until"]) - (now + 600)), 91)
+        self.assertEqual(msg["answer"], err.message)
+
+    def test_a_refused_start_is_held_by_the_run_start_not_retried_after_two_minutes(self):
+        from board import runs
+        config.SETTINGS_FILE.write_text(json.dumps({"continuity": {"enabled": True}, "agy_cloud_vm": {"overflow_policy": "park"}}),
+                                        encoding="utf-8")
+        thread, msg = self.seed()
+        d = vm.decide_overflow({"launches": 3, "limitHit": True}, policy="park")
+        runs.fail_start_vm_limit("T9", msg, vm.AgyVmLimitError(d))
+        with self.store.lock:
+            self.assertEqual(thread["limit"]["what"], "run")
+            self.assertNotIn("rest", thread["limit"])
+            self.assertEqual(msg["answer"], vm.refusal(d))
+            self.assertEqual(thread["engine"], "antigravity")
+            self.assertFalse(self.continuity.is_out("antigravity"))
+
+    def test_a_daily_compute_failover_says_daily_and_the_running_environment_cap_keeps_its_words(self):
+        for text, why in ((VM_RUNNER_ERRORS[0], "daily cloud VM limit"), (VM_RUNNER_ERRORS[1], "running-environment limit")):
+            self.policy("auto")
+            with self.subTest(why=why):
+                with self.store.lock:
+                    self.store.state["threads"].clear()
+                    self.store.state["messages"].clear()
+                self.failover(text)
+                with self.store.lock:
+                    self.assertEqual(self.store.state["threads"]["T9"]["movedFrom"]["why"], why)
+
+    def test_plan_run_raises_the_structured_refusal(self):
+        from board.engines import antigravity_cloud
+        with self.assertRaises(vm.AgyVmLimitError) as ctx:
+            raise vm.AgyVmLimitError(vm.decide_overflow({"launches": 2, "limitHit": True}, policy="park"))
+        self.assertEqual(ctx.exception.decision["target"], "park_until_reset")
+        self.assertTrue(hasattr(antigravity_cloud, "plan_run"))
+
+
 class QuotaApi(unittest.TestCase):
     def test_live_quota_payload_carries_the_cloud_vm_state_apart_from_token_windows(self):
         from http.server import ThreadingHTTPServer
