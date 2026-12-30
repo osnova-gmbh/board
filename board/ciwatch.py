@@ -369,7 +369,7 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
             owner = _owner(w, pr["number"], pr["branch"])
             with store.lock:
                 t = store.state["threads"].get(owner) or {}
-                unavailable = t.get("hold") or t.get("held") or t.get("adoptedPr")
+                unavailable = t.get("hold") or t.get("adoptedPr")
             if not owner or unavailable:
                 continue                             # not a board thread's pull request
             key = f"{repo}#{pr['number']}"
@@ -519,7 +519,7 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
         b = box()
         if not o or not on() or not (force or due(now_s)):
             return None
-        if holds.hold_of(o) or o.get("held"):
+        if holds.hold_of(o):
             b["lastAt"], b["last"] = now_s, {"at": store.now(), "result": "skipped: the orchestrator is on hold"}
             return None
         if orch_busy() and not policy.load()["own_orgs"]:
@@ -1149,7 +1149,7 @@ def hand_over_ci_waits() -> list[str]:
             t = store.state["threads"].get(tid)
             if (not isinstance(t, dict) or m.get("state") != "answered" or not m.get("answer") or m.get("review")
                     or t.get("status") == "done" or t.get("kind") in ("review", "probe") or t.get("waitFor")
-                    or t.get("startWhen") or t.get("deciding") or running(tid) or holds.hold_of(t) or t.get("held")
+                    or t.get("startWhen") or t.get("deciding") or running(tid) or holds.hold_of(t)
                     or status.asks_user(tid, t)):
                 continue
             summary = textrules.parse_summary(str(m["answer"]))

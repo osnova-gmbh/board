@@ -289,7 +289,7 @@ class BlockedContinue(Base):
         self.assertIn("merge into staging", log["blocked"])
         self.assertEqual(log["proposed_message"], self.MSG)
         t = store.state["threads"]["T1"]
-        self.assertIn("merge into staging", t["heldAsk"]["q"])
+        self.assertIn("merge into staging", t["pendingAsk"]["q"])
         # the fix run ends: the board asks the held step itself, without an engine call
         calls = len(self.engine_calls)
         store.state["messages"][-1]["state"] = "answered"
@@ -302,6 +302,7 @@ class BlockedContinue(Base):
         self.assertEqual(labels[0], "yes, go ahead", labels)
         self.assertIn("not now", labels)
         self.assertIn("merge into staging", t["options"][0]["text"])
+        self.assertNotIn("pendingAsk", t)
         self.assertNotIn("heldAsk", t)
 
     def test_fully_blocked_continue_asks_at_once(self):

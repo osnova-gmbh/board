@@ -74,7 +74,7 @@ def reconcile(row, now):
     scope = f"repair:{repo}#{pr}"
     if not pr_sweep.enabled() or pr_sweep.excluded(repo) or t.get("adoptedPr") or production.skip(repo, "PR recovery"):
         return
-    if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
+    if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
         "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt,closedAt,mergeCommit,mergedAt,url"], timeout=12)
@@ -166,7 +166,7 @@ def reconcile(row, now):
         blocking_park = bool(park) and not (isinstance(park, dict) and park.get("on") in ("outside", "board"))
         return (current and current.get("cwd") == t.get("cwd") and current.get("status") != "done" and current.get("run") != "running" and tid not in store.procs
                 and not blocking_park
-                and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "held", "slotWait"))
+                and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "slotWait"))
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:

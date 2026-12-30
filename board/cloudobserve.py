@@ -165,6 +165,8 @@ def observe(tid, exe):
         record = cloudturns.get_guard(tid) if has_guard else cloudturns.legacy_receipt(tid, t)
         if not record or not record.get("message"):
             return
+        if record.get("cancel_requested") or (isinstance(t.get("hold"), dict) and t["hold"].get("stop")):
+            return
         if held and (record.get("status") == "refused-active" or not record.get("session")
                      or not (record.get("turn") or record.get("client_message"))):
             return
@@ -228,6 +230,8 @@ def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
             return
         if (exact_only or not has_guard) and t.get("runId") != info["run"]:
             return
+        if record.get("cancel_requested") or (isinstance(t.get("hold"), dict) and t["hold"].get("stop")):
+            return
         if refused:
             if not exact_only:
                 delivery.resolve(tid, info, record, data, ready)
@@ -286,7 +290,7 @@ def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
     with store.lock:
         t = store.state["threads"].get(tid) or {}
         if (cloudturns.guard_version(path) != info["version"] or tid in store.procs or t.get("run") == "running"
-                or not t or t.get("held") or t.get("status") == "done"):
+                or not t or t.get("status") == "done"):
             return
         if cloudturns.has_guard(path):
             cloudturns.completed(
@@ -318,7 +322,7 @@ def _finish_observed(tid: str) -> bool:
     with store.lock:
         t = store.state["threads"].get(tid)
         if (not t or not t.get("cloud") or cloud.provider(t) != engines.CODEX or not t.get("cloudObservedPending")
-                or t.get("hold") or t.get("held")
+                or t.get("hold")
                 or tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or cloudturns.has_guard(tid)):
             return False
         mid = t.pop("cloudObservedPending")
@@ -346,7 +350,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     blocked_prefixes = _WAIT_PREFIXES
     with store.lock:
         t = store.state["threads"].get(tid)
-        if (not t or t.get("held") or t.get("status") == "done" or t.get("cloudObservedPending")
+        if (not t or t.get("status") == "done" or t.get("cloudObservedPending")
+                or (isinstance(t.get("hold"), dict) and t["hold"].get("stop")) or t.get("cloudCancel")
                 or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
         held = bool(t.get("hold"))
@@ -415,7 +420,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         turn_failed = True
     with store.lock:
         t = store.state["threads"].get(tid)
-        if (not t or t.get("held") or t.get("status") == "done" or t.get("cloudObservedPending")
+        if (not t or t.get("status") == "done" or t.get("cloudObservedPending")
+                or (isinstance(t.get("hold"), dict) and t["hold"].get("stop")) or t.get("cloudCancel")
                 or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path)):
             return False
         msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid
@@ -493,7 +499,7 @@ def worker():
                     ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION))
             }
             ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == "codex"
-                   and t.get("run") != "running" and t.get("status") != "done" and not t.get("held") and t.get("runId")]
+                   and t.get("run") != "running" and t.get("status") != "done" and t.get("runId")]
         if not ids:
             return
         exe = codex_cloud.executable()

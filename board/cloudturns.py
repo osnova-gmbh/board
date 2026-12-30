@@ -654,7 +654,7 @@ def request_info(tid: str) -> dict[str, Any]:
         return out
     out["run"] = record["run"]
     pid, started = _watcher_identity(record, t, str(record["run"]))
-    if (tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held")
+    if (tid in store.procs or t.get("run") == "running" or t.get("status") == "done"
             or _watcher_alive(pid, started)):
         out["error"] = "the local watcher must be verifiably gone; closed or proposed work cannot be changed here"
         return out
@@ -678,7 +678,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "", b
     t = store.state["threads"].get(tid)
     if not t or not t.get("cloud") or cloud.provider(t) != engines.CODEX:
         return "no native Codex cloud thread"
-    if tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held"):
+    if tid in store.procs or t.get("run") == "running" or t.get("status") == "done":
         return "the watcher must end first; held or closed work cannot be changed here"
     path = guard(tid)
     info = request_info(tid)
@@ -892,6 +892,27 @@ def receipt(path: pathlib.Path | None, **facts: Any) -> None:
         return
     _ensure_migrated(path)
     _store_for(path).update_cloud_guard(path.name, facts)
+
+
+def mark_cancelled(tid: str, *, by: str = "user", run_id: str = "") -> bool:
+    """Record explicit user/supervisor cancellation on an active Codex cloud guard in board.db.
+
+    The guard itself remains intact (so no duplicate remote turn can be submitted blindly), while
+    recording `cancel_requested=True`, `cancelled_by`, and `cancelled_at` so observers and recovery
+    loops never silently restart a cancelled remote turn.
+    """
+    path = guard(tid)
+    _ensure_migrated(path)
+    try:
+        active = get_guard(path)
+    except (OSError, ValueError):
+        return False
+    if not active:
+        return False
+    if run_id and active.get("run") and str(active.get("run")) != run_id:
+        return False
+    receipt(path, cancel_requested=True, cancelled_by=by, cancelled_at=board_db.utc_stamp())
+    return True
 
 
 def completed(

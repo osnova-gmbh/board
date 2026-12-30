@@ -31,7 +31,7 @@ class ThreadCreationBoard(PolicyDecisionBoard):
         self.assertTrue(first['from_agent'])
         proposed = [d for d in self.decisions() if d['decision'] == 'thread-proposed' and d['thread'] == tid]
         self.assertEqual(len(proposed), 1)
-        self.assertFalse(proposed[0]['held'])
+        self.assertFalse(proposed[0].get('held'))
         self.post_as(orch, '/api/send', {'thread': tid, 'text': 'Also run the linter.'})
         followup = [m for m in self.snapshot()['messages'] if m['thread'] == tid and m['id'] != first['id']]
         self.assertEqual(len(followup), 1)

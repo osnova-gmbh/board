@@ -135,7 +135,7 @@ class EngineUnderPolicy(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.assertIn("Run the full test suite", self.started[0]["text"])
         self.assertNotIn("PyPI", self.started[0]["text"])
-        self.assertEqual(self.t["heldAsk"]["classes"], ["publish"])
+        self.assertEqual(self.t["pendingAsk"]["classes"], ["publish"])
 
 
     def test_a_ban_that_names_the_users_systems_is_sent_as_written(self):
@@ -145,11 +145,12 @@ class EngineUnderPolicy(Base):
         self.reply = ("DECISION: continue\nREASON: merge-pr is the orchestrator's; the checks are green\nCLASS: merge-pr\n"
                       "MESSAGE: Merge notes-db #329 with a merge commit once its checks are green. Do not touch shop_org, "
                       "shop-saas-migrate or the live Invoice processor, and do not publish or deploy anything.")
-        self.assertEqual(self.run_decide(self.answered()), "continue")
+        self.assertEqual(self.run_decide(self.answered(answer=self.RAISED)), "continue")
         self.assertEqual(len(self.engine_calls), 1, "nothing goes back to the engine")
         self.assertEqual([d["decision"] for d in self.decisions()], ["continue"])
         self.assertIn("Do not touch shop_org, shop-saas-migrate or the live Invoice processor", self.started[0]["text"])
         self.assertEqual(self.t["goAheads"]["orch"]["classes"], ["merge-pr"])
+        self.assertNotIn("pendingAsk", self.t)
         self.assertNotIn("heldAsk", self.t)
 
     def test_given_back_the_engine_asks_for_the_users_step_itself_with_the_evidence(self):
@@ -518,7 +519,8 @@ class OrchSeesTheBoardsStates(Base):
         ts["T2"].update(status="need", needs="Deploy the fix to production now?")
         for tid, more in (("T3", {"status": "need", "needs": "the goal looks reached: accept as done", "complete": True}),
                           ("T4", {"status": "done"}),
-                          ("T5", {"status": "need", "needs": "an agent proposed this thread", "held": True}),
+                          ("T5", {"status": "need", "needs": "an agent proposed this thread",
+                                  "hold": {"by": "user", "stop": True, "why": "an agent proposed this thread", "legacyProposal": True}}),
                           ("T6", {"status": "need", "needs": "Confirm worker access.",
                                   "snoozeUntil": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))}),
                           ("T7", {"status": "working", "run": "running"}),
@@ -536,7 +538,7 @@ class OrchSeesTheBoardsStates(Base):
                          'to PyPI (why it may wait: you wrote: "Leave the PyPI release for later").')
         self.assertEqual(self.line("T2"), "- T2: NOT finished; its own row asks the user: Deploy the fix to production now?")
         self.assertEqual(self.line("T3"), '- T3: finished by the board\'s check; "accept as done" is on its row.')
-        self.assertIn("proposed by an agent and not started", self.line("T5"))
+        self.assertIn("on hold", self.line("T5"))
         self.assertIn("NOT finished; its own row asks the user: Confirm worker access. The user put it aside until ", self.line("T6"))
         self.assertIn("don't push it and don't ask about it before then", self.line("T6"))
         self.assertIn("working now on: Wire the parser into cli.py", self.line("T7"))
@@ -697,12 +699,17 @@ class NewThreads(Base):
         self.started.clear()
         t = store.state["threads"][tid]
         first = next(m for m in store.state["messages"] if m["thread"] == tid)
+        from board import stops
         first["state"] = "held"
         t.update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        stops.normalize_state(store.state)
+        self.assertNotIn("held", t)
+        self.assertTrue(t["hold"]["legacyProposal"])
         code, out = post("/api/send", {"thread": tid, "text": threads.HELD_OPTIONS[0]["text"]})
         self.assertEqual((code, out.get("started")), (200, True))
         self.assertEqual(self.started, [first])
         self.assertFalse(t.get("held"))
+        self.assertNotIn("hold", t)
 
 
 class RefusedCard(Base):

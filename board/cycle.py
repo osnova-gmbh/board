@@ -44,7 +44,7 @@ def transition(state: Row) -> None:
             _previous.pop(tid, None)
             continue
         flags = set()
-        if t.get("hold") or t.get("snoozeUntil") or t.get("held"):
+        if t.get("hold") or t.get("snoozeUntil"):
             flags.add("paused")
         if t.get("complete") or tid in waiting or status.asks_user(tid, t, last_msg=last_by_tid.get(tid)):
             flags.add("human")

@@ -78,6 +78,8 @@ def _recover(got):
     for message in got["messages"]:
         if not message.get("principal"):
             message["principal"] = senders.legacy(message)
+    from . import stops
+    stops.normalize_state(got, now_iso=now())
     return got
 
 

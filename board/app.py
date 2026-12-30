@@ -84,10 +84,11 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         return False
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
     if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
+            or last.get("stoppedBy") or t.get("cloudCancel")
             or t.get("status") == "done" or t.get("kind") == "probe" or t.get("driver") not in ("board", None)):
         t.pop("cutOff", None)
         return False
-    return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
+    return not (tid in store.procs or t.get("run") == "running" or t.get("limit")
                 or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid)
                 or store.ts(t.get("snoozeUntil")) > time.time())
 
@@ -183,7 +184,7 @@ def redecide_cut_off() -> list[str]:
             mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
             last = mine[-1] if mine else None
             if (last and last.get("state") == "answered" and last.get("reviewThread") and last.get("answer")
-                    and not status.asks_user(tid, t) and tid not in store.procs and not t.get("hold") and not t.get("held") and t.get("status") != "done"):
+                    and not status.asks_user(tid, t) and tid not in store.procs and not t.get("hold") and t.get("status") != "done"):
                 t["asked"] = "" if textrules.is_none(t.get("needs")) or t.get("needs") == RESTART_NOTE else t.get("needs", "")
                 t["deciding"], t["status"], t["needs"] = True, "working", status.DECIDING_NOTE
                 again.append((tid, last))
@@ -234,7 +235,8 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                 msg["answer"] = store.CUT_OFF_ANSWER
                 msg["answeredAt"] = msg.get("answeredAt") or store.now()
                 if (thread.get("status") != "done" and thread.get("kind") != "probe"
-                        and thread.get("driver") in ("board", None)):
+                        and thread.get("driver") in ("board", None)
+                        and not holds.hold_of(thread) and not msg.get("stoppedBy") and not thread.get("cloudCancel")):
                     thread["cutOff"] = msg["id"]
     for tid, thread in threads_map.items():
         if (isinstance(thread, dict) and tid not in reattached and thread.get("run") != "running"
@@ -249,11 +251,12 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
         if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
                 or thread.get("cutOff") or thread.get("handoff") or not thread.get("cwd") or thread.get("status") == "done"
                 or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
-                or thread.get("held") or holds.hold_of(thread)):
+                or holds.hold_of(thread) or thread.get("cloudCancel")):
             continue
         latest = next((m for m in reversed(messages)
                        if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"), None)
-        if latest and latest.get("id") and latest.get("state") == "stopped" and latest.get("answer") == store.CUT_OFF_ANSWER:
+        if (latest and latest.get("id") and latest.get("state") == "stopped"
+                and latest.get("answer") == store.CUT_OFF_ANSWER and not latest.get("stoppedBy")):
             thread["cutOff"] = latest["id"]
 
 

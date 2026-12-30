@@ -9,7 +9,7 @@ import uuid
 from typing import Any, cast
 from . import fence
 from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
-               store, textrules, threads, useronly)
+               stops, store, taint, textrules, threads, useronly)
 from . import holds, pr_replacements, startwhen
 from . import assessments, classifier, followups
 from . import waits as thread_waits
@@ -641,7 +641,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
             if not current_turn(tid, t, msg, revision):
                 return "superseded"
             permissions.restore_cards(t)
-            held = t.pop("heldAsk", None)   # a step the board held back for the user while the thread did the rest
+            held = stops.pop_pending_ask(t)   # a step the board held back for the user while the thread did the rest
         if held:
             spoke = brakes.user_spoke_at(tid, msgs)
             with store.lock:
@@ -650,7 +650,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                 held = permissions.still_held(t, held, spoke)
         if stuck and held:
             with store.lock:
-                t["heldAsk"] = held         # not asked this time: it stays held for the next decision
+                stops.set_pending_ask(t, held)         # not asked this time: it stays held for the next decision
         if stuck:
             d, source = {"decision": "review", "review": "approach", "options": [], "notify": [],
                          "reason": stuck + ": a step back, an independent approach review (the orchestrator's call)"}, "rule"
@@ -1987,6 +1987,20 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 d["held_step"] = hq["held_step"]
                 d["ask_user"], d["options"], d["asked"] = hq["ask_user"], hq["options"], hq.get("asked", [])
             d["blocked"] = blocked
+    taint_info = taint.run_taint(t, msg)
+    tainted_hi: list[str] = []
+    if kind == "continue" and taint_info and message and not GENERIC.match(message):
+        with store.lock:
+            have_now = grants.for_next(preview)
+        tainted_hi = taint.downgrade_classes(t, msg, declared, message, have=have_now)
+        if tainted_hi:
+            taint_why = taint.summary_reason(taint_info, tainted_hi)
+            held = {"q": message, "at": store.now(), "why": taint_why, "classes": tainted_hi}
+            kind, reason = "ask-user", reason + " · " + taint_why
+            hq = held_question(held, t)
+            d["held_step"] = hq["held_step"]
+            d["ask_user"], d["options"], d["asked"] = hq["ask_user"], hq["options"], hq.get("asked", [])
+            d["blocked"] = message
     # "complete" becomes "accept as done" on the board, so it has to be true by the agent's own words: its lines say
     # goal reached, nothing left and nothing asked, and its text names nothing open. Nothing in the engine's reply
     # switches this check off (4 Dec: a REASON saying "deferred by the user" used to, and unfinished threads were
@@ -2237,8 +2251,44 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["asked_classes"] = asked_classes
     if cleaned:
         entry["buttons_cleaned"] = cleaned
+    if tainted_hi and taint_info:
+        entry["taint_downgraded"] = {"classes": tainted_hi, "sources": taint_info.get("sources") or []}
     told = False
     mid = uuid.uuid4().hex[:10]
+
+    def _agent_asked_classes() -> set[str]:
+        asked_set: set[str] = set()
+        for fld in ("needs", "left"):
+            val = str(summ.get(fld) or "").strip()
+            if val and not textrules.is_none(val):
+                asked_set.update(useronly.named_classes(val))
+        for opt in summ.get("options") or ():
+            if isinstance(opt, dict):
+                for key in ("label", "text"):
+                    val = str(opt.get(key) or "").strip()
+                    if val:
+                        asked_set.update(useronly.named_classes(val))
+        t_asked = str(t.get("asked") or "").strip()
+        if t_asked and not textrules.is_none(t_asked):
+            asked_set.update(useronly.named_classes(t_asked))
+        for c in t.get("askedClasses") or ():
+            if c in policy.BY_ID:
+                asked_set.add(c)
+        for card in (*permissions.held_cards(t.get("askedStep")), *permissions.held_cards(stops.pending_ask(t))):
+            for c in card.get("classes") or ():
+                if c in policy.BY_ID:
+                    asked_set.add(c)
+        run_id = str(t.get("runId") or "")
+        for p in store.state.get("permissions") or ():
+            if not isinstance(p, dict) or p.get("thread") != tid:
+                continue
+            p_run = str(p.get("run") or "")
+            if run_id and p_run and p_run != run_id:
+                continue
+            for c in (p.get("policy") or {}).get("classes") or ():
+                if c in policy.BY_ID:
+                    asked_set.add(c)
+        return asked_set
 
     def commit() -> None:
         nonlocal told
@@ -2250,11 +2300,18 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         if kind == "continue":
             if pending_ask:
                 # the orchestrator's own held step, keeping the unanswered cards that still wait
-                t["heldAsk"] = permissions.with_cards(pending_ask, t.get("heldAsk"))
+                stops.set_pending_ask(t, permissions.with_cards(pending_ask, stops.pending_ask(t)))
             if said_yes:
                 grants.user_said(t, policy.known(who), quote, store.state["messages"])
-            raised = set(useronly.named_classes(answer))
-            named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
+            # I1 grant-side hardening: orchestrator go-aheads come strictly from the structured CLASS field
+            # intersected with explicit agent asks — never from loose prose regex on the engine's message.
+            agent_asks = _agent_asked_classes()
+            named = [c for c in declared if c in agent_asks]
+            if taint_info:
+                named = [c for c in named if c not in taint.HIGH_IMPACT_CLASSES]
+            dropped_unasked = [c for c in declared if c not in named]
+            if dropped_unasked:
+                entry["classes_unasked"] = dropped_unasked
             grants.orchestrator_sent(t, mid, named)
         entry["appliedAt"] = time.time()
         store.log_decision(entry)
@@ -2414,7 +2471,7 @@ def _may_take(tid: str, t: Thread, picked: bool = False, tidy: bool = True) -> b
     verification, the merge queue), and not already picked to be decided again (unless this is its turn: picked).
     tidy drops the mark of a review that is gone, as status.waiting_review does; without it nothing changes. Under the
     lock."""
-    if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
+    if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("hold") or t.get("complete")
             or t.get("startWhen") or t.get("waitFor")
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return False
@@ -2742,7 +2799,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             if (tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
                     or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
                     or status.deciding(t) or tid in _engine_busy or tid in _again
-                    or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
+                    or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                     or status.waiting_review(t) or active_probes_of(tid, t)
                     or status.asks_user(tid, t, last_msg=last_non_review.get(tid))):
                 continue
@@ -2864,7 +2921,7 @@ def mark_complete_if_ready(
             return {"changed": False, "complete": False, "auto_accepted": False}
         if (tid in store.procs or t.get("run") == "running" or status.deciding(t)
                 or tid in _engine_busy or tid in _again
-                or holds.hold_of(t) or t.get("held") or startwhen.waiting(t)
+                or holds.hold_of(t) or startwhen.waiting(t)
                 or status.waiting_review(t) or active_probes_of(tid, t)
                 or t.get("waitingWinVerify") or status.asks_user(tid, t)):
             return {"changed": False, "complete": False, "auto_accepted": False}

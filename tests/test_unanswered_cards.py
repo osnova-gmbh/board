@@ -483,7 +483,7 @@ class ACardNobodyAnsweredIsNeverDroppedQuietly(HeldCardsBase):
         long_command = PROD + " --revision-suffix " + "x" * 430 + "-end"
         self.time_out(long_command)
         self.time_out("gh release create v1.0 --notes done")
-        self.assertIn("production", self.t["heldAsk"]["userAlone"])
+        self.assertIn("production", self.t["pendingAsk"]["userAlone"])
         self.assertEqual(self.end_run_and_decide(), "ask-user")
         self.assertIn(long_command, self.t["needs"])
         self.assertIn("gh release create v1.0 --notes done", self.t["needs"])
@@ -491,7 +491,7 @@ class ACardNobodyAnsweredIsNeverDroppedQuietly(HeldCardsBase):
 
     def test_the_held_step_keeps_the_command_and_the_rule(self) -> None:
         self.time_out(KEY)
-        held = self.t["heldAsk"]
+        held = self.t["pendingAsk"]
         self.assertEqual(held["command"], KEY)
         self.assertIn(KEY, held["q"])
         self.assertIn("change-credentials", held["classes"])
@@ -517,12 +517,13 @@ class ACardNobodyAnsweredIsNeverDroppedQuietly(HeldCardsBase):
         self.assertIn("got no answer on its card", self.t["needs"])
         self.assertIn("change-credentials", self.t["askedClasses"])
         self.assertEqual(self.t["options"][0]["label"], "yes, go ahead")
+        self.assertNotIn("pendingAsk", self.t)
         self.assertNotIn("heldAsk", self.t)
 
     def test_a_kind_that_is_not_the_users_alone_the_orchestrator_may_approve(self) -> None:
         step = "gh release create v1.0 --notes done"       # publishing: the user's under the policy, not theirs alone
         self.time_out(step)
-        self.assertEqual(self.t["heldAsk"]["userAlone"], [])
+        self.assertEqual(self.t["pendingAsk"]["userAlone"], [])
         self.assertIn("held for an approval", store.state["orchEvents"]["pending"][0]["line"])
         self.assertEqual(self.end_run_and_decide(), "ask-user")
         asked = list(self.t["askedClasses"])
@@ -565,7 +566,7 @@ class EachCardStandsOnItsOwn(HeldCardsBase):
     def two_cards(self) -> list[dict[str, Any]]:
         self.time_out(KEY)
         self.time_out(RELEASE)
-        return list(self.t["heldAsk"]["cards"])
+        return list(self.t["pendingAsk"]["cards"])
 
     def user_writes(self, text: str, ago: int = 300) -> None:
         store.state["messages"].append({"id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text,
@@ -619,7 +620,7 @@ class EachCardStandsOnItsOwn(HeldCardsBase):
                                         "answer": "DONE: built\nLEFT: run the checks\nGOAL REACHED: no",
                                         "text": "check", "at": stamp(900), "answeredAt": stamp(800)})
         self.assertEqual(self.end_run_and_decide(by_orch=True), "review")
-        self.assertEqual([c["command"] for c in self.t["heldAsk"]["cards"]], [KEY, RELEASE])
+        self.assertEqual([c["command"] for c in self.t["pendingAsk"]["cards"]], [KEY, RELEASE])
 
     def test_a_status_question_after_the_card_is_displayed_preserves_both_steps(self) -> None:
         cards = self.two_cards()
@@ -668,8 +669,8 @@ class EachCardStandsOnItsOwn(HeldCardsBase):
 
     def test_mixed_prose_does_not_widen_a_card_of_the_same_kind(self) -> None:
         self.time_out(RELEASE)
-        self.t["heldAsk"] = permissions.with_cards({"q": "Publish the change", "classes": ["publish"],
-                                                     "at": stamp()}, self.t["heldAsk"])
+        self.t["pendingAsk"] = permissions.with_cards({"q": "Publish the change", "classes": ["publish"],
+                                                        "at": stamp()}, self.t["pendingAsk"])
         self.assertEqual(self.end_run_and_decide(), "ask-user")
         self.assertEqual(grants.approve_held(self.t, "Yes", "ORCH"), (["publish"], []))
         self.assertNotIn("publish", grants.current(self.t, command=RELEASE + " extra"))

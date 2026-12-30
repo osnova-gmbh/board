@@ -79,7 +79,7 @@ def eligible(tid: str, t: dict[str, Any]) -> bool:
     """A cloud thread that may go to the other cloud at all (whether it should is the caller's). Under the lock."""
     if not enabled() or tid == "ORCH" or not t.get("cloud") or t.get("status") == "done":
         return False
-    if t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("kind") in ("probe", "review") or held(t):
+    if t.get("hold") or t.get("adoptedPr") or t.get("kind") in ("probe", "review") or held(t):
         return False
     from . import continuity            # (continuity imports cloud, which this module imports)
     order = continuity.order("work") if continuity.enabled() else []

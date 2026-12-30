@@ -88,7 +88,7 @@ def test_broke_off_and_auto_continue_respect_non_stop_hold_and_held(tmp_path: pa
     data.mkdir()
     _run_in_board(data, f"""
         import pathlib
-        from board import runs, store
+        from board import runs, stops, store
 
         for tid, extra in (
             ("T_HOLD", {{"hold": {{"why": "paused", "by": "user", "at": store.now(), "stop": False}}}}),
@@ -99,6 +99,7 @@ def test_broke_off_and_auto_continue_respect_non_stop_hold_and_held(tmp_path: pa
             t = {{"id": tid, "title": tid, "cwd": {str(tmp_path)!r}, "driver": "board",
                   "engine": "claude", "status": "working", "run": "running", "runId": "r1",
                   "pid": {DEAD_PID}, "log": str(log), "options": [], **extra}}
+            stops.normalize_thread(t)
             m = {{"id": f"m-{{tid}}", "thread": tid, "text": "work", "state": "running", "at": store.now()}}
             store.state["threads"][tid] = t
             store.state["messages"].append(m)

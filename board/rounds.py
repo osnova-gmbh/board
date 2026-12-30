@@ -206,7 +206,7 @@ def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
             or winverify_going(t, now_s)
-            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
+            or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("startWhen")
             or any(m["state"] in ("queued", "running", "steering", "pending", "intake") for m in _thread_msgs(tid))):
         return False
     return now_s - _last_change(tid, t) >= IDLE_WORKING_MIN * 60
@@ -239,7 +239,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
     if status.asks_user(tid, t):
         return None
-    if ((t.get("status") == "done" or (t.get("status") == "working" and not t.get("handoff"))) or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
+    if ((t.get("status") == "done" or (t.get("status") == "working" and not t.get("handoff"))) or t.get("kind") in ("review", "probe") or holds.hold_of(t)
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or winverify_going(t, now_s)
             or t.get("waitFor") or (t.get("startWhen") and not t["startWhen"].get("blocked"))
@@ -450,7 +450,7 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
             continue
         # A run, explicit wait, close or user question resolves this round's responsibility.
         if (t.get("status") == "done" or _going(tid, t) or t.get("startWhen") or t.get("waitFor")
-                or holds.hold_of(t) or t.get("held") or store.ts(t.get("snoozeUntil")) > now_s
+                or holds.hold_of(t) or store.ts(t.get("snoozeUntil")) > now_s
                 or status.asks_user(tid, t)):
             del seen[tid]
             continue
