@@ -85,7 +85,7 @@ class TestMultiOrch(unittest.TestCase):
         self.assertTrue(events.record_event("T04", "ask-user", "T04 needs batch review"))
         with store.lock:
             base_pending = list(store.state["orchEvents"]["pending"])
-        self.assertEqual(base_pending, [], "scoped thread events must NOT leak into Base ORCH")
+        self.assertEqual([e["thread"] for e in base_pending], ["T03", "T04"], "Base ORCH's consumer still hears scoped events")
         snap = multi_orch.orch_snapshot(oid)
         self.assertEqual([e["thread"] for e in snap["pending_events"]], ["T03", "T04"])
 
@@ -94,7 +94,7 @@ class TestMultiOrch(unittest.TestCase):
         self.assertEqual(r_base["orch_id"], "base")
         with store.lock:
             base_pending_after = [e["thread"] for e in store.state["orchEvents"]["pending"]]
-        self.assertEqual(base_pending_after, ["T11"])
+        self.assertEqual(base_pending_after, ["T03", "T04", "T11"])
 
         # Conflict check: spawning another scoped orch claiming T05 fails with 409.
         code_conf, conf_out = _post("/api/orchestrators/spawn", {"scope_thread_ids": ["T05", "T11"]})
@@ -126,6 +126,40 @@ class TestMultiOrch(unittest.TestCase):
         self.assertEqual(base["status"], "active")
         # Once retired, thread ownership returns to base.
         self.assertEqual(multi_orch.owner_of("T01"), "base")
+
+    def _spawn(self, ids):
+        return multi_orch.spawn_scoped(ids, summary="batch")["orch_id"]
+
+    def test_unknown_event_kind_is_not_routed_to_a_scoped_inbox(self):
+        oid = self._spawn(["T01", "T02"])
+        self.assertIsNone(multi_orch.route_event_if_scoped("T01", "not-a-kind", "x", "normal"))
+        self.assertFalse(multi_orch.route_decision("T01", "not-a-kind", "x")["routed"])
+        self.assertEqual(multi_orch.orch_snapshot(oid)["pending_events"], [])
+
+    def test_probe_event_resolves_to_its_scoped_parent(self):
+        oid = self._spawn(["T01", "T02"])
+        with store.lock:
+            store.state["threads"]["P01"] = {"id": "P01", "kind": "probe", "spawned_by": "T01", "status": "working"}
+        self.assertEqual(multi_orch.route_decision("P01", "complete", "found it")["orch_id"], oid)
+        ev = multi_orch.orch_snapshot(oid)["pending_events"]
+        self.assertEqual([e["thread"] for e in ev], ["T01"])
+        self.assertTrue(ev[0]["line"].startswith("probe P01:"))
+
+    def test_retire_hands_every_unread_scoped_event_back_to_base(self):
+        oid = self._spawn(["T01", "T02"])
+        with store.lock:        # an event that only reached the scoped inbox, never Base ORCH's box
+            multi_orch._registry()[oid]["pending_events"].append(
+                {"thread": "T02", "title": "", "decision": "ask-user", "line": "T02 waits", "at": 1.0, "level": "normal"})
+        events.record_event("T01", "complete", "T01 done")
+        multi_orch.retire(oid, reason="done")
+        with store.lock:
+            base = [(e["thread"], e["decision"]) for e in store.state["orchEvents"]["pending"]]
+            left = multi_orch._registry()[oid]["pending_events"]
+        self.assertEqual(sorted(base), [("T01", "complete"), ("T02", "ask-user")])
+        self.assertEqual(left, [])
+        multi_orch.retire(oid)       # idempotent: no duplicates
+        with store.lock:
+            self.assertEqual(len(store.state["orchEvents"]["pending"]), 2)
 
     def test_http_orchestrators_list_retire_and_auth(self):
         # Work-thread agent T01 cannot spawn a scoped orchestrator -> 403.
