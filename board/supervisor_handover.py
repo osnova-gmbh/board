@@ -10,7 +10,8 @@ the next healthy engine of the user's supervisor order, once, with a brief that 
                                    ("supervisor_handover_lock_hours", default 6.0), so paired heartbeats fire once
   evaluate_handover(...)           the pure decision: HandoverDecision(trigger, from_engine, to_engine, reason, ...)
   record_handover(...)             the lock state to persist after a handover fired
-  read_lock_state / write_lock_state   the lock state in <data>/supervisor-handover-state.json (atomic write)
+  read_lock_state / write_lock_state   the lock state: in board.db when a SQLite store is passed, else (and as the
+                                   legacy read fallback) <data>/supervisor-handover-state.json (atomic write)
   render_handover_brief(...)       a deterministic Markdown brief for the next supervisor
 
 Settings (board-settings.json), all optional:
@@ -177,6 +178,8 @@ def _health(entry: Any) -> tuple[bool, float | None]:
         if entry.get("exhausted") or entry.get("out"):
             up = False
         quota = entry.get("remaining_pct", entry.get("quota"))
+        if isinstance(quota, bool) or (isinstance(quota, (int, float)) and _finite_float(quota) is None):
+            return False, None      # a bool or NaN/inf reading is an invalid reading: never a healthy target
         return bool(up), remaining_of(quota if quota is not None else entry)
     return False, None
 
@@ -225,7 +228,7 @@ def evaluate_handover(active_engine: str, remaining_pct: Any, settings: Mapping[
         if not up:
             skipped.append(f"{engine} unavailable")
             continue
-        if quota is not None and (not math.isfinite(quota) or quota <= threshold):
+        if quota is not None and quota <= threshold:
             skipped.append(f"{engine} at {quota:g}%")
             continue
         why = f"{active} at {remaining:g}% remaining (threshold {threshold:g}%): hand over to {engine}"
@@ -255,8 +258,16 @@ def state_path(data_dir: str | os.PathLike[str]) -> pathlib.Path:
     return pathlib.Path(data_dir) / STATE_FILE
 
 
-def read_lock_state(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
-    """The lock state, or {} when the file is missing or unreadable."""
+def read_lock_state(data_dir: str | os.PathLike[str], store: Any = None) -> dict[str, Any]:
+    """The lock state, or {} when none is stored. With a SQLite store (handover_state()) the board.db row counts; an
+    empty row falls back to the legacy <data>/supervisor-handover-state.json. A file that is missing or unreadable is {}."""
+    if store is not None:
+        try:
+            row = store.handover_state()
+        except Exception:
+            row = {}
+        if row:
+            return dict(row)
     try:
         value = json.loads(state_path(data_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -264,9 +275,13 @@ def read_lock_state(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def write_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str, Any]) -> pathlib.Path:
-    """Write the lock state atomically (a temporary file in the same folder, then a replace)."""
+def write_lock_state(data_dir: str | os.PathLike[str], state: Mapping[str, Any], store: Any = None) -> pathlib.Path:
+    """Write the lock state: into board.db with a SQLite store (put_handover_state()), else atomically into the JSON file
+    (a temporary file in the same folder, then a replace). Returns the legacy file's path."""
     path = state_path(data_dir)
+    if store is not None:
+        store.put_handover_state(state)
+        return path
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".supervisor-handover-", suffix=".tmp", dir=str(path.parent))
     try:

@@ -5,7 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -395,6 +395,19 @@ class SqliteBoardStore:
             reason TEXT NOT NULL,
             dry_run INTEGER NOT NULL DEFAULT 0)""",
     )
+    # The supervisor handover lock (board/supervisor_handover.py): one row, the last handover that fired.
+    _SUPERVISOR_HANDOVER_DDL = (
+        """CREATE TABLE IF NOT EXISTS supervisor_handover (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_triggered_at TEXT NOT NULL DEFAULT '',
+            next_allowed_at TEXT NOT NULL DEFAULT '',
+            from_engine TEXT NOT NULL DEFAULT '',
+            to_engine TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            brief TEXT NOT NULL DEFAULT '',
+            remaining_pct REAL,
+            extra_json TEXT NOT NULL DEFAULT '{}')""",
+    )
     # The fleet lifecycle (board/fleet_lifecycle.py): drains and snapshots.
     _FLEET_LIFECYCLE_DDL = (
         """CREATE TABLE IF NOT EXISTS fleet_drains (
@@ -626,7 +639,8 @@ class SqliteBoardStore:
             for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
                                ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL), ("resources", self._RESOURCES_DDL),
                                ("policy_rules", self._POLICY_RULES_DDL), ("resource_grants", self._RESOURCE_GRANTS_DDL),
-                               ("result_cards", self._RESULT_CARDS_DDL)):
+                               ("result_cards", self._RESULT_CARDS_DDL),
+                               ("supervisor_handover", self._SUPERVISOR_HANDOVER_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
                     try:
@@ -1027,6 +1041,46 @@ class SqliteBoardStore:
         with self._transaction() as con:
             self._insert_lifecycle(con, "run", uid, tid, facts.get("episodeId") or tid, kind, at,
                                    message=facts.get("msg"), run=facts.get("run"), evidence=details)
+
+    _HANDOVER_COLUMNS = ("last_triggered_at", "next_allowed_at", "from_engine", "to_engine", "reason", "brief")
+
+    def handover_state(self) -> dict[str, Any]:
+        """The persisted supervisor handover lock ({} when none fired yet)."""
+        with self._connection() as con:
+            row = con.execute("SELECT last_triggered_at, next_allowed_at, from_engine, to_engine, reason, brief, "
+                              "remaining_pct, extra_json FROM supervisor_handover WHERE id=1").fetchone()
+        if row is None:
+            return {}
+        out: dict[str, Any] = dict(zip(self._HANDOVER_COLUMNS, row[:6], strict=True))
+        out["remaining_pct"] = row[6]
+        try:
+            extra = json.loads(row[7] or "{}")
+        except ValueError:
+            extra = {}
+        if isinstance(extra, dict):
+            out.update({k: v for k, v in extra.items() if k not in out})
+        return out
+
+    def put_handover_state(self, state: Mapping[str, Any]) -> None:
+        """Replace the supervisor handover lock; an empty mapping clears it."""
+        with self._transaction() as con:
+            if not state:
+                con.execute("DELETE FROM supervisor_handover WHERE id=1")
+                return
+            cols = {k: str(state.get(k) or "") for k in self._HANDOVER_COLUMNS}
+            if not cols["last_triggered_at"]:
+                cols["last_triggered_at"] = str(state.get("last_fired_at") or "")
+            pct = state.get("remaining_pct")
+            pct = float(pct) if isinstance(pct, (int, float)) and not isinstance(pct, bool) and math.isfinite(pct) else None
+            extra = {k: v for k, v in state.items() if k not in cols and k != "remaining_pct"}
+            con.execute("INSERT INTO supervisor_handover(id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "reason, brief, remaining_pct, extra_json) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET last_triggered_at=excluded.last_triggered_at, "
+                        "next_allowed_at=excluded.next_allowed_at, from_engine=excluded.from_engine, "
+                        "to_engine=excluded.to_engine, reason=excluded.reason, brief=excluded.brief, "
+                        "remaining_pct=excluded.remaining_pct, extra_json=excluded.extra_json",
+                        (cols["last_triggered_at"], cols["next_allowed_at"], cols["from_engine"], cols["to_engine"],
+                         cols["reason"], cols["brief"], pct, json.dumps(extra, sort_keys=True)))
 
     def fleet_autoscale_value(self, key: str) -> str | None:
         """One timer or note of the fleet autoscaler (board/fleet_autoscale.py)."""

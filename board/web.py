@@ -21,7 +21,7 @@ from typing import Any
 from collections.abc import Callable
 from . import actor, db, filelinks, resources, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
-from . import local_worktree
+from . import handover_watch, local_worktree
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
@@ -870,6 +870,9 @@ class H(BaseHTTPRequestHandler):
             fq = parse_qs(url.query)
             code, ans = filelinks.read(_code((fq.get("thread") or [""])[0]), (fq.get("path") or [""])[0])
             return self._json(code, ans)
+        elif url.path == "/api/supervisor/handover":
+            # supervisor handover (board/handover_watch.py): settings, the lock kept in board.db and a dry-run decision
+            self._json(200, handover_watch.preview())
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
@@ -2282,6 +2285,15 @@ class H(BaseHTTPRequestHandler):
                 store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
             return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if path_only in ("/api/supervisor/handover/check", "/api/supervisor/handover/trigger"):
+            # page-only (not in AGENT_PATHS): the signed-in board page decides a supervisor handover
+            try:
+                if path_only.endswith("/check"):
+                    return self._json(200, handover_watch.check(body))
+                code, answer = handover_watch.trigger(body)
+                return self._json(code, answer)
+            except Exception as ex:
+                return self._json(500, {"ok": False, "error": f"supervisor handover failed: {type(ex).__name__}: {ex}"})
         if path_only == "/api/resources":
             if not isinstance(body, dict):
                 return self._json(400, {"error": "resource payload must be a JSON object"})

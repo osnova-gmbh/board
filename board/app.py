@@ -428,8 +428,9 @@ def main() -> None:
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
     orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
-    from . import quota
+    from . import handover_watch, quota
     orch.WATCHES.append(quota.tick)
+    orch.WATCHES.append(handover_watch.tick)        # opt-in (supervisor_handover.enabled): the supervisor moves on before its quota ends
     orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
     orch.WATCHES.append(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
     orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
