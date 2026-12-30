@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, compaction, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -152,6 +152,25 @@ def catalog() -> list[dict[str, Any]]:
         _s("storage.cache_min_age_hours", "Limits & Safety", "Tool cache cleanup age (hours)", "int", 168, min=1, max=8760),
         _s("storage.agy_cli_cleanup", "Limits & Safety", "Prune aged Antigravity CLI history (conversations & brain)", "bool", False),
         _s("storage.agy_cli_min_age_days", "Limits & Safety", "Antigravity CLI history cleanup age (days)", "int", 14, min=1, max=3650),
+        _s("compaction.mode", "Limits & Safety", "Auto-compaction mode", "choice", compaction.DEFAULT_MODE, options=list(compaction.MODES)),
+        _s("compaction.boundary_threshold_tokens", "Limits & Safety", "Boundary auto-compaction threshold (tokens)", "int",
+           compaction.DEFAULT_BOUNDARY_THRESHOLD, min=compaction.MIN_THRESHOLD_TOKENS, max=compaction.MAX_THRESHOLD_TOKENS),
+        _s("compaction.pre_idle_threshold_tokens", "Limits & Safety", "Pre-idle auto-compaction threshold (tokens)", "int",
+           compaction.DEFAULT_PRE_IDLE_THRESHOLD, min=compaction.MIN_THRESHOLD_TOKENS, max=compaction.MAX_THRESHOLD_TOKENS),
+        _s("compaction.cache_ttl_s", "Limits & Safety", "Prompt cache TTL for pre-idle compaction (seconds)", "int",
+           compaction.DEFAULT_CACHE_TTL_S, min=60, max=86400),
+        _s("compaction.pre_idle_lead_s", "Limits & Safety", "Pre-idle compaction lead before cache expiry (seconds)", "int",
+           compaction.DEFAULT_PRE_IDLE_LEAD_S, min=30, max=3600),
+        _s("compaction.pre_idle_after_expiry", "Limits & Safety", "Allow pre-idle compaction after cache expiry (cold)", "bool", False),
+        _s("compaction.cooldown_s", "Limits & Safety", "Minimum seconds between auto-compactions per thread", "int",
+           compaction.DEFAULT_COOLDOWN_S, min=0, max=86400),
+        _s("compaction.claude_auto_compact_window", "Limits & Safety", "Claude auto-compact window override (tokens; 0 = unset)", "int",
+           0, min=0, max=compaction.MAX_CLAUDE_AUTO_COMPACT_WINDOW),
+        _s("compaction.claude_use_cli_flag", "Limits & Safety", "Pass --autocompact CLI flag to Claude", "bool", False),
+        _s("compaction.codex_post_turn_compact_pct", "Limits & Safety", "Codex post-turn compact threshold (%, 0 = unset)", "int",
+           0, min=0, max=100),
+        _s("compaction.include_orch", "Limits & Safety", "Include ORCH in auto-compaction", "bool", False),
+        _s("compaction.experiment_arm", "Limits & Safety", "Compaction experiment arm tag (e.g. E-004:boundary)", "text", ""),
         _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
         _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
@@ -336,6 +355,8 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
             v = int(v)
         if s["key"] == "continuity.probe_minutes" and 0 < v < 30:
             return None, "Use 0 to disable retries or 30–60 minutes"
+        if s["key"] == "compaction.claude_auto_compact_window" and 0 < v < compaction.MIN_CLAUDE_AUTO_COMPACT_WINDOW:
+            return None, f"Use 0 to leave unset or at least {compaction.MIN_CLAUDE_AUTO_COMPACT_WINDOW} tokens"
         if v < s.get("min", 0) or ("max" in s and v > s["max"]):
             return None, f"{title}: from {s.get('min', 0)}" + (f" to {s['max']}" if "max" in s else " up")
         return v, ""

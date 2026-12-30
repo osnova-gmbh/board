@@ -419,6 +419,7 @@ def main() -> None:
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
     orch.WATCHES.append(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
+    orch.WATCHES.append(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
