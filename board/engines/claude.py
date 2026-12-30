@@ -103,7 +103,7 @@ class Claude:
         text, info): info has secs, cost_usd, and usage_limit and error when it failed. A model the account refuses is
         asked for once: the same call goes to the one before it (config.claude_in).
         step: a step check (one command or tool call to allow or refuse): no tools at all, one turn, no prompt cache."""
-        from .. import continuity, limits, usage      # (here: these import the board's runs, which import the drivers)
+        from .. import compaction, continuity, limits, usage      # (here: these import the board's runs, which import the drivers)
         # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
         if summary_thread is not None:
             model = agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5"
@@ -116,6 +116,8 @@ class Claude:
         facts = usage.facts_of(args)
         call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
         env = config.clean_env(strip_session=True)
+        if not compaction.settings().enabled:
+            env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)      # mode off means unset, as in runs.agent_env
         if summary_thread is None:
             env.update(decider_env(step))
         final, info, t0 = "", {}, time.time()
