@@ -148,7 +148,7 @@ def test_fleet_canvas_tiles_columns_drawer_desktop_and_phone(tmp_path):
         assert x4["width"] * x4["height"] > x2["width"] * x2["height"] > x1["width"] * x1["height"]
         tones = canvas.locator(".fc-dot").evaluate_all(
             "els => [...new Set(els.map(e => getComputedStyle(e).backgroundColor))]")
-        hexes = {"#%02x%02x%02x" % tuple(int(v) for v in t[t.index("(") + 1:t.index(")")].split(",")[:3]) for t in tones}
+        hexes = {"#" + "".join(f"{int(v):02x}" for v in t[t.index("(") + 1:t.index(")")].split(",")[:3]) for t in tones}
         assert hexes <= PALETTE, hexes
         _no_overflow(page, 1440)
         page.screenshot(path=OUT / "fleet-canvas-tiles-1440.png", animations="disabled")
