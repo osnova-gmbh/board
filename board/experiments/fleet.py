@@ -559,7 +559,7 @@ def _stop_entry(entry: dict[str, Any]) -> None:
     pid = int(entry.get("pid") or 0)
     if not _pid_alive(pid) or not _same_process(entry):
         return
-    if os.name == "nt":
+    if sys.platform == "win32":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True)
         return
 
