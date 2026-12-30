@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import config, engines, generations, pricing, store
+from . import compaction, config, engines, generations, pricing, store
 from .db import SqliteBoardStore
 from .engines import usage as engine_usage
 from .engines.usage import (  # (re-exported: pure parsing & differencing moved to engines/usage.py)
@@ -272,6 +272,9 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
+        arm = compaction.settings(t).experiment_arm
+        if arm:
+            row["experimentArm"] = arm
         # what of the thread's brief its engine left out or ran weaker (board/brief.py), so the stats show what ran
         notes = [*(t.get("briefNotes") or []), *((t.get("runNotes") or []) if row["engine"] == engines.CLAUDE else [])]
         if notes:
@@ -380,6 +383,71 @@ def record_call_cost(call_id: str, cost: Any, engine: str, thread: str = "") -> 
     if thread:
         row["thread"] = thread
     _safe(lambda: _append([row]))
+
+
+def record_compaction(
+    tid: str,
+    run_id: str,
+    *,
+    engine: str,
+    model: str = "",
+    trigger: str = "manual",
+    mode: str = "off",
+    ok: bool = True,
+    cache_state: str = "unknown",
+    pre_context_tokens: int = 0,
+    post_context_tokens: int | None = None,
+    overhead_tokens: dict[str, int] | None = None,
+    overhead_usd: float | None = None,
+    reason: str = "",
+    experiment_arm: str = "",
+) -> dict[str, Any] | None:
+    """Log one compaction event and its exact token/USD overhead for Experiment Engine E-004."""
+    row: dict[str, Any] = {
+        "ev": "compaction",
+        "at": now_s(),
+        "thread": tid,
+        "run": run_id,
+        "engine": engine,
+        "model": model,
+        "trigger": trigger,
+        "mode": mode,
+        "ok": bool(ok),
+        "cacheState": cache_state or "unknown",
+        "preContextTokens": max(0, int(pre_context_tokens or 0)),
+        "postContextTokens": max(0, int(post_context_tokens)) if isinstance(post_context_tokens, (int, float)) else None,
+        "overheadTokens": dict(overhead_tokens or {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0}),
+        "overheadUsd": round(float(overhead_usd), 6) if isinstance(overhead_usd, (int, float)) else None,
+    }
+    if reason:
+        row["reason"] = str(reason)[:200]
+    if experiment_arm:
+        row["experimentArm"] = str(experiment_arm)[:80]
+    _safe(lambda: _append([row]))
+    return row
+
+
+def compaction_events(path: pathlib.Path | None = None) -> list[dict[str, Any]]:
+    """Every compaction telemetry event logged in the usage ledger."""
+    p = path or LEDGER
+    out: list[dict[str, Any]] = []
+    if p.exists():
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"ev": "compaction"' in line:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(ev, dict) and ev.get("ev") == "compaction":
+                        out.append(ev)
+    return out
+
+
+def compaction_summary(path: pathlib.Path | None = None) -> dict[str, Any]:
+    """Aggregate compaction overhead vs non-compaction run tokens per experiment arm (E-004)."""
+    runs, _ = load(path)
+    return compaction.summarize_events(compaction_events(path), runs.values())
 
 
 def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, want_calls: bool = True,
@@ -614,7 +682,7 @@ def merge_row(runs: dict[str, dict[str, Any]], r: Any) -> str | None:
         return None
     if r.get("ev") == "backfill":
         return "backfill"
-    if r.get("ev") == "call":            # an engine call (record_call): no run of a thread
+    if r.get("ev") in ("call", "compaction"):            # an engine call or compaction telemetry line: no run of a thread
         return None
     rid = r.get("run")
     if not rid:
