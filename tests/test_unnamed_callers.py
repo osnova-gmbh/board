@@ -88,4 +88,11 @@ class AThreadsOwnWordsAreNoGoAhead(HTTPBoard):
         self.post_as(self.caller("ORCH"), "/api/send", {"thread": "T5", "text": "Commit and push the changes now."})
         saved = self.snapshot()
         self.assertTrue(saved["messages"][-1]["from_orch"])
+        self.assertNotIn("orch", saved["threads"]["T5"].get("goAheads") or {})
+        self.assertFalse(saved["messages"][-1].get("classes"))
+        self.post_as(self.caller("ORCH"), "/api/send", {
+            "thread": "T5", "text": "Proceed: commit and push the changes now.", "classes": ["push-feature"],
+        })
+        saved = self.snapshot()
+        self.assertTrue(saved["messages"][-1]["from_orch"])
         self.assertTrue(saved["threads"]["T5"]["goAheads"]["orch"]["classes"])
