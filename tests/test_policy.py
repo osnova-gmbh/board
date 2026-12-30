@@ -549,8 +549,9 @@ class PolicyFile(PolicyCase):
                 pol = policy.load()
                 self.assertTrue(pol["problems"])
                 self.assertEqual({**pol, "problems": []}, original)
-                self.assert_verdict("make ship", "user", "production")
-                self.assert_verdict(OPENAI, "user", "external-ai")
+                # the snapshot stays for the settings page, but no command runs on it: a broken file fails closed
+                self.assert_verdict("make ship", "refuse", "flagged-step")
+                self.assert_verdict(OPENAI, "refuse", "flagged-step")
         path.write_text('{"preset":"hands-off"}', encoding="utf-8")
         self.assertEqual(policy.load()["problems"], [])
         self.assert_verdict(OPENAI, "allow", "external-ai")
