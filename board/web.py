@@ -25,7 +25,7 @@ from . import local_worktree
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, openwork, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -173,7 +173,11 @@ VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
-               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control"}
+               "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
+               "/api/orchestrators/spawn"}
+_THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
+_CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
+_ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, /api/control, "
@@ -191,12 +195,25 @@ RELAY_ACTIONS = frozenset({
     "/api/threads/cloud-request/abandon",              # retire a stuck native cloud request
     "/api/engines/back",                               # an engine is back before its reset
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
+    "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
+    "/api/super/tick",                                 # run a Super supervisor cycle
+    "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
 })
+
+
+def _is_agent_path(path: str) -> bool:
+    clean = path.split("?", 1)[0]
+    return clean in AGENT_PATHS or bool(_ORCH_RETIRE_RE.match(clean))
+
+
+def _is_relay_path(path: str) -> bool:
+    clean = path.split("?", 1)[0]
+    return clean in RELAY_ACTIONS or bool(_CARD_SETTLE_RE.match(clean)) or bool(_ORCH_RETIRE_RE.match(clean))
 
 
 def relay_may(path: str, body: dict[str, Any]) -> bool:
     """Whether a verified relay may make this page-only request (RELAY_ACTIONS)."""
-    return path in RELAY_ACTIONS and (path != "/api/status" or body.get("status") in ("done", "need"))
+    return _is_relay_path(path) and (path != "/api/status" or body.get("status") in ("done", "need"))
 
 
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -246,7 +263,7 @@ def open_command(pth: pathlib.Path) -> tuple[str, list[str]]:
 def needs_user(path: str, body: dict[str, Any]) -> bool:
     """An agent's POST that only the user may make, though its path is open to agents."""
     if path != "/api/send":
-        return path not in AGENT_PATHS
+        return not _is_agent_path(path)
     text = str(body.get("text") or "").strip()
     # a standing approval ("Allowed for this thread from now on: ...") lets the orchestrator decide more by itself;
     # so do thread settings ("Board settings: …"), making a work thread from a probe, and starting a held thread
@@ -1041,6 +1058,47 @@ class H(BaseHTTPRequestHandler):
                     return self._json(404, {"error": "no such thread"})
                 view = payload.thread_view(store.state, tid)
             self._json(200, view)
+        elif url.path == "/api/orchestrators":
+            pq = parse_qs(url.query)
+            include_retired = (pq.get("include_retired") or ["1"])[0].lower() not in ("0", "false", "no")
+            items = multi_orch.list_orchestrators(include_retired=include_retired)
+            active_count = sum(1 for o in items if o.get("status") in ("active", "draining"))
+            self._json(200, {"base_id": multi_orch.BASE_ID, "active_count": active_count, "orchestrators": items})
+        elif url.path == "/api/super/feed":
+            pq = parse_qs(url.query)
+            try:
+                limit = int((pq.get("limit") or ["20"])[0])
+            except ValueError:
+                return self._json(400, {"error": "limit must be an integer"})
+            raw_tier = (pq.get("tier") or [""])[0].strip()
+            tier_val: int | None = None
+            if raw_tier:
+                try:
+                    tier_val = int(raw_tier)
+                except ValueError:
+                    return self._json(400, {"error": "tier must be 0, 1, or 2"})
+                if tier_val not in (0, 1, 2):
+                    return self._json(400, {"error": "tier must be 0, 1, or 2"})
+            inc_cf = (pq.get("include_counterfactuals") or ["1"])[0].lower() not in ("0", "false", "no")
+            self._json(200, super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf))
+        elif (cards_match := _THREAD_CARDS_RE.match(url.path)) is not None:
+            from urllib.parse import unquote
+            tid = _code(unquote(cards_match.group(1)))
+            pq = parse_qs(url.query)
+            status_q = (pq.get("status") or [""])[0].strip().lower() or None
+            try:
+                limit = int((pq.get("limit") or ["100"])[0])
+            except ValueError:
+                return self._json(400, {"error": "limit must be an integer"})
+            with store.lock:
+                exists = tid in store.state["threads"]
+            if not exists:
+                return self._json(404, {"error": "no such thread"})
+            try:
+                cards = result_cards.list_cards(thread_id=tid, status=status_q, limit=limit)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            self._json(200, {"thread_id": tid, "cards": cards})
         elif self.path == "/api/events":
             self.request.settimeout(30)
             # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
@@ -1805,8 +1863,8 @@ class H(BaseHTTPRequestHandler):
             if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit", "/api/threads/place"):
                 # The actual socket owner must be a browser outside Board run trees.
                 self._authed = agent == "" and self._browser()
-            if not self._authed and self.path not in AGENT_PATHS and not (
-                    self.headers.get(relay.HEADER) and self.path in RELAY_ACTIONS):     # the signature is checked below
+            if not self._authed and not _is_agent_path(self.path) and not (
+                    self.headers.get(relay.HEADER) and _is_relay_path(self.path)):     # the signature is checked below
                 return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
             try:
                 size = max(0, int(self.headers.get("Content-Length", 0) or 0))
@@ -3474,6 +3532,79 @@ class H(BaseHTTPRequestHandler):
                     grants.drop_always(t, what)
             store.save_and_push()
             return self._json(200, {"ok": True})
+        if self.path == "/api/orchestrators/spawn":
+            if not self._may_orchestrate("spawn a scoped orchestrator at"):
+                return self._json(403, {"error": "only the orchestrator, a supervisor and the user spawn scoped orchestrators"})
+            tids = body.get("scope_thread_ids")
+            if tids is None:
+                tids = body.get("threads")
+            try:
+                created = multi_orch.spawn_scoped(
+                    tids,
+                    summary=str(body.get("summary") or ""),
+                    batch_id=str(body.get("batch_id") or ""),
+                    scope_repos=body.get("scope_repos"),
+                    orch_id=str(body.get("orch_id") or ""),
+                    actor=self._creator(),
+                )
+            except multi_orch.ScopeConflictError as exc:
+                return self._json(409, {"error": str(exc), "conflicts": exc.conflicts})
+            except multi_orch.OrchestratorCapError as exc:
+                return self._json(409, {"error": str(exc)})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {"ok": True, "orchestrator": created})
+        if (retire_match := _ORCH_RETIRE_RE.match(self.path.split("?", 1)[0])) is not None:
+            if not self._may_orchestrate("retire a scoped orchestrator at"):
+                return self._json(403, {"error": "only the orchestrator, a supervisor and the user retire scoped orchestrators"})
+            from urllib.parse import unquote
+            oid = unquote(retire_match.group(1))
+            try:
+                retired = multi_orch.retire(oid, reason=str(body.get("reason") or ""), actor=self._creator())
+            except KeyError as exc:
+                return self._json(404, {"error": str(exc)})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {"ok": True, "orchestrator": retired})
+        if self.path == "/api/super/tick":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
+            force_digest = bool(body.get("force_digest", False))
+            res = super_agent.tick(force_digest=force_digest)
+            return self._json(200, {"ok": True, **res})
+        if self.path == "/api/super/mode":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor changes Super mode"})
+            try:
+                res = super_agent.set_mode(str(body.get("mode") or ""), actor=self._creator())
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {"ok": True, **res})
+        if (settle_match := _CARD_SETTLE_RE.match(self.path.split("?", 1)[0])) is not None:
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor settles result cards"})
+            from urllib.parse import unquote
+            cid = unquote(settle_match.group(1))
+            action_id = str(body.get("action_id") or body.get("action") or "").strip()
+            if not action_id:
+                return self._json(400, {"error": "action_id is required"})
+            note = str(body.get("note") or "")
+            card_status = str(body.get("status") or "settled").strip().lower()
+            try:
+                settled = result_cards.settle_card(
+                    cid,
+                    action_id=action_id,
+                    actor=self._creator(),
+                    note=note,
+                    status=card_status,
+                )
+            except KeyError as exc:
+                return self._json(404, {"error": str(exc)})
+            except result_cards.CardAlreadySettledError as exc:
+                return self._json(409, {"error": str(exc), "card": exc.card})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {"ok": True, "card": settled})
         if self.path == "/api/driver":
             tid = str(body.get("thread") or "")
             with store.lock:
