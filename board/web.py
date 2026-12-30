@@ -19,7 +19,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import actor, db, filelinks, thread_ids
+from . import actor, db, filelinks, resources, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cloudend
@@ -873,6 +873,44 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
+        elif url.path == "/api/resources":
+            rq = parse_qs(url.query)
+            rid = (rq.get("id") or [""])[0].strip()
+            repo_store = store.board_store()
+            if not isinstance(repo_store, db.SqliteBoardStore):
+                return self._json(503, {"error": "SQLite store unavailable"})
+            if rid:
+                resource_item = resources.get_resource(repo_store, rid)
+                if resource_item is None:
+                    return self._json(404, {"error": "no such resource"})
+                return self._json(200, {"resource": resource_item})
+            items = resources.list_resources(
+                repo_store,
+                kind=(rq.get("kind") or [""])[0].strip(),
+                environment_class=(rq.get("environment_class") or [""])[0].strip(),
+                owner_scope=(rq.get("owner_scope") or [""])[0].strip(),
+                status=(rq.get("status") or [""])[0].strip(),
+            )
+            return self._json(200, {"resources": items})
+        elif url.path == "/api/policy-rules":
+            pq = parse_qs(url.query)
+            rid = (pq.get("id") or [""])[0].strip()
+            repo_store = store.board_store()
+            if not isinstance(repo_store, db.SqliteBoardStore):
+                return self._json(503, {"error": "SQLite store unavailable"})
+            if rid:
+                policy_rule = resources.get_policy_rule(repo_store, rid)
+                if policy_rule is None:
+                    return self._json(404, {"error": "no such policy rule"})
+                return self._json(200, {"policy_rule": policy_rule})
+            policy_rules = resources.list_policy_rules(
+                repo_store,
+                scope_type=(pq.get("scope_type") or [""])[0].strip(),
+                resource_id=(pq.get("resource_id") or [""])[0].strip(),
+                action=(pq.get("action") or [""])[0].strip(),
+                enabled_only=(pq.get("enabled_only") or [""])[0].strip().lower() in ("1", "true", "yes"),
+            )
+            return self._json(200, {"policy_rules": policy_rules})
         elif self.path == "/api/safe":
             self._json(200, {"tools": permissions.SAFE_TOOLS, "read_tools_inside_folder": permissions.READ_TOOLS,
                              "commands": permissions.SAFE_COMMANDS})
@@ -2242,6 +2280,106 @@ class H(BaseHTTPRequestHandler):
                 store.state["policySignature"] = pol["signature"]    # seen: the board's own watch does not decide twice
             again = decisions.redecide_waiting("the policy changed") if pol["signature"] != before else []
             return self._json(200, {"ok": True, "policy": pol, "redeciding": again})
+        if path_only == "/api/resources":
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "resource payload must be a JSON object"})
+            repo_store = store.board_store()
+            if not isinstance(repo_store, db.SqliteBoardStore):
+                return self._json(503, {"error": "SQLite store unavailable"})
+            action = str(body.get("action") or "upsert").strip().lower()
+            try:
+                if action == "upsert":
+                    saved = resources.upsert_resource(repo_store, body)
+                    store.log_decision({"thread": "BOARD", "decision": "resource-upsert", "source": "user",
+                                        "resource_id": saved["resource_id"], "kind": saved["kind"]})
+                    return self._json(200, {"ok": True, "resource": saved})
+                if action == "delete":
+                    rid = str(body.get("resource_id") or "").strip()
+                    if not rid or not resources.delete_resource(repo_store, rid):
+                        return self._json(404, {"error": "no such resource"})
+                    store.log_decision({"thread": "BOARD", "decision": "resource-delete", "source": "user",
+                                        "resource_id": rid})
+                    return self._json(200, {"ok": True, "deleted": rid})
+                if action == "grant":
+                    grant, lease_token = resources.issue_grant(
+                        repo_store,
+                        principal_id=str(body.get("principal_id") or ""),
+                        resource_id=str(body.get("resource_id") or ""),
+                        capability=str(body.get("capability") or "keyhole:proxy"),
+                        grant_id=str(body.get("grant_id") or ""),
+                        allowed_hosts=body.get("allowed_hosts"),
+                        allowed_methods=body.get("allowed_methods"),
+                        allowed_paths=body.get("allowed_paths"),
+                        budget_cap_eur=body.get("budget_cap_eur"),
+                        expires_at=body.get("expires_at"),
+                        ttl_seconds=body.get("ttl_seconds"),
+                        meta=body.get("meta") if isinstance(body.get("meta"), dict) else None,
+                    )
+                    store.log_decision({"thread": "BOARD", "decision": "resource-grant", "source": "user",
+                                        "grant_id": grant["grant_id"], "resource_id": grant["resource_id"],
+                                        "principal_id": grant["principal_id"]})
+                    return self._json(200, {"ok": True, "grant": grant, "lease_token": lease_token})
+                if action == "revoke_grant":
+                    gid = str(body.get("grant_id") or "").strip()
+                    if not gid or not resources.revoke_grant(repo_store, gid):
+                        return self._json(404, {"error": "no such grant"})
+                    store.log_decision({"thread": "BOARD", "decision": "resource-grant-revoked", "source": "user",
+                                        "grant_id": gid})
+                    return self._json(200, {"ok": True, "revoked": gid})
+                if action == "list_grants":
+                    grants_list = resources.list_grants(
+                        repo_store,
+                        principal_id=str(body.get("principal_id") or "").strip(),
+                        resource_id=str(body.get("resource_id") or "").strip(),
+                        active_only=bool(body.get("active_only")),
+                    )
+                    return self._json(200, {"grants": grants_list})
+            except (resources.ResourceValidationError, ValueError) as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(400, {"error": f"unknown resources action: {action!r}"})
+        if path_only == "/api/policy-rules":
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "policy-rules payload must be a JSON object"})
+            repo_store = store.board_store()
+            if not isinstance(repo_store, db.SqliteBoardStore):
+                return self._json(503, {"error": "SQLite store unavailable"})
+            action = str(body.get("action_op") or body.get("op") or "upsert").strip().lower()
+            if action == "upsert" and body.get("action") in ("delete", "evaluate"):
+                action = str(body["action"]).strip().lower()
+            try:
+                if action == "upsert":
+                    saved_rule = resources.upsert_policy_rule(repo_store, body)
+                    store.log_decision({"thread": "BOARD", "decision": "policy-rule-upsert", "source": "user",
+                                        "rule_id": saved_rule["rule_id"], "effect": saved_rule["effect"]})
+                    return self._json(200, {"ok": True, "policy_rule": saved_rule})
+                if action == "delete":
+                    rid = str(body.get("rule_id") or "").strip()
+                    if not rid or not resources.delete_policy_rule(repo_store, rid):
+                        return self._json(404, {"error": "no such policy rule"})
+                    store.log_decision({"thread": "BOARD", "decision": "policy-rule-delete", "source": "user",
+                                        "rule_id": rid})
+                    return self._json(200, {"ok": True, "deleted": rid})
+                if action == "evaluate":
+                    rid = str(body.get("resource_id") or "").strip()
+                    res_obj = repo_store.get_resource(rid) if rid else None
+                    dec = resources.evaluate_policy(
+                        repo_store,
+                        action=str(body.get("policy_action") or body.get("target_action") or "*"),
+                        resource=res_obj,
+                        principal_id=str(body.get("principal_id") or ""),
+                        environment_class=str(body.get("environment_class") or ""),
+                        owner_scope=str(body.get("owner_scope") or ""),
+                        repo=str(body.get("repo") or ""),
+                        batch=str(body.get("batch") or ""),
+                        host=str(body.get("host") or ""),
+                        method=str(body.get("method") or ""),
+                        path=str(body.get("path") or ""),
+                        proposed_spend_eur=float(body.get("proposed_spend_eur") or 0.0),
+                    )
+                    return self._json(200, {"ok": True, "decision": dec.as_dict()})
+            except (resources.ResourceValidationError, ValueError) as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(400, {"error": f"unknown policy-rules operation: {action!r}"})
         if self.path == "/api/orch/view":
             if not self._may_orchestrate("read the board view at"):
                 return self._json(403, {"error": "only the orchestrator and the user may read the board view"})
