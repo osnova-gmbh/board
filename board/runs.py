@@ -608,6 +608,10 @@ def start_run(tid, msg):
                             "reason": "its Codex Cloud turn waits for the user's answer: the message waits for it"})
         return
     with store.lock:
+        # A sweep or completion may have finished the message since the first check.
+        if (msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg)
+                or _closed_to(store.state["threads"].get(tid) or {}, msg)):
+            return
         owner = _starting.get(tid)
         mine = busy = False
         if owner == me or (side and owner is not None):

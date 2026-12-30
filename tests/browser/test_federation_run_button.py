@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import sys
 import time
 from pathlib import Path
@@ -20,7 +19,8 @@ from board.db import SqliteBoardStore
 from test_ui_e2e import server
 
 
-def _provider(data: Path) -> Path:
+def _provider(data: Path) -> str:
+    from continuity.stand_in import make_python_cli
     script = data / "fake_claude.py"
     script.write_text(
         "#!/usr/bin/env python3\n"
@@ -33,8 +33,7 @@ def _provider(data: Path) -> Path:
         "print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'DONE: ok\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: no',"
         " 'session_id': 'sess-fed', 'user_message_uuids': [message['uuid']]}), flush=True)\n",
         encoding="utf-8")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return script
+    return make_python_cli(data / "provider-bin", script, name="claude")
 
 
 def _seed(data: Path) -> None:

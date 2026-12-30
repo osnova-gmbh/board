@@ -18,10 +18,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit compaction",
+    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production",
     "engines": "agents steer session_attach",
-    "orchestration": "branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol",
+    "orchestration": "branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins",
     "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
@@ -111,6 +111,18 @@ class Layers(unittest.TestCase):
             self.assertTrue(path.is_file(), f"missing pure engine module {name}.py")
             self.assertEqual(any_board_imports_in_package(path), set(),
                              f"board/engines/{name}.py must stay pure and import nothing from board outside board/engines/")
+
+    def test_builtin_plugins_do_not_import_surface_layer(self):
+        pkg = BOARD / "plugins_builtin"
+        self.assertTrue(pkg.is_dir(), "missing board/plugins_builtin package")
+        for p in sorted(pkg.glob("*.py")):
+            for imp in module_imports_in_package(p):
+                if imp in LAYER_OF:
+                    self.assertLessEqual(
+                        RANK[LAYER_OF[imp]],
+                        RANK["orchestration"],
+                        f"board/plugins_builtin/{p.name} must not import surface module {imp}",
+                    )
 
 
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
