@@ -294,7 +294,8 @@ def call_with_error(caller: str, args: list[str], *, cwd: str | None = None, tim
     if rc != 0:
         _limited(err, kind)
         return None, (err or out or "").strip()
-    if cache is not None and memoizable:
+    pinned_diff = pkey is not None and pin is not None and args[1] == "diff"
+    if cache is not None and memoizable and not pinned_diff:
         cache[mkey] = out
     if pkey is not None and pin is not None and out.strip():
         store_pin = False
@@ -314,6 +315,8 @@ def call_with_error(caller: str, args: list[str], *, cwd: str | None = None, tim
             with _lock:
                 _evict_timed(_head_kept, now)
                 _head_kept[pkey] = (now + pin["ttl"], out)
+            if cache is not None and memoizable and pinned_diff:
+                cache[mkey] = out   # a pinned diff is memoized only once its head was verified unmoved
     return out, ""
 
 
