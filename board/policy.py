@@ -910,7 +910,7 @@ MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "--match-
 # -b "$HOME") or reads a file into it (--body-file, -F) is more than that step and goes the normal way
 FILLED_IN = re.compile(r"[`]|\$[\w({?!$#@*-]|[<>]\(|%\w+%")
 MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
-HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
+HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40,64}$")
 # What an agent puts behind the merge to keep its output short: `2>&1` and read-only filters (`| tail -3`). The merge
 # check reads the command without them; a filter that writes a file or runs something (tee, xargs, sh) is not one
 _FILTER = (r"(?:tail|head)(?:\s+-n\s*[+]?\d+|\s+-[+]?\d+)?|cat|wc(?:\s+-[lwc])?|"

@@ -36,7 +36,7 @@ ALLOWED_LABEL_KEYS = ("role", "pool", "tier", "purpose")
 _PLACE = re.compile(r"^[a-z]{2,4}\d{1,2}$|^[a-z]{2}-[a-z]+-\d+$|^[a-z]+-dc\d+$")
 _VALUE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-_SHA = re.compile(r"^[0-9a-f]{40}$")
+_SHA = re.compile(r"^[0-9a-f]{40,64}$")
 
 class FleetError(Exception):
     """A refusal or failure the tool reports to the person running it."""

@@ -283,8 +283,10 @@ class HeldThreads(Server):
         tid = out["thread"]
         self.started.clear()
         m = next(m for m in store.state["messages"] if m["thread"] == tid)
+        from board import stops
         m["state"] = "held"
         store.state["threads"][tid].update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        stops.normalize_state(store.state)
         return tid, m
 
     def test_agent_thread_runs_at_once(self):

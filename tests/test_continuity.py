@@ -1434,8 +1434,10 @@ class ReHome(Base):
         self.assertTrue(all(t["now"].startswith("next run on claude at ") for t in moved))
 
     def test_held_local_repair_and_done_threads_stay_where_they_are(self):
+        from board import stops
         held, _ = self.codex_ran_out("THELD")
         held["held"] = True
+        stops.normalize_thread(held)
         adopted, _ = self.codex_ran_out("TPR")
         adopted["adoptedPr"] = {"number": 7}
         done, _ = self.codex_ran_out("TDONE")

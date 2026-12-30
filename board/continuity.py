@@ -848,7 +848,7 @@ def model_before(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool
     asked = _asked_model(t) or str(sig.get("model") or "")
     refuse_claude(str(sig.get("model") or asked), tid)
     use = config.claude_in(asked)
-    if use == asked or t.get("hold") or t.get("held"):
+    if use == asked or t.get("hold"):
         return False
     if t.get("cloud"):
         cloud.off_refused(t)
@@ -880,7 +880,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     from . import comeback, retries
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
-            and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
+            and not t.get("hold") and t.get("engine") == CODEX_NAME \
             and not config.own_model(t, CODEX_NAME):
         picked = config.codex_model(t)
         if picked != config.codex_model_last():
@@ -889,7 +889,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             _checked.clear()
             _start_again(t, msg)
             return True
-    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold"):
         return False
     if sig["kind"] in KINDS and msg.get("state") not in ("failed", "answered", "stopped") and comeback.awaited(engine_of(t)):
         return False                       # before a start, on an old mark: the probe answers first whether it still holds
@@ -1096,7 +1096,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     if t.get("adoptedPr") and not t.get("cloud"):
         return {}                                    # local repair threads keep their existing engine
     if t.get("status") == "done" or tid in store.procs or t.get("run") == "running" or t.get("deciding") \
-            or t.get("held") or t.get("hold"):
+            or t.get("hold"):
         return {}
     old = engine_of(t)
     if not is_out(old, now):

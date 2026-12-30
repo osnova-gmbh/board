@@ -212,9 +212,10 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                     self.assertFalse(after[tid].get("held"), tid)
                     self.assertNotIn("snoozeUntil", after[tid], tid)
 
-                # Unsnoozed Paused holds, startWhen, waitFor, and waitingReview remain untouched.
+                # Unsnoozed Paused holds (including migrated legacy proposals), startWhen, waitFor, and waitingReview remain untouched.
                 self.assertEqual(after["T_HELD"]["tab"], "paused")
-                self.assertTrue(after["T_HELD"].get("held"))
+                self.assertNotIn("held", after["T_HELD"])
+                self.assertTrue((after["T_HELD"].get("hold") or {}).get("legacyProposal"))
                 self.assertFalse(saved["threads"]["T_HELD"].get("runId"))
 
                 self.assertEqual(after["T_START_WHEN"]["tab"], "waiting")
@@ -285,7 +286,8 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                 mid = board.get_state()["threads"]
                 self.assertEqual(mid["T_HELD_PAUSED"]["tab"], "paused")
                 self.assertEqual(mid["T_HELD"]["tab"], "waiting")
-                self.assertTrue(mid["T_HELD"].get("held"))
+                self.assertNotIn("held", mid["T_HELD"])
+                self.assertTrue((mid["T_HELD"].get("hold") or {}).get("legacyProposal"))
                 self.assertIn("startWhen", mid["T_START_WHEN"])
                 self.assertIn("waitFor", mid["T_WAIT_FOR"])
                 self.assertIn("limit", mid["T_RATE"])
@@ -306,7 +308,8 @@ class WaitingTabControlsHTTP(unittest.TestCase):
                 )
                 after = board.get_state()["threads"]
                 self.assertEqual(after["T_HELD_PAUSED"]["tab"], "paused")
-                self.assertTrue(after["T_HELD_PAUSED"].get("held"))
+                self.assertNotIn("held", after["T_HELD_PAUSED"])
+                self.assertTrue((after["T_HELD_PAUSED"].get("hold") or {}).get("legacyProposal"))
                 self.assertFalse(saved["threads"]["T_HELD_PAUSED"].get("runId"))
                 self.assertFalse(after["T_HELD"].get("held"))
                 self.assertNotIn("startWhen", after["T_START_WHEN"])

@@ -86,7 +86,8 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
                                 "hold": {"by": "user", "why": "stopped to inspect", "stop": True}},
                 "T_HOLD_ORCH": {"id": "T_HOLD_ORCH", "title": "orch hold", "status": "need", "driver": "board",
                                 "hold": {"by": "orchestrator", "why": "waiting for judge"}},
-                "T_LEGACY_HELD": {"id": "T_LEGACY_HELD", "title": "proposal", "status": "need", "driver": "board", "held": True},
+                "T_LEGACY_HELD": {"id": "T_LEGACY_HELD", "title": "proposal", "status": "need", "driver": "board",
+                                  "hold": {"by": "user", "why": "legacy proposal awaits start or discard", "stop": True, "legacyProposal": True}},
                 "T_SCHED": {"id": "T_SCHED", "title": "scheduled", "status": "need", "driver": "board",
                             "startWhen": {"text": "after T_WORK", "conds": [{"kind": "thread_done", "thread": "T_WORK"}]}},
                 "T_WAITFOR": {"id": "T_WAITFOR", "title": "dep wait", "status": "need", "driver": "board",
@@ -169,7 +170,8 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
                         "hold": {"by": "user", "why": "paused", "stop": True}},
                 "T_O": {"id": "T_O", "title": "orch hold", "status": "need", "driver": "board",
                         "hold": {"by": "orchestrator", "why": "judge"}},
-                "T_P": {"id": "T_P", "title": "proposal", "status": "need", "driver": "board", "held": True},
+                "T_P": {"id": "T_P", "title": "proposal", "status": "need", "driver": "board",
+                        "hold": {"by": "board", "why": "flow hold"}},
                 "T_Z": {"id": "T_Z", "title": "snoozed hold", "status": "need", "driver": "board",
                         "hold": {"by": "orchestrator", "why": "later"}, "snoozeUntil": future},
             })
@@ -181,7 +183,7 @@ class PausedTabAndActionsHTTP(unittest.TestCase):
         with store.lock:
             self.assertEqual(holds.hold_of(store.state["threads"]["T_U"])["by"], "user")
             self.assertIsNone(holds.hold_of(store.state["threads"]["T_O"]))
-            self.assertFalse(store.state["threads"]["T_P"].get("held"))
+            self.assertIsNone(holds.hold_of(store.state["threads"]["T_P"]))
             self.assertIsNotNone(holds.hold_of(store.state["threads"]["T_Z"]))
 
     def test_resume_held_keeps_customer_and_production_holds(self):

@@ -40,7 +40,7 @@ def _last(tid: str) -> Message | None:
 def _eligible(tid: str, t: Thread) -> bool:
     return (tid != "ORCH" and isinstance(t, dict) and t.get("status") == "need" and not t.get(MARK) and not t.get("handoff")
             and t.get("kind") not in ("probe", "review") and t.get("run") != "running" and tid not in store.procs
-            and not t.get("deciding") and not t.get("held") and not holds.hold_of(t) and not isinstance(t.get("limit"), dict)
+            and not t.get("deciding") and not holds.hold_of(t) and not isinstance(t.get("limit"), dict)
             and not t.get("startWhen") and not t.get("waitFor") and store.ts(t.get("snoozeUntil")) <= store.ts(store.now()))
 
 

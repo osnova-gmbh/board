@@ -297,7 +297,7 @@ def test_with_the_cutoff_off_a_message_without_a_readable_time_still_moves_and_a
 
 
 @pytest.mark.parametrize("closed", [
-    {"status": "done"}, {"held": True}, {"hold": {"why": "waiting for the owner"}}, {"run": "running"},
+    {"status": "done"}, {"hold": {"why": "waiting for the owner"}}, {"run": "running"},
     {"deciding": True}, {"kind": "review"}, {"kind": "probe"}, {"adoptedPr": 7, "cloud": False},
     {"limit": {"what": "decide", "until": "2027-01-01T00:00:00Z", "msg": "m-T"}},
     {"limit": {"what": "run", "rest": "quota-reset", "until": "2027-01-01T00:00:00Z", "msg": "m-T"}},

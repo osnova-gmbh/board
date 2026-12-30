@@ -52,7 +52,7 @@ CASES = {
     "T13": ("a card being decided", PARKED, False),
     "T14": ("on hold", dict(PARKED, **HOLD), False),
     "T15": ("on hold, snoozed", dict(PARKED, **HOLD, **LATER), False),
-    "T16": ("held, snoozed", dict(PARKED, held=True, **LATER), False),
+    "T16": ("legacy held migrated, snoozed", dict(PARKED, hold={"by": "user", "stop": True, "legacyProposal": True, "why": "proposal"}, **LATER), False),
     "T17": ("waits for a time", dict(PARKED, waitFor={"text": "scheduled", "conds": [{"at": "2099-01-01T00:00:00Z"}]}), False),
     "T18": ("starts once another thread is done", dict(PARKED, startWhen=AFTER_T90), False),
     "T19": ("waits for another thread", dict(PARKED, waitFor=dict(AFTER_T90, then="carry on")), False),

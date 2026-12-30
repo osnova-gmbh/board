@@ -20,7 +20,7 @@ FORWARD = re.compile(rf"(?im)^\s*(?:superseded|replaced) by\s+(?P<ref>{REF})(?![
 BACKWARD = re.compile(rf"(?im)^\s*replaces\s+(?P<ref>{REF})(?![\w/#])")
 VETO = re.compile(rf"(?im)^\s*(?:\d+[.)]\s*)?(?P<action>merge|do not close|don't close|never close)\s+"
                   rf"(?:the\s+)?(?:(?:PR|pull\s+request)\b\s*)?(?P<ref>{REF})\b")
-SHA = re.compile(r"[0-9a-f]{40}")
+SHA = re.compile(r"[0-9a-f]{40,64}")
 FIELDS = ("number,url,state,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository,"
           "mergedAt,mergeCommit,statusCheckRollup,body,comments")
 
