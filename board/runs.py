@@ -3046,13 +3046,18 @@ def _kill_posix_tree(root: int) -> bool:
             if group > 1 and group != mine:
                 groups.add(group)
 
+    struck_groups: set[int] = set()
+    struck_pids: set[int] = set()
+
     def strike() -> None:
-        for group in groups:
+        for group in list(groups - struck_groups):
+            struck_groups.add(group)
             try:
                 os.killpg(group, signal.SIGKILL)
             except OSError:
                 pass
-        for pid in pids:
+        for pid in list(pids - struck_pids):
+            struck_pids.add(pid)
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
